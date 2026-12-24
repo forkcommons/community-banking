@@ -1,13 +1,14 @@
 // Makes the made-up institutions. Same seed, same numbers, every time.
 // All money is in whole cents.
 
-export type Kind = "city" | "bank" | "cu";
+export type Kind = "bank" | "cu" | "npo" | "city";
 
 export interface Config {
   kind: Kind;
   name: string;
   short: string;
   what: string;
+  owner?: string; // the company or nonprofit that owns all of it
   seed: number;
   people: { one: string; many: string };
   accountCount: number;
@@ -79,15 +80,17 @@ const BIZ1 = ["Alder", "Bluestem", "Cottonwood", "Dry Creek", "Elk Run", "Foothi
 const BIZ2 = ["Bakery", "Auto Repair", "Dental", "Hardware", "Farm Supply", "Brewing", "Plumbing", "Books", "Child Care", "Roofing", "Print Shop", "Grocery", "Welding", "Cafe"];
 
 export const PARTNERS: Record<Kind, string> = {
-  city: "Vista Verde Public Bank", bank: "Alder County Community Bank", cu: "Vista Verde Neighbors Credit Union",
+  city: "Vista Verde Public Bank", bank: "Alder County Community Bank", cu: "Vista Verde Neighbors Credit Union", npo: "Larkspur Community Bank",
 };
+/** The order of lenders on a shared loan. Each lender keeps its color. */
+export const LENDERS: Kind[] = ["bank", "npo", "cu", "city"];
 
 const usd = (d: number): number => Math.round(d * 100);
 
 export const SHARED = [
-  { id: "S-001", borrower: "Riverbend Affordable Homes", type: "Housing", rate: 0.053, months: 300, lead: "bank" as Kind, city: 3_000_000, bank: 2_500_000, cu: 400_000 },
-  { id: "S-002", borrower: "Blue Spruce Business Center", type: "Small business", rate: 0.061, months: 180, lead: "bank" as Kind, city: 1_200_000, bank: 900_000, cu: 300_000 },
-  { id: "S-003", borrower: "Alder Solar Cooperative", type: "Clean energy", rate: 0.056, months: 240, lead: "cu" as Kind, city: 1_500_000, bank: 700_000, cu: 300_000 },
+  { id: "S-001", borrower: "Riverbend Affordable Homes", type: "Housing", rate: 0.053, months: 300, lead: "npo" as Kind, bank: 1_900_000, npo: 2_600_000, cu: 400_000, city: 1_000_000 },
+  { id: "S-002", borrower: "Blue Spruce Business Center", type: "Small business", rate: 0.061, months: 180, lead: "bank" as Kind, bank: 900_000, npo: 1_200_000, cu: 300_000, city: 0 },
+  { id: "S-003", borrower: "Alder Solar Cooperative", type: "Clean energy", rate: 0.056, months: 240, lead: "cu" as Kind, bank: 700_000, npo: 1_500_000, cu: 300_000, city: 0 },
 ];
 
 const CITY_FUNDS: [string, string, number][] = [
@@ -125,7 +128,7 @@ function amortize(loan: Loan): void {
 }
 
 export function build(cfg: Config): Institution {
-  const rand = rng(cfg.seed);
+  const rand = rng(cfg.seed), isBank = cfg.kind === "bank" || cfg.kind === "npo";
   const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)] as T;
 
   // Loans
@@ -137,16 +140,17 @@ export function build(cfg: Config): Institution {
   let left = usd(cfg.loans);
   for (const s of SHARED) {
     const mine = usd(s[cfg.kind]);
+    if (mine === 0) continue;
     left -= mine;
     add({
       id: s.id, borrower: s.borrower, type: s.type, rate: s.rate, months: s.months, start: -1, opening: mine, lead: PARTNERS[s.lead], daysLate: 0,
-      shares: (["city", "bank", "cu"] as Kind[]).map((k) => ({ who: PARTNERS[k], cents: usd(s[k]) })),
+      shares: LENDERS.filter((k) => s[k] > 0).map((k) => ({ who: PARTNERS[k], cents: usd(s[k]) })),
     });
   }
   const types: readonly (readonly [string, number])[] = cfg.kind === "city" ? [["Small business", 1], ["Housing", 1], ["Clean energy", 0.7]]
-    : cfg.kind === "bank" ? [["Business", 1], ["Farm", 0.9], ["Home", 0.8], ["Building", 1.6]]
+    : isBank ? [["Business", 1], ["Farm", 0.9], ["Home", 0.8], ["Building", 1.6]]
     : [["Car", 0.35], ["Home", 1.8], ["Personal", 0.08]];
-  const count = cfg.kind === "city" ? 22 : cfg.kind === "bank" ? 540 : 610;
+  const count = cfg.kind === "city" ? 22 : cfg.kind === "bank" ? 540 : cfg.kind === "npo" ? 820 : 610;
   const picks = Array.from({ length: count }, () => pick(types));
   const sizes = split(left, picks.map((t) => t[1] * (0.3 + rand() * 1.4)));
   picks.forEach((t, i) => {
@@ -166,7 +170,7 @@ export function build(cfg: Config): Institution {
   const n = cfg.kind === "city" ? CITY_FUNDS.length : cfg.accountCount;
   const weights = Array.from({ length: n }, (_, i) => cfg.kind === "city" ? (CITY_FUNDS[i]?.[2] ?? 0.01) : Math.exp((rand() + rand() + rand()) * 2.2));
   const accounts: Account[] = split(usd(cfg.deposits), weights).map((opening, i) => {
-    const biz = cfg.kind === "bank" && rand() < 0.22;
+    const biz = isBank && rand() < 0.22;
     const fund = CITY_FUNDS[i];
     return {
       id: `A-${String(i + 1).padStart(5, "0")}`, opening, changes: [], interest: [], balance: opening,

@@ -51,11 +51,16 @@ export function checks(i: Institution, law: Law): Check[] {
     }
     if (law === "today") out.push(borrower(0.15, "Colorado bank rule CB101.64, which uses 12 CFR 32.3", ecfr("32.3")));
   }
-  if (i.cfg.kind === "bank") {
+  if (i.cfg.kind === "bank" || i.cfg.kind === "npo") {
     const homes = i.loans.filter((l) => l.type === "Home" && l.start >= 0).length;
     out.push({ name: "Owners' money", plain: "This is the simple test that a small bank can choose.", now: `${p(strength)} of what it owns`, limit: "More than 8%", status: strength <= 0.08 ? "fail" : strength < 0.085 ? "watch" : "pass", cite: "12 CFR 324.12", url: ecfr("324.12") });
     out.push(borrower(0.15, "Colorado bank rule CB101.64, which uses 12 CFR 32.3", ecfr("32.3")));
     out.push({ name: "Home loan reporting", plain: "A bank that makes many home loans must report each one to the government.", now: `${homes} home loans made in ${YEAR}`, limit: "Report if 25 or more in each of two years", status: homes >= 25 ? "watch" : "pass", cite: "12 CFR 1003.2(g)", url: ecfr("1003.2") });
+  }
+  if (i.cfg.kind === "npo") {
+    const owed = i.loans.filter((l) => l.borrower === i.cfg.owner).reduce((s, l) => s + (l.balances[11] as number), 0), cap = t.ownersMoney * 0.1;
+    out.push({ name: "Loans to its own owner", plain: "The nonprofit must not use the bank as its own wallet.", now: `${m(owed)} lent to the ${i.cfg.owner}`, limit: `${m(cap)}, which is 10% of the owners' money`, status: owed > cap ? "fail" : owed > cap * 0.9 ? "watch" : "pass", cite: "12 CFR 223.11", url: ecfr("223.11") });
+    out.push({ name: "Permission to own a bank", plain: "A nonprofit that owns a bank needs a yes from the Federal Reserve first.", now: "This mock-up pretends that the Federal Reserve said yes", limit: "Required", status: "watch", cite: "12 CFR 225.11", url: ecfr("225.11") });
   }
   if (i.cfg.kind === "cu") {
     const top = Math.max(...i.loans.map((l) => l.rate)), part = Math.max(...i.loans.filter((l) => l.shares).map((l) => l.balances[11] as number));
@@ -69,17 +74,19 @@ export function checks(i: Institution, law: Law): Check[] {
 
 export interface Report { name: string; what: string; to: string; when: string; state: string }
 const DRAFT = "Draft is ready to check";
+const BANK_REPORTS: Report[] = [
+  { name: "Call Report", what: "The bank's books, in the government's format", to: "Federal and state bank regulators", when: "Within 30 days of each quarter's end", state: DRAFT },
+  { name: "Large cash report", what: "Each person who uses more than $10,000 in cash in one day", to: "FinCEN, part of the US Treasury", when: "Within 15 days", state: "Not in this mock-up yet" },
+  { name: "Interest tax forms (1099-INT)", what: "Interest of $10 or more", to: "Customers and the IRS", when: "Each year", state: "Not in this mock-up yet" },
+];
 export const REPORTS: Record<Kind, Report[]> = {
   city: [
     { name: "Call Report", what: "The bank's books, in the government's format", to: "Federal and state bank regulators", when: "Within 30 days of each quarter's end", state: DRAFT },
     { name: "Public money report", what: "City deposits and the bonds that protect them", to: "Colorado Division of Banking", when: "By the 10th of each month", state: "Not in this mock-up yet" },
     { name: "Report to the city", what: "Loans made, results and the yearly audit", to: "City council and the public", when: "Each year", state: "Not in this mock-up yet" },
   ],
-  bank: [
-    { name: "Call Report", what: "The bank's books, in the government's format", to: "Federal and state bank regulators", when: "Within 30 days of each quarter's end", state: DRAFT },
-    { name: "Large cash report", what: "Each person who uses more than $10,000 in cash in one day", to: "FinCEN, part of the US Treasury", when: "Within 15 days", state: "Not in this mock-up yet" },
-    { name: "Interest tax forms (1099-INT)", what: "Interest of $10 or more", to: "Customers and the IRS", when: "Each year", state: "Not in this mock-up yet" },
-  ],
+  bank: BANK_REPORTS,
+  npo: [...BANK_REPORTS, { name: "Owner's report (FR Y-9SP)", what: "The nonprofit owner's own books", to: "Federal Reserve", when: "Twice a year", state: "Not in this mock-up yet" }],
   cu: [
     { name: "5300 Call Report", what: "The credit union's books, in NCUA's format", to: "National Credit Union Administration", when: "Each quarter", state: DRAFT },
     { name: "Large cash report", what: "Each person who uses more than $10,000 in cash in one day", to: "FinCEN, part of the US Treasury", when: "Within 15 days", state: "Not in this mock-up yet" },

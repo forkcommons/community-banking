@@ -1,8 +1,8 @@
 # Community banking mock-up
 
-Open source software for **community banks, credit unions and banks owned by a nonprofit**. It can also support a city-owned bank. That is an extra, not the main purpose. See [docs/direction.md](docs/direction.md).
+Software for **community banks, credit unions and banks owned by a nonprofit**. The plan is to make it open source. It can also support a city-owned bank. That is an extra, not the main purpose. See [docs/direction.md](docs/direction.md).
 
-Today this repo holds a mock-up and research. The mock-up shows a community bank, a credit union and a city bank. It does not show a nonprofit-owned bank yet.
+Today this repo holds a mock-up and research. The mock-up shows a community bank, a credit union and a nonprofit-owned bank. It also shows a city bank, as an extra.
 
 **All data is made up.** Vista Verde, Colorado is not a real city. Real banks and credit unions appear only in the cost comparison, with figures that they reported to the government.
 
@@ -24,8 +24,9 @@ Node 22.18 or newer. To check it: `pnpm typecheck` and `pnpm test`.
 | Place | What |
 |---|---|
 | `src/model.ts` | Makes the data and keeps the books. The same seed gives the same data. |
-| `src/institutions.ts` | The size and rates of the three institutions |
+| `src/institutions.ts` | The size and rates of the four institutions |
 | `src/rules.ts` | The legal limits and the reports |
+| `src/tools.ts` | The what-if math, the ten-year math and the files to take away |
 | `src/ui.ts` | The screens |
 | `data/peers.json` | What real institutions cost to run in 2025 |
 | `docs/direction.md` | **What we build, and for whom.** Start here |
@@ -40,7 +41,8 @@ Node 22.18 or newer. To check it: `pnpm typecheck` and `pnpm test`.
 ## Not done yet
 
 - The mock-up does not use Apache Fineract.
-- The mock-up shows one year, and a city bank for government money only. The plan now recommends a different bank.
+- The ten-year page is simple math. Interest rates stay the same. The [money model](model/public-bank-model.xlsx) is the detailed one.
+- The city bank is a new bank for one city's money. The plan recommends a different kind of public bank.
 - It fills only a small sample of one report.
 - No bank, credit union, city or lawyer has looked at it.
 - No license has been chosen.

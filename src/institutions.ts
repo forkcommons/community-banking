@@ -1,11 +1,18 @@
 import type { Config, Kind } from "./model.ts";
 // docs/real-costs.md says which of these numbers have a source and which are our own choice.
 export const CONFIGS: Record<Kind, Config> = {
+  npo: {
+    kind: "npo", name: "Larkspur Community Bank", short: "the nonprofit-owned bank", seed: 20261227, owner: "Larkspur Neighbors Fund",
+    what: "A nonprofit, the Larkspur Neighbors Fund, owns all of this bank. It is a normal bank. It pays tax and serves everyone. Its profit stays in the bank or goes to the nonprofit.",
+    people: { one: "Customer", many: "customers" }, accountCount: 7_600, capital: 27_000_000, deposits: 250_000_000,
+    safeBonds: 80_000_000, cityBonds: 13_600_000, loans: 190_000_000, depositRate: 0.02, safeRate: 0.035, cityBondRate: 0.032,
+    loanRate: 0.067, feesYear: 990_000, costYear: 6_920_000, lossYear: 240_000, allowance: 2_300_000, staff: 38,
+  },
   city: {
     kind: "city", name: "Vista Verde Public Bank", short: "the city bank", seed: 20261224,
-    what: "The city owns this bank and is its only depositor. It has no branches, no cash machines and no cards.",
+    what: "This one is an extra. The software is made for the other three. The city owns this bank and is its only depositor. It has no branches, no cash machines and no cards.",
     people: { one: "City fund", many: "city funds" }, accountCount: 8, capital: 25_000_000, deposits: 75_000_000,
-    safeBonds: 46_000_000, cityBonds: 36_000_000, loans: 17_000_000, depositRate: 0.0203, safeRate: 0.0445, cityBondRate: 0.04,
+    safeBonds: 46_000_000, cityBonds: 36_000_000, loans: 17_000_000, depositRate: 0.0357, safeRate: 0.0445, cityBondRate: 0.04,
     loanRate: 0.055, feesYear: 0, costYear: 3_000_000, lossYear: 170_000, allowance: 0, staff: 12,
   },
   bank: {

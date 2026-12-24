@@ -1,15 +1,15 @@
-import { audit, ASSETS, balance, COA, COSTS, INCOME, MONTHS, SHARED, totals, YEAR, build } from "./model.ts";
+import { audit, ASSETS, balance, COA, COSTS, INCOME, LENDERS, MONTHS, PARTNERS, SHARED, totals, YEAR, build } from "./model.ts";
 import type { Institution, Kind, Loan } from "./model.ts";
 import { CONFIGS } from "./institutions.ts";
 import { checks, REPORTS, REPORT_NOTE } from "./rules.ts";
 import type { Law } from "./rules.ts";
-import { csv, estimate, FILES } from "./tools.ts";
+import { csv, estimate, FILES, startMoney, TAX, tenYears } from "./tools.ts";
 import peers from "../data/peers.json" with { type: "json" };
 
-type Page = "today" | "people" | "loans" | "books" | "rules" | "whatif" | "reports" | "leave";
-const PAGES: [Page, string][] = [["today", "Today"], ["people", "Accounts"], ["loans", "Loans"], ["books", "The books"], ["rules", "Rule checks"], ["whatif", "What if"], ["reports", "Reports"], ["leave", "Take your data"]];
-const KINDS: Kind[] = ["city", "bank", "cu"];
-const KIND_LABEL: Record<Kind, string> = { city: "City bank", bank: "Community bank", cu: "Credit union" };
+type Page = "today" | "people" | "loans" | "books" | "rules" | "whatif" | "ten" | "reports" | "leave";
+const PAGES: [Page, string][] = [["today", "Today"], ["people", "Accounts"], ["loans", "Loans"], ["books", "The books"], ["rules", "Rule checks"], ["whatif", "What if"], ["ten", "Ten years"], ["reports", "Reports"], ["leave", "Take your data"]];
+const KINDS: Kind[] = ["bank", "cu", "npo", "city"];
+const KIND_LABEL: Record<Kind, string> = { bank: "Community bank", cu: "Credit union", npo: "Nonprofit-owned bank", city: "Extra: city bank" };
 
 const made = new Map<Kind, Institution>();
 const inst = (k: Kind): Institution => {
@@ -18,7 +18,7 @@ const inst = (k: Kind): Institution => {
   return i;
 };
 
-const state = { kind: "city" as Kind, page: "today" as Page, open: "", find: "", law: "today" as Law, cost: 0, loss: 0, rate: 0 };
+const state = { kind: "bank" as Kind, page: "today" as Page, open: "", find: "", law: "today" as Law, cost: 0, loss: 0, rate: 0, grow: 3, costGrow: 3, bad: 0, hard: false };
 
 const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] as string);
 const full = (c: number): string => (c < 0 ? "−" : "") + "$" + Math.abs(c / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -31,23 +31,24 @@ const tile = (label: string, value: string, note = ""): string => `<div class="t
 const table = (heads: string[], rows: string[], cls = ""): string => `<div class="scroll"><table class="${cls}"><thead><tr>${heads.map((h) => `<th${h.startsWith(">") ? ' class="n"' : ""}>${h.replace(/^>/, "")}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 const ICON = { pass: "✓", watch: "!", fail: "✕" } as const;
 
-function monthChart(i: Institution): string {
-  const res = MONTHS.map((_, m) => totals(i, m).result - (m ? totals(i, m - 1).result : 0));
-  const max = Math.max(...res.map(Math.abs), 1), W = 640, H = 200, mid = Math.min(...res) >= 0 ? 170 : Math.max(...res) <= 0 ? 12 : 92, room = mid === 92 ? 56 : 135;
+const monthChart = (i: Institution): string => barChart(MONTHS.map((_, m) => totals(i, m).result - (m ? totals(i, m - 1).result : 0)), MONTHS, MONTHS.map((n) => `${n} ${YEAR}`), "Result for each month");
+/** One bar for each month or year. Up is earned, down is lost. */
+function barChart(res: number[], names: string[], tips: string[], label: string): string {
+  const max = Math.max(...res.map(Math.abs), 1), W = 16 + res.length * 52, H = 200, mid = Math.min(...res) >= 0 ? 170 : Math.max(...res) <= 0 ? 12 : 92, room = mid === 92 ? 56 : 135;
   const peak = res.reduce((best, v, m) => Math.abs(v) > Math.abs(res[best] as number) ? m : best, 0);
   const bars = res.map((v, m) => {
     const x = 14 + m * 52, h = Math.max(2, (Math.abs(v) / max) * room), y = v >= 0 ? mid - h : mid, r = Math.min(4, h);
     const d = v >= 0 ? `M${x} ${mid}V${y + r}q0 ${-r} ${r} ${-r}h${24 - 2 * r}q${r} 0 ${r} ${r}V${mid}Z` : `M${x} ${mid}V${mid + h - r}q0 ${r} ${r} ${r}h${24 - 2 * r}q${r} 0 ${r} ${-r}V${mid}Z`;
-    return `<g class="hit" data-tip="${MONTHS[m]} ${YEAR}: ${v >= 0 ? "earned" : "lost"} ${full(Math.abs(v))}" tabindex="0"><rect x="${x - 14}" y="0" width="52" height="${H}" fill="transparent"/><path d="${d}" class="${v >= 0 ? "pos" : "neg"}"/><text x="${x + 12}" y="${H - 4}" text-anchor="middle">${MONTHS[m]}</text>${m === peak ? `<text class="cap" x="${x + 12}" y="${v >= 0 ? mid - h - 6 : mid + h + 14}" text-anchor="middle">${short(v)}</text>` : ""}</g>`;
+    return `<g class="hit" data-tip="${tips[m]}: ${v >= 0 ? "earned" : "lost"} ${full(Math.abs(v))}" tabindex="0"><rect x="${x - 14}" y="0" width="52" height="${H}" fill="transparent"/><path d="${d}" class="${v >= 0 ? "pos" : "neg"}"/><text x="${x + 12}" y="${H - 4}" text-anchor="middle">${names[m]}</text>${m === peak ? `<text class="cap" x="${m === 0 ? x : m === res.length - 1 ? x + 24 : x + 12}" y="${v >= 0 ? mid - h - 6 : mid + h + 14}" text-anchor="${m === 0 ? "start" : m === res.length - 1 ? "end" : "middle"}">${short(v)}</text>` : ""}</g>`;
   }).join("");
-  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Result for each month"><line x1="0" x2="${W}" y1="${mid}" y2="${mid}" class="axis"/>${bars}</svg>`;
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${label}"><line x1="0" x2="${W}" y1="${mid}" y2="${mid}" class="axis"/>${bars}</svg>`;
 }
 
 function today(i: Institution): string {
   const t = totals(i), c = i.cfg, rules = checks(i, "today"), notOk = rules.filter((r) => r.status !== "pass"), books = audit(i);
   const lateLoans = i.loans.filter((l) => l.daysLate > 0 && (l.balances[11] as number) > 0);
   return `<h1>${esc(c.name)}</h1><p class="lead">${esc(c.what)}</p>
-  <div class="tiles">${tile("Everything it owns", short(t.assets))}${tile("Deposits it holds", short(t.deposits))}${tile("Loans", short(t.loans))}${tile(`Result for ${YEAR}`, `${t.result >= 0 ? "+" : ""}${short(t.result)}`, t.result >= 0 ? "It earned money" : "It lost money")}</div>
+  <div class="tiles">${tile("Everything it owns", short(t.assets))}${tile("Deposits it holds", short(t.deposits))}${tile("Loans", short(t.loans))}${tile(`Result for ${YEAR}`, `${t.result >= 0 ? "+" : ""}${short(t.result)}`, `${t.result >= 0 ? "It earned money" : "It lost money"}${TAX[c.kind] ? ", before tax on profit" : ""}`)}</div>
   <div class="cols"><section><h2>Needs a person</h2><ul class="todo">
     <li><b class="${books.length ? "fail" : "pass"}">${books.length ? ICON.fail : ICON.pass}</b><div>${books.length ? esc(books[0] as string) : "The books match. Every account and loan adds up to the totals."}<button data-go="books">See the books</button></div></li>
     ${notOk.map((r) => `<li><b class="${r.status}">${ICON[r.status]}</b><div>${esc(r.name)}: ${esc(r.now)}<button data-go="rules">See the rule</button></div></li>`).join("")}
@@ -74,10 +75,11 @@ function people(i: Institution): string {
   ${table(["Account", p.one, "Type", ">Balance"], view.map((a) => `<tr><td><button class="link" data-open="${a.id}">${a.id}</button></td><td>${esc(a.holder)}</td><td>${esc(a.type)}</td><td class="n">${full(a.balance)}</td></tr>`))}${more(view.length, list.length)}`;
 }
 
+const color = (who: string): string => `s${LENDERS.findIndex((k) => PARTNERS[k] === who) + 1}`;
 function shareBar(l: Loan): string {
   const tot = (l.shares ?? []).reduce((t, s) => t + s.cents, 0);
-  return `<div class="sharebar" role="img" aria-label="${(l.shares ?? []).map((s) => `${s.who} ${pct(s.cents / tot, 0)}`).join(", ")}">${(l.shares ?? []).map((s, k) => `<i class="s${k + 1} hit" style="flex:${s.cents}" data-tip="${esc(s.who)}: ${full(s.cents)}" tabindex="0"></i>`).join("")}</div>
-  <ul class="legend">${(l.shares ?? []).map((s, k) => `<li><i class="s${k + 1}"></i>${esc(s.who)}<b>${short(s.cents)}, ${pct(s.cents / tot, 0)}</b></li>`).join("")}</ul>`;
+  return `<div class="sharebar" role="img" aria-label="${(l.shares ?? []).map((s) => `${s.who} ${pct(s.cents / tot, 0)}`).join(", ")}">${(l.shares ?? []).map((s, k) => `<i class="${color(s.who)} hit" style="flex:${s.cents}" data-tip="${esc(s.who)}: ${full(s.cents)}" tabindex="0"></i>`).join("")}</div>
+  <ul class="legend">${(l.shares ?? []).map((s, k) => `<li><i class="${color(s.who)}"></i>${esc(s.who)}<b>${short(s.cents)}, ${pct(s.cents / tot, 0)}</b></li>`).join("")}</ul>`;
 }
 
 function loansPage(i: Institution): string {
@@ -92,8 +94,8 @@ function loansPage(i: Institution): string {
   const list = live.filter((x) => state.find.trim().toLowerCase() === "late" ? x.daysLate > 0 : hit(`${x.borrower} ${x.id} ${x.type}`)), view = list.slice(0, 40);
   const shared = live.filter((x) => x.shares);
   return `<h1>Loans</h1><p class="lead">${live.length} loans, ${short(totals(i).loans)} still owed.</p>
-  <h2>Loans shared by all three</h2><p>One lender is too small for a big project. Together they can do it. The law calls this a participation loan. These amounts are from January 1, ${YEAR}.</p>
-  <div class="shared">${shared.map((x) => `<section><h3><button class="link" data-open="${x.id}">${esc(x.borrower)}</button></h3><p>${esc(x.type)}, ${short(SHARED.filter((s) => s.id === x.id).reduce((t, s) => t + (s.city + s.bank + s.cu) * 100, 0))} in all</p>${shareBar(x)}</section>`).join("")}</div>
+  <h2>Loans shared with other lenders</h2><p>One lender is too small for a big project. Together they can do it. The law calls this a participation loan. These amounts are from January 1, ${YEAR}.</p>
+  <div class="shared">${shared.map((x) => `<section><h3><button class="link" data-open="${x.id}">${esc(x.borrower)}</button></h3><p>${esc(x.type)}, ${short(SHARED.filter((s) => s.id === x.id).reduce((t, s) => t + (s.bank + s.npo + s.cu + s.city) * 100, 0))} in all</p>${shareBar(x)}</section>`).join("")}</div>
   <h2>All loans</h2>${search("Find a borrower, type, or type “late”")}
   ${table(["Loan", "Borrower", "Type", ">Rate", ">Still owed", "Payments"], view.map((x) => `<tr><td><button class="link" data-open="${x.id}">${x.id}</button></td><td>${esc(x.borrower)}</td><td>${esc(x.type)}</td><td class="n">${pct(x.rate, 2)}</td><td class="n">${full(x.balances[11] as number)}</td><td>${x.daysLate ? `<span class="tag watch">! ${x.daysLate} days late</span>` : "On time"}</td></tr>`))}${more(view.length, list.length)}`;
 }
@@ -139,9 +141,21 @@ function whatIf(i: Institution): string {
   ${slider("loss", "Loans that are never paid back", state.loss, 0, 10, 0.1, `${state.loss.toFixed(1)}%`)}
   ${slider("rate", "Interest paid on deposits", state.rate, 0, 5, 0.05, `${state.rate.toFixed(2)}%`)}
   <button class="reset" data-reset="1">Put them back</button></section>
-  <section><div class="tiles two">${tile("Result for the year", `${e.result >= 0 ? "+" : ""}${short(e.result)}`, e.result >= 0 ? "It earns money" : "It loses money")}${tile("Owners' money left", short(e.left), `${pct(e.ratio)} of what it owns`)}</div><p>${e.result < 0 ? e.years < 1 ? "The owners' money would be gone in less than one year." : `At this rate, the owners' money would last about ${Math.floor(e.years)} year${Math.floor(e.years) === 1 ? "" : "s"}.` : "It can add this to the owners' money."}</p></section></div>
-  <section><h2>${esc(peers[k].title)}</h2>${strip(k, state.cost)}<p class="note">${esc(peers[k].note)} <a href="${peers[k].url}" target="_blank" rel="noopener">${esc(peers[k].source)}</a></p>
+  <section data-live><div class="tiles two">${tile("Result for the year", `${e.result >= 0 ? "+" : ""}${short(e.result)}`, e.result >= 0 ? "It earns money" : "It loses money")}${tile("Owners' money left", short(e.left), `${pct(e.ratio)} of what it owns`)}</div><p>${e.result < 0 ? e.years < 1 ? "The owners' money would be gone in less than one year." : `At this rate, the owners' money would last about ${Math.floor(e.years)} year${Math.floor(e.years) === 1 ? "" : "s"}.` : "It can add this to the owners' money."}${TAX[k] && e.result > 0 ? " This is before tax on profit. The tax makes both numbers smaller." : ""}</p></section></div>
+  <section data-live><h2>${esc(peers[k].title)}</h2>${strip(k, state.cost)}<p class="note">${esc(peers[k].note)} <a href="${peers[k].url}" target="_blank" rel="noopener">${esc(peers[k].source)}</a></p>
   <details><summary>See these numbers as a table</summary>${table(["Name", ">Running cost", ">Total owned"], peers[k].points.map((p) => `<tr><td>${esc(p.name)}</td><td class="n">${full(p.cost * 100)}</td><td class="n">${p.assets ? short(p.assets * 100) : ""}</td></tr>`))}</details></section>`;
+}
+
+function tenPage(i: Institution): string {
+  const k = i.cfg.kind, y = tenYears(i, state.grow, state.costGrow, state.bad, state.hard), end = y[y.length - 1]!, gone = end.left <= 0;
+  const sum = y.reduce((t, x) => t + x.result, 0), low = y.reduce((a, b) => (b.ratio < a.ratio ? b : a)), line = k === "cu" ? 0.07 : 0.08, lost = y.filter((x) => x.result < 0).length;
+  const slider = (id: string, label: string, v: number, min: number, max: number): string => `<label class="slide"><span>${label}<output>${v.toFixed(1)}%</output></span><input type="range" id="${id}" min="${min}" max="${max}" step="0.1" value="${v}"></label>`;
+  return `<h1>Ten years</h1><p class="lead">What happens if the next ten years look like ${YEAR}? This is simple math, not a forecast.</p>
+  <div class="tiles" data-live>${tile(gone ? "Until the money is gone" : "Ten years together", `${sum >= 0 ? "+" : ""}${short(sum)}`, TAX[k] ? "After tax on profit" : k === "cu" ? "A credit union pays no tax on profit" : "No tax counted. The law is not settled.")}${tile("Years with a loss", `${lost} of ${y.length}`)}${tile("Owners' money at the end", gone ? "None left" : short(end.left), gone ? `Gone in year ${y.length}` : `It starts at ${short(startMoney(i))}${TAX[k] ? `, after tax for ${YEAR}` : ""}`)}${tile("Lowest safety level", gone ? "0%" : pct(low.ratio), low.ratio >= line ? `Above the ${pct(line, 0)} safety line` : `Below the ${pct(line, 0)} safety line`)}</div>
+  <div class="cols"><section>${slider("grow", "Deposits grow each year by", state.grow, 0, 10)}${slider("costGrow", "Running costs grow each year by", state.costGrow, 0, 10)}${slider("bad", "Loans that are never paid back each year", state.bad, 0, 5)}
+  <label class="check"><input type="checkbox" id="hard"${state.hard ? " checked" : ""}> Add a hard time in years 4 to 6. Bad loans are then at least 1.28% a year.</label><button class="reset" data-reset="1">Put them back</button></section>
+  <section data-live><h2>Earned or lost each year</h2>${barChart(y.map((x) => x.result), y.map((_, n) => String(n + 1)), y.map((_, n) => `Year ${n + 1}`), "Result for each year")}</section></div>
+  <section data-live><h2>Year by year</h2>${table(["Year", ">Tax on profit", ">Earned or lost", ">Owners' money", ">Safety level"], y.map((x, n) => `<tr><td>${n + 1}</td><td class="n">${full(x.tax)}</td><td class="n">${full(x.result)}</td><td class="n">${full(x.left)}</td><td class="n">${pct(x.ratio)}</td></tr>`))}<p class="note">Safety level is the owners' money as a part of everything it owns. Interest rates stay the same. All profit stays inside, so the owners take nothing out. ${TAX[k] ? "Tax uses the top rates: 21% federal and 8.4% Colorado, the state's top rate from 2027. Together they make 27.6%." : ""}</p></section>`;
 }
 
 function reports(i: Institution): string {
@@ -157,11 +171,12 @@ function leave(i: Institution): string {
   ${table(["File", "What is in it", ">Rows", ">Must add up to", ""], FILES.map((f) => { const d = f.rows(i); return `<tr><td>${f.id}.csv</td><td>${esc(f.what)}</td><td class="n">${(d.length - 1).toLocaleString("en-US")}</td><td class="n">${full(f.total(i))}</td><td><button data-file="${f.id}">Save the file</button></td></tr>`; }))}`;
 }
 
-const VIEW: Record<Page, (i: Institution) => string> = { today, people, loans: loansPage, books, rules: rulesPage, whatif: whatIf, reports, leave };
+const VIEW: Record<Page, (i: Institution) => string> = { today, people, loans: loansPage, books, rules: rulesPage, whatif: whatIf, ten: tenPage, reports, leave };
 
 function resetWhatIf(): void {
   const t = totals(inst(state.kind));
   state.cost = t.running / 100; state.loss = (t.loss / t.loans) * 100; state.rate = CONFIGS[state.kind].depositRate * 100;
+  state.grow = 3; state.costGrow = 3; state.bad = state.loss; state.hard = false;
 }
 function draw(focus = false): void {
   const i = inst(state.kind);
@@ -191,14 +206,15 @@ document.addEventListener("click", (ev) => {
 document.addEventListener("input", (ev) => {
   const el = ev.target as HTMLInputElement;
   if (el.id === "find") state.find = el.value;
-  else if (el.id === "cost" || el.id === "loss" || el.id === "rate") state[el.id] = Number(el.value);
+  else if (el.id === "hard") state.hard = el.checked;
+  else if (el.id === "cost" || el.id === "loss" || el.id === "rate" || el.id === "grow" || el.id === "costGrow" || el.id === "bad") state[el.id] = Number(el.value);
   else return;
   // Slider pages are redrawn without replacing the slider that is being moved.
   const id = el.id, at = el.selectionStart;
-  if (el.type === "range") {
-    const box = document.createElement("div"); box.innerHTML = VIEW.whatif(inst(state.kind));
+  if (el.type === "range" || el.type === "checkbox") {
+    const box = document.createElement("div"); box.innerHTML = VIEW[state.page](inst(state.kind));
     const a = document.querySelectorAll("main output"), b = box.querySelectorAll("output"); a.forEach((o, k) => { o.textContent = b[k]!.textContent; });
-    const s = document.querySelectorAll("main section"), n = box.querySelectorAll("section"); for (const k of [1, 2]) { const open = s[k]!.querySelector("details")?.open; s[k]!.innerHTML = n[k]!.innerHTML; const det = s[k]!.querySelector("details"); if (det && open) det.open = true; }
+    const s = document.querySelectorAll("main [data-live]"), n = box.querySelectorAll("[data-live]"); for (const k of s.keys()) { const open = s[k]!.querySelector("details")?.open; s[k]!.innerHTML = n[k]!.innerHTML; const det = s[k]!.querySelector("details"); if (det && open) det.open = true; }
     return;
   }
   draw(); const f = document.getElementById(id) as HTMLInputElement; f.focus(); if (at !== null) f.setSelectionRange(at, at);

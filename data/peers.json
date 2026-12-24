@@ -1,103 +1,4 @@
 {
- "city": {
-  "title": "What new US banks really cost to run in 2025",
-  "scaleMax": 10000000,
-  "note": "Each dot is a real bank that opened in 2021 to 2024 and has $30 to $200 million. 14 of these 18 banks lost money in 2025. None of them is a city bank.",
-  "points": [
-   {
-    "name": "Gala Bank, FL",
-    "cost": 1792000,
-    "assets": 30900000
-   },
-   {
-    "name": "Fortuna Bank, OH",
-    "cost": 2408000,
-    "assets": 42672000
-   },
-   {
-    "name": "Integrity Bank For Business, VA",
-    "cost": 2998000,
-    "assets": 98384000
-   },
-   {
-    "name": "Scottsdale Community Bank, AZ",
-    "cost": 3154000,
-    "assets": 107224000
-   },
-   {
-    "name": "Nova Bank, AL",
-    "cost": 3858000,
-    "assets": 89117000
-   },
-   {
-    "name": "Four States Bank, MO",
-    "cost": 3884000,
-    "assets": 95334000
-   },
-   {
-    "name": "Gainey Business Bank, AZ",
-    "cost": 4634000,
-    "assets": 103692000
-   },
-   {
-    "name": "Community Unity Bank, MI",
-    "cost": 4737000,
-    "assets": 95006000
-   },
-   {
-    "name": "Adelphi Bank, OH",
-    "cost": 4990000,
-    "assets": 106369000
-   },
-   {
-    "name": "Walden Mutual Bank, NH",
-    "cost": 5451000,
-    "assets": 171740000
-   },
-   {
-    "name": "Altos Bank, CA",
-    "cost": 5569000,
-    "assets": 53609000
-   },
-   {
-    "name": "Gulf Coast Business Bank, FL",
-    "cost": 6349000,
-    "assets": 181141000
-   },
-   {
-    "name": "Agility Bank National Assn, TX",
-    "cost": 6509000,
-    "assets": 130365000
-   },
-   {
-    "name": "Beach Cities Commercial Bank, CA",
-    "cost": 6751000,
-    "assets": 176737000
-   },
-   {
-    "name": "Legacy Bank, CA",
-    "cost": 7181000,
-    "assets": 104464000
-   },
-   {
-    "name": "Integro Bank, AZ",
-    "cost": 8785000,
-    "assets": 177569000
-   },
-   {
-    "name": "Icon Business Bank, CA",
-    "cost": 8831000,
-    "assets": 147005000
-   },
-   {
-    "name": "Fwbank, IL",
-    "cost": 9697000,
-    "assets": 191710000
-   }
-  ],
-  "source": "FDIC bank data, December 31, 2025",
-  "url": "https://api.fdic.gov/banks/docs/"
- },
  "bank": {
   "title": "What banks of this size really cost to run in 2025",
   "scaleMax": 10000000,
@@ -1565,5 +1466,598 @@
   ],
   "source": "NCUA Call Report data, December 31, 2025",
   "url": "https://ncua.gov/analysis/credit-union-corporate-call-report-data/quarterly-data"
+ },
+ "npo": {
+  "title": "What banks of this size really cost to run in 2025",
+  "scaleMax": 15000000,
+  "note": "Each dot is a real bank that has $280 to $300 million. The middle bank spent $6.92 million. 1 bank spent more than this chart can show. It is in the table. These are ordinary banks. We did not check who owns them.",
+  "points": [
+   {
+    "name": "Home Trust&savings Bank, IA",
+    "cost": 3430000,
+    "assets": 290746000
+   },
+   {
+    "name": "Nekoosa Port Edwards Stb, WI",
+    "cost": 3564000,
+    "assets": 289602000
+   },
+   {
+    "name": "Castle Rock Bank, MN",
+    "cost": 4163000,
+    "assets": 289665000
+   },
+   {
+    "name": "Community Bank, IL",
+    "cost": 4271000,
+    "assets": 298738000
+   },
+   {
+    "name": "Savings Bank, IA",
+    "cost": 4395000,
+    "assets": 292884000
+   },
+   {
+    "name": "Bank Of Montana, MT",
+    "cost": 4567000,
+    "assets": 285127000
+   },
+   {
+    "name": "Bank Of Crockett, TN",
+    "cost": 4954000,
+    "assets": 288428000
+   },
+   {
+    "name": "Reliance State Bank, IA",
+    "cost": 4981000,
+    "assets": 284908000
+   },
+   {
+    "name": "Crawford County T&sb, IA",
+    "cost": 4984000,
+    "assets": 287314000
+   },
+   {
+    "name": "First Security Bank Of Nv, NV",
+    "cost": 5098000,
+    "assets": 285034000
+   },
+   {
+    "name": "Citizens Bank Of Winfield, AL",
+    "cost": 5147000,
+    "assets": 294607000
+   },
+   {
+    "name": "Community 1st Bank Las Vegas, NM",
+    "cost": 5212000,
+    "assets": 292100000
+   },
+   {
+    "name": "Pioneer Bank, IA",
+    "cost": 5303000,
+    "assets": 286073000
+   },
+   {
+    "name": "Iowa Savings Bank, IA",
+    "cost": 5304000,
+    "assets": 290405000
+   },
+   {
+    "name": "First Colony Bank Of Florida, FL",
+    "cost": 5315000,
+    "assets": 286613000
+   },
+   {
+    "name": "Citizens Stb Of Roseau, MN",
+    "cost": 5334000,
+    "assets": 286519000
+   },
+   {
+    "name": "Classic City Bank, GA",
+    "cost": 5381000,
+    "assets": 294182000
+   },
+   {
+    "name": "Bank Irvine, CA",
+    "cost": 5383000,
+    "assets": 285956000
+   },
+   {
+    "name": "Iowa State Savings Bank, IA",
+    "cost": 5548000,
+    "assets": 282655000
+   },
+   {
+    "name": "Partners Bank Of Wisconsin, WI",
+    "cost": 5656000,
+    "assets": 289805000
+   },
+   {
+    "name": "First Heritage Bank, KS",
+    "cost": 5664000,
+    "assets": 296614000
+   },
+   {
+    "name": "United Community Bank, IA",
+    "cost": 5686000,
+    "assets": 289307000
+   },
+   {
+    "name": "Southerntrust Bank, IL",
+    "cost": 5686000,
+    "assets": 289161000
+   },
+   {
+    "name": "Primebank Of Texas, TX",
+    "cost": 5715000,
+    "assets": 290358000
+   },
+   {
+    "name": "Mi Bank, MI",
+    "cost": 5746000,
+    "assets": 292635000
+   },
+   {
+    "name": "Laona State Bank, WI",
+    "cost": 5797000,
+    "assets": 297047000
+   },
+   {
+    "name": "Peoples Bank, AR",
+    "cost": 5840000,
+    "assets": 289737000
+   },
+   {
+    "name": "Millyard Bank, NH",
+    "cost": 5866000,
+    "assets": 290432000
+   },
+   {
+    "name": "Farmers Savings Bank, IA",
+    "cost": 5982000,
+    "assets": 296486000
+   },
+   {
+    "name": "Valley Bank Of Commerce, NM",
+    "cost": 6064000,
+    "assets": 291390000
+   },
+   {
+    "name": "First Bethany Bank&trust, OK",
+    "cost": 6131000,
+    "assets": 291332000
+   },
+   {
+    "name": "First American State Bank, CO",
+    "cost": 6239000,
+    "assets": 288224000
+   },
+   {
+    "name": "Pennsville National Bank, NJ",
+    "cost": 6316000,
+    "assets": 287602000
+   },
+   {
+    "name": "Bank Of Edmonson County, KY",
+    "cost": 6326000,
+    "assets": 282643000
+   },
+   {
+    "name": "Citizens Bank Of Weston, WV",
+    "cost": 6375000,
+    "assets": 299215000
+   },
+   {
+    "name": "First National Bank&trust, OK",
+    "cost": 6390000,
+    "assets": 294260000
+   },
+   {
+    "name": "First Bank Of Ohio, OH",
+    "cost": 6435000,
+    "assets": 298680000
+   },
+   {
+    "name": "Sundance State Bank, WY",
+    "cost": 6437000,
+    "assets": 297613000
+   },
+   {
+    "name": "Goppert Financial Bank, MO",
+    "cost": 6496000,
+    "assets": 296371000
+   },
+   {
+    "name": "United State Bank, MO",
+    "cost": 6659000,
+    "assets": 284264000
+   },
+   {
+    "name": "Ssb Community Bank, OH",
+    "cost": 6694000,
+    "assets": 282545000
+   },
+   {
+    "name": "Evermore Bank, FL",
+    "cost": 6744000,
+    "assets": 293816000
+   },
+   {
+    "name": "First Fsb Of Kentucky, KY",
+    "cost": 6768000,
+    "assets": 289077000
+   },
+   {
+    "name": "Stock Exchange Bank, OK",
+    "cost": 6782000,
+    "assets": 290386000
+   },
+   {
+    "name": "Farmers Bank, CO",
+    "cost": 6789000,
+    "assets": 291178000
+   },
+   {
+    "name": "Nebraska State Bank&trust Co, NE",
+    "cost": 6803000,
+    "assets": 285470000
+   },
+   {
+    "name": "Cayuga Lake National Bank, NY",
+    "cost": 6881000,
+    "assets": 287613000
+   },
+   {
+    "name": "Payne County Bank, OK",
+    "cost": 6909000,
+    "assets": 295234000
+   },
+   {
+    "name": "Lake Central Bank, MN",
+    "cost": 6921000,
+    "assets": 287083000
+   },
+   {
+    "name": "Bedford Federal Savings Bank, IN",
+    "cost": 6942000,
+    "assets": 285643000
+   },
+   {
+    "name": "Tri-county Bank&trust Co, IN",
+    "cost": 7020000,
+    "assets": 295690000
+   },
+   {
+    "name": "Somerville Bank, OH",
+    "cost": 7164000,
+    "assets": 286742000
+   },
+   {
+    "name": "Anahuac National Bank, TX",
+    "cost": 7222000,
+    "assets": 283957000
+   },
+   {
+    "name": "Town&country Bank Midwest, IL",
+    "cost": 7324000,
+    "assets": 283670000
+   },
+   {
+    "name": "Collins State Bank, WI",
+    "cost": 7383000,
+    "assets": 294501000
+   },
+   {
+    "name": "First State Bank, TX",
+    "cost": 7526000,
+    "assets": 291755000
+   },
+   {
+    "name": "First Fs&la, OH",
+    "cost": 7657000,
+    "assets": 295454000
+   },
+   {
+    "name": "Business Bank The, VT",
+    "cost": 7681000,
+    "assets": 288083000
+   },
+   {
+    "name": "Redstone Bank, CO",
+    "cost": 7698000,
+    "assets": 296211000
+   },
+   {
+    "name": "Community Partners Sb, IL",
+    "cost": 7778000,
+    "assets": 288935000
+   },
+   {
+    "name": "Fnb Picayune Bank, MS",
+    "cost": 7788000,
+    "assets": 281929000
+   },
+   {
+    "name": "Stryv Bank, KS",
+    "cost": 7796000,
+    "assets": 290667000
+   },
+   {
+    "name": "Sawyer Savings Bank, NY",
+    "cost": 7811000,
+    "assets": 287967000
+   },
+   {
+    "name": "First Nb Of Commerce, AR",
+    "cost": 7813000,
+    "assets": 296951000
+   },
+   {
+    "name": "Leighton State Bank, IA",
+    "cost": 7968000,
+    "assets": 290870000
+   },
+   {
+    "name": "Minnesota National Bank, MN",
+    "cost": 8035000,
+    "assets": 291465000
+   },
+   {
+    "name": "Security First Bank Of Nd, ND",
+    "cost": 8103000,
+    "assets": 284643000
+   },
+   {
+    "name": "Hnb First Bank, AL",
+    "cost": 8117000,
+    "assets": 285111000
+   },
+   {
+    "name": "First Security Bank, OK",
+    "cost": 8185000,
+    "assets": 285123000
+   },
+   {
+    "name": "St Landry Bank&trust Co, LA",
+    "cost": 8205000,
+    "assets": 298627000
+   },
+   {
+    "name": "First Nb Of Milaca, MN",
+    "cost": 8240000,
+    "assets": 283873000
+   },
+   {
+    "name": "Washington State Bank, LA",
+    "cost": 8340000,
+    "assets": 296071000
+   },
+   {
+    "name": "Unity Bank Of Mississippi, MS",
+    "cost": 8360000,
+    "assets": 286717000
+   },
+   {
+    "name": "Jacksboro National Bank, TX",
+    "cost": 8522000,
+    "assets": 294976000
+   },
+   {
+    "name": "Rnb State Bank, WY",
+    "cost": 8557000,
+    "assets": 286923000
+   },
+   {
+    "name": "Liberty Bank Minnesota, MN",
+    "cost": 8564000,
+    "assets": 284036000
+   },
+   {
+    "name": "Riverbank, WA",
+    "cost": 8652000,
+    "assets": 292714000
+   },
+   {
+    "name": "Coleman County State Bank, TX",
+    "cost": 8748000,
+    "assets": 289717000
+   },
+   {
+    "name": "First Nb Of Pandora, OH",
+    "cost": 8766000,
+    "assets": 288700000
+   },
+   {
+    "name": "Durden Banking Co Inc, GA",
+    "cost": 8789000,
+    "assets": 283839000
+   },
+   {
+    "name": "Valor Bank, OK",
+    "cost": 8852000,
+    "assets": 286582000
+   },
+   {
+    "name": "United Bank, AR",
+    "cost": 8992000,
+    "assets": 297849000
+   },
+   {
+    "name": "Mcclain Bank, OK",
+    "cost": 9042000,
+    "assets": 281987000
+   },
+   {
+    "name": "Dearborn Fsb, MI",
+    "cost": 9105000,
+    "assets": 288514000
+   },
+   {
+    "name": "First Southern Bank, MS",
+    "cost": 9131000,
+    "assets": 294776000
+   },
+   {
+    "name": "Farmers Bank, AR",
+    "cost": 9268000,
+    "assets": 287631000
+   },
+   {
+    "name": "Charter Bank, TX",
+    "cost": 9787000,
+    "assets": 290256000
+   },
+   {
+    "name": "Sonata Bank, TN",
+    "cost": 9948000,
+    "assets": 281511000
+   },
+   {
+    "name": "Caldwell Bank&trust Co, LA",
+    "cost": 10305000,
+    "assets": 284690000
+   },
+   {
+    "name": "Hometown Bank Of Corbin Inc, KY",
+    "cost": 10328000,
+    "assets": 299794000
+   },
+   {
+    "name": "Patrons Bank National Assn, OK",
+    "cost": 10679000,
+    "assets": 298185000
+   },
+   {
+    "name": "Monterey County Bank, CA",
+    "cost": 11718000,
+    "assets": 282995000
+   },
+   {
+    "name": "Community Savings, OH",
+    "cost": 11724000,
+    "assets": 297726000
+   },
+   {
+    "name": "First National Bank Of Pasco, FL",
+    "cost": 11805000,
+    "assets": 287263000
+   },
+   {
+    "name": "Citizens Guaranty Bank, KY",
+    "cost": 12252000,
+    "assets": 299764000
+   },
+   {
+    "name": "Brattleboro S&la, VT",
+    "cost": 12736000,
+    "assets": 285569000
+   },
+   {
+    "name": "Community B&t West Georgia, GA",
+    "cost": 21654000,
+    "assets": 288221000
+   }
+  ],
+  "source": "FDIC bank data, December 31, 2025",
+  "url": "https://api.fdic.gov/banks/docs/"
+ },
+ "city": {
+  "title": "What new US banks really cost to run in 2025",
+  "scaleMax": 10000000,
+  "note": "Each dot is a real bank that opened in 2021 to 2024 and has $30 to $200 million. 14 of these 18 banks lost money in 2025. None of them is a city bank.",
+  "points": [
+   {
+    "name": "Gala Bank, FL",
+    "cost": 1792000,
+    "assets": 30900000
+   },
+   {
+    "name": "Fortuna Bank, OH",
+    "cost": 2408000,
+    "assets": 42672000
+   },
+   {
+    "name": "Integrity Bank For Business, VA",
+    "cost": 2998000,
+    "assets": 98384000
+   },
+   {
+    "name": "Scottsdale Community Bank, AZ",
+    "cost": 3154000,
+    "assets": 107224000
+   },
+   {
+    "name": "Nova Bank, AL",
+    "cost": 3858000,
+    "assets": 89117000
+   },
+   {
+    "name": "Four States Bank, MO",
+    "cost": 3884000,
+    "assets": 95334000
+   },
+   {
+    "name": "Gainey Business Bank, AZ",
+    "cost": 4634000,
+    "assets": 103692000
+   },
+   {
+    "name": "Community Unity Bank, MI",
+    "cost": 4737000,
+    "assets": 95006000
+   },
+   {
+    "name": "Adelphi Bank, OH",
+    "cost": 4990000,
+    "assets": 106369000
+   },
+   {
+    "name": "Walden Mutual Bank, NH",
+    "cost": 5451000,
+    "assets": 171740000
+   },
+   {
+    "name": "Altos Bank, CA",
+    "cost": 5569000,
+    "assets": 53609000
+   },
+   {
+    "name": "Gulf Coast Business Bank, FL",
+    "cost": 6349000,
+    "assets": 181141000
+   },
+   {
+    "name": "Agility Bank National Assn, TX",
+    "cost": 6509000,
+    "assets": 130365000
+   },
+   {
+    "name": "Beach Cities Commercial Bank, CA",
+    "cost": 6751000,
+    "assets": 176737000
+   },
+   {
+    "name": "Legacy Bank, CA",
+    "cost": 7181000,
+    "assets": 104464000
+   },
+   {
+    "name": "Integro Bank, AZ",
+    "cost": 8785000,
+    "assets": 177569000
+   },
+   {
+    "name": "Icon Business Bank, CA",
+    "cost": 8831000,
+    "assets": 147005000
+   },
+   {
+    "name": "Fwbank, IL",
+    "cost": 9697000,
+    "assets": 191710000
+   }
+  ],
+  "source": "FDIC bank data, December 31, 2025",
+  "url": "https://api.fdic.gov/banks/docs/"
  }
 }
