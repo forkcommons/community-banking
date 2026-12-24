@@ -10,6 +10,8 @@ This is not bank software. It holds no real money and connects to nothing.
 
 ## See it
 
+Live page: https://quick-delta-tmk6.here.now/ (anyone with the link can open it). To update it, build, then publish `dist/` with the here-now skill and `--slug quick-delta-tmk6`.
+
 Build it, then open `dist/index.html` in a browser. It works with no internet.
 
 ```
