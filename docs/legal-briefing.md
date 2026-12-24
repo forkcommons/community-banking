@@ -4,6 +4,8 @@ December 23, 2026. Colorado and United States.
 
 **What this is:** research to hand to a lawyer if this project becomes real. It is not legal advice. No lawyer has checked it.
 
+**Corrected December 23, 2026.** Four points in the first version were wrong or missing. They are fixed in sections 1, 2.1, 2.2, 2.4 and 4. The full study of every legal form is in [research/legal-options.md](research/legal-options.md). The plan is in [public-bank-plan.md](public-bank-plan.md).
+
 **How sure we are.** Each point has a mark.
 
 - **[A]** We read the law or paper itself, and checked the point.
@@ -19,7 +21,7 @@ December 23, 2026. Colorado and United States.
 | Can a community bank or credit union use it today? | Yes, if it manages the risk the way examiners expect. |
 | Can a Colorado city own a bank today? | Not settled. The state constitution is a serious problem. |
 | Can an uninsured city bank hold the city's money today? | No. |
-| Can a Colorado city keep deposits in a credit union today? | No, as we read it. |
+| Can a Colorado city keep deposits in a credit union today? | A normal city: no, as we read it. A home rule city: not settled. |
 | Does the publisher of free code become a regulated bank company? | Probably not, if it only publishes code. A company that **runs** the software for banks probably does. |
 
 **What this means for the project:** community banks and credit unions can use this software under the law as it is. City banks need a change in the law, or a court answer, first.
@@ -46,6 +48,10 @@ December 23, 2026. Colorado and United States.
 | Cities got a written exception for energy only. That suggests that other companies are banned. | The old purpose of the ban was to stop public money from going into private railroads. The 2026 opinion says this too. **[A]** |
 | The 2026 opinion reads the ban by its plain words. | *Milheim v. Moffat Tunnel* (1922) allowed a project where the public district was the only owner. **[B]** [Case](https://static.case.law/colo/72/cases/0268-01.json) |
 
+**Two points that help an authority. Our first version missed them.**
+- Article XI, section 7 says that nothing in the constitution stops a government from giving financial support to **any political subdivision**, "as may be authorized by general statute". **[A]**
+- A Colorado Attorney General opinion from 1977 says that "public corporations" in section 2 does not include "political subdivisions" in section 7. It was about counties and school districts, not banks. **[A, on a third-party copy]** [Copy](https://cetient.com/case/3310658/no)
+
 **Best path to give the lawyer [Our view]:** a public authority made by state law. It has no stock and no private co-owner. It is not a normal bank company. The state banking law does not clearly allow that form today, so the legislature would have to act.
 
 ### 2.2 Can a home rule city do it alone?
@@ -55,6 +61,7 @@ December 23, 2026. Colorado and United States.
 - The earlier memo of October 18, 2019 is about a **state** bank. It does not study section 2 at all. **[B]** [Memo](https://publicbankinginstitute.org/wp-content/uploads/2020/05/0_OLLS_Legal_Opinion_10-18-19_Legality_of_Public_Banks_under_Colorado_Constitution.pdf)
 - Courts look at four things: the need for one state rule, effects outside the city, who usually controls the subject, and the constitution. *Telluride v. Lot Thirty-Four*, 3 P.3d 30 (2000). **[B]**
 - Banking looks like a state matter on the first three. **[Our view]** We found no Colorado case about home rule and banking.
+- State law says that the **regulation** of banking is a statewide concern: C.R.S. 11-101-301(2). The public deposit law also overrides a home rule charter: 11-10.5-102(2). **[A]** So a city charter alone cannot remove the insurance rule.
 
 ### 2.3 Getting a Colorado charter
 
@@ -73,9 +80,10 @@ We found no minimum dollar amount for starting money in Colorado law. **[B]**
 - A bank needs federal deposit insurance to hold public money. [C.R.S. 11-10.5-106(2)(a)](https://colorado.public.law/statutes/crs_11-10.5-106) **[A]**
 - It is unlawful to put public money in a bank that the state has not approved for it. A court may remove the official from office. [11-10.5-111](https://colorado.public.law/statutes/crs_11-10.5-111) **[A]**
 - The bank must set aside safe assets worth more than 102% of the public money that insurance does not cover. This goes up to 120% or 140% for a weak bank. [11-10.5-107](https://colorado.public.law/statutes/crs_11-10.5-107) and [3 CCR 701-4](https://www.law.cornell.edu/regulations/colorado/title-3/agency-701/division-4) **[B]**
-- US government bonds count. Colorado general obligation bonds count. Colorado revenue bonds count, except those for industrial development. First home loans count at half value, and only for up to half of the total. Other business loans do not count. **[B]**
+- US government bonds count. Colorado general obligation bonds count. Colorado revenue bonds count, except those for industrial development. First home loans count at half value, and only for up to half of the total. The guaranteed part of SBA and USDA loans counts at 85%. A letter of credit from a Federal Home Loan Bank counts at 100%. **[A]**
+- Money that is swapped into fully insured accounts at other banks needs no safe assets. [24-75-603(4)](https://colorado.public.law/statutes/crs_24-75-603) **[A]**
 
-**What this does to the business [Our view].** Almost every dollar the city deposits must be matched with bonds. So the bank can lend mostly its owner's money. It can still help the city: it can buy the city's own bonds, and those bonds count.
+**What this does to the business [Our view].** The first version said that the bank can lend mostly its owner's money. That was wrong. A bank that joins a Federal Home Loan Bank can use its good loans to back a letter of credit, and the letter protects the city's money. So deposits can pay for loans, up to a limit.
 
 ### 2.5 Federal insurance
 
@@ -142,7 +150,7 @@ Many limits are the same as for a bank. These are different.
 | Backup | New rule from July 16, 2026. A copy of member balances stays off site. | Save a full open-format copy each night | 12 CFR 749 **[B]** |
 | State examination | At least every 18 months for state charters | Give examiners read-only access | C.R.S. 11-30-106 **[B]** |
 
-**City money.** Colorado's credit union law lets a credit union **accept** deposits from local governments: C.R.S. 11-30-104(1)(p). **[A]** But the laws for cities point only to banks and savings and loans: [24-75-603](https://colorado.public.law/statutes/crs_24-75-603) and 31-20-303. **[A]** A bill to change this, [HB22-1277](https://leg.colorado.gov/bills/hb22-1277), failed in 2022. **[A]** So the software must keep city accounts switched off for a Colorado credit union.
+**City money.** Colorado's credit union law lets a credit union **accept** deposits from local governments: C.R.S. 11-30-104(1)(p). **[A]** But the laws for cities point only to banks and savings and loans: [24-75-603](https://colorado.public.law/statutes/crs_24-75-603) and 31-20-303. **[A]** A bill to change this, [HB22-1277](https://leg.colorado.gov/bills/hb22-1277), failed in 2022. **[A]** A home rule city may set its own investment rules, 24-75-601.1(3)(b), so it has an argument. No one has tested it. Until a lawyer agrees, the software must keep city accounts switched off for a Colorado credit union.
 
 **A shared loan is different from a deposit.** A city bank, a community bank and a credit union may be able to share one loan. The borrower must be a member of a credit union that takes part. 12 CFR 701.22 and C.R.S. 11-30-104(1)(n). **[B]** A lawyer should check this for a city bank.
 

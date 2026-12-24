@@ -26,6 +26,10 @@ Node 22.18 or newer. To check it: `pnpm typecheck` and `pnpm test`.
 | `src/rules.ts` | The legal limits and the reports |
 | `src/ui.ts` | The screens |
 | `data/peers.json` | What real institutions cost to run in 2025 |
+| `docs/public-bank-plan.md` | **The full plan for a public bank.** Start here |
+| `model/public-bank-model.xlsx` | The 10-year money model, with live formulas |
+| `model/*.py` | Scripts that build and check the model, and get the FDIC data |
+| `docs/research/` | The research papers behind the plan |
 | `docs/legal-briefing.md` | The law, for Colorado and the US, ready for a lawyer |
 | `docs/real-costs.md` | Where the cost numbers come from |
 | `docs/us-pack-plan.md` | The older plan for real software on Apache Fineract |
@@ -33,6 +37,7 @@ Node 22.18 or newer. To check it: `pnpm typecheck` and `pnpm test`.
 ## Not done yet
 
 - The mock-up does not use Apache Fineract.
+- The mock-up shows one year, and a city bank for government money only. The plan now recommends a different bank.
 - It fills only a small sample of one report.
 - No bank, credit union, city or lawyer has looked at it.
 - No license has been chosen.

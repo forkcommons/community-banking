@@ -2,6 +2,8 @@
 
 December 23, 2026. This replaces an earlier guess of "$1.5 to $2.5 million a year". That guess had no source.
 
+**Warning about the mock-up.** Its city bank pays 2.03% on city money. The city can earn about 4.3% in a state pool today. So part of that bank's income is money that the city would lose. The mock-up also shows only one year. The [plan](public-bank-plan.md) and its money model fix both points. The mock-up does not yet.
+
 ## Short answer
 
 | Kind | Size | Number studied | Middle yearly cost | Middle half | Middle staff | Lost money |
