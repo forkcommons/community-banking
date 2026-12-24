@@ -1,6 +1,8 @@
 # Community banking mock-up
 
-A mock-up of open source software for three kinds of local lender: a city-owned bank, a community bank and a credit union.
+Open source software for **community banks, credit unions and banks owned by a nonprofit**. It can also support a city-owned bank. That is an extra, not the main purpose. See [docs/direction.md](docs/direction.md).
+
+Today this repo holds a mock-up and research. The mock-up shows a community bank, a credit union and a city bank. It does not show a nonprofit-owned bank yet.
 
 **All data is made up.** Vista Verde, Colorado is not a real city. Real banks and credit unions appear only in the cost comparison, with figures that they reported to the government.
 
@@ -26,7 +28,8 @@ Node 22.18 or newer. To check it: `pnpm typecheck` and `pnpm test`.
 | `src/rules.ts` | The legal limits and the reports |
 | `src/ui.ts` | The screens |
 | `data/peers.json` | What real institutions cost to run in 2025 |
-| `docs/public-bank-plan.md` | **The full plan for a public bank.** Start here |
+| `docs/direction.md` | **What we build, and for whom.** Start here |
+| `docs/public-bank-plan.md` | Background research: the full plan for a public bank |
 | `model/public-bank-model.xlsx` | The 10-year money model, with live formulas |
 | `model/*.py` | Scripts that build and check the model, and get the FDIC data |
 | `docs/research/` | The research papers behind the plan |
