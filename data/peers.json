@@ -1,0 +1,1569 @@
+{
+ "city": {
+  "title": "What new US banks really cost to run in 2025",
+  "scaleMax": 10000000,
+  "note": "Each dot is a real bank that opened in 2021 to 2024 and has $30 to $200 million. 14 of these 18 banks lost money in 2025. None of them is a city bank.",
+  "points": [
+   {
+    "name": "Gala Bank, FL",
+    "cost": 1792000,
+    "assets": 30900000
+   },
+   {
+    "name": "Fortuna Bank, OH",
+    "cost": 2408000,
+    "assets": 42672000
+   },
+   {
+    "name": "Integrity Bank For Business, VA",
+    "cost": 2998000,
+    "assets": 98384000
+   },
+   {
+    "name": "Scottsdale Community Bank, AZ",
+    "cost": 3154000,
+    "assets": 107224000
+   },
+   {
+    "name": "Nova Bank, AL",
+    "cost": 3858000,
+    "assets": 89117000
+   },
+   {
+    "name": "Four States Bank, MO",
+    "cost": 3884000,
+    "assets": 95334000
+   },
+   {
+    "name": "Gainey Business Bank, AZ",
+    "cost": 4634000,
+    "assets": 103692000
+   },
+   {
+    "name": "Community Unity Bank, MI",
+    "cost": 4737000,
+    "assets": 95006000
+   },
+   {
+    "name": "Adelphi Bank, OH",
+    "cost": 4990000,
+    "assets": 106369000
+   },
+   {
+    "name": "Walden Mutual Bank, NH",
+    "cost": 5451000,
+    "assets": 171740000
+   },
+   {
+    "name": "Altos Bank, CA",
+    "cost": 5569000,
+    "assets": 53609000
+   },
+   {
+    "name": "Gulf Coast Business Bank, FL",
+    "cost": 6349000,
+    "assets": 181141000
+   },
+   {
+    "name": "Agility Bank National Assn, TX",
+    "cost": 6509000,
+    "assets": 130365000
+   },
+   {
+    "name": "Beach Cities Commercial Bank, CA",
+    "cost": 6751000,
+    "assets": 176737000
+   },
+   {
+    "name": "Legacy Bank, CA",
+    "cost": 7181000,
+    "assets": 104464000
+   },
+   {
+    "name": "Integro Bank, AZ",
+    "cost": 8785000,
+    "assets": 177569000
+   },
+   {
+    "name": "Icon Business Bank, CA",
+    "cost": 8831000,
+    "assets": 147005000
+   },
+   {
+    "name": "Fwbank, IL",
+    "cost": 9697000,
+    "assets": 191710000
+   }
+  ],
+  "source": "FDIC bank data, December 31, 2025",
+  "url": "https://api.fdic.gov/banks/docs/"
+ },
+ "bank": {
+  "title": "What banks of this size really cost to run in 2025",
+  "scaleMax": 10000000,
+  "note": "Each dot is a real bank that has $170 to $190 million. The middle bank spent $4.85 million. 5 banks spent more than this chart can show. They are in the table.",
+  "points": [
+   {
+    "name": "Atkins Savings Bank&Trust, IA",
+    "cost": 1964000,
+    "assets": 171978000
+   },
+   {
+    "name": "Illini State Bank, IL",
+    "cost": 2650000,
+    "assets": 172369000
+   },
+   {
+    "name": "U S Bank Trust Na Sd, SD",
+    "cost": 2715000,
+    "assets": 184788000
+   },
+   {
+    "name": "Bellevue State Bank, IA",
+    "cost": 2737000,
+    "assets": 188475000
+   },
+   {
+    "name": "First State Bank Of Forsyth, MT",
+    "cost": 2758000,
+    "assets": 170463000
+   },
+   {
+    "name": "First State Bank, TX",
+    "cost": 2862000,
+    "assets": 173690000
+   },
+   {
+    "name": "Farmers&Merchants Bank, GA",
+    "cost": 3015000,
+    "assets": 172793000
+   },
+   {
+    "name": "Garden Plain State Bank, KS",
+    "cost": 3086000,
+    "assets": 176163000
+   },
+   {
+    "name": "Farmers Bank, GA",
+    "cost": 3233000,
+    "assets": 183560000
+   },
+   {
+    "name": "Solomon State Bank, KS",
+    "cost": 3247000,
+    "assets": 181833000
+   },
+   {
+    "name": "Mount Vernon Bank&Trust Co, IA",
+    "cost": 3329000,
+    "assets": 186242000
+   },
+   {
+    "name": "Farmers&Merchants State Bank, SD",
+    "cost": 3330000,
+    "assets": 181818000
+   },
+   {
+    "name": "St Ansgar State Bank, IA",
+    "cost": 3401000,
+    "assets": 189283000
+   },
+   {
+    "name": "Tipton Latham Bank Na, MO",
+    "cost": 3440000,
+    "assets": 189958000
+   },
+   {
+    "name": "Southwind Bank, KS",
+    "cost": 3508000,
+    "assets": 179655000
+   },
+   {
+    "name": "Cedar Rapids State Bank, NE",
+    "cost": 3517000,
+    "assets": 175105000
+   },
+   {
+    "name": "Liberty Trust&Savings Bank, IA",
+    "cost": 3522000,
+    "assets": 181110000
+   },
+   {
+    "name": "Putnam 1St Mercantile Bank, TN",
+    "cost": 3616000,
+    "assets": 170987000
+   },
+   {
+    "name": "Moultrie Bank&Trust, GA",
+    "cost": 3629000,
+    "assets": 174893000
+   },
+   {
+    "name": "State Sb Of Manistique, MI",
+    "cost": 3680000,
+    "assets": 181526000
+   },
+   {
+    "name": "Independence Bank, OH",
+    "cost": 3714000,
+    "assets": 181255000
+   },
+   {
+    "name": "Citizens Fs&La, OH",
+    "cost": 3759000,
+    "assets": 184598000
+   },
+   {
+    "name": "Cbl State Savings Bank, SC",
+    "cost": 3803000,
+    "assets": 188014000
+   },
+   {
+    "name": "First Nb Of Louisburg, KS",
+    "cost": 3831000,
+    "assets": 185535000
+   },
+   {
+    "name": "Brunswick State Bank, NE",
+    "cost": 3836000,
+    "assets": 170857000
+   },
+   {
+    "name": "Warrington Bank, FL",
+    "cost": 3878000,
+    "assets": 172802000
+   },
+   {
+    "name": "Community Bank, KS",
+    "cost": 3897000,
+    "assets": 188107000
+   },
+   {
+    "name": "Bank Of Clarkson, KY",
+    "cost": 3931000,
+    "assets": 173826000
+   },
+   {
+    "name": "First Nb Of Le Center, MN",
+    "cost": 3940000,
+    "assets": 178319000
+   },
+   {
+    "name": "Cincinnatus Savings&Loan Co, OH",
+    "cost": 4010000,
+    "assets": 184388000
+   },
+   {
+    "name": "Dewitt Savings Bank, IL",
+    "cost": 4047000,
+    "assets": 174240000
+   },
+   {
+    "name": "Foundation One Bank, NE",
+    "cost": 4053000,
+    "assets": 177816000
+   },
+   {
+    "name": "Farmers Stb Of Western Il, IL",
+    "cost": 4120000,
+    "assets": 170676000
+   },
+   {
+    "name": "Wrentham Coop Bank, MA",
+    "cost": 4160000,
+    "assets": 188457000
+   },
+   {
+    "name": "Exchange B&T Natchitoches La, LA",
+    "cost": 4165000,
+    "assets": 188549000
+   },
+   {
+    "name": "Oklahoma Capital Bank, OK",
+    "cost": 4205000,
+    "assets": 176252000
+   },
+   {
+    "name": "Jackson County Bank, KY",
+    "cost": 4220000,
+    "assets": 175162000
+   },
+   {
+    "name": "Peoples State Bank Of Velva, ND",
+    "cost": 4279000,
+    "assets": 189075000
+   },
+   {
+    "name": "Brickyard Bank, IL",
+    "cost": 4282000,
+    "assets": 177286000
+   },
+   {
+    "name": "Citizens State Bank, TX",
+    "cost": 4320000,
+    "assets": 187074000
+   },
+   {
+    "name": "Slovenian S&La Franklin-Cone, PA",
+    "cost": 4359000,
+    "assets": 178940000
+   },
+   {
+    "name": "Adrian Bank, MO",
+    "cost": 4405000,
+    "assets": 188581000
+   },
+   {
+    "name": "Liberty Bank, IL",
+    "cost": 4406000,
+    "assets": 186498000
+   },
+   {
+    "name": "Home Nb Of Thorntown, IN",
+    "cost": 4410000,
+    "assets": 183331000
+   },
+   {
+    "name": "Peoples Bank&Trust Co, TN",
+    "cost": 4421000,
+    "assets": 171602000
+   },
+   {
+    "name": "Citizens Bank Of Charleston, MO",
+    "cost": 4451000,
+    "assets": 188785000
+   },
+   {
+    "name": "First Nb Of Raymond, IL",
+    "cost": 4481000,
+    "assets": 179699000
+   },
+   {
+    "name": "Peoples Bank, KY",
+    "cost": 4482000,
+    "assets": 186000000
+   },
+   {
+    "name": "Central State Bank, IL",
+    "cost": 4500000,
+    "assets": 177236000
+   },
+   {
+    "name": "Farmers State Bank&Trust Co, LA",
+    "cost": 4504000,
+    "assets": 170668000
+   },
+   {
+    "name": "Peoples Bank, GA",
+    "cost": 4510000,
+    "assets": 188769000
+   },
+   {
+    "name": "Commerce Bank&Trust, FL",
+    "cost": 4529000,
+    "assets": 188931000
+   },
+   {
+    "name": "New Frontier Bank, MO",
+    "cost": 4545000,
+    "assets": 171206000
+   },
+   {
+    "name": "F&M Bank&Trust Co, MO",
+    "cost": 4557000,
+    "assets": 182112000
+   },
+   {
+    "name": "Community Bank, KS",
+    "cost": 4580000,
+    "assets": 173769000
+   },
+   {
+    "name": "First Stb Of Ben Wheeler Tx, TX",
+    "cost": 4590000,
+    "assets": 184266000
+   },
+   {
+    "name": "Community State Bank, IN",
+    "cost": 4609000,
+    "assets": 173118000
+   },
+   {
+    "name": "La Salle State Bank, IL",
+    "cost": 4615000,
+    "assets": 182616000
+   },
+   {
+    "name": "First State Bank, TX",
+    "cost": 4659000,
+    "assets": 179669000
+   },
+   {
+    "name": "Savannah Bank National Assn, NY",
+    "cost": 4661000,
+    "assets": 189499000
+   },
+   {
+    "name": "Bank Of Beaver City, OK",
+    "cost": 4706000,
+    "assets": 180231000
+   },
+   {
+    "name": "Pine River State Bank, MN",
+    "cost": 4732000,
+    "assets": 188292000
+   },
+   {
+    "name": "Putnam County Nb Of Carmel, NY",
+    "cost": 4740000,
+    "assets": 173817000
+   },
+   {
+    "name": "Bank Of West, OK",
+    "cost": 4747000,
+    "assets": 174817000
+   },
+   {
+    "name": "Town Center Bank, IL",
+    "cost": 4756000,
+    "assets": 179361000
+   },
+   {
+    "name": "First Fs Of Middletown, NY",
+    "cost": 4781000,
+    "assets": 181779000
+   },
+   {
+    "name": "Home Bank&Trust Co, KS",
+    "cost": 4829000,
+    "assets": 184952000
+   },
+   {
+    "name": "Goose River Bank, ND",
+    "cost": 4843000,
+    "assets": 178390000
+   },
+   {
+    "name": "Peoples Bank, TX",
+    "cost": 4857000,
+    "assets": 177267000
+   },
+   {
+    "name": "First Nb Of Bosque County, TX",
+    "cost": 4857000,
+    "assets": 188590000
+   },
+   {
+    "name": "Lakeview Bank, MN",
+    "cost": 4887000,
+    "assets": 188217000
+   },
+   {
+    "name": "Ubank, TN",
+    "cost": 4892000,
+    "assets": 180482000
+   },
+   {
+    "name": "Peoples Savings Bank, OH",
+    "cost": 4902000,
+    "assets": 180218000
+   },
+   {
+    "name": "First Security State Bank, TX",
+    "cost": 4956000,
+    "assets": 183892000
+   },
+   {
+    "name": "Tensas State Bank, LA",
+    "cost": 4966000,
+    "assets": 185266000
+   },
+   {
+    "name": "First National Bank Of Evant, TX",
+    "cost": 4986000,
+    "assets": 187667000
+   },
+   {
+    "name": "Citizens Bank&Trust Co, LA",
+    "cost": 5012000,
+    "assets": 175876000
+   },
+   {
+    "name": "First Nb In Tremont, IL",
+    "cost": 5017000,
+    "assets": 184429000
+   },
+   {
+    "name": "Gifford State Bank, IL",
+    "cost": 5032000,
+    "assets": 189640000
+   },
+   {
+    "name": "Farmers&Merchants Bank&Trust, WI",
+    "cost": 5132000,
+    "assets": 174001000
+   },
+   {
+    "name": "Gateway Bank, AR",
+    "cost": 5135000,
+    "assets": 173218000
+   },
+   {
+    "name": "Texas Advantage Cmty Bank Na, TX",
+    "cost": 5191000,
+    "assets": 183763000
+   },
+   {
+    "name": "Peoples Stb Of Munising, MI",
+    "cost": 5209000,
+    "assets": 182282000
+   },
+   {
+    "name": "Bank Of Richmondville, NY",
+    "cost": 5237000,
+    "assets": 180561000
+   },
+   {
+    "name": "Heritage Bank Of St Tammany, LA",
+    "cost": 5240000,
+    "assets": 179087000
+   },
+   {
+    "name": "Citizens Fsb, KS",
+    "cost": 5267000,
+    "assets": 187629000
+   },
+   {
+    "name": "First Nb Of Nokomis, IL",
+    "cost": 5285000,
+    "assets": 177505000
+   },
+   {
+    "name": "Heritage Community Bank, TN",
+    "cost": 5297000,
+    "assets": 178792000
+   },
+   {
+    "name": "Peoples State Bank, TX",
+    "cost": 5393000,
+    "assets": 187410000
+   },
+   {
+    "name": "Walden Mutual Bank, NH",
+    "cost": 5451000,
+    "assets": 171740000
+   },
+   {
+    "name": "Mission Bank, AZ",
+    "cost": 5476000,
+    "assets": 185803000
+   },
+   {
+    "name": "Americana Community Bank, MN",
+    "cost": 5480000,
+    "assets": 174474000
+   },
+   {
+    "name": "Farmers Stb Of Aliceville Ks, KS",
+    "cost": 5499000,
+    "assets": 176751000
+   },
+   {
+    "name": "State Bank Of Bement, IL",
+    "cost": 5508000,
+    "assets": 185585000
+   },
+   {
+    "name": "Bank Of Sunset&Trust Co, LA",
+    "cost": 5531000,
+    "assets": 188701000
+   },
+   {
+    "name": "Farmers State Bank, GA",
+    "cost": 5590000,
+    "assets": 183793000
+   },
+   {
+    "name": "Mount Vernon Bank, GA",
+    "cost": 5637000,
+    "assets": 188645000
+   },
+   {
+    "name": "Danville State Savings Bank, IA",
+    "cost": 5642000,
+    "assets": 177878000
+   },
+   {
+    "name": "Pioneer Community Bank Inc, WV",
+    "cost": 5644000,
+    "assets": 182600000
+   },
+   {
+    "name": "State Bank Of Whittington, IL",
+    "cost": 5662000,
+    "assets": 177419000
+   },
+   {
+    "name": "Lnb Community Bank, IN",
+    "cost": 5662000,
+    "assets": 187361000
+   },
+   {
+    "name": "Equitable Savings&Loan Assn, CO",
+    "cost": 5722000,
+    "assets": 170327000
+   },
+   {
+    "name": "Bankmiami, FL",
+    "cost": 5730000,
+    "assets": 183349000
+   },
+   {
+    "name": "Valley Central Bank, OH",
+    "cost": 5751000,
+    "assets": 186846000
+   },
+   {
+    "name": "State Bank Of Southwest Mo, MO",
+    "cost": 5761000,
+    "assets": 170564000
+   },
+   {
+    "name": "Pbk Bank Inc, KY",
+    "cost": 5797000,
+    "assets": 170524000
+   },
+   {
+    "name": "Highlands Community Bank, VA",
+    "cost": 5840000,
+    "assets": 189749000
+   },
+   {
+    "name": "North Alabama Bank, AL",
+    "cost": 5890000,
+    "assets": 174950000
+   },
+   {
+    "name": "South Lafourche B&T Co, LA",
+    "cost": 5912000,
+    "assets": 172594000
+   },
+   {
+    "name": "Mercer Savings Bank, OH",
+    "cost": 5948000,
+    "assets": 174434000
+   },
+   {
+    "name": "Citizens Savings B&T Co, TN",
+    "cost": 6177000,
+    "assets": 183222000
+   },
+   {
+    "name": "First Fs&La Of Bath, ME",
+    "cost": 6221000,
+    "assets": 186457000
+   },
+   {
+    "name": "Farmers&Miners Bank, VA",
+    "cost": 6327000,
+    "assets": 184660000
+   },
+   {
+    "name": "Gulf Coast Business Bank, FL",
+    "cost": 6349000,
+    "assets": 181141000
+   },
+   {
+    "name": "Prairie Community Bank, IL",
+    "cost": 6350000,
+    "assets": 188462000
+   },
+   {
+    "name": "Farmers State Bank, TX",
+    "cost": 6362000,
+    "assets": 180931000
+   },
+   {
+    "name": "United Pacific Bank, CA",
+    "cost": 6498000,
+    "assets": 186022000
+   },
+   {
+    "name": "Bank Of Cave City, AR",
+    "cost": 6750000,
+    "assets": 189713000
+   },
+   {
+    "name": "Beach Cities Commercial Bank, CA",
+    "cost": 6751000,
+    "assets": 176737000
+   },
+   {
+    "name": "Wheeler County State Bank, GA",
+    "cost": 6777000,
+    "assets": 170005000
+   },
+   {
+    "name": "Citizens Bank, MO",
+    "cost": 6846000,
+    "assets": 183794000
+   },
+   {
+    "name": "Union Savings Bank, IL",
+    "cost": 7094000,
+    "assets": 180555000
+   },
+   {
+    "name": "Progressive Ozark Bank, MO",
+    "cost": 7252000,
+    "assets": 189337000
+   },
+   {
+    "name": "Bank Of Kaukauna, WI",
+    "cost": 7285000,
+    "assets": 188095000
+   },
+   {
+    "name": "Greater State Bank, TX",
+    "cost": 7598000,
+    "assets": 177118000
+   },
+   {
+    "name": "Bank Of Commerce, OK",
+    "cost": 7869000,
+    "assets": 186200000
+   },
+   {
+    "name": "Hatch Bank, CA",
+    "cost": 8239000,
+    "assets": 182351000
+   },
+   {
+    "name": "42 North Private Bank, MA",
+    "cost": 8600000,
+    "assets": 177864000
+   },
+   {
+    "name": "Integro Bank, AZ",
+    "cost": 8785000,
+    "assets": 177569000
+   },
+   {
+    "name": "Bankpacific Ltd, GU",
+    "cost": 9409000,
+    "assets": 178071000
+   },
+   {
+    "name": "Bank Of The Southwest, NM",
+    "cost": 9626000,
+    "assets": 181028000
+   },
+   {
+    "name": "Continental Bank, UT",
+    "cost": 10380000,
+    "assets": 187809000
+   },
+   {
+    "name": "First Federal Bank A Fsb, AL",
+    "cost": 15034000,
+    "assets": 173044000
+   },
+   {
+    "name": "United Trust Bank, IL",
+    "cost": 24042000,
+    "assets": 170606000
+   },
+   {
+    "name": "Haverford Trust Co, PA",
+    "cost": 61216000,
+    "assets": 174139000
+   },
+   {
+    "name": "Vanguard National Tr Co Na, PA",
+    "cost": 264198000,
+    "assets": 173449000
+   }
+  ],
+  "source": "FDIC bank data, December 31, 2025",
+  "url": "https://api.fdic.gov/banks/docs/"
+ },
+ "cu": {
+  "title": "What credit unions of this size really cost to run in 2025",
+  "scaleMax": 5000000,
+  "note": "Each dot is a real credit union that has $45 to $55 million. The middle one spent $1.73 million.",
+  "points": [
+   {
+    "name": "Wyoming Valley Educational Empl, PA",
+    "cost": 486419,
+    "assets": 54818776
+   },
+   {
+    "name": "Earning Tree, PA",
+    "cost": 526284,
+    "assets": 47037239
+   },
+   {
+    "name": "Southern Middlesex Co Tchrs, NJ",
+    "cost": 680322,
+    "assets": 45798533
+   },
+   {
+    "name": "Children'S Medical Center, OH",
+    "cost": 683151,
+    "assets": 45775405
+   },
+   {
+    "name": "Whiting Refinery, IN",
+    "cost": 718759,
+    "assets": 52724104
+   },
+   {
+    "name": "Prr South Fork, PA",
+    "cost": 744990,
+    "assets": 47206089
+   },
+   {
+    "name": "Suny Fredonia, NY",
+    "cost": 803089,
+    "assets": 46043641
+   },
+   {
+    "name": "Postal Employees, NJ",
+    "cost": 869409,
+    "assets": 45020057
+   },
+   {
+    "name": "Central Jersey Police & Fire, NJ",
+    "cost": 890931,
+    "assets": 48379047
+   },
+   {
+    "name": "Stewart'S, NY",
+    "cost": 901557,
+    "assets": 47147912
+   },
+   {
+    "name": "Mercer County Nj Teachers, NJ",
+    "cost": 927031,
+    "assets": 49248866
+   },
+   {
+    "name": "Country Heritage, MI",
+    "cost": 938050,
+    "assets": 52545373
+   },
+   {
+    "name": "Local 697, IN",
+    "cost": 947768,
+    "assets": 46182013
+   },
+   {
+    "name": "Tonawanda Community, NY",
+    "cost": 948433,
+    "assets": 47909236
+   },
+   {
+    "name": "Brookline Municipal, MA",
+    "cost": 959898,
+    "assets": 49019078
+   },
+   {
+    "name": "Worcester Fire Dept., MA",
+    "cost": 967522,
+    "assets": 47704102
+   },
+   {
+    "name": "Nephi Western Employees, UT",
+    "cost": 975648,
+    "assets": 45183563
+   },
+   {
+    "name": "Umatilla County, OR",
+    "cost": 989398,
+    "assets": 48290218
+   },
+   {
+    "name": "Athens Area, WI",
+    "cost": 990427,
+    "assets": 49383728
+   },
+   {
+    "name": "Wv National Guard, WV",
+    "cost": 996804,
+    "assets": 51179230
+   },
+   {
+    "name": "Highway District 21, TX",
+    "cost": 1008209,
+    "assets": 51509827
+   },
+   {
+    "name": "Waialua, HI",
+    "cost": 1080441,
+    "assets": 46655251
+   },
+   {
+    "name": "Bessemer System, PA",
+    "cost": 1084791,
+    "assets": 46714254
+   },
+   {
+    "name": "Houston Highway, TX",
+    "cost": 1095564,
+    "assets": 47332235
+   },
+   {
+    "name": "California Adventist, CA",
+    "cost": 1139993,
+    "assets": 46853412
+   },
+   {
+    "name": "Glatco, PA",
+    "cost": 1147222,
+    "assets": 51789985
+   },
+   {
+    "name": "Ocala Community, FL",
+    "cost": 1150966,
+    "assets": 47678888
+   },
+   {
+    "name": "North Towns, NY",
+    "cost": 1162444,
+    "assets": 48378135
+   },
+   {
+    "name": "Goldmark, MA",
+    "cost": 1169084,
+    "assets": 48817997
+   },
+   {
+    "name": "Louisville Gas And Electric Company, KY",
+    "cost": 1171144,
+    "assets": 47849885
+   },
+   {
+    "name": "Caprock Santa Fe, TX",
+    "cost": 1200340,
+    "assets": 51282378
+   },
+   {
+    "name": "Census, MD",
+    "cost": 1221844,
+    "assets": 49680717
+   },
+   {
+    "name": "H. E. Telephone, NJ",
+    "cost": 1233346,
+    "assets": 45920281
+   },
+   {
+    "name": "Moonlight, PA",
+    "cost": 1282471,
+    "assets": 52424180
+   },
+   {
+    "name": "Somerville Municipal, MA",
+    "cost": 1296373,
+    "assets": 50862842
+   },
+   {
+    "name": "Holyoke Community, CO",
+    "cost": 1297449,
+    "assets": 47587019
+   },
+   {
+    "name": "Toledo Fire Fighters, OH",
+    "cost": 1300508,
+    "assets": 45083121
+   },
+   {
+    "name": "Fresno Police Department, CA",
+    "cost": 1304035,
+    "assets": 48808255
+   },
+   {
+    "name": "Toledo Police, OH",
+    "cost": 1309009,
+    "assets": 54985974
+   },
+   {
+    "name": "First Choice, WI",
+    "cost": 1314349,
+    "assets": 48696867
+   },
+   {
+    "name": "Money, NY",
+    "cost": 1339252,
+    "assets": 51037447
+   },
+   {
+    "name": "Yuma County, CO",
+    "cost": 1357381,
+    "assets": 52793573
+   },
+   {
+    "name": "Galesburg Burlington, IL",
+    "cost": 1358983,
+    "assets": 54124876
+   },
+   {
+    "name": "Consumers Cooperative, NE",
+    "cost": 1359777,
+    "assets": 50278648
+   },
+   {
+    "name": "Van Cortlandt Cooperative, NY",
+    "cost": 1375348,
+    "assets": 54132878
+   },
+   {
+    "name": "Kue, KY",
+    "cost": 1399298,
+    "assets": 53889639
+   },
+   {
+    "name": "Marathon County Employees, WI",
+    "cost": 1412948,
+    "assets": 45108409
+   },
+   {
+    "name": "Dubois-Pike, IN",
+    "cost": 1426769,
+    "assets": 46342424
+   },
+   {
+    "name": "Firstenergy Choice, PA",
+    "cost": 1429344,
+    "assets": 50976623
+   },
+   {
+    "name": "Jack Daniel Employees, TN",
+    "cost": 1452155,
+    "assets": 53715354
+   },
+   {
+    "name": "Central Wisconsin, WI",
+    "cost": 1473641,
+    "assets": 53585382
+   },
+   {
+    "name": "Western Indiana Credit Union, IN",
+    "cost": 1487009,
+    "assets": 50453189
+   },
+   {
+    "name": "Spirit Of America, NE",
+    "cost": 1491797,
+    "assets": 53516020
+   },
+   {
+    "name": "Hastings, NE",
+    "cost": 1493514,
+    "assets": 49464097
+   },
+   {
+    "name": "Riverside Community, IL",
+    "cost": 1503485,
+    "assets": 45740617
+   },
+   {
+    "name": "Roswell Community, NM",
+    "cost": 1520560,
+    "assets": 49745169
+   },
+   {
+    "name": "Iron County Community, WI",
+    "cost": 1542257,
+    "assets": 45479714
+   },
+   {
+    "name": "Northwest Hills, CT",
+    "cost": 1549792,
+    "assets": 53341424
+   },
+   {
+    "name": "Hopewell Chemical, VA",
+    "cost": 1555554,
+    "assets": 53256733
+   },
+   {
+    "name": "Champion Community, AL",
+    "cost": 1591210,
+    "assets": 50891590
+   },
+   {
+    "name": "United Catholics, CA",
+    "cost": 1593676,
+    "assets": 47797994
+   },
+   {
+    "name": "Electrical, CO",
+    "cost": 1596060,
+    "assets": 52171225
+   },
+   {
+    "name": "Desertview, UT",
+    "cost": 1600129,
+    "assets": 47595410
+   },
+   {
+    "name": "State Cs Employees, NY",
+    "cost": 1601088,
+    "assets": 46450445
+   },
+   {
+    "name": "Bay Shore, WI",
+    "cost": 1609484,
+    "assets": 46267296
+   },
+   {
+    "name": "Miami, FL",
+    "cost": 1619498,
+    "assets": 45992688
+   },
+   {
+    "name": "Capitol View, IA",
+    "cost": 1631704,
+    "assets": 45999844
+   },
+   {
+    "name": "Tri-Cities, MI",
+    "cost": 1642183,
+    "assets": 50604963
+   },
+   {
+    "name": "Wakota, MN",
+    "cost": 1642192,
+    "assets": 45203176
+   },
+   {
+    "name": "Forge, PA",
+    "cost": 1670687,
+    "assets": 53500370
+   },
+   {
+    "name": "Dow Great Western, CA",
+    "cost": 1684962,
+    "assets": 48388389
+   },
+   {
+    "name": "Empower Blue, KS",
+    "cost": 1694049,
+    "assets": 53664179
+   },
+   {
+    "name": "Southeastern Arizona, AZ",
+    "cost": 1695834,
+    "assets": 46387282
+   },
+   {
+    "name": "Charlotte Fire Department, NC",
+    "cost": 1716443,
+    "assets": 53667574
+   },
+   {
+    "name": "Tuscaloosa V A, AL",
+    "cost": 1727139,
+    "assets": 50844713
+   },
+   {
+    "name": "Newport News Mun. Emp Credit Union, VA",
+    "cost": 1729308,
+    "assets": 54797604
+   },
+   {
+    "name": "Westminster, CO",
+    "cost": 1732183,
+    "assets": 50999463
+   },
+   {
+    "name": "Jackson County 1St, FL",
+    "cost": 1733615,
+    "assets": 47340898
+   },
+   {
+    "name": "Huntington Beach, CA",
+    "cost": 1751881,
+    "assets": 53860505
+   },
+   {
+    "name": "Central Valley Firefighters, CA",
+    "cost": 1758534,
+    "assets": 48364469
+   },
+   {
+    "name": "Lancaster Red Rose, PA",
+    "cost": 1760005,
+    "assets": 53673509
+   },
+   {
+    "name": "Hampton Roads Educ Credit Union Inc, VA",
+    "cost": 1765139,
+    "assets": 45838166
+   },
+   {
+    "name": "Wayne County Community, OH",
+    "cost": 1782617,
+    "assets": 53051017
+   },
+   {
+    "name": "Blue Mountain, WA",
+    "cost": 1806891,
+    "assets": 54766528
+   },
+   {
+    "name": "Pipefitters-Steamfitters, MN",
+    "cost": 1825979,
+    "assets": 50456245
+   },
+   {
+    "name": "Lufkin, TX",
+    "cost": 1830997,
+    "assets": 46105192
+   },
+   {
+    "name": "Mountain Star, TX",
+    "cost": 1840587,
+    "assets": 45523102
+   },
+   {
+    "name": "Mountain Heritage, WV",
+    "cost": 1876607,
+    "assets": 45809011
+   },
+   {
+    "name": "Altonized Community, IL",
+    "cost": 1877233,
+    "assets": 51375917
+   },
+   {
+    "name": "Ravenswood, WV",
+    "cost": 1881357,
+    "assets": 48369745
+   },
+   {
+    "name": "West Branch Valley, PA",
+    "cost": 1886896,
+    "assets": 49516166
+   },
+   {
+    "name": "Everyone'S, NM",
+    "cost": 1887840,
+    "assets": 46492388
+   },
+   {
+    "name": "Vantage Trust, PA",
+    "cost": 1888096,
+    "assets": 47226417
+   },
+   {
+    "name": "District Of Columbia Teachers, DC",
+    "cost": 1911018,
+    "assets": 48965781
+   },
+   {
+    "name": "Skyline Financial, CT",
+    "cost": 1913506,
+    "assets": 45861858
+   },
+   {
+    "name": "L. A. Electrical Workers Credit Un., CA",
+    "cost": 1924198,
+    "assets": 52140531
+   },
+   {
+    "name": "Lubrizol Employees', TX",
+    "cost": 1925011,
+    "assets": 49188345
+   },
+   {
+    "name": "Elliott Community, PA",
+    "cost": 1929427,
+    "assets": 52316695
+   },
+   {
+    "name": "Lifetime, TX",
+    "cost": 1929509,
+    "assets": 54716213
+   },
+   {
+    "name": "5 Star Community, IA",
+    "cost": 1943243,
+    "assets": 53073833
+   },
+   {
+    "name": "Indiana Heartland, IN",
+    "cost": 1944077,
+    "assets": 49110494
+   },
+   {
+    "name": "Southeast Michigan State Employees, MI",
+    "cost": 1952513,
+    "assets": 51111696
+   },
+   {
+    "name": "Badger-Globe, WI",
+    "cost": 1958491,
+    "assets": 51030278
+   },
+   {
+    "name": "Fox Valley, IL",
+    "cost": 1981466,
+    "assets": 45908173
+   },
+   {
+    "name": "U.P.S. Employees, CA",
+    "cost": 1981692,
+    "assets": 47803627
+   },
+   {
+    "name": "Genesee Co-Op, NY",
+    "cost": 1988151,
+    "assets": 47412023
+   },
+   {
+    "name": "Silverado, CA",
+    "cost": 2002666,
+    "assets": 49989365
+   },
+   {
+    "name": "Inland Valley, CA",
+    "cost": 2035422,
+    "assets": 53189054
+   },
+   {
+    "name": "3Hill, PA",
+    "cost": 2045212,
+    "assets": 50289273
+   },
+   {
+    "name": "First Choice Community, TN",
+    "cost": 2052097,
+    "assets": 48756598
+   },
+   {
+    "name": "Painesville Credit Union, OH",
+    "cost": 2088193,
+    "assets": 45750382
+   },
+   {
+    "name": "Trans Texas Southwest, TX",
+    "cost": 2120403,
+    "assets": 51845427
+   },
+   {
+    "name": "Fedtrust, TN",
+    "cost": 2127913,
+    "assets": 54778482
+   },
+   {
+    "name": "Kellogg Midwest, NE",
+    "cost": 2173374,
+    "assets": 54941720
+   },
+   {
+    "name": "Aeroquip, MI",
+    "cost": 2204142,
+    "assets": 51192701
+   },
+   {
+    "name": "Azalea City, AL",
+    "cost": 2204632,
+    "assets": 45113824
+   },
+   {
+    "name": "Gr Consumers, MI",
+    "cost": 2232042,
+    "assets": 50589947
+   },
+   {
+    "name": "Vanderbilt, TN",
+    "cost": 2242471,
+    "assets": 52439205
+   },
+   {
+    "name": "Healthnet, TN",
+    "cost": 2246278,
+    "assets": 54420178
+   },
+   {
+    "name": "Maroon Financial, IL",
+    "cost": 2263433,
+    "assets": 52129496
+   },
+   {
+    "name": "Baptist Health, AR",
+    "cost": 2272490,
+    "assets": 46043620
+   },
+   {
+    "name": "Metro Plus, KY",
+    "cost": 2273010,
+    "assets": 48418605
+   },
+   {
+    "name": "Metro Community, WV",
+    "cost": 2273719,
+    "assets": 48490856
+   },
+   {
+    "name": "Walker County, TX",
+    "cost": 2296594,
+    "assets": 50234595
+   },
+   {
+    "name": "Bar-Cons, IN",
+    "cost": 2309656,
+    "assets": 51576760
+   },
+   {
+    "name": "Breco, LA",
+    "cost": 2324879,
+    "assets": 50374165
+   },
+   {
+    "name": "North Memorial, MN",
+    "cost": 2360801,
+    "assets": 50509931
+   },
+   {
+    "name": "Star Financial, TX",
+    "cost": 2375908,
+    "assets": 49072145
+   },
+   {
+    "name": "Marisol, AZ",
+    "cost": 2377468,
+    "assets": 48625905
+   },
+   {
+    "name": "Post Office Employees', LA",
+    "cost": 2385003,
+    "assets": 53087200
+   },
+   {
+    "name": "Afl Cio Employees, DC",
+    "cost": 2388010,
+    "assets": 48922452
+   },
+   {
+    "name": "Total Choice, LA",
+    "cost": 2403117,
+    "assets": 53318439
+   },
+   {
+    "name": "Sevenfold, LA",
+    "cost": 2410805,
+    "assets": 52815677
+   },
+   {
+    "name": "Healthshare, NC",
+    "cost": 2413775,
+    "assets": 49219270
+   },
+   {
+    "name": "Employees, OK",
+    "cost": 2416990,
+    "assets": 47464620
+   },
+   {
+    "name": "Vocal, MT",
+    "cost": 2425944,
+    "assets": 51531978
+   },
+   {
+    "name": "Penn, PA",
+    "cost": 2428235,
+    "assets": 54527083
+   },
+   {
+    "name": "Fire Fighters, OK",
+    "cost": 2514788,
+    "assets": 48893967
+   },
+   {
+    "name": "Dixies, SC",
+    "cost": 2559534,
+    "assets": 46622869
+   },
+   {
+    "name": "Carolina Cooperative, NC",
+    "cost": 2607574,
+    "assets": 47988704
+   },
+   {
+    "name": "Huntingtonized, WV",
+    "cost": 2643527,
+    "assets": 47228368
+   },
+   {
+    "name": "Truservice Community, AR",
+    "cost": 2647214,
+    "assets": 51577938
+   },
+   {
+    "name": "Telco, NC",
+    "cost": 2740857,
+    "assets": 53632681
+   },
+   {
+    "name": "Kansas City, MO",
+    "cost": 2764312,
+    "assets": 46584581
+   },
+   {
+    "name": "Cutting Edge, OR",
+    "cost": 2799600,
+    "assets": 50717168
+   },
+   {
+    "name": "Baptist, TX",
+    "cost": 2881795,
+    "assets": 53864263
+   },
+   {
+    "name": "Qside, NY",
+    "cost": 3038721,
+    "assets": 51538380
+   },
+   {
+    "name": "Bridgeton Onized, NJ",
+    "cost": 3166230,
+    "assets": 49889602
+   },
+   {
+    "name": "St. Tammany, LA",
+    "cost": 3422131,
+    "assets": 45522300
+   },
+   {
+    "name": "Syracuse Cooperative, NY",
+    "cost": 3480735,
+    "assets": 46385022
+   },
+   {
+    "name": "Holy Rosary, MO",
+    "cost": 3700660,
+    "assets": 45371830
+   },
+   {
+    "name": "Instep, LA",
+    "cost": 3951125,
+    "assets": 52514514
+   },
+   {
+    "name": "Brooklyn Cooperative, NY",
+    "cost": 4291204,
+    "assets": 54851546
+   },
+   {
+    "name": "Rockland Employees, NY",
+    "cost": 4320091,
+    "assets": 53092320
+   }
+  ],
+  "source": "NCUA Call Report data, December 31, 2025",
+  "url": "https://ncua.gov/analysis/credit-union-corporate-call-report-data/quarterly-data"
+ }
+}
