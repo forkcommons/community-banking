@@ -4,10 +4,10 @@ import { CONFIGS } from "./institutions.ts";
 import { checks, REPORTS, REPORT_NOTE } from "./rules.ts";
 import type { Law } from "./rules.ts";
 import { csv, estimate, FILES, startMoney, TAX, tenYears } from "./tools.ts";
+import { DETAIL, explain, IDEA, PAGES, PROBLEM, WHO } from "./guide.ts";
+import type { Page } from "./guide.ts";
 import peers from "../data/peers.json" with { type: "json" };
 
-type Page = "today" | "people" | "loans" | "books" | "rules" | "whatif" | "ten" | "reports" | "leave";
-const PAGES: [Page, string][] = [["today", "Today"], ["people", "Accounts"], ["loans", "Loans"], ["books", "The books"], ["rules", "Rule checks"], ["whatif", "What if"], ["ten", "Ten years"], ["reports", "Reports"], ["leave", "Take your data"]];
 const KINDS: Kind[] = ["bank", "cu", "npo", "city"];
 const KIND_LABEL: Record<Kind, string> = { bank: "Community bank", cu: "Credit union", npo: "Nonprofit-owned bank", city: "Extra: city bank" };
 
@@ -18,7 +18,7 @@ const inst = (k: Kind): Institution => {
   return i;
 };
 
-const state = { kind: "bank" as Kind, page: "today" as Page, open: "", find: "", law: "today" as Law, cost: 0, loss: 0, rate: 0, grow: 3, costGrow: 3, bad: 0, hard: false };
+const state = { kind: "bank" as Kind, page: "start" as Page, open: "", find: "", law: "today" as Law, cost: 0, loss: 0, rate: 0, grow: 3, costGrow: 3, bad: 0, hard: false };
 
 const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] as string);
 const full = (c: number): string => (c < 0 ? "−" : "") + "$" + Math.abs(c / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -42,6 +42,33 @@ function barChart(res: number[], names: string[], tips: string[], label: string)
     return `<g class="hit" data-tip="${tips[m]}: ${v >= 0 ? "earned" : "lost"} ${full(Math.abs(v))}" tabindex="0"><rect x="${x - 14}" y="0" width="52" height="${H}" fill="transparent"/><path d="${d}" class="${v >= 0 ? "pos" : "neg"}"/><text x="${x + 12}" y="${H - 4}" text-anchor="middle">${names[m]}</text>${m === peak ? `<text class="cap" x="${m === 0 ? x : m === res.length - 1 ? x + 24 : x + 12}" y="${v >= 0 ? mid - h - 6 : mid + h + 14}" text-anchor="${m === 0 ? "start" : m === res.length - 1 ? "end" : "middle"}">${short(v)}</text>` : ""}</g>`;
   }).join("");
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${label}"><line x1="0" x2="${W}" y1="${mid}" y2="${mid}" class="axis"/>${bars}</svg>`;
+}
+
+const stop = (p: Page): number => PAGES.findIndex((x) => x.id === p);
+function start(): string {
+  return `<h1>Small banks need software that they can walk away from</h1>
+  <p class="lead">This is a mock-up of that software: a model that you can click. It is for community banks, credit unions and banks owned by a nonprofit. The banks, people and money in it are made up.</p>
+  <p><button class="go" data-kind="bank">Take the tour</button></p>
+  <h2>The problem</h2><p>Every bank needs a main computer program. It records each deposit, loan and payment. Bankers call it the “core”. A bank cannot run without it. Most small banks get theirs from one of a few big companies.</p>
+  <div class="cards three">${PROBLEM.map((x) => `<section><strong class="big">${x.big}</strong><p>${x.text}</p><p class="note"><a href="${x.url}" target="_blank" rel="noopener">${x.source}</a></p></section>`).join("")}</div>
+  <h2>The idea</h2><p>Build software that no single company controls. The plan is to make it open source. That means that anyone can use it, check it and improve it.</p>
+  <div class="cards">${IDEA.map(([a, b]) => `<section><h3>${a}</h3><p>${b}</p></section>`).join("")}</div>
+  <h2>Who it is for</h2><p>All of these take deposits and make loans. The big difference is who owns them. Choose one to look inside.</p>
+  <div class="cards">${KINDS.map((k) => `<section class="who ${k}"><h3>${KIND_LABEL[k]}</h3><dl><div><dt>Who owns it</dt><dd>${WHO[k].owner}</dd></div><div><dt>Where the profit goes</dt><dd>${WHO[k].profit}</dd></div></dl><p>${WHO[k].note}</p><button class="link" data-kind="${k}">Look inside ${esc(CONFIGS[k].name)}</button></section>`).join("")}</div>
+  <h2>The tour</h2><p>There are ${PAGES.length - 1} short stops. Each one answers one question. Each page tells you what you see, why it matters and what to try.</p>
+  <ol class="tour">${PAGES.slice(1).map((x) => `<li><button class="link" data-go="${x.id}">${x.name}</button><span>${x.asks}</span></li>`).join("")}</ol>
+  <h2>What is real here, and what is not</h2><div class="cards"><section><h3>Real</h3><p>The legal limits, with links to the law. The cost of real banks and credit unions on the “What if” page. The facts about the problem on this page.</p></section><section><h3>Made up</h3><p>The city of Vista Verde, its three banks and its credit union, and every person, account and loan. The finished software does not exist yet. This mock-up holds no real money and connects to no bank.</p></section></div>
+  <p class="next"><button class="go" data-kind="bank">Start the tour with a community bank</button></p>`;
+}
+/** Goes under the heading of each page, so that a new visitor knows what the page is. */
+function explainer(p: Exclude<Page, "start">, k: Kind): string {
+  if (state.open) return `<aside class="explain one" aria-label="About this page"><p>${DETAIL[p] ?? ""}</p></aside>`;
+  const e = explain(p, k);
+  return `<aside class="explain" aria-label="About this page"><p class="step">Stop ${stop(p)} of ${PAGES.length - 1}: ${PAGES[stop(p)]!.asks}</p><div><h2>What you see</h2><p>${e.what}</p></div><div><h2>Why it matters</h2><p>${e.why}</p></div><div><h2>Try this</h2><p>${e.go}</p></div><details><summary>Words on this page</summary><dl>${e.words.map(([w, m]) => `<div><dt>${w}</dt><dd>${m}</dd></div>`).join("")}</dl></details></aside>`;
+}
+function nextStop(p: Page): string {
+  const n = PAGES[stop(p) + 1];
+  return `<p class="next">${n ? `<button class="go" data-go="${n.id}">Next: ${n.name}</button><span>${n.asks}</span>` : `<button class="go" data-go="start">Back to the start</button><span>That is the end of the tour. You can also choose another kind at the top and look again.</span>`}</p>`;
 }
 
 function today(i: Institution): string {
@@ -167,11 +194,11 @@ function reports(i: Institution): string {
 
 function leave(i: Institution): string {
   return `<h1>Take your data</h1><p class="lead">The institution owns its records. It can take all of them, at any time, for free.</p>
-  <p>Each file opens in any spreadsheet. “Must add up to” gives the right total, so the next system can prove that nothing was lost.</p>
+  <p>Each file opens in any spreadsheet. “Must add up to” gives the right total, so the next system can check that nothing is missing.</p>
   ${table(["File", "What is in it", ">Rows", ">Must add up to", ""], FILES.map((f) => { const d = f.rows(i); return `<tr><td>${f.id}.csv</td><td>${esc(f.what)}</td><td class="n">${(d.length - 1).toLocaleString("en-US")}</td><td class="n">${full(f.total(i))}</td><td><button data-file="${f.id}">Save the file</button></td></tr>`; }))}`;
 }
 
-const VIEW: Record<Page, (i: Institution) => string> = { today, people, loans: loansPage, books, rules: rulesPage, whatif: whatIf, ten: tenPage, reports, leave };
+const VIEW: Record<Page, (i: Institution) => string> = { start, today, people, loans: loansPage, books, rules: rulesPage, whatif: whatIf, ten: tenPage, reports, leave };
 
 function resetWhatIf(): void {
   const t = totals(inst(state.kind));
@@ -181,10 +208,18 @@ function resetWhatIf(): void {
 function draw(focus = false): void {
   const i = inst(state.kind);
   document.querySelector("#kinds")!.innerHTML = KINDS.map((k) => `<button data-kind="${k}" aria-pressed="${k === state.kind}">${KIND_LABEL[k]}</button>`).join("");
-  document.querySelector("#nav")!.innerHTML = PAGES.map(([p, n]) => `<button data-go="${p}"${p === state.page ? ' aria-current="page"' : ""}>${n}</button>`).join("");
+  document.querySelector("#nav")!.innerHTML = PAGES.map((x) => `<button data-go="${x.id}"${x.id === state.page ? ' aria-current="page"' : ""}>${x.name}</button>`).join("");
   const main = document.querySelector<HTMLElement>("main")!;
+  document.querySelector<HTMLElement>("#pick")!.hidden = state.page === "start"; // The start page has its own cards for this.
+  const words = !focus && main.querySelector<HTMLDetailsElement>(".explain details")?.open; // Typing in a search box must not close it.
   main.innerHTML = VIEW[state.page](i);
-  document.title = `${PAGES.find(([p]) => p === state.page)![1]} - ${KIND_LABEL[state.kind]} mock-up`;
+  if (state.page !== "start") {
+    // After the first line under the heading.
+    main.querySelector("h1")!.nextElementSibling!.insertAdjacentHTML("afterend", explainer(state.page, state.kind));
+    if (words) main.querySelector<HTMLDetailsElement>(".explain details")!.open = true;
+    if (!state.open) main.insertAdjacentHTML("beforeend", nextStop(state.page));
+  }
+  document.title = state.page === "start" ? "Community banking mock-up" : `${PAGES[stop(state.page)]!.name} - ${KIND_LABEL[state.kind]} mock-up`;
   if (focus) { window.scrollTo(0, 0); main.focus({ preventScroll: true }); }
 }
 
@@ -192,7 +227,7 @@ document.addEventListener("click", (ev) => {
   const b = (ev.target as Element).closest<HTMLElement>("button");
   if (!b) return;
   const d = b.dataset;
-  if (d["kind"]) { state.kind = d["kind"] as Kind; state.open = ""; state.law = "today"; state.find = ""; resetWhatIf(); draw(true); }
+  if (d["kind"]) { state.kind = d["kind"] as Kind; if (state.page === "start") state.page = "today"; state.open = ""; state.law = "today"; state.find = ""; resetWhatIf(); draw(true); }
   else if (d["go"]) { state.page = d["go"] as Page; state.open = ""; state.law = "today"; state.find = d["find"] ?? ""; draw(true); }
   else if (d["open"] !== undefined) { state.open = d["open"]; draw(true); }
   else if (d["law"]) { state.law = d["law"] as Law; draw(); document.querySelector<HTMLElement>(`[data-law="${state.law}"]`)?.focus(); }

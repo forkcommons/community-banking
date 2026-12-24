@@ -4,6 +4,7 @@ import { audit, build, totals } from "../src/model.ts";
 import type { Config, Kind } from "../src/model.ts";
 import { CONFIGS } from "../src/institutions.ts";
 import { checks } from "../src/rules.ts";
+import { explain, PAGES } from "../src/guide.ts";
 import type { Law } from "../src/rules.ts";
 import { csv, estimate, FILES, startMoney, tenYears } from "../src/tools.ts";
 
@@ -26,6 +27,16 @@ for (const k of ALL) {
     }
   });
 }
+test("every page explains itself for every kind", () => {
+  for (const { id, asks } of PAGES) {
+    assert.ok(asks);
+    if (id === "start") continue;
+    for (const k of ALL) { const e = explain(id, k); assert.ok(e.what && e.why && e.go && e.words.length > 0, `${id} ${k}`); }
+  }
+});
+test("the tour's tips work: each kind has a shared loan to open", () => {
+  for (const k of ALL) assert.ok(build(CONFIGS[k]).loans.some((l) => l.shares && (l.balances[11] as number) > 0), k);
+});
 const RESULT: Record<Kind, [number, number]> = { bank: [1.12, 1.13], cu: [0.34, 0.35], npo: [3.55, 3.65], city: [-1.61, -1.59] };
 for (const k of ALL) test(`${k}: the year's result matches docs/real-costs.md`, () => {
   const t = totals(build(CONFIGS[k])), r = t.result / 1e8;

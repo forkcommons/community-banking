@@ -2,7 +2,7 @@
 
 Software for **community banks, credit unions and banks owned by a nonprofit**. The plan is to make it open source. It can also support a city-owned bank. That is an extra, not the main purpose. See [docs/direction.md](docs/direction.md).
 
-Today this repo holds a mock-up and research. The mock-up shows a community bank, a credit union and a nonprofit-owned bank. It also shows a city bank, as an extra.
+Today this repo holds a mock-up and research. The mock-up shows a community bank, a credit union and a nonprofit-owned bank. It also shows a city bank, as an extra. A start page and a nine-stop tour explain it to a person who has never seen it.
 
 **All data is made up.** Vista Verde, Colorado is not a real city. Real banks and credit unions appear only in the cost comparison, with figures that they reported to the government.
 
@@ -29,6 +29,7 @@ Node 22.18 or newer. To check it: `pnpm typecheck` and `pnpm test`.
 | `src/institutions.ts` | The size and rates of the four institutions |
 | `src/rules.ts` | The legal limits and the reports |
 | `src/tools.ts` | The what-if math, the ten-year math and the files to take away |
+| `src/guide.ts` | The words that explain it: the start page and the explainer on each page |
 | `src/ui.ts` | The screens |
 | `data/peers.json` | What real institutions cost to run in 2025 |
 | `docs/direction.md` | **What we build, and for whom.** Start here |
