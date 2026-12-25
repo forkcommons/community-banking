@@ -56,11 +56,7 @@ def check_ledger(t: dict[str, list[Row]]) -> tuple[list[str], int]:
         moved[day_of[line["entry"]]][gl_of[line["acct"]]] += line["amount"]
     bad += [f"entry {e} adds up to {v}" for e, v in entry_sum.items() if v]
     bad += [f"entry {e} has no lines" for e in day_of if e not in entry_sum]
-    bad += [
-        f"account {a['id']}: {a['balance']}, not {balance[a['id']]}"
-        for a in t["acct"]
-        if a["balance"] != balance[a["id"]]
-    ]
+    bad += [f"account {a['id']}: {a['balance']}, not {balance[a['id']]}" for a in t["acct"] if a["balance"] != balance[a["id"]]]
     said = {(d["day"], d["gl"]): d["balance"] for d in t["day_balance"]}
     total: dict[str, int] = defaultdict(int)
     days = 0
