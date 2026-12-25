@@ -1,5 +1,5 @@
 // Money is always a whole number of cents. Interest is worked out with 34 exact digits and rounded once, at the end.
-import DecimalJs from "decimal.js";
+import { Decimal as DecimalJs } from "decimal.js";
 
 export const Decimal = DecimalJs.clone({ precision: 34, rounding: DecimalJs.ROUND_HALF_EVEN });
 export type Decimal = DecimalJs;

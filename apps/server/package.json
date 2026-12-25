@@ -1,0 +1,13 @@
+{
+  "name": "@cb/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/main.ts",
+    "seed": "node src/seed.ts",
+    "test": "node --test --test-concurrency=4 test/*.test.ts"
+  },
+  "dependencies": { "@cb/engine": "workspace:*", "@fastify/static": "11.0.0", "fastify": "5.12.10", "pg": "8.23.1", "zod": "4.6.7" },
+  "devDependencies": { "@types/pg": "8.23.1" }
+}

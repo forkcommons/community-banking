@@ -1,0 +1,181 @@
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { Readable } from "node:stream";
+import fixed from "@fastify/static";
+import { add, addDays, apyOfRate, CHART, checkAll, daysLate, interestDue, maturity, monthStart, nextDue, outlook, parts, payoff, ruleOn, sign, day as asDay } from "@cb/engine";
+import type { Cents, Day } from "@cb/engine";
+import Fastify from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
+import { BadRequest, COMMANDS, decide, run } from "./commands.ts";
+import type { Outcome, Role } from "./commands.ts";
+import { proof } from "./close.ts";
+import { loadRules, many, one } from "./db.ts";
+import type { Bank } from "./db.ts";
+import { deliver } from "./deliver.ts";
+import { available, DEPOSIT, totals, trial } from "./ledger.ts";
+import type { DepositRow } from "./ledger.ts";
+import { LOAN } from "./loans.ts";
+import type { LoanRow } from "./loans.ts";
+import { exportAll } from "./portable.ts";
+import { months, REPORTS, statement, toCsv } from "./reports.ts";
+import { hashPassword, passwordOk, sha256, show, totpStep } from "./secrets.ts";
+import { standing } from "./standing.ts";
+
+interface Who { id: string; name: string; role: Role }
+const PAGE = 50, IDLE = "30 minutes", LONGEST = "10 hours";
+const dummy = hashPassword("no one has this password");
+
+export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureCookies?: boolean; web?: string } = {}): FastifyInstance {
+  const app = Fastify({ logger: { level: "warn" }, bodyLimit: 6_000_000 });
+  const bankOf = (r: FastifyRequest): Bank => { const b = banks.get((r.params as { bank: string }).bank); if (!b) throw new BadRequest("There is no such bank.", 404); return b; };
+  const cookie = (b: Bank): string => `cb_${b.id}`;
+  const tokenOf = (r: FastifyRequest, b: Bank): string | undefined => r.headers.cookie?.split(";").map((x) => x.trim().split("=")).find(([k]) => k === cookie(b))?.[1];
+  const setCookie = (reply: FastifyReply, b: Bank, value: string, age: number): void => { reply.header("set-cookie", `${cookie(b)}=${value}; Path=/api/${b.id}; HttpOnly; SameSite=Strict; Max-Age=${age}${options.secureCookies ? "; Secure" : ""}`); };
+  const log = (b: Bank, staff: string | null, what: string, about: string | null = null): Promise<unknown> => b.pool.query("insert into log (staff, what, about) values ($1, $2, $3)", [staff, what, about]);
+
+  async function who(r: FastifyRequest, b: Bank): Promise<Who> {
+    const token = tokenOf(r, b);
+    const s = token && await one<Who>(b.pool, `update session s set expires = now() + interval '${IDLE}' from staff t where s.token_hash = $1 and s.expires > now() and s.made > now() - interval '${LONGEST}' and t.id = s.staff and t.active returning t.id, t.name, t.role`, [sha256(token)]);
+    if (!s) throw new BadRequest("Please sign in.", 401);
+    return s;
+  }
+  async function enter(b: Bank, reply: FastifyReply, w: Who): Promise<Who> {
+    const token = randomBytes(32).toString("base64url");
+    await b.pool.query("delete from session where expires < now()");
+    await b.pool.query(`insert into session (token_hash, staff, expires) values ($1, $2, now() + interval '${IDLE}')`, [sha256(token), w.id]);
+    setCookie(reply, b, token, 36_000);
+    return w;
+  }
+
+  app.setErrorHandler(async (e: Error & { statusCode?: number }, r, reply) => {
+    if (e instanceof BadRequest) return reply.code(e.code).send({ error: e.message });
+    if (e.statusCode && e.statusCode < 500) return reply.code(e.statusCode).send({ error: "That request is not right." });
+    r.log.error(e);
+    return reply.code(500).send({ error: "Something went wrong here. Nothing was changed." });
+  });
+  app.addHook("onRequest", async (r, reply) => {
+    reply.headers({ "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "content-security-policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" });
+    if (r.url.startsWith("/api/")) reply.header("cache-control", "no-store");
+    // Another website must not be able to use a signed-in browser.
+    if (r.method !== "GET" && r.method !== "HEAD") { let host = ""; try { host = new URL(r.headers.origin ?? "").host; } catch { /* stays empty */ } if (host !== r.headers.host) throw new BadRequest("This request came from another website.", 403); }
+  });
+
+  app.get("/api/banks", async () => Promise.all([...banks.values()].map(async (b) => ({ id: b.id, kind: b.cfg.kind, name: b.cfg.name, what: b.cfg.what, demo: b.cfg.demo, day: (await one<{ day: Day }>(b.pool, "select day from bank_day"))!.day }))));
+
+  app.post("/api/:bank/login", async (r, reply) => {
+    const b = bankOf(r), x = z.object({ user: z.string().max(50), password: z.string().max(200), code: z.string().max(10) }).safeParse(r.body);
+    if (!x.success) throw new BadRequest("Give a name, a password and a code.");
+    const s = await one<Who & { password: string | null; totp: string | null; locked: boolean }>(b.pool, "select id, name, role, password, totp, coalesce(locked_until > now(), false) locked from staff where id = $1 and active and role <> 'system'", [x.data.user]);
+    const good = passwordOk(x.data.password, s?.password ?? dummy), step = s?.totp ? totpStep(show(s.totp), x.data.code) : null;
+    // Each code works one time. The answer is the same for every kind of mistake.
+    const ok = s && !s.locked && good && s.password && step !== null && (await b.pool.query("update staff set failed = 0, totp_step = $2 where id = $1 and totp_step < $2", [s.id, step])).rowCount === 1;
+    if (!s || !ok) {
+      if (s) await b.pool.query("update staff set failed = case when failed >= 4 then 0 else failed + 1 end, locked_until = case when failed >= 4 then now() + interval '15 minutes' else locked_until end where id = $1", [s.id]);
+      await log(b, s?.id ?? null, "sign-in failed");
+      throw new BadRequest("The name, password or code is wrong. After five mistakes, wait 15 minutes.", 401);
+    }
+    await log(b, s.id, "signed in");
+    return enter(b, reply, { id: s.id, name: s.name, role: s.role });
+  });
+  app.post("/api/:bank/demo", async (r, reply) => {
+    const b = bankOf(r);
+    if (!b.cfg.demo) throw new BadRequest("This is not a demo.", 403);
+    const s = await one<Who>(b.pool, "select id, name, role from staff where role = $1 and id like 'demo-%' and active order by id limit 1", [(r.body as { role?: string } | null)?.role ?? ""]);
+    if (!s) throw new BadRequest("There is no such job.");
+    await log(b, s.id, "signed in to the demo");
+    return enter(b, reply, s);
+  });
+  app.post("/api/:bank/logout", async (r, reply) => { const b = bankOf(r), t = tokenOf(r, b); if (t) await b.pool.query("delete from session where token_hash = $1", [sha256(t)]); setCookie(reply, b, "", 0); return { ok: true }; });
+
+  const read = (path: string, work: (b: Bank, w: Who, r: { params: Record<string, string>; query: Record<string, string | undefined> }, reply: FastifyReply) => Promise<unknown>): void => {
+    app.get(`/api/:bank/${path}`, async (r, reply) => { const b = bankOf(r); return work(b, await who(r, b), { params: r.params as Record<string, string>, query: r.query as Record<string, string | undefined> }, reply); });
+  };
+  const today = async (b: Bank): Promise<Day> => (await one<{ day: Day }>(b.pool, "select day from bank_day"))!.day;
+  const need = <T>(x: T | undefined, what: string): T => { if (x === undefined) throw new BadRequest(`There is no such ${what}.`, 404); return x; };
+  const like = (s: string | undefined): string => `%${(s ?? "").trim().replace(/[\\%_]/g, "\\$&")}%`;
+  const skip = (s: string | undefined): number => Math.min(1_000_000, Math.max(0, Number.parseInt(s ?? "0", 10) || 0));
+  const dates = async (b: Bank, x: Record<string, string | undefined>): Promise<[Day, Day]> => { const d = await today(b); try { return [asDay(x["from"] ?? monthStart(d)), asDay(x["to"] ?? d)]; } catch { throw new BadRequest("That is not a real date."); } };
+
+  read("me", async (b, w) => ({ ...w, bank: b.cfg, day: await today(b), can: Object.entries(COMMANDS).filter(([, d]) => (d.who as Role[]).includes(w.role)).map(([k]) => k), decides: ["manager", "admin"].includes(w.role) }));
+  read("today", async (b) => {
+    const q = b.pool, d = await today(b), t = await trial(q), rules = await loadRules(q, b.cfg.kind);
+    const loans = await many<LoanRow>(q, `${LOAN} where l.status = 'active'`), n = await one<{ deposits: number; customers: number; waiting: number; asked: number; offered: number }>(q, "select (select count(*) from deposit where status = 'open') deposits, (select count(*) from customer) customers, (select count(*) from command where status = 'waiting') waiting, (select count(*) from loan where status = 'asked') asked, (select count(*) from bought where status = 'offered') offered");
+    return { day: d, totals: totals(t), months: await months(q, d), findings: checkAll(rules, b.cfg.kind, d, await standing(q)), late: loans.filter((l) => daysLate(l.state!) > 0).length, loans: loans.length, proof: await proof(q), ...n };
+  });
+  read("customers", async (b, _w, { query }) => ({ rows: await many(b.pool, `select c.id, c.name, c.kind, c.since, (select count(*) from deposit d where d.customer = c.id and d.status = 'open') deposits, (select count(*) from loan l where l.customer = c.id and l.status = 'active') loans, count(*) over () total from customer c where c.name ilike $1 or c.id ilike $1 order by c.id limit ${PAGE} offset $2`, [like(query["find"]), skip(query["skip"])]) }));
+  read("customers/:id", async (b, w, { params }) => {
+    const c = need(await one(b.pool, "select c.id, c.name, c.kind, c.tax_last4, c.born, c.address, c.phone, c.email, c.insider, c.is_owner, c.linked_to, c.since from customer c where c.id = $1", [params["id"]]), "customer");
+    await log(b, w.id, "looked at a customer", params["id"]!);
+    return { ...c, deposits: await many(b.pool, `${DEPOSIT} where d.customer = $1 or d.id in (select deposit from deposit_owner where customer = $1) order by d.id`, [params["id"]]), loans: (await many<LoanRow>(b.pool, `${LOAN} where l.customer = $1 order by l.id`, [params["id"]])).map(loanLine) };
+  });
+  read("products", async (b) => { const d = await today(b); return (await many<{ id: string; rate: string }>(b.pool, "select p.*, coalesce((select r.rate from product_rate r where r.product = p.id and r.from_day <= $1 order by r.from_day desc limit 1), 0) rate from product p order by p.id", [d])).map((p) => ({ ...p, yield: apyOfRate(p.rate) })); });
+  read("deposits", async (b, _w, { query }) => ({ rows: await many(b.pool, `select x.id, x.number, x.holder, x.product_name, x.balance, x.status, count(*) over () total from (${DEPOSIT}) x where x.holder ilike $1 or x.id ilike $1 or x.number like $1 order by x.id limit ${PAGE} offset $2`, [like(query["find"]), skip(query["skip"])]) }));
+  read("deposits/:id", async (b, w, { params, query }) => {
+    const d = need(await one<DepositRow>(b.pool, `${DEPOSIT} where d.id = $1`, [params["id"]]), "account"), [from, to] = await dates(b, query);
+    await log(b, w.id, "looked at an account", d.id);
+    return { ...d, available: d.type === "certificate" ? 0 : available(d), statement: await statement(b.pool, d.id, from, to), holds: await many(b.pool, "select amount, until, why from hold where deposit = $1 and until > (select day from bank_day) order by until", [d.id]), owners: await many(b.pool, "select c.id, c.name, o.role from deposit_owner o join customer c on c.id = o.customer where o.deposit = $1", [d.id]) };
+  });
+  const loanLine = (l: LoanRow): object => { const s = l.state; return { id: l.id, customer: l.customer, borrower: l.borrower, purpose: l.purpose, status: l.status, rate: s?.rate ?? l.terms.rate, amount: l.terms.principal, owed: s?.principal ?? 0, daysLate: s ? daysLate(s) : 0, shared: l.weights.length > 1, ownPart: l.own_part }; };
+  read("loans", async (b, _w, { query }) => {
+    const all = (await many<LoanRow>(b.pool, `${LOAN} where (c.name ilike $1 or l.id ilike $1 or l.purpose ilike $1) and ($2 = '' or l.status = $2) order by l.id`, [like(query["find"]), query["status"] ?? ""])).map(loanLine) as { daysLate: number }[];
+    const rows = query["late"] ? all.filter((l) => l.daysLate > 0).sort((x, y) => y.daysLate - x.daysLate) : all, n = skip(query["skip"]);
+    return { rows: rows.slice(n, n + PAGE), total: rows.length };
+  });
+  read("loans/:id", async (b, w, { params }) => {
+    const l = need(await one<LoanRow>(b.pool, `${LOAN} where l.id = $1`, [params["id"]]), "loan"), s = l.state;
+    await log(b, w.id, "looked at a loan", l.id);
+    const events = await many(b.pool, "select e.n, e.day, e.type, e.data, e.undoes, e.cash, e.entry, exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n) undone from loan_event e where e.loan = $1 order by e.n desc", [l.id]);
+    const partners = await many<{ n: number; lender: string; amount: Cents; status: string }>(b.pool, "select n, lender, amount, status from loan_part where loan = $1 order by n", [l.id]), cut = s ? parts(s, l.weights) : [];
+    const name = (id: string): string => b.cfg.partners.find((p) => p.id === id)?.name ?? id;
+    return { ...loanLine(l), terms: l.terms, apr: l.apr, fee: l.fee, autopay: l.autopay, asked: l.asked, askedBy: l.asked_by, checks: l.checks, matures: maturity(l.terms), events, state: s && { ...s, owed: undefined }, interest: s ? interestDue(s) : 0, payoff: s && s.status === "active" ? payoff(s) : 0, next: s ? nextDue(s) ?? null : null, plan: s ? outlook(l.terms, s) : [],
+      owners: l.weights.length > 1 ? [{ name: b.cfg.name, amount: l.own_part, now: cut[0]?.principal ?? 0, status: "lead" }, ...partners.map((p) => ({ name: name(p.lender), amount: p.amount, now: cut[p.n]?.principal ?? 0, status: p.status }))] : [] };
+  });
+  read("shared", async (b) => {
+    const name = (id: string): string => b.cfg.partners.find((p) => p.id === id)?.name ?? id;
+    const ours = await many<LoanRow>(b.pool, `${LOAN} where jsonb_array_length(l.weights) > 1 order by l.id`), bought = await many<{ lender: string }>(b.pool, "select * from bought order by id");
+    const p = await many<{ loan: string; lender: string; amount: Cents; status: string; paid_over: Cents }>(b.pool, "select * from loan_part order by loan, n");
+    return { ours: ours.map((l) => ({ ...loanLine(l), parts: [{ name: b.cfg.name, amount: l.own_part, status: "lead" }, ...p.filter((x) => x.loan === l.id).map((x) => ({ name: name(x.lender), amount: x.amount, status: x.status }))] })), bought: bought.map((x) => ({ ...x, leadName: name(x.lender) })) };
+  });
+  read("books", async (b) => { const t = await trial(b.pool); return { rows: CHART.map((a) => ({ ...a, amount: (t.get(a.code) ?? 0) * sign(a.group) })), totals: totals(t), proof: await proof(b.pool), sum: add([...t.values()]) }; });
+  read("entries", async (b, _w, { query }) => ({ rows: await many(b.pool, `select e.id, e.day, e.kind, e.memo, e.customer, e.undoes, x.made_by, x.decided_by, (select sum(l.amount)::bigint from line l where l.entry = e.id and l.amount > 0) amount, exists (select 1 from entry u where u.undoes = e.id) undone from entry e left join command x on x.key = e.command where ($1 = '' or exists (select 1 from line l join acct a on a.id = l.acct where l.entry = e.id and a.gl = $1)) order by e.id desc limit ${PAGE} offset $2`, [query["gl"] ?? "", skip(query["skip"])]) }));
+  read("entries/:id", async (b, _w, { params }) => { const id = Number(params["id"]); if (!Number.isSafeInteger(id)) throw new BadRequest("There is no such entry.", 404); return { ...need(await one(b.pool, "select e.id, e.day, e.kind, e.memo, e.undoes, e.at, x.made_by, x.decided_by from entry e left join command x on x.key = e.command where e.id = $1", [id]), "entry"), lines: await many(b.pool, "select l.acct, g.name, l.amount from line l join acct a on a.id = l.acct join gl g on g.code = a.gl where l.entry = $1 order by l.amount desc limit 200", [id]) }; });
+  read("rules", async (b) => { const d = await today(b), rules = await loadRules(b.pool, b.cfg.kind); return { findings: checkAll(rules, b.cfg.kind, d, await standing(b.pool)), rules: rules.map((x) => ({ ...x, now: ruleOn(rules, x.id, b.cfg.kind, d) === x })) }; });
+  read("approvals", async (b) => ({ waiting: await many(b.pool, "select c.key, c.type, c.input, c.why, c.made_by, s.name, c.made_at from command c join staff s on s.id = c.made_by where c.status = 'waiting' order by c.made_at"), loans: (await many<LoanRow>(b.pool, `${LOAN} where l.status = 'asked' order by l.id`)).map((l) => ({ ...loanLine(l), askedBy: l.asked_by, checks: l.checks })), offers: (await many<{ lender: string }>(b.pool, "select * from bought where status = 'offered' order by id")).map((x) => ({ ...x, leadName: b.cfg.partners.find((p) => p.id === x.lender)?.name ?? x.lender })) }));
+  read("actions", async (b, _w, { query }) => ({ rows: await many(b.pool, `select c.key, c.type, c.input, c.status, c.why, c.error, c.day, c.made_by, c.decided_by, c.made_at from command c order by c.made_at desc, c.key limit ${PAGE} offset $1`, [skip(query["skip"])]), views: await many(b.pool, "select at, staff, what, about from log order by id desc limit 50") }));
+  read("transfers", async (b) => ({ routing: b.cfg.routing, transfers: await many(b.pool, "select id, deposit, name, routing, right(account, 4) last4, amount, status, effective, why from transfer order by id desc limit 100"), files: await many(b.pool, "select id, way, day, items, debit, credit from ach_file order by id desc limit 60"), problems: await many(b.pool, "select i.file, i.n, i.name, i.amount, i.code, left(i.result, 3) result, f.day from ach_item i join ach_file f on f.id = i.file where i.entry is null order by i.file desc, i.n limit 50") }));
+  read("files/:id", async (b, w, { params }, reply) => { const f = need(await one<{ content: string }>(b.pool, "select content from ach_file where id = $1", [skip(params["id"])]), "file"); await log(b, w.id, "took a transfer file", params["id"]!); return reply.type("text/plain").header("content-disposition", `attachment; filename="transfers-${skip(params["id"])}.ach"`).send(f.content); });
+  read("closed", async (b) => many(b.pool, "select day, took_ms, facts from close_log order by day desc limit 100"));
+  read("reports", async () => Object.entries(REPORTS).map(([id, r]) => ({ id, title: r.title })));
+  read("reports/:id", async (b, w, { params, query }, reply) => {
+    const r = Object.hasOwn(REPORTS, params["id"]!) ? REPORTS[params["id"]!] : undefined, [from, to] = await dates(b, query), out = await need(r, "report").run(b.pool, b, from, to);
+    if (query["csv"] === undefined) return out;
+    await log(b, w.id, "took a report", params["id"]!);
+    return reply.type("text/csv").header("content-disposition", `attachment; filename="${params["id"]}.csv"`).send(toCsv(out));
+  });
+  read("copy/:key", async (b, w, { params }, reply) => {
+    const ok = z.uuid().safeParse(params["key"]).success && await one(b.pool, "select 1 from command where key = $1 and type = 'export.make' and status = 'done' and made_by = $2 and decided_at > now() - interval '1 day'", [params["key"], w.id]);
+    if (w.role !== "admin" || !ok) throw new BadRequest("Ask for a copy first. A second person must say yes.", 403);
+    await log(b, w.id, "took a full copy of all data");
+    return reply.type("application/x-ndjson").header("content-disposition", `attachment; filename="${b.id}-full-copy.ndjson"`).send(Readable.from(exportAll(b.pool)));
+  });
+
+  const after = async (o: Outcome): Promise<Outcome> => { if (o.status === "done") await deliver(banks); return o; };
+  app.post("/api/:bank/commands", async (r) => {
+    const b = bankOf(r), w = await who(r, b), x = z.object({ key: z.uuid(), type: z.string(), input: z.unknown() }).safeParse(r.body);
+    if (!x.success) throw new BadRequest("That request is not right.");
+    return after(await run(b, w, x.data.key, x.data.type, x.data.input));
+  });
+  app.post("/api/:bank/commands/:key/decide", async (r) => {
+    const b = bankOf(r), w = await who(r, b), key = z.uuid().safeParse((r.params as { key: string }).key), yes = (r.body as { yes?: unknown } | null)?.yes;
+    if (!key.success || typeof yes !== "boolean") throw new BadRequest("That request is not right.");
+    return after(await decide(b, w, key.data, yes));
+  });
+
+  const web = options.web ?? fileURLToPath(new URL("../../web/dist", import.meta.url));
+  if (existsSync(web)) app.register(fixed, { root: web });
+  app.setNotFoundHandler(async (r, reply) => { if (r.url.startsWith("/api/") || !existsSync(web) || r.method !== "GET") return reply.code(404).send({ error: "There is nothing here." }); return reply.type("text/html").sendFile("index.html"); });
+  return app;
+}
+export { addDays };

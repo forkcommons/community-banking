@@ -1,0 +1,61 @@
+// Statements and draft reports. They only read. Every number comes from the ledger.
+import { add, addDays, CHART, daysLate, interestDue, payoff, ruleOn, sign, yearOf } from "@cb/engine";
+import type { Cents, Day, LoanState } from "@cb/engine";
+import { loadRules, many, one } from "./db.ts";
+import type { Bank, Q } from "./db.ts";
+import { totals, trial } from "./ledger.ts";
+
+export interface Report { title: string; note: string; heads: string[]; rows: (string | number | null)[][] }
+/** Names of money columns start with "$". Their numbers are in cents. */
+export const REPORTS: Record<string, { title: string; run: (q: Q, bank: Bank, from: Day, to: Day) => Promise<Report> }> = {
+  "trial-balance": { title: "All lines of the books", run: async (q) => {
+    const t = await trial(q);
+    return { title: "All lines of the books", note: "The plus side and the minus side must be equal.", heads: ["Code", "Name", "$Plus side", "$Minus side"], rows: CHART.map((a) => { const v = t.get(a.code) ?? 0; return [a.code, a.name, v > 0 ? v : 0, v < 0 ? -v : 0]; }) };
+  } },
+  "call-report": { title: "Draft of the quarterly report", run: async (q, bank) => {
+    const t = await trial(q), s = totals(t), v = (c: string): Cents => t.get(c) ?? 0, cu = bank.cfg.kind === "cu";
+    const loans = await many<{ state: LoanState; weights: number[]; own: Cents }>(q, "select l.state || jsonb_build_object('owed', l.owed) state, l.weights from loan l where status = 'active'");
+    const late = (a: number, b: number): Cents => add(loans.filter((l) => { const n = daysLate(l.state); return n >= a && n <= b; }).map((l) => Math.round((l.state.principal * l.weights[0]!) / add(l.weights))));
+    return { title: `Draft of the ${cu ? "NCUA 5300 report" : "bank Call Report"}`, note: "This is a draft with the main lines only. The real form has many more lines. The form numbers are not in it yet.", heads: ["Line", "$Amount"], rows: [
+      ["Cash", v("1000")], ["US government bonds", v("1100")], ["Local government bonds", v("1110")], ["Loans that we own", s.loans], ["Set aside for bad loans", v("1290")], ["All assets", s.assets],
+      [cu ? "Shares and deposits" : "Deposits", s.deposits], [cu ? "Net worth" : "Owners' money", s.ownersMoney], ["Income this year", s.income], ["Costs this year, before tax", s.costs], ["Result this year, before tax", s.result],
+      ["Loans 30 to 89 days late", late(30, 89)], ["Loans 90 days late or more", late(90, 99999)],
+    ] };
+  } },
+  "late-loans": { title: "Late loans", run: async (q) => {
+    const rows = await many<{ id: string; borrower: string; state: LoanState }>(q, "select l.id, c.name borrower, l.state || jsonb_build_object('owed', l.owed) state from loan l join customer c on c.id = l.customer where l.status = 'active' order by l.id");
+    return { title: "Late loans", note: "A loan stops counting its interest as income when it is 90 days late.", heads: ["Loan", "Borrower", "Days late", "$Full payoff", "$Unpaid interest", "$Late fees", "Interest counts"], rows: rows.map((l) => ({ l, n: daysLate(l.state) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n).map(({ l, n }) => [l.id, l.borrower, n, payoff(l.state), interestDue(l.state), l.state.fees, l.state.stopped ? "No" : "Yes"]) };
+  } },
+  "large-cash": { title: "Large cash", run: async (q, bank, from, to) => {
+    const rules = await loadRules(q, bank.cfg.kind), rows: Report["rows"] = [];
+    const cash = await many<{ day: Day; id: string; name: string; way: string; amount: Cents }>(q, `select e.day, c.id, c.name, case when l.amount > 0 then 'Cash in' else 'Cash out' end way, sum(abs(l.amount))::bigint amount
+      from entry e join line l on l.entry = e.id and l.acct = '1000' join customer c on c.id = e.customer
+      where e.kind in ('cash-in','cash-out','loan-cash','close') and e.day between $1 and $2 and not exists (select 1 from entry u where u.undoes = e.id) group by 1, 2, 3, 4 order by 1, 2`, [from, to]);
+    for (const x of cash) if (x.amount > Number(ruleOn(rules, "cash-report", bank.cfg.kind, x.day)?.value ?? Infinity)) rows.push([x.day, x.id, x.name, x.way, x.amount]);
+    return { title: "Large cash", note: "People with more than $10,000 in cash in one day. All cash in counts together, and all cash out counts together. A person must file the real report.", heads: ["Day", "Customer", "Name", "Way", "$Amount"], rows };
+  } },
+  "interest-forms": { title: "Interest tax forms (1099-INT)", run: async (q, bank, _from, to) => {
+    const min = Number(ruleOn(await loadRules(q, bank.cfg.kind), "tax-form", bank.cfg.kind, to)?.value ?? 1000);
+    const rows = await many<{ id: string; name: string; last4: string | null; amount: Cents }>(q, "select c.id, c.name, c.tax_last4 last4, sum(p.amount)::bigint amount from interest_paid p join deposit d on d.id = p.deposit join customer c on c.id = d.customer where p.year = $1 and c.kind = 'person' group by c.id having sum(p.amount) >= $2 order by c.id", [yearOf(to), min]);
+    return { title: `Interest tax forms for ${yearOf(to)}`, note: "Only people get this form. We show the last four digits of the tax number.", heads: ["Customer", "Name", "Tax number ends in", "$Interest"], rows: rows.map((r) => [r.id, r.name, r.last4, r.amount]) };
+  } },
+  "closed-days": { title: "Closed days", run: async (q, _b, from, to) => {
+    const rows = await many<{ day: Day; facts: { assets: Cents; deposits: Cents; loans: Cents; result: Cents } }>(q, "select day, facts from close_log where day between $1 and $2 order by day desc", [from, to]);
+    return { title: "Closed days", note: "The program checked the books at the end of each of these days.", heads: ["Day", "$All assets", "$Deposits", "$Loans", "$Result this year"], rows: rows.map((r) => [r.day, r.facts.assets, r.facts.deposits, r.facts.loans, r.facts.result]) };
+  } },
+};
+export const toCsv = (r: Report): string => [r.heads.map((h) => h.replace(/^\$/, "")), ...r.rows.map((row) => row.map((v, i) => (r.heads[i]!.startsWith("$") && typeof v === "number" ? (v / 100).toFixed(2) : v)))]
+  .map((row) => row.map((v) => { const s = String(v ?? ""), safe = typeof v === "string" && /^[=+@\t\r-]/.test(s) ? `'${s}` : s; return /[",\n\r]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe; }).join(",")).join("\r\n") + "\r\n";
+
+export interface Statement { from: Day; to: Day; opening: Cents; closing: Cents; lines: { entry: number; day: Day; memo: string; kind: string; amount: Cents; balance: Cents }[] }
+/** One account, one time. The balance runs from the first line to the last. */
+export async function statement(q: Q, deposit: string, from: Day, to: Day): Promise<Statement> {
+  const start = (await one<{ n: Cents }>(q, "select coalesce(sum(-l.amount), 0)::bigint n from line l join entry e on e.id = l.entry where l.acct = $1 and e.day < $2", [deposit, from]))!.n;
+  let balance = start;
+  const lines = (await many<{ entry: number; day: Day; memo: string; kind: string; amount: Cents }>(q, "select e.id entry, e.day, e.memo, e.kind, -l.amount amount from line l join entry e on e.id = l.entry where l.acct = $1 and e.day between $2 and $3 order by e.id", [deposit, from, to])).map((l) => ({ ...l, balance: (balance += l.amount) }));
+  return { from, to, opening: start, closing: balance, lines };
+}
+/** The result of each month, without the lines that move the year's result to the owners. */
+export const months = (q: Q, day: Day): Promise<{ month: string; result: Cents }[]> =>
+  many(q, "select to_char(e.day, 'YYYY-MM') \"month\", sum(-l.amount)::bigint result from entry e join line l on l.entry = e.id join acct a on a.id = l.acct join gl g on g.code = a.gl where g.grp in ('income','cost') and e.kind <> 'year-end' and e.day > $1 group by 1 order by 1", [addDays(day, -366)]);
+export { sign };

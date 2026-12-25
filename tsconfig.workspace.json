@@ -1,0 +1,1 @@
+{ "extends": "./tsconfig.json", "compilerOptions": { "lib": ["ES2024", "ESNext.Array", "DOM"] }, "include": ["packages/*/src", "packages/*/test", "apps/server/src", "apps/server/test"] }
