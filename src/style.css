@@ -6,7 +6,7 @@ button,input{font:inherit;color:inherit}button{cursor:pointer}
 :focus-visible{outline:3px solid var(--s1);outline-offset:2px}main:focus{outline:0}
 .fake{background:var(--ink);color:var(--plane);padding:7px 24px;font-weight:600;font-size:14px}
 header{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;padding:14px 24px;background:var(--surface);border-bottom:1px solid var(--rule)}
-header>strong{font-size:17px;margin-right:auto}
+header>div:first-child{margin-right:auto}header strong{font-size:17px}.by{display:block}
 .seg{display:inline-flex;background:var(--plane);border-radius:8px;padding:3px;gap:2px}
 .seg button{border:0;background:none;padding:7px 14px;border-radius:6px;min-height:38px}
 .seg button[data-kind=city]{color:var(--soft)}.seg button[aria-pressed=true],.seg button[data-kind=city][aria-pressed=true]{background:var(--accent);color:var(--on);font-weight:600}
