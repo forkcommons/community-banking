@@ -1,0 +1,16 @@
+[project]
+name = "checker"
+version = "0.1.0"
+description = "Works out the loan math a second way. It must agree with the TypeScript engine."
+requires-python = ">=3.12"
+
+[dependency-groups]
+dev = ["pyright==1.1.411", "ruff==0.14.10"]
+
+[tool.ruff]
+line-length = 120
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pyright]
+typeCheckingMode = "strict"
