@@ -2,6 +2,7 @@
 
 It adds up every ledger line, plays every loan again from its first day, and works out the interest of
 every deposit account for every night. Then it compares all of it with what the bank says.
+It does not work out bonds, transfers or the parts of shared loans again.
 Usage: uv run check_copy.py <full-copy.ndjson> [more copies]
 """
 
@@ -119,25 +120,26 @@ def check_interest(t: dict[str, list[Row]]) -> tuple[list[str], int]:
     for x in t["line"]:
         e = entries[x["entry"]]
         lines[x["acct"]][e["day"]].append((e, -x["amount"]))
+    paid_at_close = {x["entry"]: x["amount"] for x in t["line"] if x["acct"] == "2100" and entries[x["entry"]]["kind"] == "close"}
+    paid_at_close = defaultdict(int, paid_at_close)
     rates: dict[str, list[tuple[str, int]]] = defaultdict(list)
     for r in t["product_rate"]:
         rates[r["product"]].append((r["from_day"], int(Fraction(str(r["rate"])) * 10_000)))
+    terms: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    for r in t["deposit_term"]:
+        terms[r["deposit"]].append((r["from_day"], int(Fraction(str(r["rate"])) * 10_000)))
     today = date.fromisoformat(t["bank_day"][0]["day"])
     nights = 0
     for d in t["deposit"]:
-        if d["status"] != "open":
-            continue
         own = lines[d["id"]]
         day, balance, earned = date.fromisoformat(min(own)), 0, 0
+        end = today if d["status"] == "open" else date.fromisoformat(d["closed"])
+        steps = terms[d["id"]] if d["rate"] is not None else rates[d["product"]]
 
-        def rate(on: str, d: Row = d) -> int:
-            return (
-                int(Fraction(str(d["rate"])) * 10_000)
-                if d["rate"] is not None
-                else max(r for r in rates[d["product"]] if r[0] <= on)[1]
-            )
+        def rate(on: str, steps: list[tuple[str, int]] = steps) -> int:
+            return max(r for r in steps if r[0] <= on)[1]
 
-        while day < today:
+        while day < end:
             iso, paid = day.isoformat(), 0
             for e, amount in own.get(iso, []):
                 if e["kind"] == "interest":
@@ -161,6 +163,11 @@ def check_interest(t: dict[str, list[Row]]) -> tuple[list[str], int]:
                 bad.append(f"account {d['id']}, {iso}: interest on a wrong day")
             balance += paid
             day += ONE
+        if d["status"] == "closed":
+            said = sum(paid_at_close[e["id"]] for e, _ in own.get(d["closed"], []) if e["kind"] == "close")
+            if max(0, to_cents(earned)) != said:
+                bad.append(f"account {d['id']}: {said} was paid at the close, not {to_cents(earned)}")
+            continue
         if to_cents(earned) != cents(Fraction(str(d["accrued"]))):
             bad.append(f"account {d['id']}: {d['accrued']} is waiting, not {to_cents(earned)}")
     return bad, nights

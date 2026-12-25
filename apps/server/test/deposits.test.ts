@@ -4,7 +4,7 @@ import { routing, writeAch } from "@cb/engine";
 import { many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import { REPORTS, statement, toCsv } from "../src/reports.ts";
-import { bal, bank, clean, customer, ok, open, refused, until } from "./helpers.ts";
+import { act, bal, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
 
 let b: Bank, ann = "", chk = "", sav = "", cd = "";
 before(async () => { b = await bank("deposits", "bank", "2026-10-01"); ann = await customer(b, "Ann", "person", { taxId: "900112222" }); chk = await open(b, ann, "checking", 1_000_000); sav = await open(b, ann, "savings", 1_000_000); cd = await open(b, ann, "cd12", 1_000_000); });
@@ -78,9 +78,19 @@ test("transfer files: in, out, sent back, and never twice", async () => {
   await ok(b, "boss", "ach.receive", { content: back });
   assert.equal(await bal(b, chk), start - 5_000); assert.equal((await one<{ status: string }>(b.pool, "select status from transfer"))!.status, "returned");
 });
+test("a transfer too large for the file is refused at once, not at the end of the day", async () => {
+  await assert.rejects(act(b, "teller", "transfer.send", { deposit: chk, amount: 10_000_000_000, name: "Bo", routing: FROM, account: "1", type: "checking" }), /99,999,999.99/);
+});
+test("the large cash report has loans that go out in cash, and leaves out payments that were undone", async () => {
+  const c = await customer(b, "Cash Cal"), l = await loan(b, c, { amount: 5_000_000 }), day = await dayOf(b), rows = async (): Promise<unknown[]> => (await REPORTS["large-cash"]!.run(b.pool, b, day, day)).rows.filter((r) => r[1] === c);
+  await ok(b, "lender", "loan.fund", { loan: l, to: "cash" }); await ok(b, "teller", "loan.pay", { loan: l, amount: 2_000_000, from: "cash" });
+  assert.deepEqual(await rows(), [[day, c, "Cash Cal", "Cash in", 2_000_000], [day, c, "Cash Cal", "Cash out", 5_000_000]]);
+  await ok(b, "lender", "loan.undo", { loan: l, n: 1, why: "Wrong loan" }); assert.equal((await rows()).length, 1);
+});
 test("the year ends: income and costs go to the owners, and the new year starts at zero", async () => {
+  await until(b, "2027-01-01");
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from acct a join gl g on g.code = a.gl where g.grp in ('income','cost') and a.balance <> 0"))!.n, 0);
   await until(b, "2027-01-02");
-  assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from acct a join gl g on g.code = a.gl where g.grp in ('income','cost') and a.balance <> 0 and a.gl <> '5000' and a.gl <> '5200'"))!.n, 0);
   assert.notEqual(await bal(b, "3100"), 0);
   assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from close_log"))!.n, 93);
 });

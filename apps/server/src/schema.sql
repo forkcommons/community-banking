@@ -74,6 +74,8 @@ create table deposit (
   status text not null default 'open' check (status in ('open','closed')), opened date not null, closed date, matures date, rate numeric,
   accrued numeric not null default 0
 );
+-- Each time that a certificate starts or starts again, with the rate for that time.
+create table deposit_term (deposit text not null references deposit, from_day date not null, rate numeric not null, primary key (deposit, from_day));
 create table interest_paid (deposit text not null references deposit, year int not null, amount bigint not null, primary key (deposit, year));
 create index on deposit (customer);
 create table deposit_owner (deposit text not null references deposit, customer text not null references customer, role text not null check (role in ('joint','beneficiary')), primary key (deposit, customer));

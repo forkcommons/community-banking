@@ -2,9 +2,9 @@ name: ci
 on:
   push:
     branches: [main]
-    paths-ignore: ["**/*.md", "docs/**", "LICENSE"]
+    paths-ignore: ["**/*.md", "**/*.mdx", "**/*.rst", "**/*.docx", "**/*.pdf", "docs/**", "LICENSE", "NOTICE"]
   pull_request:
-    paths-ignore: ["**/*.md", "docs/**", "LICENSE"]
+    paths-ignore: ["**/*.md", "**/*.mdx", "**/*.rst", "**/*.docx", "**/*.pdf", "docs/**", "LICENSE", "NOTICE"]
 permissions:
   contents: read
 jobs:

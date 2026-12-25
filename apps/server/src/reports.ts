@@ -28,9 +28,10 @@ export const REPORTS: Record<string, { title: string; run: (q: Q, bank: Bank, fr
   } },
   "large-cash": { title: "Large cash", run: async (q, bank, from, to) => {
     const rules = await loadRules(q, bank.cfg.kind), rows: Report["rows"] = [];
-    const cash = await many<{ day: Day; id: string; name: string; way: string; amount: Cents }>(q, `select e.day, c.id, c.name, case when l.amount > 0 then 'Cash in' else 'Cash out' end way, sum(abs(l.amount))::bigint amount
+    const cash = await many<{ day: Day; id: string; name: string; way: string; amount: Cents }>(q, `select e.day, c.id, c.name, case when l.amount > 0 then 'Cash in' else 'Cash out' end way, sum(case when e.kind = 'loan-out-cash' then (select (n.terms->>'principal')::bigint from line x join loan n on n.id = x.acct where x.entry = e.id) else abs(l.amount) end)::bigint amount
       from entry e join line l on l.entry = e.id and l.acct = '1000' join customer c on c.id = e.customer
-      where e.kind in ('cash-in','cash-out','loan-cash','close') and e.day between $1 and $2 and not exists (select 1 from entry u where u.undoes = e.id) group by 1, 2, 3, 4 order by 1, 2`, [from, to]);
+      where e.kind in ('cash-in','cash-out','loan-cash','loan-out-cash','fee','close') and e.day between $1 and $2 and not exists (select 1 from entry u where u.undoes = e.id)
+        and not exists (select 1 from loan_event v join loan_event u on u.loan = v.loan and u.undoes = v.n where v.entry = e.id) group by 1, 2, 3, 4 order by 1, 2`, [from, to]);
     for (const x of cash) if (x.amount > Number(ruleOn(rules, "cash-report", bank.cfg.kind, x.day)?.value ?? Infinity)) rows.push([x.day, x.id, x.name, x.way, x.amount]);
     return { title: "Large cash", note: "People with more than $10,000 in cash in one day. All cash in counts together, and all cash out counts together. A person must file the real report.", heads: ["Day", "Customer", "Name", "Way", "$Amount"], rows };
   } },

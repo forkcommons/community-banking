@@ -32,7 +32,7 @@ test("whole-institution checks", () => {
 const R1 = routing("10200001"), R2 = routing("09100002");
 const FILE: AchFile = { to: R1, from: R2, toName: "Alder County Bank", fromName: "Big Bank", day: "2026-12-24", modifier: "A", batches: [{ company: "Prairie Bakery", companyId: "1234567890", kind: "PPD", what: "PAYROLL", effective: "2026-12-28", odfi: R2.slice(0, 8), entries: [
   { code: 22, routing: R1, account: "7000000001", amount: 123_456, id: "E1", name: "ADA FARROW", trace: "091000020000001" },
-  { code: 27, routing: R1, account: "7000000002", amount: 5_000, id: "E2", name: "BEN JESSUP", trace: "091000020000002", returns: { reason: "R01", trace: "102000010000009" } },
+  { code: 26, routing: R1, account: "7000000002", amount: 5_000, id: "E2", name: "BEN JESSUP", trace: "091000020000002", returns: { reason: "R01", trace: "102000010000009" } },
 ] }] };
 test("ACH: what we write, we read back the same", () => {
   assert.ok(routingOk("021000021") && !routingOk("021000022"));
@@ -44,4 +44,11 @@ test("ACH: what we write, we read back the same", () => {
 test("ACH: a changed, cut or strange file is refused", () => {
   const text = writeAch(FILE);
   for (const x of [text.replace("0000123456", "0000123457"), text.split("\n").slice(0, 5).join("\n"), text.split("\n").slice(0, 4).join("\n") + "\n" + ("9".repeat(94) + "\n").repeat(6), "hello", "", text + ("5".repeat(94) + "\n").repeat(10)]) assert.throws(() => readAch(x), AchError);
+});
+
+test("a transfer that we could not send back later is stopped at the door", () => {
+  const make = (e: object): string => writeAch({ ...FILE, batches: [{ ...FILE.batches[0]!, entries: [{ ...FILE.batches[0]!.entries[0]!, ...e }] }] });
+  assert.throws(() => readAch(make({ code: 21 })), /return/); assert.throws(() => readAch(make({ returns: { reason: "R01", trace: "102000010000009" } })), /return/);
+  assert.throws(() => readAch(make({}).replace("0000123456", "0000000000").replaceAll("000000123456", "000000000000")), /zero/);
+  assert.throws(() => readAch(make({}).replaceAll("091000020000001", "ABC000020000001")), /trace/);
 });

@@ -205,7 +205,7 @@ class Loan:
                 self.new_rate(e["rate"])
             case "waive":
                 self.fees -= e["amount"]
-                if self.fees == 0 and self.principal == 0:
+                if self.fees == 0 and self.principal == 0 and cents(self.interest) == 0:
                     self.status = "paid"
             case "resume":
                 self.stopped = False

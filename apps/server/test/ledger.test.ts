@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 import { one, tx } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
-import { act, answer, bal, bank, clean, customer, ok, open, refused } from "./helpers.ts";
+import { act, answer, bal, bank, clean, customer, ok, open, refused, until } from "./helpers.ts";
 
 let b: Bank, ann = "", acct = "", other = "";
 before(async () => { b = await bank("ledger", "bank", "2026-10-01"); ann = await customer(b, "Ann"); acct = await open(b, ann, "checking", 100_000); other = await open(b, ann, "checking", 100_000); });
@@ -17,7 +17,7 @@ test("the database itself refuses to break the books", async () => {
   await no("truncate line, entry cascade", /cannot be changed/);
   await no("insert into line values (1, '2100', 5)", /closed/);
   await no("insert into entry (day, kind, memo) values ('2026-10-01', 'x', 'empty')", /does not add up/);
-  await no("with e as (insert into entry (day, kind, memo) values ('2026-10-01', 'x', 'one side') returning id) select id from e; ", /does not add up/);
+  await no("insert into entry (day, kind, memo) values ('2026-10-01', 'x', 'uneven'); insert into line select max(id), '1000', 5 from entry; insert into line select max(id), '2100', -4 from entry", /2 lines, total 1/);
 });
 test("a button that is pressed 20 times moves the money once", async () => {
   const key = randomUUID(), before = await bal(b, acct);
@@ -56,4 +56,23 @@ test("each job has its own actions, and a refused action is written down", async
   await assert.rejects(act(b, "teller", "constructor", {}), /no such command/);
   await refused(b, "teller", "cash.out", { deposit: other, amount: 499_999 }, /Not enough/);
   assert.ok((await one<{ n: number }>(b.pool, "select count(*) n from command where status = 'refused'"))!.n > 0);
+});
+test("an empty account can be closed, and an entry of zero is refused", async () => {
+  const c = await customer(b, "Eve"), a = await open(b, c, "checking", 10_000);
+  await ok(b, "teller", "cash.out", { deposit: a, amount: 10_000 }); await ok(b, "teller", "deposit.close", { deposit: a });
+  assert.equal((await one<{ status: string }>(b.pool, "select status from deposit where id = $1", [a]))!.status, "closed");
+  await refused(b, "boss", "books.journal", { memo: "Nothing", lines: [{ account: "5120", amount: 0 }, { account: "1000", amount: 0 }] }, /zero/);
+});
+test("one admin cannot make up a second person", async () => {
+  await ok(b, "admin", "staff.add", { id: "ghost", name: "Ghost", role: "manager", password: "correct horse battery" });
+  assert.equal((await one<{ active: boolean }>(b.pool, "select active from staff where id = 'ghost'"))!.active, false);
+  await refused(b, "admin", "staff.start", { staff: "ghost" }, /second person/);
+  await ok(b, "boss", "staff.start", { staff: "ghost" }); await refused(b, "admin2", "staff.start", { staff: "ghost" }, /already/);
+  await refused(b, "boss", "staff.start", { staff: "teller" }, /no new staff/);
+});
+test("a certificate that starts again keeps the rate of each time, and the days still close", async () => {
+  const c = await customer(b, "Flo"), a = await open(b, c, "cd12", 100_000);
+  await b.pool.query("update deposit set matures = '2026-10-03' where id = $1", [a]); await b.pool.query("insert into product_rate values ('cd12', '2026-10-02', 5)");
+  await until(b, "2026-10-04");
+  assert.deepEqual((await one<{ r: string[] }>(b.pool, "select array_agg(rate::text order by from_day) r from deposit_term where deposit = $1", [a]))!.r, ["3.65", "5"]);
 });

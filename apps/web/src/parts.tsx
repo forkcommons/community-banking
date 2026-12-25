@@ -4,7 +4,7 @@ import { ApiError, call, full, newKey, short, toCents, useData } from "./api.ts"
 import type { Outcome } from "./api.ts";
 import type { Kind, Page } from "./words.ts";
 
-export interface Me { id: string; name: string; role: string; day: string; can: string[]; decides: boolean; bank: { id: Kind; kind: Kind; name: string; what: string; tellerLimit: number; partners: { id: string; name: string }[] } }
+export interface Me { id: string; name: string; role: string; day: string; can: string[]; decides: boolean; bank: { id: string; kind: Kind; name: string; what: string; tellerLimit: number; partners: { id: string; name: string }[] } }
 export interface App { me: Me; tick: number; changed: () => void; go: (page: Page, id?: string) => void; url: (path: string) => string }
 export const Ctx = createContext<App>(null as never);
 export const useApp = (): App => useContext(Ctx);
@@ -52,7 +52,7 @@ export function Act({ type, title, fields, fixed, open, shape, button }: { type:
       const all = { ...fixed, ...input }, o = await call<Outcome>(app.url("commands"), { key, type, input: shape ? shape(all) : all });
       setSay(o.status === "done" ? { cls: "", text: `Done.${note(o)}` } : o.status === "waiting" ? { cls: "wait", text: `It waits for a second person. ${o.why ?? ""}` } : { cls: "fail", text: `Not done. ${o.error ?? ""}` });
       setKey(newKey()); if (o.status === "done") set(start()); if (o.status !== "refused") app.changed();
-    } catch (e) { const x = e as ApiError; setSay({ cls: "fail", text: x.message }); if (x.status !== 0) setKey(newKey()); }
+    } catch (e) { const x = e as ApiError; setSay({ cls: "fail", text: x.message }); if (x.status > 0 && x.status < 500) setKey(newKey()); // after any other trouble the same key makes a second try safe }
     setBusy(false);
   };
   return <details className="act" open={open}><summary>{title}</summary><form onSubmit={(e) => { e.preventDefault(); if (!busy) void send(); }}>
@@ -74,6 +74,6 @@ function note(o: Outcome): string {
 /** Yes and no buttons for something that waits. */
 export function Decide({ yes, no }: { yes: () => Promise<Outcome>; no: () => Promise<Outcome> }): ReactNode {
   const app = useApp(), [busy, setBusy] = useState(false), [say, setSay] = useState("");
-  const run = async (f: () => Promise<Outcome>): Promise<void> => { setBusy(true); setSay(""); try { const o = await f(); if (o.status === "refused") setSay(`Not done. ${o.error ?? ""}`); else app.changed(); } catch (e) { setSay((e as Error).message); } setBusy(false); };
+  const run = async (f: () => Promise<Outcome>): Promise<void> => { setBusy(true); setSay(""); try { const o = await f(); if (o.status === "refused") setSay(`Not done. ${o.error ?? ""}`); else app.changed(); if (o.status === "waiting") setSay(`It waits for another person. ${o.why ?? ""}`); } catch (e) { setSay((e as Error).message); } setBusy(false); };
   return <><div className="yes"><button className="go" disabled={busy} onClick={() => void run(yes)}>Say yes</button><button className="no" disabled={busy} onClick={() => void run(no)}>Say no</button></div>{say && <p className="say fail" role="alert">{say}</p>}</>;
 }

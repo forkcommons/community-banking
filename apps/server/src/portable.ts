@@ -11,7 +11,7 @@ export const FORMAT = "forkcommons-bank-copy/1";
 /** Parents come before children. Sign-in sessions stay out. */
 const TABLES: [string, string][] = [
   ["setting", "key"], ["staff", "id"], ["command", "made_at, key"], ["log", "id"], ["bank_day", "day"], ["close_log", "day"], ["gl", "code"], ["acct", "id"], ["entry", "id"], ["line", "entry, acct"], ["day_balance", "day, gl"],
-  ["customer", "linked_to nulls first, id"], ["product", "id"], ["product_rate", "product, from_day"], ["deposit", "id"], ["interest_paid", "deposit, year"], ["deposit_owner", "deposit, customer"], ["hold", "id"], ["loan", "id"], ["loan_event", "loan, n"], ["loan_part", "loan, n"],
+  ["customer", "linked_to nulls first, id"], ["product", "id"], ["product_rate", "product, from_day"], ["deposit", "id"], ["deposit_term", "deposit, from_day"], ["interest_paid", "deposit, year"], ["deposit_owner", "deposit, customer"], ["hold", "id"], ["loan", "id"], ["loan_event", "loan, n"], ["loan_part", "loan, n"],
   ["bought", "id"], ["notice_out", "seq"], ["notice_in", "at, id"], ["bond", "id"], ["ach_file", "id"], ["ach_item", "file, n"], ["transfer", "id"], ["rule", "id, from_day"],
 ];
 const SEQUENCES = ["customer_no", "deposit_no", "loan_no", "bought_no", "entry_id_seq", "log_id_seq", "hold_id_seq", "transfer_id_seq", "ach_file_id_seq", "notice_out_seq_seq"];

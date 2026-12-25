@@ -3,10 +3,10 @@ import { after, before, test } from "node:test";
 import type { LoanState } from "@cb/engine";
 import { payoff } from "@cb/engine";
 import { many, one, tx } from "../src/db.ts";
-import { receive } from "../src/loans.ts";
+import { receive, testPart } from "../src/loans.ts";
 import type { Notice } from "../src/loans.ts";
 import type { Bank } from "../src/db.ts";
-import { act, bal, bank, clean, customer, deliver, loan, ok, open, refused, until } from "./helpers.ts";
+import { act, answer, bal, bank, clean, customer, deliver, loan, ok, open, refused, until } from "./helpers.ts";
 
 const names = [{ id: "lead", name: "Lead" }, { id: "union", name: "Union" }, { id: "third", name: "Third" }];
 let lead: Bank, union: Bank, third: Bank, banks: Map<string, Bank>;
@@ -81,19 +81,50 @@ test("undo a payment: the loan is as if it never came, and the partners follow",
   await ok(lead, "lender", "loan.undo", { loan: L, n: 2, why: "Test" }); await agree();
   await assert.rejects(lead.pool.query("delete from loan_event"), /cannot be changed/);
 });
+test("a partner in a loan does not raise a credit union's limit for its own loans", async () => {
+  const c = await customer(union, "Gus"); await open(union, c, "share", 500);
+  const l = (await ok<{ loan: string }>(union, "lender", "loan.ask", { customer: c, purpose: "Shop", amount: 120_000_100, rate: "6", count: 60, dueDay: 1, parts: [{ lender: "lead", amount: 100 }] })).loan;
+  await refused(union, "boss", "loan.decide", { loan: l, yes: true }, /10% of the owners/);
+});
+test("the limit for the owner counts linked customers and parts of partners' loans", async () => {
+  const boss = await customer(third, "Fund"), shop = await customer(third, "Fund Shop", "business", { linkedTo: boss }); await third.pool.query("update customer set is_owner = true where id = $1", [boss]);
+  const ask = (await ok<{ loan: string }>(third, "lender", "loan.ask", { customer: shop, purpose: "Shop", amount: 110_000_000, rate: "6", count: 60, dueDay: 1 })).loan;
+  await refused(third, "boss", "loan.decide", { loan: ask, yes: true }, /owner/);
+  const c = await tx(third.pool, (q) => testPart({ q, bank: third, day: "2026-12-10", staff: "system", command: null }, { borrower: "Fund Shop", amount: 110_000_000, rate: "6" }));
+  assert.equal(c.find((f) => f.id === "owner-loans")?.status, "fail");
+});
+test("two yeses at the same moment cannot pass the limit together, and each needs two people", async () => {
+  for (const n of [901, 902]) await third.pool.query("insert into bought (id, lender, loan, borrower, purpose, rate, matures, whole, amount, status) values ($1, 'lead', $2, 'Both Barns', 'Barn', '6', '2030-01-01', 200000000, 80000000, 'offered')", [`P-0${n}`, `L-0${n}`]);
+  const asked = await Promise.all(["P-0901", "P-0902"].map((part) => act(third, "boss", "part.answer", { part, yes: true }))); assert.ok(asked.every((o) => o.status === "waiting"));
+  const got = await Promise.all(asked.map((o) => answer(third, "boss2", o.key))); assert.deepEqual(got.map((o) => o.status).sort(), ["done", "refused"]);
+  await third.pool.query("update notice_out set sent = now() where sent is null"); // the lead has no such loans
+});
+test("a shared loan keeps its rate", async () => refused(lead, "lender", "loan.rate", { loan: L, rate: "25" }, /Partner lenders/));
+test("trouble at one partner does not stop the others", async () => {
+  await lead.pool.query("insert into notice_out (partner, body) values ('union', '{\"type\":\"answer\",\"loan\":\"L-9999\",\"yes\":true}')");
+  const bad: string[] = []; await deliver(banks, (_e, from, to) => { bad.push(`${from}/${to}`); }); assert.deepEqual(bad, ["lead/union"]);
+  await lead.pool.query("update notice_out set sent = now() where sent is null and body->>'loan' = 'L-9999'");
+});
+test("an automatic payment takes a late fee one time", async () => {
+  const c = await customer(lead, "Auto Al"), a = await open(lead, c, "checking", 100), l = await loan(lead, c, { amount: 1_000_000 }); await ok(lead, "lender", "loan.fund", { loan: l, to: "cash" }); await ok(lead, "lender", "loan.autopay", { loan: l, deposit: a });
+  const due = (await state(lead, l)).owed; assert.equal(due[0]!.due, "2027-02-01");
+  await until(lead, "2027-02-18"); await ok(lead, "teller", "cash.in", { deposit: a, amount: 100_000 }); await until(lead, "2027-02-27");
+  assert.equal(await bal(lead, a), -(100_100 - due[0]!.amount), "only the late bill"); await until(lead, "2027-03-02");
+  assert.equal(await bal(lead, a), -(100_100 - 2 * due[0]!.amount - 2_500)); assert.equal((await state(lead, l)).fees, 0);
+});
 test("late: a fee, then no income after 90 days, then a loss and money that comes back", async () => {
   const c = await customer(lead, "Late Lee"), l = await loan(lead, c, { amount: 2_000_000 });
-  await ok(lead, "lender", "loan.fund", { loan: l, to: "cash" }); // first bill on February 1
-  await until(lead, "2027-02-17"); assert.equal((await state(lead, l)).fees, 0);
-  await until(lead, "2027-02-18"); assert.equal((await state(lead, l)).fees, 2_500);
+  await ok(lead, "lender", "loan.fund", { loan: l, to: "cash" }); // first bill on April 1
+  await until(lead, "2027-04-17"); assert.equal((await state(lead, l)).fees, 0);
+  await until(lead, "2027-04-18"); assert.equal((await state(lead, l)).fees, 2_500);
   await ok(lead, "lender", "loan.waive", { loan: l, amount: 500 });
-  await until(lead, "2027-05-05"); assert.equal((await state(lead, l)).stopped, true);
+  await until(lead, "2027-07-05"); assert.equal((await state(lead, l)).stopped, true);
   await ok(lead, "lender", "loan.lose", { loan: l, why: "Shop closed" }); assert.equal(await bal(lead, l), 0);
   await ok(lead, "teller", "loan.pay", { loan: l, amount: 100_000, from: "cash" }); assert.equal((await state(lead, l)).recovered, 100_000);
   await clean(lead);
 });
 test("pay in full: the loan is over", async () => {
-  await until(lead, "2027-05-06"); await agree();
+  await until(lead, "2027-07-06"); await agree();
   const s = await state(lead, L), all = payoff(s); await refused(lead, "teller", "loan.pay", { loan: L, amount: all + 1, from: "cash" }, /more than/);
   await ok(lead, "teller", "loan.pay", { loan: L, amount: all, from: "cash" }); await agree();
   assert.equal((await one<{ status: string }>(union.pool, "select status from bought"))!.status, "paid"); assert.equal(await bal(union, "1210"), 0);

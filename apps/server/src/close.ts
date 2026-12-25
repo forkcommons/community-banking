@@ -1,5 +1,5 @@
 // The end of the bank's day. All of it happens, or none of it.
-import { add, addBusinessDays, addDays, addMonths, advance, CHART, dec, GL, interestDue, isBusinessDay, isMonthEnd, loanPosting, nightInterest, parts, pay, payoff, RuleError, sign, toCents, writeAch, yearOf } from "@cb/engine";
+import { add, addBusinessDays, addDays, addMonths, advance, BILL_DAYS, CHART, dec, GL, interestDue, isBusinessDay, isMonthEnd, loanPosting, nightInterest, parts, pay, payoff, RuleError, sign, toCents, writeAch, yearOf } from "@cb/engine";
 import type { AchEntry, Cents, Day, Posting } from "@cb/engine";
 import { many, one } from "./db.ts";
 import type { Q } from "./db.ts";
@@ -39,7 +39,9 @@ async function payLoans(c: Ctx): Promise<number> {
   const loans = await many<LoanRow>(c.q, `${LOAN} where l.status = 'active' and l.autopay is not null order by l.id for update of l`);
   let n = 0;
   for (const l of loans) {
-    const s = l.state!, due = Math.min(payoff(s), add(s.owed.filter((o) => o.due <= c.day).map((o) => o.amount - o.paid)) + s.fees);
+    const s = l.state!, bills = add(s.owed.filter((o) => o.due <= c.day).map((o) => o.amount - o.paid));
+    // A payment covers the next bill before late fees, when that bill comes soon. So we ask for fees only when no bill comes soon.
+    const soon = s.owed.some((o) => o.due > c.day && o.due <= addDays(c.day, BILL_DAYS) && o.paid < o.amount), due = Math.min(payoff(s), bills + (soon ? 0 : s.fees));
     if (due <= 0) continue;
     const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [l.autopay]);
     if (d?.status !== "open" || available(d) < due) continue; // it stays unpaid, and the late rules start
@@ -98,7 +100,10 @@ async function nightOnBonds(c: Ctx, monthEnd: boolean, next: Day): Promise<void>
 async function renewCertificates(c: Ctx, next: Day): Promise<number> {
   const rows = await many<{ id: string; months: number; rate: string }>(c.q, `select d.id, p.months, (select r.rate from product_rate r where r.product = p.id and r.from_day <= $1 order by r.from_day desc limit 1) rate
     from deposit d join product p on p.id = d.product where p.type = 'certificate' and d.status = 'open' and d.matures <= $1`, [next]);
-  for (const r of rows) await c.q.query("update deposit set opened = $2, matures = $3, rate = $4 where id = $1", [r.id, next, addMonths(next, r.months), r.rate]);
+  for (const r of rows) {
+    await c.q.query("update deposit set opened = $2, matures = $3, rate = $4 where id = $1", [r.id, next, addMonths(next, r.months), r.rate]);
+    await c.q.query("insert into deposit_term values ($1, $2, $3)", [r.id, next, r.rate]);
+  }
   return rows.length;
 }
 /** Sets aside money for bad loans: a fixed part of all loans that we own. */

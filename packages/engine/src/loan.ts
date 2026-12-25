@@ -160,7 +160,7 @@ export function apply(from: LoanState, t: LoanTerms, e: LoanEvent): LoanState {
     case "waive": {
       if (e.amount <= 0 || e.amount > from.fees) throw new RuleError("You can waive only fees that are still owed.");
       const fees = from.fees - e.amount;
-      return { ...copy(from), fees, status: from.principal === 0 && fees === 0 ? "paid" : from.status };
+      return { ...copy(from), fees, status: from.principal === 0 && fees === 0 && interestDue(from) === 0 ? "paid" : from.status };
     }
     case "resume": {
       if (!from.stopped) throw new RuleError("This loan already counts its interest.");

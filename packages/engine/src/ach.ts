@@ -14,6 +14,10 @@ export const isCredit = (code: number): boolean => [21, 22, 31, 32].includes(cod
 export const isDebit = (code: number): boolean => [26, 27, 36, 37].includes(code);
 export const RETURN_REASON: Record<string, string> = { R01: "Not enough money", R02: "Account closed", R03: "No such account", R16: "Account frozen" };
 
+/** The amount has ten places in the file. */
+export const ACH_MAX: Cents = 9_999_999_999;
+export const isReturn = (code: number): boolean => [21, 26, 31, 36].includes(code);
+
 export function routingOk(x: string): boolean {
   return /^\d{9}$/.test(x) && add([...x].map((d, i) => Number(d) * [3, 7, 1][i % 3]!)) % 10 === 0;
 }
@@ -74,6 +78,8 @@ export function readAch(text: string): AchFile {
         const e: AchEntry = { code: whole(l.slice(1, 3), n), routing: l.slice(3, 12), account: l.slice(12, 29).trim(), amount: whole(l.slice(29, 39), n), id: l.slice(39, 54).trim(), name: l.slice(54, 76).trim(), trace: l.slice(79, 94) };
         if (!routingOk(e.routing)) bad(n, "the routing number is wrong");
         if (!isCredit(e.code) && !isDebit(e.code)) bad(n, `code ${e.code} is not supported`);
+        if (e.amount === 0) bad(n, "the amount is zero");
+        if (!/^\d{15}$/.test(e.trace)) bad(n, "the trace number is wrong");
         batch.entries.push(e);
         break;
       }
@@ -102,5 +108,6 @@ export function readAch(text: string): AchFile {
     }
   });
   if (!closed) throw new AchError("The file has no end line.");
+  for (const e of file.batches.flatMap((b) => b.entries)) if (isReturn(e.code) !== (e.returns !== undefined)) throw new AchError(`Transfer ${e.trace}: a return needs a return code and a note with the reason`);
   return file;
 }

@@ -1,7 +1,7 @@
 // Every change to an institution is one of these commands. Nothing else writes money.
 // The same key never runs twice. Big actions wait for a second person.
 import { isDeepStrictEqual } from "node:util";
-import { addBusinessDays, addDays, addMonths, apply, apr, AchError, CHART, day as asDay, dec, earlyPenalty, GL, isCredit, maturity, nightInterest, openLoan, readAch, routingOk, ruleOn, RuleError, schedule, checkAll, toCents } from "@cb/engine";
+import { ACH_MAX, addBusinessDays, addDays, addMonths, apply, apr, AchError, CHART, day as asDay, dec, earlyPenalty, GL, isCredit, maturity, nightInterest, openLoan, readAch, routingOk, ruleOn, RuleError, schedule, checkAll, toCents } from "@cb/engine";
 import type { Basis, Cents, Day, LoanEvent, LoanTerms } from "@cb/engine";
 import { z } from "zod";
 import { closeDay, notePaid } from "./close.ts";
@@ -55,6 +55,7 @@ export async function openDeposit(c: Ctx, x: { customer: string; product: string
   const r = p.type === "certificate" ? (await one<{ rate: string }>(c.q, "select rate from product_rate where product = $1 and from_day <= $2 order by from_day desc limit 1", [p.id, c.day]))?.rate ?? "0" : null;
   await c.q.query("insert into acct (id, gl) values ($1, $2)", [acct, GL.deposits]);
   await c.q.query("insert into deposit (id, number, customer, product, opened, matures, rate) values ($1,$2,$3,$4,$5,$6,$7)", [acct, `7${String(n).padStart(9, "0")}`, x.customer, x.product, c.day, p.months ? addMonths(c.day, p.months) : null, r]);
+  if (r !== null) await c.q.query("insert into deposit_term values ($1, $2, $3)", [acct, c.day, r]);
   await post(c, { kind: x.from === "cash" ? "cash-in" : "move", memo: `First deposit, ${p.name}`, customer: x.customer }, [[src, x.amount], [acct, -x.amount]]);
   await publicMoneyOk(c, await getDeposit(c, acct));
   return acct;
@@ -102,7 +103,7 @@ export const COMMANDS = {
       const interest = toCents(dec(d.accrued)), pay = Math.max(0, interest);
       const kept = d.type === "certificate" && d.matures && d.rate ? Math.min(d.balance + pay, earlyPenalty(d.balance, d.rate, d.penalty_days, d.opened, c.day, d.matures)) : 0;
       const out = d.balance + pay - kept;
-      await post(c, { kind: "close", memo: `Account ${deposit} closed${kept ? `, early penalty ${usd(kept)}` : ""}`, customer: d.customer }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.inFees, -kept], [GL.cash, -out]]);
+      if (d.balance !== 0 || interest !== 0) await post(c, { kind: "close", memo: `Account ${deposit} closed${kept ? `, early penalty ${usd(kept)}` : ""}`, customer: d.customer }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.inFees, -kept], [GL.cash, -out]]);
       await c.q.query("update deposit set status = 'closed', closed = $2, accrued = 0 where id = $1", [deposit, c.day]);
       await notePaid(c, [deposit], [pay]);
       return { paid: out, interest: pay, penalty: kept };
@@ -153,8 +154,8 @@ export const COMMANDS = {
       for (const l of lines) if (/^A-/.test(l.acct)) {
         const d = await getDeposit(c, l.acct);
         // Take back, or give back, the interest that this money earned since that day.
-        const rates = await many<{ rate: string; from_day: Day }>(c.q, "select rate, from_day from product_rate where product = $1 order by from_day desc", [d.product]);
-        const rateOn = (n: Day): string => d.rate ?? rates.find((x) => x.from_day <= n)?.rate ?? "0";
+        const rates = await many<{ rate: string; from_day: Day }>(c.q, d.type === "certificate" ? "select rate, from_day from deposit_term where deposit = $1 order by from_day desc" : "select rate, from_day from product_rate where product = $1 order by from_day desc", [d.type === "certificate" ? d.id : d.product]);
+        const rateOn = (n: Day): string => rates.find((x) => x.from_day <= n)?.rate ?? "0";
         if (d.balance + l.amount < 0) throw new RuleError(`The customer already used this money. Account ${d.id} would go below zero.`);
         let per = dec(0);
         for (let n = e.day; n < c.day; n = addDays(n, 1)) per = per.plus(nightInterest(Math.abs(l.amount), rateOn(n)).times(Math.sign(l.amount)));
@@ -168,7 +169,7 @@ export const COMMANDS = {
     },
   }),
   "transfer.send": def({
-    title: "Send money to another bank", who: TELLERS, input: z.strictObject({ deposit: id, name: text, routing: z.string().refine(routingOk, "That is not a good routing number."), account: z.string().regex(/^[0-9A-Za-z-]{1,17}$/), type: z.enum(["checking", "savings"]), amount: money }),
+    title: "Send money to another bank", who: TELLERS, input: z.strictObject({ deposit: id, name: text, routing: z.string().refine(routingOk, "That is not a good routing number."), account: z.string().regex(/^[0-9A-Za-z-]{1,17}$/), type: z.enum(["checking", "savings"]), amount: money.max(ACH_MAX, "One transfer can hold at most $99,999,999.99.") }),
     second: (c, x) => (x.amount > c.bank.cfg.tellerLimit ? `A transfer above ${usd(c.bank.cfg.tellerLimit)} needs a second person.` : null),
     run: async (c, x) => {
       const d = await getDeposit(c, x.deposit); mustHave(d, x.amount);
@@ -189,7 +190,7 @@ export const COMMANDS = {
       if (x.parts.some((p) => !c.bank.cfg.partners.some((k) => k.id === p.lender))) throw new RuleError("That lender is not a partner.");
       if (c.bank.cfg.kind === "cu" && !(await isMember(c, x.customer))) throw new RuleError("A credit union lends to its members. Open a share account first.");
       if (x.fee >= x.amount) throw new RuleError("The fee is larger than the loan.");
-      const own = x.amount - shared, checks = await testLoan(c, { customer: x.customer, ownPart: own, rate: x.rate, shared: x.parts.length > 0 });
+      const own = x.amount - shared, checks = await testLoan(c, { customer: x.customer, ownPart: own, rate: x.rate });
       const terms: LoanTerms = { principal: x.amount, rate: x.rate, basis: x.basis as Basis, start: c.day, firstDue: firstDueFor(c.day, x.dueDay), count: x.count, dueDay: x.dueDay, lateFee: x.lateFee, graceDays: x.graceDays, order: ["interest", "principal", "fees"] };
       const lid = no(await nextNo(c, "loan_no"), "L", 4);
       await c.q.query("insert into acct (id, gl) values ($1, $2)", [lid, GL.loans]);
@@ -205,7 +206,7 @@ export const COMMANDS = {
       if (l.status !== "asked") throw new RuleError("This loan was decided before.");
       if (l.asked_by === c.staff) throw new RuleError("A second person must decide. You wrote this application.");
       if (!x.yes) { if (!x.why) throw new RuleError("Write down why. The borrower has a right to know."); await c.q.query("update loan set status = 'declined' where id = $1", [l.id]); return { loan: l.id, status: "declined" }; }
-      const checks = await testLoan(c, { customer: l.customer, ownPart: l.own_part, rate: l.terms.rate, shared: l.weights.length > 1, id: l.id });
+      const checks = await testLoan(c, { customer: l.customer, ownPart: l.own_part, rate: l.terms.rate, id: l.id });
       mustPass(checks);
       await c.q.query("update loan set status = 'approved', checks = $2 where id = $1", [l.id, JSON.stringify(checks)]);
       for (const p of await many<{ lender: string; amount: Cents }>(c.q, "select lender, amount from loan_part where loan = $1", [l.id])) await send(c, p.lender, { type: "offer", loan: l.id, borrower: l.borrower, purpose: l.purpose, rate: l.terms.rate, matures: maturity(l.terms), whole: l.terms.principal, amount: p.amount });
@@ -228,12 +229,12 @@ export const COMMANDS = {
       const l = await getLoan(c, x.loan);
       if (l.status !== "approved") throw new RuleError("This loan is not approved.");
       if (await one(c.q, "select 1 from loan_part where loan = $1 and status <> 'accepted'", [l.id])) throw new RuleError("Not every partner lender said yes yet.");
-      mustPass(await testLoan(c, { customer: l.customer, ownPart: l.own_part, rate: l.terms.rate, shared: l.weights.length > 1, id: l.id }));
+      mustPass(await testLoan(c, { customer: l.customer, ownPart: l.own_part, rate: l.terms.rate, id: l.id }));
       const terms: LoanTerms = { ...l.terms, start: c.day, firstDue: firstDueFor(c.day, l.terms.dueDay!) };
       await c.q.query("update loan set terms = $2, apr = $3 where id = $1", [l.id, terms, aprOf(terms, l.fee)]);
       l.terms = terms;
       if (x.to !== "cash") { const d = await getDeposit(c, x.to); if (d.customer !== l.customer) throw new RuleError("The money must go to the borrower's own account."); if (d.type === "certificate") throw new RuleError("Choose a checking or savings account."); }
-      const entry = await moveLoan(c, l, openLoan(terms), GL.cash, { kind: "loan-out", memo: `Loan ${l.id} paid out` }), dest = x.to === "cash" ? GL.cash : x.to;
+      const entry = await moveLoan(c, l, openLoan(terms), GL.cash, { kind: x.to === "cash" ? "loan-out-cash" : "loan-out", memo: `Loan ${l.id} paid out` }), dest = x.to === "cash" ? GL.cash : x.to;
       if (x.to !== "cash") await post(c, { kind: "loan-out", memo: `Money from loan ${l.id}`, customer: l.customer }, [[GL.cash, terms.principal], [x.to, -terms.principal]]);
       if (l.fee > 0) await post(c, { kind: "fee", memo: `Fee for loan ${l.id}`, customer: l.customer }, [[dest, l.fee], [GL.inFees, -l.fee]]);
       return { loan: l.id, entry };
@@ -250,6 +251,7 @@ export const COMMANDS = {
   "loan.rate": def({
     title: "Change a loan's rate", who: LENDERS, input: z.strictObject({ loan: id, rate }), second: () => "A new rate needs a second person.",
     run: async (c, x) => {
+      if ((await getLoan(c, x.loan)).weights.length > 1) throw new RuleError("Partner lenders own parts of this loan at the old rate. Its rate cannot change here.");
       const rules = await loadRules(c.q, c.bank.cfg.kind), top = ruleOn(rules, "top-rate", c.bank.cfg.kind, c.day);
       if (top && Number(x.rate) > Number(top.value)) throw new RuleError(`The law does not allow this. The highest rate is ${top.value}%.`);
       return change(c, x.loan, { type: "rate", day: c.day, rate: x.rate }, `New rate ${x.rate}%`);
@@ -263,7 +265,7 @@ export const COMMANDS = {
     run: async (c, x) => { const l = await activeLoan(c, x.loan); if (x.deposit) { const d = await getDeposit(c, x.deposit); if (d.customer !== l.customer || d.type === "certificate") throw new RuleError("Choose a checking or savings account of the borrower."); } await c.q.query("update loan set autopay = $2 where id = $1", [l.id, x.deposit]); return { loan: l.id }; },
   }),
   "part.answer": def({
-    title: "Answer a partner's offer", who: BOSSES, input: z.strictObject({ part: id, yes: z.boolean() }),
+    title: "Answer a partner's offer", who: BOSSES, input: z.strictObject({ part: id, yes: z.boolean() }), second: (_c, x) => (x.yes ? "Buying a part of a loan needs a second person." : null),
     run: async (c, x) => {
       const b = await one<BoughtRow>(c.q, "select * from bought where id = $1 for update", [x.part]);
       if (b?.status !== "offered") throw new RuleError("There is no open offer with that number.");
@@ -279,6 +281,7 @@ export const COMMANDS = {
     run: async (c, x) => {
       for (const l of x.lines) if (!JOURNAL.has(l.account)) throw new RuleError(`${CHART.find((a) => a.code === l.account)?.name ?? l.account} cannot be changed by hand.`);
       if (x.lines.reduce((t, l) => t + l.amount, 0) !== 0) throw new RuleError("The two sides do not add up to zero.");
+      if (x.lines.some((l) => l.amount === 0)) throw new RuleError("An amount must not be zero.");
       if (new Set(x.lines.map((l) => l.account)).size !== x.lines.length) throw new RuleError("Use each line of the books once.");
       return { entry: await post(c, { kind: "journal", memo: x.memo }, x.lines.map((l) => [l.account, l.amount])) };
     },
@@ -308,9 +311,20 @@ export const COMMANDS = {
     title: "Add a staff member", who: ADMIN, input: z.strictObject({ id: z.string().regex(/^[a-z][a-z0-9.-]{1,30}$/), name: text, role: z.enum(["teller", "lender", "manager", "auditor", "admin"]), password: z.string().min(12, "Use at least 12 letters.").max(200) }),
     run: async (c, x) => {
       const secret = newTotpSecret();
-      const r = await c.q.query("insert into staff (id, name, role, password, totp) values ($1,$2,$3,$4,$5) on conflict do nothing", [x.id, x.name, x.role, hashPassword(x.password), hide(secret)]);
+      const r = await c.q.query("insert into staff (id, name, role, password, totp, active) values ($1,$2,$3,$4,$5,false) on conflict do nothing", [x.id, x.name, x.role, hashPassword(x.password), hide(secret)]);
       if (!r.rowCount) throw new RuleError("That name is taken.");
       return { staff: x.id };
+    },
+  }),
+  // One person sets the password. Another person starts the account and gets the phone code. So nobody can sign in as a person that they made up.
+  "staff.start": def({
+    title: "Let a new staff member start", who: ["manager", "admin"], input: z.strictObject({ staff: text }),
+    run: async (c, x) => {
+      const maker = await one<{ made_by: string }>(c.q, "select made_by from command where type = 'staff.add' and status = 'done' and input->>'id' = $1", [x.staff]);
+      if (!maker) throw new RuleError("There is no new staff member with that name.");
+      if (maker.made_by === c.staff) throw new RuleError("A second person must do this. You added this person.");
+      if (!(await c.q.query("update staff set active = true where id = $1 and not active and totp_step = 0", [x.staff])).rowCount) throw new RuleError("This person can sign in already.");
+      return { staff: x.staff };
     },
   }),
   "export.make": def({
@@ -343,6 +357,8 @@ async function receiveAch(c: Ctx, content: string): Promise<object> {
   const add2 = (credit: boolean): Cents => all.filter((x) => isCredit(x.e.code) === credit).reduce((t, x) => t + x.e.amount, 0);
   const file = await one<{ id: number }>(c.q, "insert into ach_file (way, day, hash, content, items, debit, credit) values ('in',$1,$2,$3,$4,$5,$6) on conflict (hash) do nothing returning id", [c.day, sha256(content.replaceAll("\r", "")), content, all.length, add2(false), add2(true)]);
   if (!file) throw new RuleError("This file was loaded before. Nothing was posted twice.");
+  // Lock every account in the file first. Then nobody can empty or close one between our look and our entry.
+  await c.q.query("select 1 from acct where id in (select id from deposit where number = any($1) union select deposit from transfer where trace = any($2)) order by id for update", [all.map((x) => x.e.account), all.flatMap((x) => x.e.returns?.trace ?? [])]);
   let done = 0, refused = 0, n = 0;
   for (const { e, b } of all) {
     n++;
@@ -369,7 +385,7 @@ export interface Outcome { status: "waiting" | "done" | "refused" | "declined"; 
 export class BadRequest extends Error { code: number; constructor(message: string, code = 400) { super(message); this.code = code; } }
 interface CommandRow { key: string; type: string; input: object; status: Outcome["status"]; why: string | null; result: object | null; error: string | null; made_by: string }
 const outcome = (r: CommandRow): Outcome => ({ status: r.status, key: r.key, type: r.type, why: r.why, result: r.result, error: r.error });
-const hidden = (type: string, x: object): object => (type === "staff.add" ? { ...x, password: "(hidden)" } : type === "customer.add" && "taxId" in x && typeof x.taxId === "string" ? { ...x, taxId: `(ends in ${x.taxId.slice(-4)})` } : x);
+const hidden = (type: string, x: object): object => (type === "staff.add" ? { ...x, password: "(hidden)" }  : type === "ach.receive" && "content" in x ? { file: sha256(String(x.content)) } : type === "customer.add" && "taxId" in x && typeof x.taxId === "string" ? { ...x, taxId: `(ends in ${x.taxId.slice(-4)})` } : x);
 
 /** Runs a command once. A second call with the same key gives the first answer again. */
 export async function run(bank: Bank, staff: { id: string; role: Role }, key: string, type: string, raw: unknown): Promise<Outcome> {

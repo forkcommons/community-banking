@@ -11,6 +11,7 @@ export interface Note { kind: string; memo: string; customer?: string | null; un
 /** Writes one entry. The database checks again that it adds up to zero. */
 export async function post(c: Ctx, note: Note, lines: Posting | [string, Cents][]): Promise<number> {
   const list = [...lines].filter(([, v]) => v !== 0);
+  if (!list.length) throw new Error(`${note.memo}: there is nothing to write`);
   if (add(list.map(([, v]) => v)) !== 0) throw new Error(`${note.memo}: the lines do not add up to zero`);
   if (new Set(list.map(([a]) => a)).size !== list.length) throw new Error(`${note.memo}: an account is there twice`);
   // Lock accounts in one fixed order, so two pieces of work cannot wait for each other.

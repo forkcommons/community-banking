@@ -6,7 +6,7 @@ import type { FastifyInstance } from "fastify";
 import { createDatabase, many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import { exportAll, importAll } from "../src/portable.ts";
-import { hashPassword, hide, newTotpSecret, show, totp } from "../src/secrets.ts";
+import { hashPassword, hide, newTotpSecret, sha256, show, totp } from "../src/secrets.ts";
 import { buildServer } from "../src/server.ts";
 import { bank, customer, loan, ok, open, until } from "./helpers.ts";
 
@@ -22,6 +22,8 @@ before(async () => {
 after(async () => { await app.close(); await b.pool.end(); });
 const post = (url: string, payload: object, headers: object = {}): ReturnType<FastifyInstance["inject"]> => app.inject({ method: "POST", url, payload, headers: { ...HOST, ...headers } }) as never;
 const cookieOf = (r: { headers: Record<string, unknown> }): string => String(r.headers["set-cookie"]).split(";")[0]!;
+/** Signs a person in without a password, for tests of other things. */
+const session = async (staff: string): Promise<string> => { const t = randomUUID(); await b.pool.query("insert into session (token_hash, staff, expires) values ($1, $2, now() + interval '5 minutes')", [sha256(t), staff]); return `cb_web=${t}`; };
 const login = (user: string, password: string, code: string): ReturnType<FastifyInstance["inject"]> => post("/api/web/login", { user, password, code });
 
 test("the one-time code follows the public standard", () => assert.equal(totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 59_000), "287082"));
@@ -38,7 +40,24 @@ test("sign in: name, password and code. A code works once.", async () => {
 test("five mistakes lock the name", async () => {
   for (let i = 0; i < 5; i++) await login("admin", "wrong", "000000");
   assert.equal((await login("admin", "a long password", totp(secret, Date.now()))).statusCode, 401);
-  await b.pool.query("update staff set locked_until = null where id = 'admin'");
+  await b.pool.query("update staff set locked_until = null, failed = 0 where id = 'admin'");
+  // Many tries at one moment count too. The right password in the last one does not help.
+  const all = await Promise.all(Array.from({ length: 12 }, () => login("admin", "wrong", "000000"))); assert.ok(all.every((r) => r.statusCode === 401));
+  assert.equal((await login("admin", "a long password", totp(secret, Date.now()))).statusCode, 401);
+  await b.pool.query("update staff set locked_until = null, failed = 0 where id = 'admin'");
+});
+test("a full copy needs a second person, the same admin, and the same day", async () => {
+  const mine = await session("admin2"), boss = await session("boss"), key = randomUUID(), get = (as: string): ReturnType<FastifyInstance["inject"]> => app.inject({ url: `/api/web/copy/${key}`, headers: { cookie: as } }) as never;
+  assert.equal((await post("/api/web/commands", { key, type: "export.make", input: { why: "Test" } }, { cookie: mine })).json().status, "waiting"); assert.equal((await get(mine)).statusCode, 403);
+  assert.equal((await post(`/api/web/commands/${key}/decide`, { yes: true }, { cookie: mine })).statusCode, 403); assert.equal((await post(`/api/web/commands/${key}/decide`, { yes: true }, { cookie: boss })).json().status, "done");
+  assert.equal((await get(boss)).statusCode, 403); assert.equal((await get(await session("admin"))).statusCode, 403);
+  const r = await get(mine); assert.equal(r.statusCode, 200); assert.match(r.body, /"end":true/);
+  await b.pool.query("update command set decided_at = now() - interval '25 hours' where key = $1", [key]); assert.equal((await get(mine)).statusCode, 403);
+});
+test("an action that worked is never reported as failed because a partner has trouble", async () => {
+  await b.pool.query("insert into notice_out (partner, body) values ('web', '{\"type\":\"answer\",\"loan\":\"L-9999\",\"yes\":true}')");
+  const r = await post("/api/web/commands", { key: randomUUID(), type: "cash.in", input: { deposit: acct, amount: 100 } }, { cookie: await session("teller") }); assert.equal(r.statusCode, 200); assert.equal(r.json().status, "done");
+  await b.pool.query("update notice_out set sent = now()");
 });
 test("another website, a stranger and the wrong job are all stopped", async () => {
   const cookie = cookieOf(await post("/api/web/demo", { role: "teller" })), cmd = { key: randomUUID(), type: "cash.in", input: { deposit: acct, amount: 100 } };
@@ -60,17 +79,21 @@ test("every page of data opens for the auditor, and only after sign-in", async (
   assert.equal((await app.inject({ url: `/api/web/copy/${randomUUID()}`, headers: { cookie } })).statusCode, 403);
   assert.equal((await post("/api/web/commands", { key: randomUUID(), type: "cash.in", input: { deposit: acct, amount: 1 } }, { cookie })).statusCode, 403);
 });
-test("a new staff member gets a phone code, and nobody can see it after the first sign-in", async () => {
-  const cookie = cookieOf(await login("admin", "a long password", totp(secret, Date.now() + 30_000))), code = (who: string): ReturnType<FastifyInstance["inject"]> => app.inject({ url: `/api/web/staff/${who}/code`, headers: { cookie } }) as never;
+test("only the second person sees the phone code of a new staff member, and only until the first sign-in", async () => {
+  const cookie = cookieOf(await login("admin", "a long password", totp(secret, Date.now() + 30_000))), code = (who: string, as: string): ReturnType<FastifyInstance["inject"]> => app.inject({ url: `/api/web/staff/${who}/code`, headers: { cookie: as } }) as never;
   const made = await post("/api/web/commands", { key: randomUUID(), type: "staff.add", input: { id: "newbie", name: "New", role: "teller", password: "correct horse battery" } }, { cookie });
   assert.equal(made.json().status, "done", made.body); assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from command where input::text like '%battery%'"))!.n, 0);
-  const phone = (await code("newbie")).json().code as string;
+  assert.equal((await code("newbie", cookie)).statusCode, 404); assert.equal((await login("newbie", "correct horse battery", "123456")).statusCode, 401);
+  const boss = await session("boss"); assert.equal((await post("/api/web/commands", { key: randomUUID(), type: "staff.start", input: { staff: "newbie" } }, { cookie: boss })).json().status, "done");
+  assert.equal((await code("newbie", cookie)).statusCode, 404, "the admin knows the password, so the admin must not see the code");
+  const phone = (await code("newbie", boss)).json().code as string;
   assert.equal((await login("newbie", "correct horse battery", totp(phone, Date.now()))).statusCode, 200);
-  assert.equal((await code("newbie")).statusCode, 404);
+  assert.equal((await code("newbie", boss)).statusCode, 404);
 });
 test("the full copy goes into an empty database and comes out the same", async () => {
   const text = (await Array.fromAsync(exportAll(b.pool))).join("");
-  assert.ok(text.includes('"tax_number":"900334444"') && !text.includes("tax_secret") && !text.includes("password"));
+  assert.ok(text.includes('"tax_number":"900334444"') && !text.includes("tax_secret") && !text.includes("totp") && !text.includes("battery"));
+  const stored = (await one<{ password: string }>(b.pool, "select password from staff where id = 'newbie'"))!.password; assert.ok(!text.includes(stored.slice(0, 20)));
   const lines = (t: string): AsyncIterable<Buffer> => Readable.from([Buffer.from(t)]);
   const pool = await createDatabase("test_copy", true);
   for (const bad of [text.replace('"amount":5000}', '"amount":5001}'), text.split("\n").slice(0, -2).join("\n"), text.replace(/\n\{"table":"loan_event".*?\n/, "\n"), '{"format":"x"}\n']) { assert.notEqual(bad, text); await assert.rejects(importAll(pool, lines(bad))); }

@@ -10,9 +10,9 @@ import { explain, KIND_LABEL, PAGES, ROLES } from "./words.ts";
 import type { Kind, Page } from "./words.ts";
 import "./style.css";
 
-interface BankInfo { id: Kind; kind: Kind; name: string; what: string; demo: boolean; day: string }
-interface Place { bank: Kind | ""; page: Page; id: string }
-function read(): Place { const [bank = "", page = "today", id = ""] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent); return { bank: bank in KIND_LABEL ? (bank as Kind) : "", page: PAGES.some((p) => p.id === page) ? (page as Page) : "today", id }; }
+interface BankInfo { id: string; kind: Kind; name: string; what: string; demo: boolean; day: string }
+interface Place { bank: string; page: Page; id: string }
+function read(): Place { const [bank = "", page = "today", id = ""] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent); return { bank, page: PAGES.some((p) => p.id === page) ? (page as Page) : "today", id }; }
 
 function Root(): ReactNode {
   const [at, setAt] = useState(read), banks = useData<BankInfo[]>("banks");

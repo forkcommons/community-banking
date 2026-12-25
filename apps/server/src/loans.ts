@@ -33,11 +33,14 @@ export async function owes(c: Ctx, customer: string, notLoan = ""): Promise<Cent
     + coalesce((select sum(case when b.status = 'active' then (b.part->>'principal')::bigint else b.amount end) from bought b join grp on lower(grp.name) = lower(b.borrower) where b.status in ('accepted','active')), 0))::bigint total`, [customer, notLoan]);
   return r?.total ?? 0;
 }
-export async function testLoan(c: Ctx, l: { customer: string; ownPart: Cents; rate: string; shared: boolean; id?: string }): Promise<Finding[]> {
-  const who = await one<{ is_owner: boolean }>(c.q, "select is_owner from customer where id = $1", [l.customer]);
+/** Two people must not say yes to the same borrower at one moment, each without seeing the other loan. */
+const oneAtATime = (c: Ctx): Promise<unknown> => c.q.query("select pg_advisory_xact_lock(1)");
+export async function testLoan(c: Ctx, l: { customer: string; ownPart: Cents; rate: string; id?: string }): Promise<Finding[]> {
+  await oneAtATime(c);
+  const who = await one<{ is_owner: boolean }>(c.q, "select c.is_owner or coalesce(r.is_owner, false) is_owner from customer c left join customer r on r.id = c.linked_to where c.id = $1", [l.customer]);
   if (!who) throw new RuleError(`There is no customer ${l.customer}.`);
   const t = totals(await trial(c.q));
-  return checkLoan(await loadRules(c.q, c.bank.cfg.kind), c.bank.cfg.kind, c.day, t.ownersMoney, { ownPart: l.ownPart, rate: l.rate, owesNow: await owes(c, l.customer, l.id), isShared: l.shared, toOwner: who.is_owner });
+  return checkLoan(await loadRules(c.q, c.bank.cfg.kind), c.bank.cfg.kind, c.day, t.ownersMoney, { ownPart: l.ownPart, rate: l.rate, owesNow: await owes(c, l.customer, l.id), isShared: false, toOwner: who.is_owner });
 }
 export function mustPass(checks: Finding[]): void {
   const bad = checks.filter((f) => f.status === "fail");
@@ -144,10 +147,11 @@ export async function receive(c: Ctx, partner: string, seq: number, n: Notice): 
 }
 /** Our own limits, tested before we say yes to a part of a partner's loan. */
 export async function testPart(c: Ctx, x: { borrower: string; amount: Cents; rate: string }, notPart = ""): Promise<Finding[]> {
-  const known = await one<{ id: string }>(c.q, "select id from customer where lower(name) = lower($1)", [x.borrower]);
+  await oneAtATime(c);
+  const known = await one<{ id: string; is_owner: boolean }>(c.q, "select c.id, c.is_owner or coalesce(r.is_owner, false) is_owner from customer c left join customer r on r.id = c.linked_to where lower(c.name) = lower($1) order by 2 desc, 1 limit 1", [x.borrower]);
   const other = await one<{ total: Cents }>(c.q, "select coalesce(sum(case when status = 'active' then (part->>'principal')::bigint else amount end), 0)::bigint total from bought where lower(borrower) = lower($1) and status in ('accepted','active') and id <> $2", [x.borrower, notPart]);
   const t = totals(await trial(c.q));
-  return checkLoan(await loadRules(c.q, c.bank.cfg.kind), c.bank.cfg.kind, c.day, t.ownersMoney, { ownPart: x.amount, rate: x.rate, owesNow: known ? await owes(c, known.id) : other!.total, isShared: true, toOwner: false });
+  return checkLoan(await loadRules(c.q, c.bank.cfg.kind), c.bank.cfg.kind, c.day, t.ownersMoney, { ownPart: x.amount, rate: x.rate, owesNow: known ? await owes(c, known.id) : other!.total, isShared: true, toOwner: known?.is_owner ?? false });
 }
 export const wholeOf = (weights: readonly number[]): number => add(weights);
 export const ownPart = (whole: Cents, weights: readonly number[]): Cents => split(whole, weights)[0]!;

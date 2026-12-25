@@ -1,11 +1,13 @@
 // Passwords, one-time codes and secret storage for tax numbers. Only Node's own crypto library.
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
 
 export const sha256 = (x: string | Buffer): string => createHash("sha256").update(x).digest("hex");
 export function hashPassword(p: string): string { const salt = randomBytes(16); return `${salt.toString("hex")}:${scryptSync(p, salt, 32, { N: 2 ** 15, r: 8, p: 1, maxmem: 2 ** 26 }).toString("hex")}`; }
-export function passwordOk(p: string, stored: string): boolean {
+/** This is slow on purpose, so it runs beside other work and does not hold it up. */
+export async function passwordOk(p: string, stored: string): Promise<boolean> {
   const [salt, want] = stored.split(":") as [string, string];
-  return timingSafeEqual(scryptSync(p, Buffer.from(salt, "hex"), 32, { N: 2 ** 15, r: 8, p: 1, maxmem: 2 ** 26 }), Buffer.from(want, "hex"));
+  const got = await new Promise<Buffer>((yes, no) => { scrypt(p, Buffer.from(salt, "hex"), 32, { N: 2 ** 15, r: 8, p: 1, maxmem: 2 ** 26 }, (e, k) => { if (e) no(e); else yes(k); }); });
+  return timingSafeEqual(got, Buffer.from(want, "hex"));
 }
 
 const ABC = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";

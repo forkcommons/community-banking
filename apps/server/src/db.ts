@@ -11,7 +11,12 @@ export interface Config { id: string; kind: Kind; name: string; what: string; ow
 export interface Bank { id: string; pool: pg.Pool; cfg: Config }
 
 const url = (id: string): string => (process.env["CB_DATABASE_URL"] ?? "postgresql:///cb_{id}?host=/var/run/postgresql").replace("{id}", id);
-export const openPool = (id: string): pg.Pool => new pg.Pool({ connectionString: url(id), max: 8 });
+export function openPool(id: string): pg.Pool {
+  const pool = new pg.Pool({ connectionString: url(id), max: 8 });
+  // A restart of the database breaks idle connections. The pool makes new ones. Without this line the whole program would stop.
+  pool.on("error", (e) => { console.error(`database ${id}: ${e.message}`); });
+  return pool;
+}
 
 export async function openBank(id: string): Promise<Bank> {
   const pool = openPool(id);
