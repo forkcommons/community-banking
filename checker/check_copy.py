@@ -1,0 +1,187 @@
+"""Checks a full copy of an institution, without any of the bank's own code.
+
+It adds up every ledger line, plays every loan again from its first day, and works out the interest of
+every deposit account for every night. Then it compares all of it with what the bank says.
+Usage: uv run check_copy.py <full-copy.ndjson> [more copies]
+"""
+
+import hashlib
+import json
+import sys
+from collections import defaultdict
+from datetime import date, timedelta
+from fractions import Fraction
+from typing import Any
+
+from check_loans import Loan, cents
+
+Row = dict[str, Any]
+ONE = timedelta(days=1)
+YEAR = 36500 * 10_000  # a rate has at most four decimals, so interest is a whole number of these small parts
+
+
+def read(path: str) -> tuple[dict[str, list[Row]], list[str]]:
+    tables: dict[str, list[Row]] = defaultdict(list)
+    bad: list[str] = []
+    digest = hashlib.sha256()
+    end: Row | None = None
+    with open(path, "rb") as f:
+        for raw in f:
+            row = json.loads(raw)
+            if row.get("end"):
+                end = row
+                break
+            digest.update(raw)
+            if "table" in row:
+                tables[row["table"]].append(row["row"])
+    if end is None:
+        return tables, ["the copy is cut off"]
+    if end["sha256"] != digest.hexdigest():
+        bad.append("the fingerprint is wrong")
+    bad += [f"{t}: {len(tables[t])} rows, not {n}" for t, n in end["counts"].items() if len(tables[t]) != n]
+    return tables, bad
+
+
+def check_ledger(t: dict[str, list[Row]]) -> tuple[list[str], int]:
+    bad: list[str] = []
+    day_of = {e["id"]: e["day"] for e in t["entry"]}
+    gl_of = {a["id"]: a["gl"] for a in t["acct"]}
+    entry_sum: dict[int, int] = defaultdict(int)
+    balance: dict[str, int] = defaultdict(int)
+    moved: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for line in t["line"]:
+        entry_sum[line["entry"]] += line["amount"]
+        balance[line["acct"]] += line["amount"]
+        moved[day_of[line["entry"]]][gl_of[line["acct"]]] += line["amount"]
+    bad += [f"entry {e} adds up to {v}" for e, v in entry_sum.items() if v]
+    bad += [f"entry {e} has no lines" for e in day_of if e not in entry_sum]
+    bad += [
+        f"account {a['id']}: {a['balance']}, not {balance[a['id']]}"
+        for a in t["acct"]
+        if a["balance"] != balance[a["id"]]
+    ]
+    said = {(d["day"], d["gl"]): d["balance"] for d in t["day_balance"]}
+    total: dict[str, int] = defaultdict(int)
+    days = 0
+    closed = sorted({d["day"] for d in t["day_balance"]})
+    for day in sorted(set(moved) | set(closed)):
+        for gl, v in moved[day].items():
+            total[gl] += v
+        if day in closed:
+            days += 1
+            for gl in {*total, *(g for d, g in said if d == day)}:
+                if said.get((day, gl), 0) != total[gl]:
+                    bad.append(f"{day} line {gl}: {said.get((day, gl))}, not {total[gl]}")
+    return bad, days
+
+
+def check_loans(t: dict[str, list[Row]]) -> tuple[list[str], int]:
+    bad: list[str] = []
+    events: dict[str, list[Row]] = defaultdict(list)
+    undone = {(e["loan"], e["undoes"]) for e in t["loan_event"] if e["undoes"]}
+    for e in t["loan_event"]:
+        if e["type"] != "undo" and (e["loan"], e["n"]) not in undone:
+            events[e["loan"]].append(e)
+    booked = {a["id"]: a["balance"] for a in t["acct"]}
+    n = 0
+    for row in t["loan"]:
+        s = row["state"]
+        if s is None:
+            continue
+        n += 1
+        loan = Loan(row["terms"])
+        for e in sorted(events[row["id"]], key=lambda e: e["n"]):
+            while loan.today < date.fromisoformat(e["day"]):
+                loan.close_day()
+            loan.event({"type": e["type"], **e["data"]})
+        while loan.today < date.fromisoformat(s["day"]):
+            loan.close_day()
+        got = {**loan.answer(), "recovered": loan.recovered}
+        want = {
+            "day": s["day"], "status": s["status"], "principal": s["principal"], "fees": s["fees"], "stopped": s["stopped"],
+            "interest": cents(Fraction(s["accrued"])) if s["status"] == "active" else 0, "interestPaid": s["interestPaid"],
+            "feesPaid": s["feesPaid"], "lost": s["lost"], "recovered": s["recovered"], "bills": [[b["due"], b["amount"], b["paid"]] for b in row["owed"]],
+        }  # fmt: skip
+        if got != want or booked[row["id"]] != loan.principal:
+            bad.append(f"loan {row['id']}: { ({k: (got[k], want[k]) for k in want if got[k] != want[k]}) }")
+    return bad, n
+
+
+def to_cents(parts: int) -> int:
+    return round(Fraction(parts, YEAR))
+
+
+def check_interest(t: dict[str, list[Row]]) -> tuple[list[str], int]:
+    """Works out each night's interest again, from the balance at the end of that day."""
+    bad: list[str] = []
+    entries = {e["id"]: e for e in t["entry"]}
+    lines: dict[str, dict[str, list[tuple[Row, int]]]] = defaultdict(lambda: defaultdict(list))
+    for x in t["line"]:
+        e = entries[x["entry"]]
+        lines[x["acct"]][e["day"]].append((e, -x["amount"]))
+    rates: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    for r in t["product_rate"]:
+        rates[r["product"]].append((r["from_day"], int(Fraction(str(r["rate"])) * 10_000)))
+    today = date.fromisoformat(t["bank_day"][0]["day"])
+    nights = 0
+    for d in t["deposit"]:
+        if d["status"] != "open":
+            continue
+        own = lines[d["id"]]
+        day, balance, earned = date.fromisoformat(min(own)), 0, 0
+
+        def rate(on: str, d: Row = d) -> int:
+            return (
+                int(Fraction(str(d["rate"])) * 10_000)
+                if d["rate"] is not None
+                else max(r for r in rates[d["product"]] if r[0] <= on)[1]
+            )
+
+        while day < today:
+            iso, paid = day.isoformat(), 0
+            for e, amount in own.get(iso, []):
+                if e["kind"] == "interest":
+                    paid += amount
+                    continue
+                balance += amount
+                if e["undoes"]:  # the wrong money earned interest since it came; that goes back too
+                    n = date.fromisoformat(entries[e["undoes"]]["day"])
+                    while n < day:
+                        earned += amount * rate(n.isoformat())
+                        n += ONE
+            earned += max(0, balance) * rate(iso)
+            nights += 1
+            if (day + ONE).day == 1:
+                due = max(0, to_cents(earned))
+                if due != paid:
+                    bad.append(f"account {d['id']}, {iso}: {paid} was paid, not {due}")
+                if due:
+                    earned = 0
+            elif paid:
+                bad.append(f"account {d['id']}, {iso}: interest on a wrong day")
+            balance += paid
+            day += ONE
+        if to_cents(earned) != cents(Fraction(str(d["accrued"]))):
+            bad.append(f"account {d['id']}: {d['accrued']} is waiting, not {to_cents(earned)}")
+    return bad, nights
+
+
+def main() -> int:
+    wrong = 0
+    for path in sys.argv[1:]:
+        tables, bad = read(path)
+        ledger, days = check_ledger(tables)
+        loans, n = check_loans(tables)
+        interest, nights = check_interest(tables)
+        bad += ledger + loans + interest
+        wrong += len(bad)
+        name = tables["setting"][0]["value"]["name"]
+        print(f"{name}: {len(tables['line'])} ledger lines, {days} closed days, {n} loans,", end=" ")
+        print(f"{nights} nights of deposit interest, {len(bad)} mistakes")
+        for b in bad[:8]:
+            print("  ", b)
+    return 1 if wrong or len(sys.argv) < 2 else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

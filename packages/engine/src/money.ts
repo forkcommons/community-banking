@@ -13,7 +13,12 @@ export function cents(x: unknown, name = "amount"): Cents {
   return x;
 }
 /** Rounds an exact number of cents to a whole cent. A half goes to the even cent, so rounding does not lean one way. */
-export const toCents = (x: Decimal): Cents => cents(x.toDecimalPlaces(0, DecimalJs.ROUND_HALF_EVEN).toNumber());
+/**
+ * Rounds to whole cents. Exactly half a cent goes to the even cent.
+ * Division leaves an error far behind the point, for example 0.4999999999999999999999999999999999 in place of 0.5.
+ * So we first round to 15 places. No real amount of interest is that close to half a cent without being half a cent.
+ */
+export const toCents = (x: Decimal): Cents => cents(x.toDecimalPlaces(15).toDecimalPlaces(0, DecimalJs.ROUND_HALF_EVEN).toNumber());
 export const add = (xs: readonly number[]): number => xs.reduce((a, b) => a + b, 0);
 
 /** Splits a total by weights. The parts always add up to the total exactly. Works for a minus total too. */

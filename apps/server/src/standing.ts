@@ -16,5 +16,5 @@ export async function standing(q: Q): Promise<Standing> {
   const rate = await one<{ rate: string | null }>(q, "select max(r) rate from (select (state->>'rate')::numeric r from loan where status = 'active' union all select rate::numeric from bought where status = 'active') x");
   const owner = await one<{ cents: Cents }>(q, `select coalesce(sum(${OWN}), 0)::bigint cents from loan l join customer c on c.id = l.customer where c.is_owner and l.status = 'active'`);
   const gov = await many<{ cents: Cents }>(q, "select sum(-a.balance)::bigint cents from deposit d join acct a on a.id = d.id join customer c on c.id = d.customer where c.kind = 'government' and d.status = 'open' group by coalesce(c.linked_to, c.id)");
-  return { assets: sum.assets, ownersMoney: sum.ownersMoney, topBorrower: top ?? { name: "no one", cents: 0 }, topShared: shared ?? { name: "", cents: 0 }, topRate: rate?.rate ?? "0", toOwner: owner!.cents, publicMoney: gov.map((g) => g.cents), safeBonds: add([t.get("1100") ?? 0]) };
+  return { assets: sum.assets, ownersMoney: sum.ownersMoney, topBorrower: top ?? { name: "no one", cents: 0 }, topShared: shared ?? { name: "", cents: 0 }, topRate: rate?.rate ?? "0", toOwner: owner!.cents, publicMoney: gov.map((g) => g.cents), safeBonds: add([t.get("1100") ?? 0, t.get("1110") ?? 0]) };
 }

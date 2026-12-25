@@ -11,7 +11,6 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-
 # Cases that are not plain schedules, or that we do not match. See docs/engine.md.
 NOT_USED = {
     "UC5": "payments were already missed, so interest grew on the unpaid part",
@@ -68,8 +67,13 @@ def case(name: str, source: str, body: str) -> dict[str, object] | None:
     if "Principal due" not in head or not rows or rows[0]["Nr"]:
         return None
     return {
-        "name": name, "source": source, "basis": basis, "principal": loan["with Principal"],
-        "rate": loan["ANNUAL interest rate %"], "start": day(paid[1]), "n": int(table[1]),
+        "name": name,
+        "source": source,
+        "basis": basis,
+        "principal": loan["with Principal"],
+        "rate": loan["ANNUAL interest rate %"],
+        "start": day(paid[1]),
+        "n": int(table[1]),
         "rows": [[day(r["Date"]), r["Principal due"], r["Interest"], r["Balance of loan"]] for r in rows[1:]],
     }
 

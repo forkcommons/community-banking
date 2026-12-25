@@ -10,6 +10,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -21,3 +22,35 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - run: pnpm build:web
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      CB_ADMIN_URL: postgresql://postgres:ci-only@localhost:5432/postgres
+      CB_DATABASE_URL: postgresql://postgres:ci-only@localhost:5432/cb_{id}
+      CB_SECRET_KEY: "abababababababababababababababababababababababababababababababab"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pipx install uv==0.14.0
+      - run: pnpm test:server
+      - name: The Python code is clean
+        working-directory: checker
+        run: uv run --locked ruff check . && uv run --locked ruff format --check . && uv run --locked pyright
+      - name: Python agrees on 1500 made-up loans
+        run: node packages/engine/test/dump.ts "$RUNNER_TEMP/loans.json" 1500 && uv run --locked --project checker python checker/check_loans.py "$RUNNER_TEMP/loans.json"
+      - name: Four institutions for eight days, over a month end, then Python checks the copies
+        run: pnpm practice 8 "$RUNNER_TEMP" && uv run --locked --project checker python checker/check_copy.py "$RUNNER_TEMP"/{bank,cu,npo,city}.ndjson

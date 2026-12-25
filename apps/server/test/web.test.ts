@@ -51,7 +51,7 @@ test("another website, a stranger and the wrong job are all stopped", async () =
 });
 test("every page of data opens for the auditor, and only after sign-in", async () => {
   const cookie = cookieOf(await login("auditor", "a long password", totp(secret, Date.now()))), c = (await one<{ id: string }>(b.pool, "select id from customer"))!.id;
-  for (const p of ["me", "today", "customers?find=ann", `customers/${c}`, "products", "deposits?find=ann", `deposits/${acct}`, "loans", "loans?late=1", `loans/${L}`, "shared", "books", "entries?gl=1000", "entries/1", "rules", "approvals", "actions", "transfers", "closed", "reports", ...["trial-balance", "call-report", "late-loans", "large-cash", "interest-forms", "closed-days"].flatMap((r) => [`reports/${r}`, `reports/${r}?csv`])]) {
+  for (const p of ["me", "today", "customers?find=ann", `customers/${c}`, "products", "deposits?find=ann", `deposits/${acct}`, "loans", "loans?late=1", `loans/${L}`, "shared", "books", "entries?gl=1000", "entries/1", "rules", "approvals", "actions", "transfers", "closed", "staff", "reports", ...["trial-balance", "call-report", "late-loans", "large-cash", "interest-forms", "closed-days"].flatMap((r) => [`reports/${r}`, `reports/${r}?csv`])]) {
     const r = await app.inject({ url: `/api/web/${p}`, headers: { cookie } }); assert.equal(r.statusCode, 200, `${p}: ${r.body}`); assert.ok(!r.body.includes("900334444"), p);
     assert.equal((await app.inject({ url: `/api/web/${p}` })).statusCode, 401, p);
   }
@@ -59,6 +59,14 @@ test("every page of data opens for the auditor, and only after sign-in", async (
   assert.equal((await app.inject({ url: `/api/web/deposits/${acct}?from=2026-02-31`, headers: { cookie } })).statusCode, 400);
   assert.equal((await app.inject({ url: `/api/web/copy/${randomUUID()}`, headers: { cookie } })).statusCode, 403);
   assert.equal((await post("/api/web/commands", { key: randomUUID(), type: "cash.in", input: { deposit: acct, amount: 1 } }, { cookie })).statusCode, 403);
+});
+test("a new staff member gets a phone code, and nobody can see it after the first sign-in", async () => {
+  const cookie = cookieOf(await login("admin", "a long password", totp(secret, Date.now() + 30_000))), code = (who: string): ReturnType<FastifyInstance["inject"]> => app.inject({ url: `/api/web/staff/${who}/code`, headers: { cookie } }) as never;
+  const made = await post("/api/web/commands", { key: randomUUID(), type: "staff.add", input: { id: "newbie", name: "New", role: "teller", password: "correct horse battery" } }, { cookie });
+  assert.equal(made.json().status, "done", made.body); assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from command where input::text like '%battery%'"))!.n, 0);
+  const phone = (await code("newbie")).json().code as string;
+  assert.equal((await login("newbie", "correct horse battery", totp(phone, Date.now()))).statusCode, 200);
+  assert.equal((await code("newbie")).statusCode, 404);
 });
 test("the full copy goes into an empty database and comes out the same", async () => {
   const text = (await Array.fromAsync(exportAll(b.pool))).join("");

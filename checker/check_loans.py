@@ -104,6 +104,7 @@ class Loan:
     interest_paid: int = 0
     fees_paid: int = 0
     lost: int = 0
+    recovered: int = 0
 
     def __post_init__(self) -> None:
         t = self.t
@@ -138,6 +139,10 @@ class Loan:
                     b.amount = b.paid + room
 
     def pay(self, money: int, principal_only: bool) -> None:
+        if self.status == "lost":
+            self.recovered += money
+            return
+
         def interest(limit: int) -> int:
             owed = cents(self.interest)
             x = min(limit, owed)
@@ -202,6 +207,8 @@ class Loan:
                 self.fees -= e["amount"]
                 if self.fees == 0 and self.principal == 0:
                     self.status = "paid"
+            case "resume":
+                self.stopped = False
             case "lose":
                 self.status, self.lost, self.principal = "lost", self.principal, 0
                 self.interest, self.fees, self.stopped = Fraction(0), 0, False

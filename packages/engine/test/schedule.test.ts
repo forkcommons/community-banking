@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { addMonths, dayOfMonth, schedule } from "../src/index.ts";
+import { addMonths, dayOfMonth, dec, schedule, toCents } from "../src/index.ts";
 import type { Basis } from "../src/index.ts";
 
 interface Case { name: string; basis: string; principal: string; rate: string; start: string; n: number; rows: [string, string, string, string][] }
@@ -18,4 +18,11 @@ test("schedules match the worked examples from Apache Fineract", () => {
     if (a !== b) bad.push(`${x.name} (${x.basis} ${x.principal} ${x.rate} ${x.start} day ${dayOfMonth(x.start)} n=${x.n})\n  ours ${a.split("\n").slice(0, 2).join(" | ")} ... ${a.split("\n").at(-1)}\n  want ${b.split("\n").slice(0, 2).join(" | ")} ... ${b.split("\n").at(-1)}`);
   }
   assert.equal(bad.length, 0, `${bad.length} of ${cases.length} differ:\n${bad.join("\n")}`);
+});
+
+test("exactly half a cent of interest goes to the even cent", () => {
+  // The Python checker found this loan. A rounding error far behind the point used to decide, and the payment was one cent too low.
+  const s = schedule({ principal: 10_444_258, rate: "7.25", basis: "actual/365", start: "2026-10-20", firstDue: "2026-11-23", count: 120, dueDay: 23 });
+  assert.equal(s.payment, 122_719);
+  assert.equal(toCents(dec(1).div(3).times(1.5)), 0); assert.equal(toCents(dec(1).div(3).times(4.5)), 2);
 });

@@ -4,16 +4,26 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.34.9",
-  "engines": { "node": ">=22.18" },
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "build": "node scripts/build.ts",
-    "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "build:web": "pnpm -C apps/web build",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.workspace.json && pnpm -C apps/web typecheck",
+    "test": "node --test test/*.test.ts packages/engine/test/*.test.ts",
+    "test:server": "pnpm -C apps/server test",
+    "practice": "pnpm -C apps/server seed --replace",
+    "start": "pnpm -C apps/server start"
   },
   "devDependencies": {
     "@types/node": "26.6.12",
     "esbuild": "0.28.2",
     "typescript": "7.1.2"
   },
-  "pnpm": { "onlyBuiltDependencies": ["esbuild"] }
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
 }
