@@ -25,6 +25,12 @@ pnpm start                                       # http://127.0.0.1:4170/
 | `CB_ADMIN_URL` | The address that can create databases. Only for practice data and tests. |
 | `HOST`, `PORT` | Where the program listens. `CB_HTTPS=1` marks the sign-in cookie as secure. |
 
+## The copy that runs now
+
+It runs on the test computer `the test computer`, as the user service `community-banking`, from the folder `~/community-banking/app`. Only computers on our private network can open it: http://the test computer:4170/. The key is in `~/community-banking/key`. Node, pnpm and uv are in `~/community-banking/tools`.
+
+To make the practice data fresh: stop the service, run `node src/seed.ts --replace 90` in `apps/server` with the key set, then start the service.
+
 ## Test it
 
 | Command | What it tests |

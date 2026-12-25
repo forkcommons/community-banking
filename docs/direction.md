@@ -10,6 +10,10 @@ Decided December 23, 2026. If another page in this repo says something different
 
 All three can use this software under the law as it is. See the [legal briefing](legal-briefing.md).
 
+## How we build it
+
+Decided December 25, 2026. It is our own program, written from nothing. TypeScript, PostgreSQL and Python. No Java and no Fineract code. We take ideas and test numbers from Apache Fineract. See [the prototype](prototype.md).
+
 ## City and other public banks
 
 The software **can also** support them. That is not its main purpose, and we do not lead with it. We build the hooks from the start, so that nobody must rebuild the software later.
