@@ -25,6 +25,18 @@ It needs Node 22.18 or newer, pnpm and PostgreSQL 18. The steps are in [docs/pro
 | `apps/web/` | The screens |
 | `checker/` | A second version of the math in Python. It must agree with the engine. |
 
+### Stack
+
+Scott said yes to this on December 25, 2026.
+
+| | |
+|---|---|
+| **We use** | TypeScript for the engine, the server and the screens. PostgreSQL for the data. Python for a second version of the math. |
+| **Why it fits** | One language from the math to the screen, so a small team can read all of it. PostgreSQL can refuse a wrong entry by itself. A second version in another language finds mistakes that tests miss. It found one. |
+| **Best other choice** | Java with Apache Fineract. It does much more today. But it is not ours, and its design allows several versions of the same money. |
+| **Rust** | Not now. The speed is not needed at this size. |
+| **Libraries** | fastify, pg, zod, decimal.js, react, vite. Sign-in and transfer files are our own code. |
+
 ## The mock-up
 
 Live page: https://quick-delta-tmk6.here.now/ (anyone with the link can open it). To update it, build, then publish `dist/` with the here-now skill and `--slug quick-delta-tmk6`.

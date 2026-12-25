@@ -28,6 +28,7 @@ We chose to do three things in a different way:
 - **Late fee**: one for each bill, when it is more than 15 days late. Both numbers are settings.
 - **90 days late**: the interest no longer counts as income. The borrower still owes it.
 - **On a due date** a bill is never more than the whole debt. The last bill asks for everything that is left.
+- **Automatic payment**: it takes the bills that are due. It takes late fees only when no bill comes in the next 21 days. Otherwise that money would go to the next bill, and the fee would stay.
 - **Undo**: the program plays the loan again from day one, without the wrong payment. Then it posts the difference.
 - **Written off**: the principal is taken from the money that was set aside. Money that comes later goes back there.
 
@@ -65,4 +66,12 @@ All of these happen in one step, or none of them do:
 - The lead lender runs the whole loan. Its books show the full loan, less the parts that partners own.
 - Each lender has its own database. The lead sends each partner a notice every night. A notice has totals, not changes, so a notice that comes twice does no harm.
 - Partners get their money at the end of each month.
+- A credit union's limit for one borrower is 10% of the owners' money for its own loans, and 15% for loans that a partner runs. Its own loan keeps the 10% limit when a partner owns a part.
+- A shared loan keeps its rate.
 - Each cent is split so that the parts always add up. Late fees stay with the lead.
+
+## Two people
+
+- Big or risky actions wait for a second person. The list is in `apps/server/src/commands.ts`, as `second`.
+- One admin cannot make up a second person. The admin who adds a staff member sets the password. Another manager or admin must let the person start, and only that one sees the phone code.
+- In demo mode anyone can enter as any practice person. So the demo shows the rule, but does not protect anything.

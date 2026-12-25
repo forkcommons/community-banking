@@ -14,7 +14,7 @@ pnpm build:web
 pnpm start                                       # http://127.0.0.1:4170/
 ```
 
-`node apps/server/src/load.ts <copy.ndjson> <name>` loads a full copy into a new database.
+`node apps/server/src/load.ts <copy.ndjson> <name>` loads a full copy into a new database. Passwords are not in a copy. `node apps/server/src/person.ts <bank> <sign-in name>` gives a person a new password and phone code. Add a job and a name to make the first admin. Then start the program with `CB_BANKS=<name>`.
 
 `pnpm practice` erases the databases `cb_bank`, `cb_cu`, `cb_npo` and `cb_city` and makes them again.
 
@@ -32,7 +32,7 @@ pnpm start                                       # http://127.0.0.1:4170/
 | `pnpm typecheck` | Types |
 | `pnpm test` | The engine and the mock-up |
 | `pnpm test:server` | The server, with a real PostgreSQL |
-| `uv run --project checker python checker/check_copy.py <copy>` | Python adds up the whole bank again from a full copy |
+| `uv run --project checker python checker/check_copy.py <copy>` | Python works out the ledger, every loan and the interest of every account again, from a full copy. It does not work out bonds, transfers or the parts of shared loans. |
 
 ## What it does
 
@@ -50,6 +50,10 @@ pnpm start                                       # http://127.0.0.1:4170/
 - Debit cards, a phone app for customers, and links to real networks. We left these out on purpose.
 - The report forms are drafts with the main lines only.
 - Bonds can be bought only in the setup, not on a screen.
+- A partner cannot agree to a new rate on a shared loan, so the program does not allow one.
+- A certificate that ends starts again by itself. There is no screen to stop that.
+- Tax on the owners' profit is not booked. Results are before tax.
+- Cash in the vault can go below zero without a warning.
 - Letters to customers, such as loan papers and privacy notices.
 
 ## Before a real bank can use it

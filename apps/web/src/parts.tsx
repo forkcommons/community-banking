@@ -52,7 +52,8 @@ export function Act({ type, title, fields, fixed, open, shape, button }: { type:
       const all = { ...fixed, ...input }, o = await call<Outcome>(app.url("commands"), { key, type, input: shape ? shape(all) : all });
       setSay(o.status === "done" ? { cls: "", text: `Done.${note(o)}` } : o.status === "waiting" ? { cls: "wait", text: `It waits for a second person. ${o.why ?? ""}` } : { cls: "fail", text: `Not done. ${o.error ?? ""}` });
       setKey(newKey()); if (o.status === "done") set(start()); if (o.status !== "refused") app.changed();
-    } catch (e) { const x = e as ApiError; setSay({ cls: "fail", text: x.message }); if (x.status > 0 && x.status < 500) setKey(newKey()); // after any other trouble the same key makes a second try safe }
+      // After a lost connection or trouble at the server, the same key makes a second try safe.
+    } catch (e) { const x = e as ApiError; setSay({ cls: "fail", text: x.message }); if (x.status > 0 && x.status < 500) setKey(newKey()); }
     setBusy(false);
   };
   return <details className="act" open={open}><summary>{title}</summary><form onSubmit={(e) => { e.preventDefault(); if (!busy) void send(); }}>
