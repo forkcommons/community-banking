@@ -19,6 +19,10 @@ export const memoFor = (kind: string, memo: string): string => kind === "undo" ?
 const nof = (): BadRequest => new BadRequest("There is no such thing.", 404);
 const visible = async (b: Bank, u: User): Promise<string[]> => (await seen(b.pool, u)).deposits.map((d) => d.id);
 
+/** The language the customer chose. Letters and online banking use the same setting. */
+export async function languageOf(b: Bank, u: User): Promise<"en" | "es"> {
+  return (await one<{ language: "en" | "es" }>(b.pool, "select language from letter_pref where customer = $1", [u.customer]))?.language ?? "en";
+}
 export async function home(b: Bank, u: User): Promise<object> {
   await scanUser(b, u.id);
   const day = await today(b.pool), { deposits, loans } = await seen(b.pool, u), ids = deposits.map((d) => d.id);
@@ -28,7 +32,7 @@ export async function home(b: Bank, u: User): Promise<object> {
   const what = (id: string): { pay: boolean; approve: boolean; top: number | null } => u.role === "member" ? { pay: !!rights.get(id)?.may_pay, approve: !!rights.get(id)?.may_approve, top: rights.get(id)?.top ?? 0 } : { pay: true, approve: u.role === "owner", top: null };
   const has = (type: string): boolean => !!commandOf(type);
   return {
-    day, name: u.name, role: u.role, bank: b.cfg.name, riskyAbove: RISKY_ABOVE, dayLimit: u.day_limit, spent: await spentToday(b, u.id), second: u.second,
+    day, name: u.name, role: u.role, bank: b.cfg.name, language: await languageOf(b, u), riskyAbove: RISKY_ABOVE, dayLimit: u.day_limit, spent: await spentToday(b, u.id), second: u.second,
     accounts: deposits.map((d) => ({ id: d.id, number: d.number, name: d.product_name, type: d.type, owner: d.holder, balance: d.balance, free: d.balance - d.held, holds: holds.filter((h) => h.deposit === d.id).map((h) => ({ until: h.until === NEVER ? null : h.until, amount: h.amount })), notice: blocked.has(d.id) ? "Some money cannot leave this account now. Please call us." : null, ...what(d.id) })),
     loans: loans.map((l) => ({ id: l.id, purpose: l.purpose, owed: l.state ? payoff(l.state) : 0, next: l.state ? nextDue(l.state) ?? null : null, late: l.state ? daysLate(l.state, day) > 0 : false, started: l.status === "active", ...what(l.id) })),
     unread: (await one<{ n: number }>(b.pool, 'select count(*) n from online_msg where "user" = $1 and from_bank and not seen', [u.id]))!.n,

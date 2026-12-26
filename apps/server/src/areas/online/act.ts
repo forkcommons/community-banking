@@ -190,6 +190,13 @@ export const ACTIONS = {
     },
   }),
   "messages.seen": act({ input: z.strictObject({}), run: async (e) => { await e.b.pool.query('update online_msg set seen = true where "user" = $1 and not seen', [e.u.id]); return done(); } }),
+  "language.set": act({
+    input: z.strictObject({ language: z.enum(["en", "es"]) }),
+    run: async (e, x) => {
+      await e.b.pool.query("insert into letter_pref (customer, language) values ($1,$2) on conflict (customer) do update set language = excluded.language", [e.u.customer, x.language]);
+      return done(x.language === "es" ? "Guardado." : "Saved.");
+    },
+  }),
   "alerts.set": act({
     input: z.strictObject({ low: z.number().int().min(0).max(100_000_000).nullable(), large: money.nullable(), signin: z.boolean(), card: z.boolean(), late: z.boolean() }),
     run: async (e, x) => {
