@@ -152,8 +152,8 @@ export class Practice {
       if (x) await this.act(b, "demo-lender", "loan.undo", { ...x, why: "The check came back" });
     }
     if (isMonthEnd(day)) {
-      const month = (year: number): Cents => Math.round((year * 100) / 12), cost = month(p.cost), staff = Math.round(cost * 0.55), tech = Math.round(cost * 0.12);
-      await this.act(b, "demo-manager", "books.journal", { memo: "Running costs for the month", lines: [{ account: "5100", amount: staff }, { account: "5110", amount: tech }, { account: "5120", amount: cost - staff - tech }, { account: "1005", amount: -cost }] });
+      // Running costs come from the books area: payroll, bills and wear.
+      const month = (year: number): Cents => Math.round((year * 100) / 12);
       if (p.fees) await this.act(b, "demo-manager", "books.journal", { memo: "Account fees for the month", lines: [{ account: "1005", amount: month(p.fees) }, { account: "4100", amount: -month(p.fees) }] });
     }
     if (day === "2026-12-15" && kind !== "city") {

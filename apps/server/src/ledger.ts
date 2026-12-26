@@ -21,7 +21,7 @@ export async function post(c: Ctx, note: Note, lines: Posting | [string, Cents][
   if (add(list.map(([, v]) => v)) !== 0) throw new Error(`${note.memo}: the lines do not add up to zero`);
   if (new Set(list.map(([a]) => a)).size !== list.length) throw new Error(`${note.memo}: an account is there twice`);
   if (!note.forced && !QUIET.has(note.kind)) for (const [a, v] of list) {
-    if (a.startsWith("A-")) { const d = await getDeposit(c, a); await guard(c, { what: v > 0 ? "out" : "in", deposit: d, amount: Math.abs(v), kind: note.kind }); }
+    if (a.startsWith("A-")) { const d = await getDeposit(c, a, note.kind === "cash-in"); await guard(c, { what: v > 0 ? "out" : "in", deposit: d, amount: Math.abs(v), kind: note.kind }); }
     else if (a === GL.cash || /^[TM]-/.test(a)) await guard(c, { what: "cash", acct: a, amount: Math.abs(v), way: v > 0 ? "in" : "out", kind: note.kind });
   }
   // Lock accounts in one fixed order, so two pieces of work cannot wait for each other.
@@ -57,11 +57,11 @@ export interface DepositRow { id: string; number: string; customer: string; hold
 export const DEPOSIT = `select d.*, c.name holder, c.kind owner_kind, p.name product_name, p.type, p.min_balance, p.penalty_days, p.months, -a.balance balance,
   coalesce((select sum(h.amount) from hold h where h.deposit = d.id and h.until > (select day from bank_day)), 0)::bigint held
   from deposit d join acct a on a.id = d.id join customer c on c.id = d.customer join product p on p.id = d.product`;
-export async function getDeposit(c: Ctx, id: string): Promise<DepositRow> {
+export async function getDeposit(c: Ctx, id: string, allowClosed = false): Promise<DepositRow> {
   await c.q.query("select 1 from acct where id = $1 for update", [id]);
   const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [id]);
   if (!d) throw new RuleError(`There is no account ${id}.`);
-  if (d.status !== "open") throw new RuleError(`Account ${id} is closed.`);
+  if (d.status !== "open" && !allowClosed) throw new RuleError(`Account ${id} is closed.`);
   return d;
 }
 /** Money that can leave today: not on hold, and not part of the lowest balance that the account must keep. */

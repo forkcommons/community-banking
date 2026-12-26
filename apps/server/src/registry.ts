@@ -63,10 +63,20 @@ export interface Area {
   proof?: (q: Q) => Promise<string[]>;
   /** Things that wait for a person, for the first page. `page` is the page to open. */
   todo?: (q: Q, day: Day) => Promise<{ text: string; page: string; id?: string; bad?: boolean; who?: Role[] }[]>;
+  /** Rows that a new institution starts with, such as the table of legal keep times. Runs inside the setup transaction. */
+  seed?: (q: Q) => Promise<void>;
   /** What happens in this area at a practice institution. */
   practice?: { start?: (k: PracticeKit) => Promise<void>; open?: (k: PracticeKit) => Promise<void>; day?: (k: PracticeKit) => Promise<void>; end?: (k: PracticeKit) => Promise<void> };
 }
 export const area = (a: Area): Area => a;
 export const AREAS: Area[] = [];
-export function register(...xs: Area[]): void { for (const x of xs) { if (AREAS.some((a) => a.id === x.id)) throw new Error(`area ${x.id} is there twice`); AREAS.push(x); } }
+/** Adds the areas. Two areas can never use the same name, or one would hide the other without a word. */
+export function register(...xs: Area[]): void {
+  const names = (a: Area): string[] => [`area ${a.id}`, ...Object.keys(a.commands ?? {}).map((x) => `action ${x}`), ...Object.keys(a.reports ?? {}).map((x) => `report ${x}`), ...(a.tables ?? []).map(([x]) => `table ${x}`), ...(a.sequences ?? []).map((x) => `sequence ${x}`)];
+  for (const x of xs) {
+    const used = new Set(AREAS.flatMap(names)), twice = names(x).find((n) => used.has(n));
+    if (twice) throw new Error(`${twice} is there twice. The second one is in the area ${x.id}.`);
+    AREAS.push(x);
+  }
+}
 export async function guard(c: Ctx, x: Look): Promise<void> { for (const a of AREAS) await a.look?.(c, x); }
