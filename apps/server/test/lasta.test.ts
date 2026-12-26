@@ -171,6 +171,7 @@ test("R7: letters past their keep date lose their words, two people, a hold wins
     const add = async (title: string, keep: string | null, sent: boolean): Promise<number> => (await one<{ id: number }>(b.pool,
       `insert into letter (customer, kind, title, body, day, sent, way, keep_until) values ($1, 'note', $2, 'Words about Olga', '2024-01-02', $3, $4, $5) returning id`, [who, title, sent ? "2024-01-03" : null, sent ? "mail" : null, keep]))!.id;
     const old = await add("Old", "2026-01-01", true), young = await add("Young", "2027-01-01", true), waits = await add("Waits", "2026-01-01", false), forever = await add("Forever", null, true);
+    await b.pool.query("insert into letter_info (letter, lang, en_title, en_body) values ($1, 'es', 'Old', 'English words about Olga')", [old]);
     const entries = await n(b, "entry");
     const hold = (await ok<{ hold: number }>(b, "boss", "hold.start", { why: "Court case" })).hold;
     await refused(b, "boss", "records.purge", {}, /legal hold/);
@@ -180,6 +181,7 @@ test("R7: letters past their keep date lose their words, two people, a hold wins
     assert.equal((await ok<{ letters: number }>(b, "boss", "records.purge", {})).letters, 1);
     const text = async (id: number): Promise<string> => (await one<{ body: string }>(b.pool, "select body from letter where id = $1", [id]))!.body;
     assert.equal(await text(old), "deleted");
+    assert.deepEqual(await one(b.pool, "select lang, en_title, en_body from letter_info where letter = $1", [old]), { lang: "es", en_title: null, en_body: null }, "the English copy goes too");
     for (const id of [young, waits, forever]) assert.equal(await text(id), "Words about Olga");
     assert.deepEqual(await one(b.pool, "select letter::int letter, kind, customer, day::text, sent::text, keep_until::text from house_purge_letter"), { letter: old, kind: "note", customer: who, day: "2024-01-02", sent: "2024-01-03", keep_until: "2026-01-01" });
     assert.equal(await n(b, "letter_proof where letter = $1", [old]), 0);
