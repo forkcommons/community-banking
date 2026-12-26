@@ -8,8 +8,10 @@ create table packet (
 create trigger packet_fixed before update or delete on packet for each row execute function never();
 
 -- A board, a committee, or the supervisory committee of a credit union. The quorum is how many must come before it decides.
+-- `approves` is the list of things that this body may approve: minutes, policy, or dealing.
 create table body (
-  id text primary key, name text not null, kind text not null check (kind in ('board','committee','supervisory')), quorum int not null check (quorum > 0)
+  id text primary key, name text not null, kind text not null check (kind in ('board','committee','supervisory')), quorum int not null check (quorum > 0),
+  approves text[] not null default array['minutes'] check (approves <@ array['minutes','policy','dealing']::text[])
 );
 -- A person in a body, for a term. A staff member is linked when that person also works here.
 create table member (
@@ -37,12 +39,13 @@ create table vote (
 create table left_room (
   id bigint generated always as identity primary key, meeting bigint not null references meeting, member text not null references member, motion bigint references motion, why text not null, made_by text references staff
 );
--- A board yes or no, counted at a meeting. About is 'minutes:<meeting id>' or 'policy:<id>:<version>'.
-create table board_yes (
-  id bigint generated always as identity primary key, about text not null, day date not null, meeting bigint not null references meeting, yes int not null check (yes >= 0), no int not null check (no >= 0), made_by text references staff,
-  check (yes + no > 0)
+-- A board yes or no, counted at a meeting. About is 'minutes:<meeting id>', 'policy:<id>:<version>' or 'dealing:<id>'.
+-- The name is meeting_yes because area access has its own board_yes for a board member's personal yes to a large loan.
+create table meeting_yes (
+  id bigint generated always as identity primary key, about text not null, day date not null, meeting bigint not null references meeting, yes int not null check (yes >= 0), no int not null check (no >= 0), away int not null default 0 check (away >= 0), made_by text references staff,
+  check (yes + no + away > 0), unique (about, meeting)
 );
-create index on board_yes (about);
+create index on meeting_yes (about);
 
 -- A policy. Each new version is a new row. Its text is typed in, or it is a paper that is kept in the documents.
 create table policy (
@@ -68,7 +71,11 @@ create index on share_move (to_owner);
 create index on share_move (from_owner);
 
 -- The yearly meeting of a bank's owners or a credit union's members. One row for each vote.
-create table yearly_meeting (year int primary key, day date not null, made_by text references staff);
+-- The record day is the day before the meeting, fixed when the meeting is made. The result is kept once, when closed.
+create table yearly_meeting (
+  year int primary key, day date not null, record_day date not null, closed date, result jsonb, made_by text references staff,
+  check (record_day < day), check ((closed is null) = (result is null))
+);
 create table yearly_vote (
   year int not null references yearly_meeting, voter text not null references customer, shares int not null check (shares > 0), how text not null check (how in ('yes','no','abstain')), primary key (year, voter)
 );
