@@ -20,10 +20,14 @@ export async function post(c: Ctx, note: Note, lines: Posting | [string, Cents][
   if (!list.length) throw new Error(`${note.memo}: there is nothing to write`);
   if (add(list.map(([, v]) => v)) !== 0) throw new Error(`${note.memo}: the lines do not add up to zero`);
   if (new Set(list.map(([a]) => a)).size !== list.length) throw new Error(`${note.memo}: an account is there twice`);
-  if (!note.forced && !QUIET.has(note.kind)) for (const [a, v] of list) {
-    if (a.startsWith("L-")) await guard(c, { what: "loan", loan: a });
-    else if (a.startsWith("A-")) { const d = await getDeposit(c, a, note.kind === "cash-in"); await guard(c, { what: v > 0 ? "out" : "in", deposit: d, amount: Math.abs(v), kind: note.kind }); }
-    else if (a === GL.cash || /^[TM]-/.test(a)) await guard(c, { what: "cash", acct: a, amount: Math.abs(v), way: v > 0 ? "in" : "out", kind: note.kind });
+  if (!note.forced && !QUIET.has(note.kind)) {
+    // Some entries touch paper money. Tell the areas, so that the large-cash count sees every kind of cash move.
+    const cash = list.some(([a]) => a === GL.cash || /^[TM]-/.test(a));
+    for (const [a, v] of list) {
+      if (a.startsWith("L-")) await guard(c, { what: "loan", loan: a });
+      else if (a.startsWith("A-")) { const d = await getDeposit(c, a, note.kind === "cash-in"); await guard(c, { what: v > 0 ? "out" : "in", deposit: d, amount: Math.abs(v), kind: note.kind, cash, customer: note.customer ?? null }); }
+      else if (a === GL.cash || /^[TM]-/.test(a)) await guard(c, { what: "cash", acct: a, amount: Math.abs(v), way: v > 0 ? "in" : "out", kind: note.kind });
+    }
   }
   // Lock accounts in one fixed order, so two pieces of work cannot wait for each other.
   await c.q.query("select 1 from acct where id = any($1) order by id for update", [list.map(([a]) => a)]);
@@ -47,13 +51,16 @@ export async function trial(q: Q): Promise<Map<string, Cents>> {
   return new Map(rows.map((r) => [r.code, r.total]));
 }
 export interface Totals { assets: Cents; deposits: Cents; loans: Cents; reserve: Cents; ownersMoney: Cents; income: Cents; costs: Cents; result: Cents }
-export function totals(t: Map<string, Cents>): Totals {
+/** Money that customers owe because their accounts are below zero. In the books it sits in the deposit line, with a plus. */
+export const overdrawn = async (q: Q): Promise<Cents> => (await one<{ n: Cents }>(q, "select coalesce(sum(balance), 0)::bigint n from acct where gl = '2000' and balance > 0"))!.n;
+/** `over` is shown as a loan, and not as a smaller debt to depositors. The books do not change. */
+export function totals(t: Map<string, Cents>, over: Cents = 0): Totals {
   const of = (digit: string): Cents => add([...t].filter(([code]) => code.startsWith(digit)).map(([, v]) => v));
   const income = -of("4"), costs = of("5"), v = (c: string): Cents => t.get(c) ?? 0;
-  return { assets: of("1"), deposits: -v("2000"), loans: v("1200") + v("1205") + v("1210") + v("1240"), reserve: v("1290"), ownersMoney: -of("3") + income - costs, income, costs, result: income - costs };
+  return { assets: of("1") + over, deposits: -v("2000") + over, loans: v("1200") + v("1205") + v("1210") + v("1240") + over, reserve: v("1290"), ownersMoney: -of("3") + income - costs, income, costs, result: income - costs };
 }
 
-export interface DepositRow { id: string; number: string; customer: string; holder: string; product: string; product_name: string; type: "checking" | "savings" | "certificate"; status: string; opened: Day; matures: Day | null; term_start: Day | null; at_end: "renew" | "move" | "wait"; end_to: string | null; rate: string | null; accrued: string; paid_year: Cents; balance: Cents; min_balance: Cents; penalty_days: number; months: number | null; held: Cents; owner_kind: string }
+export interface DepositRow { id: string; number: string; customer: string; holder: string; product: string; product_name: string; type: "checking" | "savings" | "certificate"; status: string; opened: Day; matures: Day | null; term_start: Day | null; at_end: "renew" | "move" | "wait"; end_to: string | null; rate: string | null; accrued: string; paid_year: Cents; balance: Cents; min_balance: Cents; penalty_days: number; months: number | null; held: Cents; owner_kind: string; od_limit: Cents }
 /** Money in a deposit account is a debt of the bank, so the ledger has it as a minus. Here it is a plus. */
 export const DEPOSIT = `select d.*, c.name holder, c.kind owner_kind, p.name product_name, p.type, p.min_balance, p.penalty_days, p.months, -a.balance balance,
   coalesce((select sum(h.amount) from hold h where h.deposit = d.id and h.until > (select day from bank_day)), 0)::bigint held
@@ -67,7 +74,9 @@ export async function getDeposit(c: Ctx, id: string, allowClosed = false): Promi
 }
 /** Money that can leave today: not on hold, and not part of the lowest balance that the account must keep. */
 export const available = (d: DepositRow): Cents => Math.max(0, d.balance - d.held - d.min_balance);
-export function mustHave(d: DepositRow, amount: Cents): void {
+/** `overdraft` lets a bill or a card go below zero, down to the limit of the account. Cash at the window never does. */
+export const canPay = (d: DepositRow, amount: Cents, overdraft = false): boolean => amount <= available(d) || (overdraft && d.od_limit > 0 && amount <= d.balance - d.held + d.od_limit);
+export function mustHave(d: DepositRow, amount: Cents, overdraft = false): void {
   if (d.type === "certificate") throw new RuleError("Money in a certificate must stay until it ends. You can close it early for a penalty.");
-  if (amount > available(d)) throw new RuleError(`Not enough money. ${(available(d) / 100).toFixed(2)} can leave this account today.`);
+  if (!canPay(d, amount, overdraft)) throw new RuleError(`Not enough money. ${(available(d) / 100).toFixed(2)} can leave this account today.`);
 }

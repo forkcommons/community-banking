@@ -1,6 +1,6 @@
 // Makes a new, empty institution. The practice data uses it, the tests use it, and a real start would use it too.
-import { CHART, openLoan, RULES } from "@cb/engine";
-import type { Cents, Day, LoanTerms } from "@cb/engine";
+import { addMonths, CHART, openLoan, RULES, schedule } from "@cb/engine";
+import type { Cents, Day, LoanState, LoanTerms } from "@cb/engine";
 import type { Bank, Config } from "./db.ts";
 import { createDatabase, one, tx } from "./db.ts";
 import { post } from "./ledger.ts";
@@ -28,16 +28,27 @@ export async function newBank(id: string, cfg: Config, day: Day, products: Produ
 }
 
 /** Brings in a loan that another system ran before. It starts here with what the borrower owes on this day. */
-export async function bringLoan(c: Ctx, x: { customer: string; purpose: string; principal: Cents; rate: string; count: number; firstDue: Day; dueDay: number; autopay: string | null }): Promise<string> {
+export async function bringLoan(c: Ctx, x: { customer: string; purpose: string; principal: Cents; rate: string; count: number; firstDue: Day; dueDay: number; autopay: string | null; accrued?: Cents; fees?: Cents; payment?: Cents | null }): Promise<string> {
   const { no } = (await one<{ no: number }>(c.q, "select nextval('loan_no') no"))!, id = `L-${String(no).padStart(4, "0")}`;
-  const terms: LoanTerms = { principal: x.principal, rate: x.rate, basis: "actual/365", start: c.day, firstDue: x.firstDue, count: x.count, dueDay: x.dueDay, lateFee: 2500, graceDays: 15, order: ["interest", "principal", "fees"] };
+  const terms: LoanTerms = { principal: x.principal, rate: x.rate, basis: "actual/365", start: c.day, firstDue: x.firstDue, count: x.count, dueDay: x.dueDay, lateFee: 2500, graceDays: 15, order: ["interest", "principal", "fees"], ...(x.payment ? { payment: x.payment } : {}) };
+  // A loan whose next due date is on or before the move day is already late. Its past bills stay in the schedule.
+  let state: LoanState;
+  if (x.firstDue > c.day) state = openLoan(terms);
+  else {
+    const prev = addMonths(x.firstDue, -1, x.dueDay), sched = schedule({ ...terms, start: prev }, x.payment ?? undefined);
+    state = openLoan({ ...terms, start: prev, payment: sched.payment });
+    state.day = c.day;
+    for (const o of state.owed) if (o.due < c.day && o.amount > o.paid) o.late = true;
+  }
+  if (x.accrued) state.accrued = String(x.accrued);
+  if (x.fees) state.fees = x.fees;
   await c.q.query("insert into acct (id, gl) values ($1, '1200')", [id]);
   await c.q.query("insert into loan (id, customer, purpose, status, terms, apr, autopay, asked, own_part, weights) values ($1,$2,$3,'approved',$4,$5,$6,$7,$8,$9)", [id, x.customer, x.purpose, terms, x.rate, x.autopay, c.day, x.principal, JSON.stringify([x.principal])]);
-  await moveLoan(c, await getLoan(c, id), openLoan(terms), "1005", { kind: "loan-in", memo: `Loan ${id} came from the old system` });
+  await moveLoan(c, await getLoan(c, id), state, "1005", { kind: "loan-in", memo: `Loan ${id} came from the old system` });
   return id;
 }
 export async function buyBond(c: Ctx, x: { issuer: string; what: string; safe: boolean; amount: Cents; rate: string; matures: Day }, n: number): Promise<void> {
   const gl = x.safe ? "1100" : "1110";
-  await c.q.query("insert into bond (id, issuer, what, gl, amount, rate, matures) values ($1,$2,$3,$4,$5,$6,$7)", [`B-${String(n).padStart(3, "0")}`, x.issuer, x.what, gl, x.amount, x.rate, x.matures]);
+  await c.q.query("insert into bond (id, issuer, what, gl, amount, cost, rate, matures, book, bought) values ($1,$2,$3,$4,$5,$6,$7,$8,'hold',$9)", [`B-${String(n).padStart(3, "0")}`, x.issuer, x.what, gl, x.amount, x.amount, x.rate, x.matures, c.day]);
   await post(c, { kind: "bonds", memo: `Bought: ${x.issuer}, ${x.what}` }, [[gl, x.amount], ["1005", -x.amount]]);
 }

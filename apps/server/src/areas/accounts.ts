@@ -1,5 +1,5 @@
 // Customers, their accounts, and money that moves at the window.
-import { addDays, dec, earlyPenalty, GL, nightInterest, RuleError, toCents, usd } from "@cb/engine";
+import { addBusinessDays, addDays, dec, earlyPenalty, GL, nightInterest, RuleError, ruleOn, toCents, usd } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, date, def, from, id, money, rate, TELLERS, text } from "../define.ts";
@@ -9,7 +9,11 @@ import { cashOf, getDeposit, mustHave, post } from "../ledger.ts";
 import { many, one } from "../db.ts";
 import { GRACE_DAYS, notePaid } from "../close.ts";
 import { hide } from "../secrets.ts";
+import { holdBack, noteHeld } from "./letters/backup.ts";
 import { area, guard } from "../registry.ts";
+import { undoInterest } from "./products/interest.ts";
+import { infoOf, touch } from "./products/common.ts";
+import { undoRecovery } from "./products/money.ts";
 import { noteChange, otherOwner, overToday } from "../limits.ts";
 import { windowReceipt } from "./cash/helpers.ts";
 import { mustKnow } from "./customers/identity.ts";
@@ -33,7 +37,7 @@ export default area({ id: "accounts", commands: {
       const cid = no(await nextNo(c, "customer_no"), "C", 5);
       const root = x.linkedTo ? (await one<{ root: string }>(c.q, "select coalesce(linked_to, id) root from customer where id = $1", [x.linkedTo]))?.root : null;
       if (x.linkedTo && !root) throw new RuleError(`There is no customer ${x.linkedTo}.`);
-      await guard(c, { what: "customer", name: x.name, customer: cid });
+      await guard(c, { what: "customer", name: x.name, customer: cid, kind: x.kind, born: x.born ?? null, address: x.address ?? null });
       await c.q.query("insert into customer (id, name, kind, tax_secret, tax_last4, born, address, phone, email, insider, linked_to, since) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
         [cid, x.name, x.kind, x.taxId ? hide(x.taxId) : null, x.taxId?.slice(-4) ?? null, x.born ?? null, x.address ?? null, x.phone ?? null, x.email ?? null, x.insider, root, c.day]);
       return { customer: cid };
@@ -82,6 +86,7 @@ export default area({ id: "accounts", commands: {
       if (await one(c.q, "select 1 from cust_death where customer = $1 or estate = $1", [d.customer])) throw new RuleError("The owner of this account has died, or this is an estate account. Nobody can be added now.");
       if (!(await one(c.q, "select 1 from customer where id = $1", [x.customer]))) throw new RuleError(`There is no customer ${x.customer}.`);
       if (x.role === "joint") await mustKnow(c, x.customer);
+      await guard(c, { what: "open", customer: x.customer, product: d.product });
       await c.q.query("insert into deposit_owner values ($1,$2,$3) on conflict (deposit, customer) do update set role = excluded.role", [x.deposit, x.customer, x.role]);
       return { deposit: x.deposit };
     },
@@ -90,20 +95,36 @@ export default area({ id: "accounts", commands: {
     title: "Close an account", who: TELLERS, input: z.strictObject({ deposit: id }), second: () => "Closing an account needs a second person.",
     run: async (c, { deposit }) => {
       const d = await getDeposit(c, deposit);
+      if (await one(c.q, "select 1 from pay_instant where deposit = $1 and direction = 'out' and status = 'notsure'", [deposit])) throw new RuleError("An instant payment from this account is not sure yet. Wait for the answer before closing it.");
       if (await one(c.q, "select 1 from card_dispute where deposit = $1 and state <> 'closed'", [deposit])) throw new RuleError("This account has an open card case. Finish the case first.");
+      if (await one(c.q, "select 1 from dispute where deposit = $1 and (status in ('open','credited') or (status in ('wrong','right') and credited > 0 and takeback_entry is null and (status = 'wrong' or credited > amount - max_loss))) limit 1", [deposit])) throw new RuleError("This account has an open “this is wrong” case, or money will be taken back on it. Finish the case first.");
       if (d.held > 0) throw new RuleError("Some money is still on hold.");
       if (d.balance < 0) throw new RuleError("This account is below zero.");
       if (await one(c.q, "select 1 from loan where autopay = $1 and status = 'active'", [deposit])) throw new RuleError("A loan is paid from this account. Change that first.");
-      if (await one(c.q, "select 1 from transfer where deposit = $1 and status in ('waiting','sent')", [deposit])) throw new RuleError("A transfer from this account is not finished.");
+      const ids = async (sql: string): Promise<string> => (await many<{ id: number }>(c.q, sql, [deposit])).map((r) => r.id).join(", "), blockers: string[] = [];
+      const repeats = await ids("select id from ach_repeat where deposit = $1 and status = 'on' order by id");
+      const auths = await ids("select id from ach_auth where deposit = $1 and status = 'active' order by id");
+      const moves = await ids("select id from (select id, deposit, status from transfer union all select id, deposit, status from ach_pull) t where deposit = $1 and status in ('waiting','sent') order by id");
+      const companies = await ids("select id from ach_company where deposit = $1 and stopped is null order by id");
+      const files = await ids("select b.id from ach_batch b join ach_company o on o.id = b.company where o.deposit = $1 and o.stopped is null and b.status in ('preview','approved','held') order by b.id");
+      if (repeats) blockers.push(`repeat payments (${repeats})`);
+      if (auths) blockers.push(`permissions to take money (${auths})`);
+      if (moves) blockers.push(`transfers or pulls (${moves})`);
+      if (companies) blockers.push(`company agreements (${companies})`);
+      if (files) blockers.push(`company files (${files})`);
+      if (blockers.length) throw new RuleError(`Stop or finish these first: ${blockers.join("; ")}.`);
       if (d.product === "share" && (await one(c.q, "select 1 from deposit where customer = $1 and id <> $2 and status = 'open' union all select 1 from loan where customer = $1 and status in ('approved','active')", [d.customer, deposit]))) throw new RuleError("This is the membership account. Close the member's other accounts and loans first.");
       const interest = toCents(dec(d.accrued)), pay = Math.max(0, interest);
+      if (pay > 0 && (await infoOf(c.q, d.product)).trust) throw new RuleError("The interest of this month goes to the state bar foundation first. Close the account after the month ends.");
       // A certificate that started again has some days in which it can be closed without a penalty.
       const start = d.term_start ?? d.opened, grace = start > d.opened && c.day <= addDays(start, GRACE_DAYS);
       const kept = d.type === "certificate" && d.matures && d.rate && !grace ? Math.min(d.balance + pay, earlyPenalty(d.balance, d.rate, d.penalty_days, start, c.day, d.matures)) : 0;
-      const out = d.balance + pay - kept;
-      if (d.balance !== 0 || interest !== 0) await post(c, { kind: "close", memo: `Account ${deposit} closed${kept ? `, early penalty ${usd(kept)}` : ""}`, customer: d.customer }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.inFees, -kept], [out !== 0 ? await cashOf(c) : GL.cash, -out]]);
+      const tax = await holdBack(c, d, pay), out = d.balance + pay - kept - tax;
+      if (d.balance !== 0 || interest !== 0) await post(c, { kind: "close", memo: `Account ${deposit} closed${kept ? `, early penalty ${usd(kept)}` : ""}`, customer: d.customer }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.inFees, -kept], [GL.taxHeld, -tax], [out !== 0 ? await cashOf(c) : GL.cash, -out]]);
+      await noteHeld(c, d, pay, tax);
       await c.q.query("update deposit set status = 'closed', closed = $2, accrued = 0 where id = $1", [deposit, c.day]);
       await notePaid(c, [deposit], [pay]);
+      await touch(c, d.customer, "Closed an account");
       const receipt = await windowReceipt(c, { what: "Account closed", amount: out, deposit, customer: d.customer });
       return { paid: out, interest: pay, penalty: kept, receipt };
     },
@@ -152,17 +173,15 @@ export default area({ id: "accounts", commands: {
       for (const l of lines) if (/^A-/.test(l.acct)) {
         const d = await getDeposit(c, l.acct);
         // Take back, or give back, the interest that this money earned since that day.
-        const rates = await many<{ rate: string; from_day: Day }>(c.q, d.type === "certificate" ? "select rate, from_day from deposit_term where deposit = $1 order by from_day desc" : "select rate, from_day from product_rate where product = $1 order by from_day desc", [d.type === "certificate" ? d.id : d.product]);
-        const rateOn = (n: Day): string => rates.find((x) => x.from_day <= n)?.rate ?? "0";
         if (d.balance + l.amount < 0) throw new RuleError(`The customer already used this money. Account ${d.id} would go below zero.`);
-        let per = dec(0);
-        for (let n = e.day; n < c.day; n = addDays(n, 1)) per = per.plus(nightInterest(Math.abs(l.amount), rateOn(n)).times(Math.sign(l.amount)));
+        const per = await undoInterest(c, d, e.day, l.amount);
         const now = toCents(dec(d.accrued)), then = dec(d.accrued).plus(per);
         await c.q.query("update deposit set accrued = $2 where id = $1", [d.id, then.toString()]);
         const diff = toCents(then) - now;
         if (diff !== 0) await post(c, { kind: "interest-fix", memo: `Interest changed: entry ${e.id} was undone`, customer: d.customer }, [[GL.coDeposits, diff], [GL.depositInterest, -diff]]);
       }
       await c.q.query("delete from hold where entry = $1", [x.entry]);
+      await undoRecovery(c, e.id);
       // Cash goes back to the drawer of the person who does this now. A check that is still on its way comes off that list.
       const hasCash = lines.some((l) => l.acct === GL.cash || /^[TM]-/.test(l.acct));
       const cash = hasCash ? await cashOf(c) : null;
@@ -175,6 +194,8 @@ export default area({ id: "accounts", commands: {
       if (x.from <= c.day) throw new RuleError("A new rate must start after today.");
       if (!(await one(c.q, "select 1 from product where id = $1", [x.product]))) throw new RuleError("There is no such kind of account.");
       await noteChange(c, "deposit rate", x.product, `from ${x.from}`, (await one<{ rate: string }>(c.q, "select rate from product_rate where product = $1 and from_day <= $2 order by from_day desc limit 1", [x.product, x.from]))?.rate, x.rate);
+      // One rate on this day replaces any rates by balance that start on the same day.
+      await c.q.query("delete from rate_tier where product = $1 and from_day = $2", [x.product, x.from]);
       await c.q.query("insert into product_rate values ($1,$2,$3) on conflict (product, from_day) do update set rate = excluded.rate", [x.product, x.from, x.rate]);
       return { product: x.product };
     },

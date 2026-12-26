@@ -23,7 +23,7 @@ const PLANS: Record<Kind, Plan> = {
   bank: { name: "Alder County Community Bank", seed: 20261225, what: `Local owners hold this bank. It serves families, farms and shops in and around ${CITY}.`, people: { one: "Customer", many: "customers" }, accounts: 4800, loans: 540, capital: 18_900_000, deposits: 156_000_000, safe: 38_000_000, local: 8_000_000, lent: 106_000_000, safeRate: "3.6", localRate: "3.2", loanRate: 6.35, fees: 650_000, cost: 4_850_000, reserve: "1.25", products: products("0.1", "1.75", "3.75") },
   cu: { name: `${CITY} Neighbors Credit Union`, seed: 20261226, what: "The members own this credit union. Each member has one vote.", people: { one: "Member", many: "members" }, accounts: 3600, loans: 610, capital: 6_700_000, deposits: 42_900_000, safe: 18_500_000, local: 0, lent: 24_000_000, safeRate: "3.7", localRate: "0", loanRate: 6.6, fees: 380_000, cost: 1_730_000, reserve: "0.77", products: [{ id: "share", name: "Share savings", type: "savings", min: 500, rate: "0.25" }, { id: "draft", name: "Share draft", type: "checking", rate: "0.05" }, { id: "cert", name: "Share certificate", type: "certificate", months: 12, penaltyDays: 90, min: 50_000, rate: "2.7" }] },
   npo: { name: "Larkspur Community Bank", seed: 20261227, owner: "Larkspur Neighbors Fund", what: "A nonprofit, the Larkspur Neighbors Fund, owns all of this bank. It is a normal bank. It pays tax and serves everyone. Its profit stays in the bank or goes to the nonprofit.", people: { one: "Customer", many: "customers" }, accounts: 7600, loans: 820, capital: 27_000_000, deposits: 250_000_000, safe: 80_000_000, local: 13_600_000, lent: 170_000_000, safeRate: "3.5", localRate: "3.2", loanRate: 6.7, fees: 990_000, cost: 6_920_000, reserve: "1.21", products: products("0.1", "1.9", "4") },
-  city: { name: `${CITY} Public Bank`, seed: 20261224, what: "This one is an extra. The software is made for the other three. The city owns this bank and is its only depositor. It has no branches, no cash machines and no cards.", people: { one: "City fund", many: "city funds" }, accounts: 8, loans: 22, capital: 25_000_000, deposits: 75_000_000, safe: 46_000_000, local: 36_000_000, lent: 16_000_000, safeRate: "4.45", localRate: "4", loanRate: 5.5, fees: 0, cost: 3_000_000, reserve: "1", products: [{ id: "city", name: "City fund account", type: "savings", rate: "3.57" }] },
+  city: { name: `${CITY} Public Bank`, seed: 20261224, what: "This one is an extra. The software is made for the other three. The city owns this bank and is its only depositor. It has no branches, no cash machines and no cards.", people: { one: "City fund", many: "city funds" }, accounts: 8, loans: 22, capital: 25_000_000, deposits: 75_000_000, safe: 78_000_000, local: 4_000_000, lent: 16_000_000, safeRate: "4.45", localRate: "4", loanRate: 5.5, fees: 0, cost: 3_000_000, reserve: "1", products: [{ id: "city", name: "City fund account", type: "savings", rate: "3.57" }] },
 };
 const ORDER: Kind[] = ["bank", "cu", "npo", "city"];
 /** Numbers that start with 99 belong to no real bank. */
@@ -127,7 +127,7 @@ export class Practice {
   async day(b: Bank, day: Day): Promise<void> {
     await this.areas(b, day, "open");
     const kind = b.cfg.kind, d = this.dice.get(b.id)!, p = PLANS[kind], q = b.pool, open = isBusinessDay(day);
-    const accts = kind === "city" ? [] : await many<{ id: string; number: string; free: Cents }>(q, "select d.id, d.number, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type <> 'certificate' order by md5(d.id || $1) limit 60", [day]);
+    const accts = kind === "city" ? [] : await many<{ id: string; number: string; free: Cents; type: string }>(q, "select d.id, d.number, p.type, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type <> 'certificate' order by md5(d.id || $1) limit 60", [day]);
     const some = (): { id: string; number: string; free: Cents } => d.pick(accts), spend = (a: { free: Cents }): Cents => Math.max(100, Math.min(Math.floor(a.free * d.next() * 0.3), d.int(2_000, 300_000)));
     if (open && accts.length) {
       for (let i = 0; i < 12; i++) await this.act(b, "demo-teller", "cash.in", { deposit: some().id, amount: d.next() < 0.02 ? d.int(1_000_100, 1_400_000) : d.int(2_000, 300_000) }, false);
@@ -162,21 +162,33 @@ export class Practice {
     }
   }
   private async lend(b: Bank, day: Day, d: Dice): Promise<void> {
-    const kind = b.cfg.kind, acct = await one<{ customer: string; id: string }>(b.pool, "select d.customer, d.id from deposit d join product p on p.id = d.product join customer c on c.id = d.customer where d.status = 'open' and p.type <> 'certificate' and c.kind <> 'government' and c.id not in (select customer from staff where customer is not null) order by md5(d.id || $1) limit 1", [`lend${day}`]);
+    const kind = b.cfg.kind, acct = await one<{ customer: string; id: string }>(b.pool, "select d.customer, d.id from deposit d join product p on p.id = d.product join customer c on c.id = d.customer where d.status = 'open' and p.type <> 'certificate' and c.kind <> 'government' and c.id not in (select customer from staff where customer is not null) and not exists (select 1 from product_info i where i.product = d.product and (i.trust or i.ira is not null or i.payout is not null)) order by md5(d.id || $1) limit 1", [`lend${day}`]);
     const who = acct ?? await one<{ customer: string; id: string }>(b.pool, "select id customer, 'cash' id from customer where kind = 'business' order by md5(id || $1) limit 1", [day]);
     if (!who) return;
-    const r = await this.act(b, "demo-lender", "loan.ask", { customer: who.customer, purpose: kind === "cu" ? "Car" : "Business", amount: kind === "cu" ? d.int(800_000, 4_000_000) : d.int(3_000_000, 30_000_000), rate: (PLANS[kind].loanRate + d.next()).toFixed(2), count: kind === "cu" ? 60 : 120, dueDay: d.int(1, 28), fee: kind === "cu" ? 0 : 25_000 });
+    const amount = kind === "cu" ? d.int(800_000, 4_000_000) : d.int(3_000_000, 30_000_000);
+    const r = await this.act(b, "demo-lender", "loan.ask", { customer: who.customer, purpose: kind === "cu" ? "Car" : "Business", amount, rate: (PLANS[kind].loanRate + d.next()).toFixed(2), count: kind === "cu" ? 60 : 120, dueDay: d.int(1, 28), fee: kind === "cu" ? 0 : 25_000 });
     const loan = r!["loan"];
+    // A person's loan needs the numbers first. With a low score it stays open for a visitor.
+    await this.act(b, "demo-lender", "app.numbers", { loan, use: kind === "cu" ? "car" : "personal", income: 2_500_000, debts: 40_000, summary: "Steady income. The payment fits.", papers: ["id", "income", "debts"] }, false);
     if (!(await this.act(b, "demo-manager", "loan.decide", { loan, yes: true }, false))) return;
+    // A person's loan gets its cost paper and signed note before the money goes out. A car loan gets its car.
+    const whoKind = await one<{ kind: string }>(b.pool, "select kind from customer where id = $1", [who.customer]);
+    if (whoKind?.kind === "person") {
+      if (kind === "cu") await this.act(b, "demo-lender", "col.add", { loan, kind: "car", what: "Practice car", value: amount * 2, valuedBy: "Price book" }, false);
+      for (const x of await many<{ id: number }>(b.pool, "select id from letter where about = $1 and sent is null and kind = 'truth-in-lending' order by id", [loan])) await this.act(b, "demo-lender", "papers.give", { letter: x.id, way: "online" }, false);
+      await this.act(b, "demo-lender", "papers.sign", { loan }, false);
+    }
     // A bank that pays out in cash can run short in its vault. Then the loan waits.
     if (!(await this.act(b, "demo-lender", "loan.fund", { loan, to: who.id }, who.id !== "cash"))) return;
     if (who.id !== "cash") await this.act(b, "demo-teller", "loan.autopay", { loan, deposit: who.id });
   }
   /** A file from other banks: pay for workers, bills, one wrong number, and now and then a transfer that came back. */
-  private async file(b: Bank, day: Day, accts: { number: string }[], d: Dice): Promise<string> {
-    const city = b.cfg.kind === "city", own = city ? await many<{ number: string }>(b.pool, "select number from deposit order by id") : accts, eight = FAR.slice(0, 8), stamp = Number(day.slice(5).replace("-", "")) * 1000;
+  private async file(b: Bank, day: Day, accts: { number: string; type?: string }[], d: Dice): Promise<string> {
+    const city = b.cfg.kind === "city", own: { number: string; type?: string }[] = city ? await many<{ number: string; type: string }>(b.pool, "select d.number, p.type from deposit d join product p on p.id = d.product order by d.id") : accts, eight = FAR.slice(0, 8), stamp = Number(day.slice(5).replace("-", "")) * 1000;
     const row = (i: number, code: number, account: string, amount: Cents): AchEntry => ({ code, routing: b.cfg.routing, account, amount, id: `N${i}`, name: person(d), trace: eight + String(stamp + i).padStart(7, "0") });
-    const entries = city ? [row(1, 22, d.pick(own).number, d.int(5_000_000, 40_000_000))] : [...Array.from({ length: 10 }, (_, i) => row(i, 22, d.pick(own).number, d.int(80_000, 420_000))), row(11, 27, d.pick(own).number, d.int(2_000, 40_000)), row(12, 27, d.pick(own).number, d.int(2_000, 40_000)), row(13, 22, "7999999999", d.int(10_000, 90_000))];
+    // The code says checking or savings, so it must fit the account that we picked.
+    const to = (i: number, last: 2 | 7, amount: Cents): AchEntry => { const a = d.pick(own); return row(i, (a.type === "savings" ? 30 : 20) + last, a.number, amount); };
+    const entries = city ? [to(1, 2, d.int(5_000_000, 40_000_000))] : [...Array.from({ length: 10 }, (_, i) => to(i, 2, d.int(80_000, 420_000))), to(11, 7, d.int(2_000, 40_000)), to(12, 7, d.int(2_000, 40_000)), row(13, 22, "7999999999", d.int(10_000, 90_000))];
     const back = d.next() < 0.1 ? await one<{ trace: string; amount: Cents; account: string }>(b.pool, "select trace, amount, account from transfer where status = 'settled' order by id desc limit 1") : undefined;
     if (back) entries.push({ ...row(14, 21, back.account, back.amount), returns: { reason: "R03", trace: back.trace } });
     return writeAch({ to: b.cfg.routing, from: FAR, toName: b.cfg.name, fromName: "Practice Bank", day, modifier: "A", batches: [{ company: city ? "County Treasurer" : "Local Employers", companyId: "990000001", kind: "PPD", what: city ? "TAXES" : "PAYROLL", effective: day, odfi: eight, entries }] });

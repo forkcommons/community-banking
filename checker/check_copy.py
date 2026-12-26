@@ -18,6 +18,8 @@ from check_loans import Line, Loan, cents
 
 Row = dict[str, Any]
 ONE = timedelta(days=1)
+# Money that the close of a day moves after it counted that night's interest.
+AFTER_INTEREST = {"sweep", "club-payout", "fee", "charge-off", "ira-out"}
 YEAR = 36500 * 10_000  # a rate has at most four decimals, so interest is a whole number of these small parts
 
 
@@ -132,6 +134,15 @@ def check_lines(t: dict[str, list[Row]]) -> tuple[list[str], int]:
         if got != want or booked[row["id"]] != line.principal:
             bad.append(f"line {row['id']}: { ({k: (got[k], want[k]) for k in want if got[k] != want[k]}) }")
     return bad, n
+Step = tuple[int, int]  # the lowest balance of a step, and its rate times 10,000
+
+
+def by_balance(held: int, steps: list[Step], way: str) -> int:
+    """One night with rates by balance: the whole balance at one rate, or each part at its own."""
+    if way == "whole":
+        return held * max((s for s in steps if s[0] <= held), default=(0, 0))[1]
+    tops = [floor for floor, _ in steps[1:]] + [held]
+    return sum(max(0, min(held, top) - floor) * rate for (floor, rate), top in zip(steps, tops, strict=True))
 
 
 def to_cents(parts: int) -> int:
@@ -155,39 +166,61 @@ def check_interest(t: dict[str, list[Row]]) -> tuple[list[str], int]:
     for r in t["deposit_term"]:
         terms[r["deposit"]].append((r["from_day"], int(Fraction(str(r["rate"])) * 10_000)))
     today = date.fromisoformat(t["bank_day"][0]["day"])
+    steps_of: dict[str, dict[str, list[Step]]] = defaultdict(lambda: defaultdict(list))
+    way: dict[tuple[str, str], str] = {}
+    for r in t.get("rate_tier", []):
+        steps_of[r["product"]][r["from_day"]].append((r["floor"], int(Fraction(str(r["rate"])) * 10_000)))
+        way[r["product"], r["from_day"]] = r["way"]
+    # Interest on a lawyer trust account goes to the state bar foundation, not into the account.
+    away = {(r["deposit"], r["day"]): r["amount"] for r in t.get("coltaf_interest", [])}
+    closing = {c["key"] for c in t["command"] if c["type"] == "day.close"}
     nights = 0
     for d in t["deposit"]:
         own = lines[d["id"]]
         day, balance, earned = date.fromisoformat(min(own)), 0, 0
         end = today if d["status"] == "open" else date.fromisoformat(d["closed"])
-        steps = terms[d["id"]] if d["rate"] is not None else rates[d["product"]]
+        tiered = d["rate"] is None
+        steps = rates[d["product"]] if tiered else terms[d["id"]]
+        tiers = steps_of[d["product"]] if tiered else {}
+        seen: dict[str, int] = {}  # the balance that each night earned on
 
-        def rate(on: str, steps: list[tuple[str, int]] = steps) -> int:
-            return max(r for r in steps if r[0] <= on)[1]
+        def night(on: str, held: int, steps: list[tuple[str, int]] = steps, tiers: dict[str, list[Step]] = tiers, product: str = d["product"]) -> int:
+            flat = max((r for r in steps if r[0] <= on), default=("", 0))
+            since = max((f for f in tiers if f <= on), default="")
+            if since and since >= flat[0]:
+                return by_balance(max(0, held), sorted(tiers[since]), way[product, since])
+            return max(0, held) * flat[1]
 
         while day < end:
-            iso, paid = day.isoformat(), 0
+            iso, paid, later = day.isoformat(), 0, 0
             for e, amount in own.get(iso, []):
                 if e["kind"] == "interest":
                     paid += amount
+                    continue
+                if e["kind"] in AFTER_INTEREST and e["command"] in closing:
+                    later += amount
                     continue
                 balance += amount
                 if e["undoes"]:  # the wrong money earned interest since it came; that goes back too
                     n = date.fromisoformat(entries[e["undoes"]]["day"])
                     while n < day:
-                        earned += amount * rate(n.isoformat())
+                        was = seen.get(n.isoformat(), 0)
+                        earned += night(n.isoformat(), was + amount) - night(n.isoformat(), was)
+                        seen[n.isoformat()] = was + amount
                         n += ONE
-            earned += max(0, balance) * rate(iso)
+            seen[iso] = balance
+            earned += night(iso, balance)
             nights += 1
             if (day + ONE).day == 1:
                 due = max(0, to_cents(earned))
-                if due != paid:
-                    bad.append(f"account {d['id']}, {iso}: {paid} was paid, not {due}")
+                got = away.get((d["id"], iso), paid)
+                if due != got:
+                    bad.append(f"account {d['id']}, {iso}: {got} was paid, not {due}")
                 if due:
                     earned = 0
             elif paid:
                 bad.append(f"account {d['id']}, {iso}: interest on a wrong day")
-            balance += paid
+            balance += paid + later
             day += ONE
         if d["status"] == "closed":
             said = sum(paid_at_close[e["id"]] for e, _ in own.get(d["closed"], []) if e["kind"] == "close")

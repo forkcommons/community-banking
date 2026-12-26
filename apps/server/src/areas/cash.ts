@@ -31,10 +31,6 @@ const roleOf = async (c: Ctx): Promise<string> => (await one<{ role: string }>(c
 async function myDrawer(c: Ctx): Promise<{ id: string; limit_cents: Cents; balance: Cents } | null> {
   return (await one<{ id: string; limit_cents: Cents; balance: Cents }>(c.q, `select d.id, d.limit_cents, a.balance from drawer_session s join drawer d on d.id = s.drawer join acct a on a.id = d.id where s.status = 'open' and d.teller = $1`, [c.staff])) ?? null;
 }
-/** The core keeps the hidden input of a waiting command only after the access area is merged. */
-async function hasSecretStore(c: Ctx): Promise<boolean> {
-  return !!(await one(c.q, "select 1 from information_schema.columns where table_schema = 'public' and table_name = 'command' and column_name = 'secret'"));
-}
 /** Remembers the balance that a waiting count was compared to. */
 async function saveWait(c: Ctx, acct: string, expected: Cents): Promise<void> {
   if (!c.command) return;
@@ -665,8 +661,6 @@ export default area({
             : s.type === "cashback" ? s.back > c.bank.cfg.tellerLimit
               : s.type === "bankcheck.sell" ? s.from !== "cash" && s.amount > c.bank.cfg.tellerLimit
                 : false;
-        if (x.steps.some((s) => s.type === "bankcheck.sell" && s.idNumber) && x.steps.some(waits) && !(await hasSecretStore(c)))
-          throw new RuleError("A visit with an ID for a cash check sale and a step that needs a second person cannot wait yet. Do them as two actions.");
         const ownDeposit = async (deposit: string): Promise<void> => {
           const d = await one<{ customer: string; joint: boolean }>(c.q, "select d.customer, exists (select 1 from deposit_owner o where o.deposit = d.id and o.customer = $2 and o.role = 'joint') joint from deposit d where d.id = $1", [deposit, x.customer]);
           if (!d) throw new RuleError(`There is no account ${deposit}.`);

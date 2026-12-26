@@ -14,7 +14,7 @@ export const ICON = { pass: "✓", watch: "!", fail: "✕" } as const;
 export const Tile = ({ label, value, note }: { label: string; value: string; note?: string | undefined }): ReactNode => <div className="tile"><span>{label}</span><strong>{value}</strong>{note && <small>{note}</small>}</div>;
 /** A heading that starts with ">" is a column of numbers. */
 export function Table({ heads, rows, className }: { heads: string[]; rows: ReactNode[][]; className?: string }): ReactNode {
-  return <div className="scroll"><table className={className}><thead><tr>{heads.map((h, i) => <th key={i} className={h.startsWith(">") ? "n" : undefined}>{h.replace(/^>/, "")}</th>)}</tr></thead>
+  return <div className="scroll"><table className={className}><thead><tr>{heads.map((h, i) => <th key={i} scope="col" className={h.startsWith(">") ? "n" : undefined}>{h.replace(/^>/, "")}</th>)}</tr></thead>
     <tbody>{rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j} className={heads[j]!.startsWith(">") ? "n" : undefined}>{c}</td>)}</tr>)}{!rows.length && <tr><td colSpan={heads.length}>Nothing here.</td></tr>}</tbody></table></div>;
 }
 export const Load = ({ error }: { error: ApiError | null }): ReactNode => (error ? <p className="say fail" role="alert">{error.message}</p> : <p className="note" role="status">Loading…</p>);
@@ -71,7 +71,7 @@ function note(o: Outcome): string {
   const r = o.result ?? {}, free = r["free"] as { on: string; amount: number }[] | undefined;
   if (free) return ` ${free.filter((f) => f.amount > 0).map((f) => `${full(f.amount)} is free on ${f.on}`).join(", and ")}.`;
   if (typeof r["paid"] === "number") return ` Pay the customer ${full(r["paid"])}.`;
-  for (const [k, w] of [["customer", "The customer number"], ["deposit", "The account number"], ["loan", "The loan number"]] as const) if (typeof r[k] === "string") return ` ${w} is ${r[k]}.`;
+  for (const [k, w] of [["customer", "The customer number"], ["deposit", "The account number"], ["loan", "The loan number"], ["wire", "The wire number"], ["instant", "The instant payment number"], ["payment", "The payment number"], ["payee", "The payee number"], ["plan", "The repeat payment number"]] as const) if (typeof r[k] === "string") return ` ${w} is ${r[k]}.`;
   if (typeof r["posted"] === "number") return ` ${r["posted"]} transfers used, ${String(r["sentBack"])} not used.`;
   return "";
 }

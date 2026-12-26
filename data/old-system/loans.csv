@@ -1,0 +1,4 @@
+loan_id,customer_id,purpose,principal,rate,payments_left,next_due,due_day,autopay_account,accrued_interest,days_late,late_fees,payment
+L-90001,C-90001,Car,5000.00,6,24,2026-11-15,15,A-90001,0.00,0,0.00,
+L-90002,C-90998,Personal,1200.00,8,12,2026-11-10,10,,0.00,0,0.00,
+L-90003,C-90002,Personal,abc,8,12,2026-11-10,10,,0.00,0,0.00,

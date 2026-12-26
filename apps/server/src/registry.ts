@@ -10,12 +10,12 @@ import type { Report } from "./reports.ts";
 export interface Who { id: string; name: string; role: Role }
 /** Before something happens, each area may look at it. An area stops it with a RuleError. */
 export type Look =
-  | { what: "customer"; name: string; customer: string }          // a new customer, or a new name
-  | { what: "open"; customer: string; product: string }            // a new account
-  | { what: "in" | "out"; deposit: DepositRow; amount: Cents; kind: string } // money comes into, or leaves, a customer's account
+  | { what: "customer"; name: string; customer: string; kind?: string; born?: string | null; address?: string | null } // a new customer, or a new name
+  | { what: "open"; customer: string; product: string }            // a new account or loan
+  | { what: "in" | "out"; deposit: DepositRow; amount: Cents; kind: string; cash?: boolean; customer?: string | null } // money comes into, or leaves, a customer's account
   | { what: "loan"; loan: string }                                   // money moves on a loan
   | { what: "cash"; acct: string; amount: Cents; way: "in" | "out"; kind: string } // paper money moves into, or out of, a cash account
-  | { what: "payee"; name: string; amount: Cents; kind: string; customer: string | null }; // someone outside gets or sends money
+  | { what: "payee"; name: string; amount: Cents; kind: string; customer: string | null; routing?: string; account?: string }; // someone outside gets or sends money
 export interface Night { next: Day; monthEnd: boolean; yearEnd: boolean; businessDay: boolean }
 export interface LoanLook { customer: string; ownPart: Cents; rate: string; id?: string; count?: number }
 export interface Ask { params: Record<string, string>; query: Record<string, string | undefined> }
@@ -55,8 +55,16 @@ export interface Area {
   routes?: (app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools) => void;
   reports?: Record<string, { title: string; who?: Role[]; run: (q: Q, bank: Bank, from: Day, to: Day) => Promise<Report> }>;
   look?: (c: Ctx, x: Look) => Promise<void>;
+  /** Runs after a refusal that carried a Hold, outside the rolled-back part of the action. */
+  held?: (c: Ctx, data: unknown) => Promise<void>;
   /** More tests of a loan before anyone can approve it. */
   loanChecks?: (c: Ctx, x: LoanLook) => Promise<Finding[]>;
+  /** Runs after an application is written, before anyone decides. A RuleError refuses the application. */
+  loanAsked?: (c: Ctx, loanId: string) => Promise<void>;
+  /** Runs at the yes (before the loan is approved) and at a no. */
+  loanDecided?: (c: Ctx, loanId: string, d: { yes: boolean; why?: string | undefined; reasons?: string[] | undefined; cancel?: { by: "bank" | "customer"; signed: boolean } | undefined }) => Promise<void>;
+  /** Runs before the money of a loan goes out. It may give back extra charges to take from the loan. */
+  loanFunding?: (c: Ctx, loanId: string) => Promise<Cents | void>;
   /** The ledger account for paper money that this staff member uses now, if the area knows it. */
   cash?: (c: Ctx) => Promise<string | null>;
   /** Runs when the day closes: `early` before interest is counted, `night` after it. What `night` gives back goes into the facts of the day. */
@@ -64,6 +72,10 @@ export interface Area {
   night?: (c: Ctx, n: Night) => Promise<Record<string, number> | void>;
   /** Tests that the area's own lists agree with the books. An empty list means that all is well. */
   proof?: (q: Q) => Promise<string[]>;
+  /** Details that the second person sees before saying yes, such as who and how much. */
+  approval?: (q: Q, type: string, input: Record<string, unknown>) => Promise<string | null>;
+  /** The money to set aside for bad loans at month end, if this area has a method that the bank chose. Null means use the simple percent. */
+  reserve?: (c: Ctx) => Promise<Cents | null>;
   /** Things that wait for a person, for the first page. `page` is the page to open. */
   todo?: (q: Q, day: Day) => Promise<{ text: string; page: string; id?: string; bad?: boolean; who?: Role[] }[]>;
   /** Rows that a new institution starts with, such as the table of legal keep times. Runs inside the setup transaction. */

@@ -1,15 +1,15 @@
 // The end of the bank's day. All of it happens, or none of it.
-import { add, addBusinessDays, addDays, addMonths, advance, BILL_DAYS, dec, GL, interestDue, isBusinessDay, isMonthEnd, loanPosting, nightInterest, parts, pay, payoff, RuleError, sign, toCents, writeAch, yearOf } from "@cb/engine";
-import type { AchEntry, Cents, Day, Posting } from "@cb/engine";
+import { add, addBusinessDays, addDays, addMonths, advance, BILL_DAYS, dec, GL, interestDue, isBusinessDay, isMonthEnd, loanPosting, nightInterest, parts, pay, payoff, RuleError, sign, toCents, yearOf } from "@cb/engine";
+import type { Cents, Day, Posting } from "@cb/engine";
 import { many, one } from "./db.ts";
 import type { Q } from "./db.ts";
-import { DEPOSIT, available, post, sumPostings, totals, trial } from "./ledger.ts";
+import { DEPOSIT, available, overdrawn, post, sumPostings, totals, trial } from "./ledger.ts";
+import { ratesByProduct } from "./areas/products/interest.ts";
 import type { Ctx, DepositRow } from "./ledger.ts";
 import { addEvent, guaranteed, LOAN, moveLoan, payPartners, saveLoan } from "./loans.ts";
 import { coverFromLine } from "./areas/plans/lines.ts";
 import type { LoanRow } from "./loans.ts";
 import { AREAS } from "./registry.ts";
-import { sha256 } from "./secrets.ts";
 import { addTask, blockOn } from "./shared.ts";
 
 export async function notePaid(c: Ctx, deposits: string[], amounts: Cents[]): Promise<void> {
@@ -21,7 +21,6 @@ export async function closeDay(c: Ctx): Promise<object> {
   const waiting = await one<{ n: number }>(c.q, "select count(*) n from command where status = 'waiting'");
   const n = { next, monthEnd, yearEnd: D.endsWith("-12-31"), businessDay: isBusinessDay(D) }, more: Record<string, number> = {};
   for (const a of AREAS) await a.early?.(c, n);
-  const sent = n.businessDay ? await sendTransfers(c) : 0;
   await settleTransfers(c);
   const autopay = await payLoans(c), late = await nightOnLoans(c, next);
   await nightOnDeposits(c, monthEnd);
@@ -29,13 +28,13 @@ export async function closeDay(c: Ctx): Promise<object> {
   const renewed = await renewCertificates(c, next);
   if (monthEnd) { await payPartners(c); await setReserve(c); }
   for (const a of AREAS) Object.assign(more, (await a.night?.(c, n)) ?? {});
-  const before = await trial(c.q), t = totals(before);
+  const before = await trial(c.q), t = totals(before, await overdrawn(c.q));
   // The last day of the year shows its income and costs. The year-end entry moves them after those totals are saved.
   await c.q.query("insert into day_balance select $1, gl, sum(balance)::bigint from acct group by gl", [D]);
   if (n.yearEnd) await endYear(c, before);
   const wrong = await proof(c.q);
   if (wrong.length) throw new Error(`The books do not match. The day stays open. ${wrong.join(" ")}`);
-  const facts = { ...t, ...more, autopay, late, transfersSent: sent, renewed, waiting: waiting!.n };
+  const facts = { ...t, ...more, autopay, late, renewed, waiting: waiting!.n };
   await c.q.query("insert into close_log (day, took_ms, facts) values ($1, $2, $3)", [D, Date.now() - began, facts]);
   await c.q.query("update bank_day set day = $1", [next]);
   return { closed: D, next, ...facts };
@@ -51,12 +50,12 @@ async function payLoans(c: Ctx): Promise<number> {
     const soon = s.owed.some((o) => o.due > c.day && o.due <= addDays(c.day, BILL_DAYS) && o.paid < o.amount), due = Math.min(payoff(s), bills + (soon ? 0 : s.fees));
     if (due <= 0) continue;
     let d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [l.autopay]);
-    const why = d?.status === "open" ? (await blockOn(c, d.id, "in")) ?? (await blockOn(c, d.id, "out")) : null;
+    const why = d?.status === "open" ? await blockOn(c, d.id, "out") : null;
     if (why) {
       await addTask(c, { area: "lending", text: `Automatic payment for loan ${l.id} did not run: account ${d!.id} is blocked. ${why}`, who: "lender", page: "loans", about: l.id, due: c.day });
       continue;
     }
-    if (d?.status !== "open") continue; // it stays unpaid, and the late rules start
+    if (d?.status !== "open" || d.customer !== l.customer) continue; // it stays unpaid, and the late rules start
     await c.q.query("savepoint autopay");
     try {
       if (available(d) < due && (await coverFromLine(c, d.id, due))) d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [l.autopay]);
@@ -87,23 +86,28 @@ async function nightOnLoans(c: Ctx, next: Day): Promise<number> {
   return late;
 }
 async function nightOnDeposits(c: Ctx, monthEnd: boolean): Promise<void> {
-  const rows = await many<{ id: string; balance: Cents; accrued: string; rate: string }>(c.q, `select d.id, -a.balance balance, d.accrued, coalesce(d.rate, (select r.rate from product_rate r where r.product = d.product and r.from_day <= $1 order by r.from_day desc limit 1), 0) rate
-    from deposit d join acct a on a.id = d.id where d.status = 'open' order by d.id`, [c.day]);
-  const ids: string[] = [], left: string[] = [], paid: Cents[] = [];
+  const rows = await many<{ id: string; product: string; balance: Cents; accrued: string; rate: string | null; trust: boolean; ira: string | null; template: string }>(c.q, `select d.id, d.product, -a.balance balance, d.accrued, d.rate, coalesce(i.trust, false) trust, i.ira, coalesce(i.template, '') template
+    from deposit d join acct a on a.id = d.id left join product_info i on i.product = d.product where d.status = 'open' order by d.id`);
+  const rates = await ratesByProduct(c.q), ids: string[] = [], left: string[] = [], paid: Cents[] = [], theirs: boolean[] = [], reportable: boolean[] = [];
   let more = 0;
   for (const r of rows) {
-    const old = dec(r.accrued), now = old.plus(nightInterest(r.balance, r.rate));
+    const old = dec(r.accrued), now = old.plus(r.rate === null ? rates.get(r.product)?.night(c.day, r.balance) ?? dec(0) : nightInterest(r.balance, r.rate));
     more += toCents(now) - toCents(old);
     const out = monthEnd ? Math.max(0, toCents(now)) : 0;
     // The part of a cent that is left goes with the payment. It does not carry over.
-    ids.push(r.id); left.push(out > 0 ? "0" : now.toString()); paid.push(out);
+    ids.push(r.id); left.push(out > 0 ? "0" : now.toString()); paid.push(out); theirs.push(!r.trust);
+    // Interest of a retirement account or a health savings account does not go on a Form 1099-INT.
+    reportable.push(!r.trust && r.ira === null && r.template !== "hsa");
   }
   if (more !== 0) await post(c, { kind: "deposit-interest", memo: "One night of deposit interest" }, [[GL.coDeposits, more], [GL.depositInterest, -more]]);
   await c.q.query("update deposit set accrued = x.a from unnest($1::text[], $2::numeric[]) x(id, a) where deposit.id = x.id and deposit.accrued <> x.a", [ids, left]);
   const total = add(paid);
   if (total > 0) {
-    await post(c, { kind: "interest", memo: "Interest for the month" }, [[GL.depositInterest, total], ...ids.map((id, i): [string, Cents] => [id, -paid[i]!])]);
-    await notePaid(c, ids, paid);
+    // Interest on a lawyer trust account does not go to the lawyer or the clients. It goes to the state bar foundation, COLTAF (Colo. RPC 1.15B(b)).
+    const away = ids.flatMap((id, i) => (!theirs[i] && paid[i] ? [{ id, amount: paid[i]! }] : [])), sent = add(away.map((x) => x.amount));
+    await post(c, { kind: "interest", memo: "Interest for the month" }, [[GL.depositInterest, total], [GL.fed, -sent], ...ids.map((id, i): [string, Cents] => [id, theirs[i] ? -paid[i]! : 0])]);
+    for (const x of away) await c.q.query("insert into coltaf_interest values ($1,$2,$3)", [x.id, c.day, x.amount]);
+    await notePaid(c, ids, paid.map((v, i) => (reportable[i] ? v : 0)));
   }
 }
 async function nightOnBonds(c: Ctx, monthEnd: boolean, next: Day): Promise<void> {
@@ -156,8 +160,11 @@ async function moveAtEnd(c: Ctx, r: { id: string; customer: string; end_to: stri
   await notePaid(c, [r.id], [pay]);
   return true;
 }
+/** Sets aside money for bad loans: the method that the bank chose, or a fixed part of all loans that we own. */
 async function setReserve(c: Ctx): Promise<void> {
-  const t = await trial(c.q), target = toCents(dec(totals(t).loans - (await guaranteed(c.q))).times(c.bank.cfg.reservePercent).div(100)), change = target + (t.get(GL.reserve) ?? 0);
+  let chosen: Cents | null = null;
+  for (const a of AREAS) { chosen = (await a.reserve?.(c)) ?? null; if (chosen !== null) break; }
+  const t = await trial(c.q), target = chosen ?? toCents(dec(totals(t).loans - (await guaranteed(c.q))).times(c.bank.cfg.reservePercent).div(100)), change = target + (t.get(GL.reserve) ?? 0);
   if (change !== 0) await post(c, { kind: "reserve", memo: "Money set aside for bad loans" }, [[GL.coLoss, change], [GL.reserve, -change]]);
 }
 async function endYear(c: Ctx, t: Map<string, Cents>): Promise<void> {
@@ -167,26 +174,6 @@ async function endYear(c: Ctx, t: Map<string, Cents>): Promise<void> {
   if (lines.some(([, v]) => v !== 0)) await post(c, { kind: "year-end", memo: `Result of ${yearOf(c.day)}` }, [...lines, [GL.kept, -result]]);
 }
 
-const entryTo = (t: { routing: string; account: string; code: number; amount: Cents; name: string }, id: string, trace: string): AchEntry => ({ code: t.code, routing: t.routing, account: t.account, amount: t.amount, id, name: t.name, trace });
-async function writeFile(c: Ctx, way: "out" | "returns", effective: Day, entries: AchEntry[]): Promise<number> {
-  const { cfg } = c.bank, content = writeAch({ to: "990000008", from: cfg.routing, toName: "PRACTICE CLEARING", fromName: cfg.name, day: c.day, modifier: way === "out" ? "A" : "B", batches: [{ company: cfg.name, companyId: cfg.routing, kind: "PPD", what: way === "out" ? "TRANSFER" : "RETURN", effective, odfi: cfg.routing.slice(0, 8), entries }] });
-  const credit = add(entries.filter((e) => [21, 22, 31, 32].includes(e.code)).map((e) => e.amount)), all = add(entries.map((e) => e.amount));
-  return (await one<{ id: number }>(c.q, "insert into ach_file (way, day, hash, content, items, debit, credit) values ($1,$2,$3,$4,$5,$6,$7) returning id", [way, c.day, sha256(content), content, entries.length, all - credit, credit]))!.id;
-}
-const traceOf = (routing: string, n: number): string => routing.slice(0, 8) + String(n % 10_000_000).padStart(7, "0");
-async function sendTransfers(c: Ctx): Promise<number> {
-  const { routing } = c.bank.cfg, effective = addBusinessDays(c.day, 1);
-  const out = await many<{ id: number; routing: string; account: string; code: number; amount: Cents; name: string }>(c.q, "select id, routing, account, code, amount, name from transfer where status = 'waiting' order by id for update");
-  if (out.length) {
-    const file = await writeFile(c, "out", effective, out.map((t) => entryTo(t, `T${t.id}`, traceOf(routing, t.id))));
-    for (const t of out) await c.q.query("update transfer set status = 'sent', file = $2, effective = $3, trace = $4 where id = $1", [t.id, file, effective, traceOf(routing, t.id)]);
-  }
-  // Money that came for an account that we could not use goes back.
-  const back = await many<{ file: number; n: number; trace: string; code: number; account: string; name: string; amount: Cents; result: string }>(c.q, "update ach_item set result = result || ' sent' where result ~ '^R[0-9][0-9]$' returning file, n, trace, code, account, name, amount, left(result, 3) result");
-  if (back.length) await writeFile(c, "returns", effective, back.map((b, i) => ({ code: b.code - 1, routing: b.trace.slice(0, 8) + check(b.trace.slice(0, 8)), account: b.account, amount: b.amount, id: `F${b.file}-${b.n}`, name: b.name, trace: traceOf(routing, 5_000_000 + b.file * 1000 + i), returns: { reason: b.result, trace: b.trace } })));
-  return out.length;
-}
-const check = (eight: string): string => String((10 - (add([...eight].map((d, i) => Number(d) * [3, 7, 1][i % 3]!)) % 10)) % 10);
 /** Our cash goes down on the day that the other bank gets the money. */
 async function settleTransfers(c: Ctx): Promise<void> {
   const rows = await many<{ amount: Cents }>(c.q, "update transfer set status = 'settled' where status = 'sent' and effective <= $1 returning amount", [c.day]), total = add(rows.map((r) => r.amount));

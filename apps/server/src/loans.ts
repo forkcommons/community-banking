@@ -55,14 +55,19 @@ export async function guaranteed(q: Q, customer: string | null = null, notLoan =
 }
 /** Two people must not say yes to the same borrower at one moment, each without seeing the other loan. */
 const oneAtATime = (c: Ctx): Promise<unknown> => c.q.query("select pg_advisory_xact_lock(1)");
+/** The part of one asked loan that a government promises to pay. A credit union counts the whole loan. */
+export async function promisedPart(c: Ctx, l: { ownPart: Cents; id?: string }): Promise<Cents> {
+  if (c.bank.cfg.kind === "cu" || !l.id) return 0;
+  const g = await one<{ percent: string }>(c.q, "select percent from gov_loan where loan = $1", [l.id]);
+  return Math.round((l.ownPart * Number(g?.percent ?? 0)) / 100);
+}
 export async function testLoan(c: Ctx, l: { customer: string; ownPart: Cents; rate: string; id?: string; count?: number }): Promise<Finding[]> {
   await oneAtATime(c);
   const who = await one<{ is_owner: boolean }>(c.q, "select c.is_owner or coalesce(r.is_owner, false) is_owner from customer c left join customer r on r.id = c.linked_to where c.id = $1", [l.customer]);
   if (!who) throw new RuleError(`There is no customer ${l.customer}.`);
   const t = totals(await trial(c.q));
   const more = await Promise.all(AREAS.map((a) => a.loanChecks?.(c, l) ?? []));
-  const promised = c.bank.cfg.kind === "cu" ? null : await one<{ percent: string }>(c.q, "select percent from gov_loan where loan = $1", [l.id ?? ""]);
-  const counted = l.ownPart - Math.round((l.ownPart * Number(promised?.percent ?? 0)) / 100);
+  const counted = l.ownPart - (await promisedPart(c, l));
   return checkLoan(await loadRules(c.q, c.bank.cfg.kind), c.bank.cfg.kind, c.day, t.ownersMoney, { ownPart: counted, rate: l.rate, owesNow: await owes(c, l.customer, l.id), isShared: false, toOwner: who.is_owner }).concat(more.flat());
 }
 export function mustPass(checks: Finding[]): void {
@@ -94,8 +99,11 @@ export async function events(c: Ctx, loan: string, without = 0): Promise<LoanEve
 }
 /** Plays the loan again without one event. */
 export async function undoEvent(c: Ctx, loan: string, n: number): Promise<number | null> {
+  if (await one(c.q, "select 1 from loan_event e where e.loan = $1 and e.type = 'new-terms' and not exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n)", [loan]))
+    throw new RuleError("New terms cannot be undone by half. The new loan pays off this one; make a new change on the new loan instead.");
   const l = await getLoan(c, loan), e = await one<{ type: string; cash: string | null; day: Day }>(c.q, "select type, cash, day from loan_event e where loan = $1 and n = $2 and type <> 'undo' and not exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n)", [loan, n]);
   if (!e || !l.state) throw new RuleError("There is nothing to undo there, or it was undone before.");
+  if (e.type === "new-terms") throw new RuleError("New terms cannot be undone by half. The new loan pays off this one; make a new change on the new loan instead.");
   if (e.type === "draw" || e.type === "sell") throw new RuleError("A step that was paid out, or a part that was sold, cannot be undone here.");
   if (await one(c.q, "select 1 from loan_event where loan = $1 and type = 'sell' and n > $2", [loan, n])) throw new RuleError("A part of this loan was sold after this. Events before a sale cannot be undone.");
   if (e.cash?.startsWith("A-")) await getDeposit(c, e.cash); // it must still be open

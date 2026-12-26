@@ -4,23 +4,28 @@ import type { Cents, Day, LoanState } from "@cb/engine";
 import { loadRules, many, one } from "./db.ts";
 import type { Bank, Q } from "./db.ts";
 import type { Role } from "./define.ts";
-import { totals, trial } from "./ledger.ts";
+import { overdrawn, totals, trial } from "./ledger.ts";
 
 export interface Report { title: string; note: string; heads: string[]; rows: (string | number | null)[][] }
 /** Names of money columns start with "$". Their numbers are in cents. */
 /** `who` is for reports that show customers. */
 const NAMES: Role[] = ["manager", "operations", "compliance", "auditor"];
+/** Interest paid to each person in a year, for those who get a form. `also` are people who get one at any amount. */
+export async function interestFor(q: Q, bank: Bank, year: number, also: string[] = []): Promise<{ id: string; name: string; last4: string | null; amount: Cents }[]> {
+  const min = Number(ruleOn(await loadRules(q, bank.cfg.kind), "tax-form", bank.cfg.kind, `${year}-12-31`)?.value ?? 1000);
+  return many(q, "select c.id, c.name, c.tax_last4 last4, sum(p.amount)::bigint amount from interest_paid p join deposit d on d.id = p.deposit join customer c on c.id = d.customer where p.year = $1 and c.kind = 'person' group by c.id having sum(p.amount) >= $2 or c.id = any($3) order by c.id", [year, min, also]);
+}
 export const REPORTS: Record<string, { title: string; who?: Role[]; run: (q: Q, bank: Bank, from: Day, to: Day) => Promise<Report> }> = {
   "trial-balance": { title: "All lines of the books", run: async (q) => {
     const t = await trial(q), gl = await many<{ code: string; name: string }>(q, "select code, name from gl order by code");
     return { title: "All lines of the books", note: "The plus side and the minus side must be equal.", heads: ["Code", "Name", "$Plus side", "$Minus side"], rows: gl.map((a) => { const v = t.get(a.code) ?? 0; return [a.code, a.name, v > 0 ? v : 0, v < 0 ? -v : 0]; }) };
   } },
   "call-report": { title: "Draft of the quarterly report", run: async (q, bank) => {
-    const t = await trial(q), s = totals(t), v = (c: string): Cents => t.get(c) ?? 0, cu = bank.cfg.kind === "cu", tax = v(GL.coTax);
+    const t = await trial(q), over = await overdrawn(q), s = totals(t, over), v = (c: string): Cents => t.get(c) ?? 0, cu = bank.cfg.kind === "cu", tax = v(GL.coTax);
     const loans = await many<{ state: LoanState; weights: number[]; own: Cents }>(q, "select l.state || jsonb_build_object('owed', l.owed) state, l.weights from loan l where status = 'active'");
     const late = (a: number, b: number): Cents => add(loans.filter((l) => { const n = daysLate(l.state); return n >= a && n <= b; }).map((l) => Math.round((l.state.principal * l.weights[0]!) / add(l.weights))));
     return { title: `Draft of the ${cu ? "NCUA 5300 report" : "bank Call Report"}`, note: "This is a draft with the main lines only. The real form has many more lines. The form numbers are not in it yet.", heads: ["Line", "$Amount"], rows: [
-      ["Cash", v("1000")], ["Money at the Federal Reserve and other banks", v("1005") + v("1006") + v("1008")], ["US government bonds", v("1100")], ["Local government bonds", v("1110")], ["Loans that we own", s.loans], ["Set aside for bad loans", v("1290")], ["All assets", s.assets],
+      ["Cash", v("1000")], ["Money at the Federal Reserve and other banks", v("1005") + v("1006") + v("1008")], ["US government bonds", v("1100")], ["Local government bonds", v("1110")], ["Loans that we own", s.loans], ["Of these loans: accounts below zero", over], ["Set aside for bad loans", v("1290")], ["All assets", s.assets],
       [cu ? "Shares and deposits" : "Deposits", s.deposits], [cu ? "Net worth" : "Owners' money", s.ownersMoney], ["Income this year", s.income], ["Costs this year, before tax", s.costs - tax], ["Income tax this year", tax], ["Result this year, before tax", s.result + tax],
       ["Loans 30 to 89 days late", late(30, 89)], ["Loans 90 days late or more", late(90, 99999)],
     ] };
@@ -44,8 +49,7 @@ export const REPORTS: Record<string, { title: string; who?: Role[]; run: (q: Q, 
     return { title: "Large cash", note: "People with more than $10,000 in cash in one day. All cash in counts together, and all cash out counts together. A person must file the real report.", heads: ["Day", "Customer", "Name", "Way", "$Amount"], rows };
   } },
   "interest-forms": { title: "Interest tax forms (1099-INT)", who: NAMES, run: async (q, bank, _from, to) => {
-    const min = Number(ruleOn(await loadRules(q, bank.cfg.kind), "tax-form", bank.cfg.kind, to)?.value ?? 1000);
-    const rows = await many<{ id: string; name: string; last4: string | null; amount: Cents }>(q, "select c.id, c.name, c.tax_last4 last4, sum(p.amount)::bigint amount from interest_paid p join deposit d on d.id = p.deposit join customer c on c.id = d.customer where p.year = $1 and c.kind = 'person' group by c.id having sum(p.amount) >= $2 order by c.id", [yearOf(to), min]);
+    const rows = await interestFor(q, bank, yearOf(to));
     return { title: `Interest tax forms for ${yearOf(to)}`, note: "Only people get this form. We show the last four digits of the tax number.", heads: ["Customer", "Name", "Tax number ends in", "$Interest"], rows: rows.map((r) => [r.id, r.name, r.last4, r.amount]) };
   } },
   "closed-days": { title: "Closed days", run: async (q, _b, from, to) => {
