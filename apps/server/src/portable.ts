@@ -18,7 +18,7 @@ const TABLES: [string, string][] = [
   ...AREAS.flatMap((a) => a.tables ?? []),
 ];
 /** Secret columns, and the names that they have as open text in a copy. */
-const SECRETS: Record<string, Record<string, string>> = Object.assign({ customer: { tax_secret: "tax_number" }, command: { secret: "open_input" } }, ...AREAS.map((a) => a.secrets ?? {})) as Record<string, Record<string, string>>;
+export const SECRETS: Record<string, Record<string, string>> = Object.assign({ customer: { tax_secret: "tax_number" }, command: { secret: "open_input" } }, ...AREAS.map((a) => a.secrets ?? {})) as Record<string, Record<string, string>>;
 const FIXED = ["entry", "line", "loan_event", ...AREAS.flatMap((a) => a.fixed ?? [])];
 /** Renames each secret column and opens or hides its value. */
 const turn = (table: string, row: string, out: boolean): string => {
