@@ -3,7 +3,8 @@ import { register } from "../registry.ts";
 import accounts from "./accounts.ts";
 import lending from "./lending.ts";
 import office from "./office.ts";
+import products from "./products.ts";
 import shared from "./shared.ts";
 import transfers from "./transfers.ts";
 
-register(shared, accounts, lending, transfers, office);
+register(shared, accounts, lending, transfers, office, products);

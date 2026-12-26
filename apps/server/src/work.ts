@@ -31,13 +31,14 @@ export const isMember = async (c: Ctx, customer: string): Promise<boolean> => !!
 export async function openDeposit(c: Ctx, x: { customer: string; product: string; amount: Cents; from: string }): Promise<string> {
   const who = await one<{ kind: string }>(c.q, "select kind from customer where id = $1", [x.customer]);
   if (!who) throw new RuleError(`There is no customer ${x.customer}.`);
-  const p = await one<{ id: string; name: string; type: string; months: number | null; min_balance: Cents; active: boolean }>(c.q, "select * from product where id = $1", [x.product]);
+  const p = await one<{ id: string; name: string; type: string; months: number | null; min_balance: Cents; min_open: Cents | null; active: boolean }>(c.q, "select * from product where id = $1", [x.product]);
   if (!p?.active) throw new RuleError("That kind of account is not offered.");
   const kind = c.bank.cfg.kind;
   if (kind === "city" && who.kind !== "government") throw new RuleError("This bank holds only the city's money.");
   if (kind === "cu" && who.kind === "government") throw new RuleError("The law does not allow this. A Colorado credit union cannot hold city money (24-75-603).");
   if (kind === "cu" && p.id !== "share" && !(await isMember(c, x.customer))) throw new RuleError("This person is not a member yet. Open a share account first.");
-  if (x.amount < p.min_balance) throw new RuleError(`This account needs at least ${usd(p.min_balance)}.`);
+  const least = p.min_open ?? p.min_balance;
+  if (x.amount < least) throw new RuleError(`This account needs at least ${usd(least)}.`);
   await guard(c, { what: "open", customer: x.customer, product: x.product });
   const n = await nextNo(c, "deposit_no"), acct = no(n, "A", 5), src = await source(c, x.from, x.amount);
   const r = p.type === "certificate" ? (await one<{ rate: string }>(c.q, "select rate from product_rate where product = $1 and from_day <= $2 order by from_day desc limit 1", [p.id, c.day]))?.rate ?? "0" : null;

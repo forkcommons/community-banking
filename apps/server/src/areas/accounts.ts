@@ -1,5 +1,5 @@
 // Customers, their accounts, and money that moves at the window.
-import { addBusinessDays, addDays, dec, earlyPenalty, GL, nightInterest, RuleError, ruleOn, toCents, usd } from "@cb/engine";
+import { addBusinessDays, dec, earlyPenalty, GL, RuleError, ruleOn, toCents, usd } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, date, def, from, id, money, rate, TELLERS, text } from "../define.ts";
@@ -9,6 +9,8 @@ import { loadRules, many, one } from "../db.ts";
 import { notePaid } from "../close.ts";
 import { hide } from "../secrets.ts";
 import { area, guard } from "../registry.ts";
+import { undoInterest } from "./products/interest.ts";
+import { infoOf } from "./products/common.ts";
 
 const UNDO = new Set(["cash-in", "cash-out", "check-in", "move"]);
 export default area({ id: "accounts", commands: {
@@ -49,6 +51,7 @@ export default area({ id: "accounts", commands: {
       if (await one(c.q, "select 1 from transfer where deposit = $1 and status in ('waiting','sent')", [deposit])) throw new RuleError("A transfer from this account is not finished.");
       if (d.product === "share" && (await one(c.q, "select 1 from deposit where customer = $1 and id <> $2 and status = 'open' union all select 1 from loan where customer = $1 and status in ('approved','active')", [d.customer, deposit]))) throw new RuleError("This is the membership account. Close the member's other accounts and loans first.");
       const interest = toCents(dec(d.accrued)), pay = Math.max(0, interest);
+      if (pay > 0 && (await infoOf(c.q, d.product)).trust) throw new RuleError("The interest of this month goes to the state bar foundation first. Close the account after the month ends.");
       const kept = d.type === "certificate" && d.matures && d.rate ? Math.min(d.balance + pay, earlyPenalty(d.balance, d.rate, d.penalty_days, d.opened, c.day, d.matures)) : 0;
       const out = d.balance + pay - kept;
       if (d.balance !== 0 || interest !== 0) await post(c, { kind: "close", memo: `Account ${deposit} closed${kept ? `, early penalty ${usd(kept)}` : ""}`, customer: d.customer }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.inFees, -kept], [await cashOf(c), -out]]);
@@ -102,11 +105,8 @@ export default area({ id: "accounts", commands: {
       for (const l of lines) if (/^A-/.test(l.acct)) {
         const d = await getDeposit(c, l.acct);
         // Take back, or give back, the interest that this money earned since that day.
-        const rates = await many<{ rate: string; from_day: Day }>(c.q, d.type === "certificate" ? "select rate, from_day from deposit_term where deposit = $1 order by from_day desc" : "select rate, from_day from product_rate where product = $1 order by from_day desc", [d.type === "certificate" ? d.id : d.product]);
-        const rateOn = (n: Day): string => rates.find((x) => x.from_day <= n)?.rate ?? "0";
         if (d.balance + l.amount < 0) throw new RuleError(`The customer already used this money. Account ${d.id} would go below zero.`);
-        let per = dec(0);
-        for (let n = e.day; n < c.day; n = addDays(n, 1)) per = per.plus(nightInterest(Math.abs(l.amount), rateOn(n)).times(Math.sign(l.amount)));
+        const per = await undoInterest(c, d, e.day, l.amount);
         const now = toCents(dec(d.accrued)), then = dec(d.accrued).plus(per);
         await c.q.query("update deposit set accrued = $2 where id = $1", [d.id, then.toString()]);
         const diff = toCents(then) - now;

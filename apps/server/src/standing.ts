@@ -3,11 +3,11 @@ import { add } from "@cb/engine";
 import type { Cents, Standing } from "@cb/engine";
 import { many, one } from "./db.ts";
 import type { Q } from "./db.ts";
-import { totals, trial } from "./ledger.ts";
+import { overdrawn, totals, trial } from "./ledger.ts";
 
 const OWN = "round((l.state->>'principal')::numeric * (l.weights->>0)::numeric / (select sum(w::numeric) from jsonb_array_elements_text(l.weights) w))";
 export async function standing(q: Q): Promise<Standing> {
-  const t = await trial(q), sum = totals(t);
+  const t = await trial(q), sum = totals(t, await overdrawn(q));
   const top = await one<{ name: string; cents: Cents }>(q, `with x as (
       select coalesce(c.linked_to, c.id) root, ${OWN} cents from loan l join customer c on c.id = l.customer where l.status = 'active'
       union all select coalesce(c.linked_to, c.id), (b.part->>'principal')::numeric from bought b join customer c on lower(c.name) = lower(b.borrower) where b.status = 'active' and (select value->>'kind' from setting where key = 'config') <> 'cu')

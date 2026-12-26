@@ -3,7 +3,10 @@ import { ACH_MAX, AchError, GL, isCredit, readAch, routingOk, RuleError, usd } f
 import type { Cents } from "@cb/engine";
 import { z } from "zod";
 import { def, id, money, OFFICE, TELLERS, text } from "../define.ts";
-import { available, DEPOSIT, getDeposit, mustHave, post } from "../ledger.ts";
+import { canPay, DEPOSIT, getDeposit, mustHave, post } from "../ledger.ts";
+import { overdraftFee, takeFee } from "../fees.ts";
+import { blockOn } from "../shared.ts";
+import { kindStop } from "./products/guard.ts";
 import type { Ctx, DepositRow } from "../ledger.ts";
 import { one } from "../db.ts";
 import { sha256 } from "../secrets.ts";
@@ -49,8 +52,13 @@ async function receiveAch(c: Ctx, content: string): Promise<object> {
       const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [e.account]);
       if (!d) result = "R03"; else if (d.status !== "open") result = "R02";
       else if (d.type === "certificate") result = "R03";
-      else if (!credit && available(d) < e.amount) result = "R01";
-      else entry = await post(c, { kind: credit ? "transfer-in" : "transfer-debit", memo: `${b.company}: ${b.what}`, customer: d.customer }, credit ? [[GL.fed, e.amount], [d.id, -e.amount]] : [[d.id, e.amount], [GL.fed, -e.amount]]);
+      // A blocked or special account sends the money back. A refusal here would throw away the whole file.
+      else if ((await blockOn(c, d.id, credit ? "in" : "out")) || (await kindStop(c, d, credit ? "in" : "out", credit ? "transfer-in" : "transfer-debit"))) result = "R16";
+      else if (!credit && !canPay(d, e.amount, true)) { result = "R01"; await takeFee(c, d.id, "returned", `${b.company}: ${b.what}`); }
+      else {
+        entry = await post(c, { kind: credit ? "transfer-in" : "transfer-debit", memo: `${b.company}: ${b.what}`, customer: d.customer }, credit ? [[GL.fed, e.amount], [d.id, -e.amount]] : [[d.id, e.amount], [GL.fed, -e.amount]]);
+        if (!credit) await overdraftFee(c, d.id, `${b.company}: ${b.what}`);
+      }
     }
     if (entry) done++; else refused++;
     await c.q.query("insert into ach_item values ($1,$2,$3,$4,$5,$6,$7,$8,$9)", [file.id, n, e.trace, e.code, e.account, e.name, e.amount, result, entry]);

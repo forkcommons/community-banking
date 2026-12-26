@@ -3,6 +3,7 @@ export * from "./dates.ts";
 export * from "./schedule.ts";
 export * from "./loan.ts";
 export * from "./deposit.ts";
+export * from "./retire.ts";
 export * from "./apr.ts";
 export * from "./books.ts";
 export * from "./rules.ts";

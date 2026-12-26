@@ -3,7 +3,8 @@ import { add, addBusinessDays, addDays, addMonths, advance, BILL_DAYS, dec, GL, 
 import type { AchEntry, Cents, Day, Posting } from "@cb/engine";
 import { many, one } from "./db.ts";
 import type { Q } from "./db.ts";
-import { DEPOSIT, available, post, sumPostings, totals, trial } from "./ledger.ts";
+import { DEPOSIT, available, overdrawn, post, sumPostings, totals, trial } from "./ledger.ts";
+import { ratesByProduct } from "./areas/products/interest.ts";
 import type { Ctx, DepositRow } from "./ledger.ts";
 import { addEvent, LOAN, moveLoan, payPartners, saveLoan } from "./loans.ts";
 import type { LoanRow } from "./loans.ts";
@@ -28,7 +29,7 @@ export async function closeDay(c: Ctx): Promise<object> {
   const renewed = await renewCertificates(c, next);
   if (monthEnd) { await payPartners(c); await setReserve(c); }
   for (const a of AREAS) Object.assign(more, (await a.night?.(c, n)) ?? {});
-  const before = await trial(c.q), t = totals(before);
+  const before = await trial(c.q), t = totals(before, await overdrawn(c.q));
   if (n.yearEnd) await endYear(c, before);
   const wrong = await proof(c.q);
   if (wrong.length) throw new Error(`The books do not match. The day stays open. ${wrong.join(" ")}`);
@@ -71,23 +72,26 @@ async function nightOnLoans(c: Ctx, next: Day): Promise<number> {
   return late;
 }
 async function nightOnDeposits(c: Ctx, monthEnd: boolean): Promise<void> {
-  const rows = await many<{ id: string; balance: Cents; accrued: string; rate: string }>(c.q, `select d.id, -a.balance balance, d.accrued, coalesce(d.rate, (select r.rate from product_rate r where r.product = d.product and r.from_day <= $1 order by r.from_day desc limit 1), 0) rate
-    from deposit d join acct a on a.id = d.id where d.status = 'open' order by d.id`, [c.day]);
-  const ids: string[] = [], left: string[] = [], paid: Cents[] = [];
+  const rows = await many<{ id: string; product: string; balance: Cents; accrued: string; rate: string | null; trust: boolean }>(c.q, `select d.id, d.product, -a.balance balance, d.accrued, d.rate, coalesce(i.trust, false) trust
+    from deposit d join acct a on a.id = d.id left join product_info i on i.product = d.product where d.status = 'open' order by d.id`);
+  const rates = await ratesByProduct(c.q), ids: string[] = [], left: string[] = [], paid: Cents[] = [], theirs: boolean[] = [];
   let more = 0;
   for (const r of rows) {
-    const old = dec(r.accrued), now = old.plus(nightInterest(r.balance, r.rate));
+    const old = dec(r.accrued), now = old.plus(r.rate === null ? rates.get(r.product)?.night(c.day, r.balance) ?? dec(0) : nightInterest(r.balance, r.rate));
     more += toCents(now) - toCents(old);
     const out = monthEnd ? Math.max(0, toCents(now)) : 0;
     // The part of a cent that is left goes with the payment. It does not carry over.
-    ids.push(r.id); left.push(out > 0 ? "0" : now.toString()); paid.push(out);
+    ids.push(r.id); left.push(out > 0 ? "0" : now.toString()); paid.push(out); theirs.push(!r.trust);
   }
   if (more !== 0) await post(c, { kind: "deposit-interest", memo: "One night of deposit interest" }, [[GL.coDeposits, more], [GL.depositInterest, -more]]);
   await c.q.query("update deposit set accrued = x.a from unnest($1::text[], $2::numeric[]) x(id, a) where deposit.id = x.id and deposit.accrued <> x.a", [ids, left]);
   const total = add(paid);
   if (total > 0) {
-    await post(c, { kind: "interest", memo: "Interest for the month" }, [[GL.depositInterest, total], ...ids.map((id, i): [string, Cents] => [id, -paid[i]!])]);
-    await notePaid(c, ids, paid);
+    // Interest on a lawyer trust account does not go to the lawyer or the clients. It goes to the state bar foundation, COLTAF (Colo. RPC 1.15B(b)).
+    const away = ids.flatMap((id, i) => (!theirs[i] && paid[i] ? [{ id, amount: paid[i]! }] : [])), sent = add(away.map((x) => x.amount));
+    await post(c, { kind: "interest", memo: "Interest for the month" }, [[GL.depositInterest, total], [GL.fed, -sent], ...ids.map((id, i): [string, Cents] => [id, theirs[i] ? -paid[i]! : 0])]);
+    for (const x of away) await c.q.query("insert into coltaf_interest values ($1,$2,$3)", [x.id, c.day, x.amount]);
+    await notePaid(c, ids, paid.map((v, i) => (theirs[i] ? v : 0)));
   }
 }
 async function nightOnBonds(c: Ctx, monthEnd: boolean, next: Day): Promise<void> {

@@ -4,7 +4,7 @@ import type { Cents, Day, LoanState } from "@cb/engine";
 import { loadRules, many, one } from "./db.ts";
 import type { Bank, Q } from "./db.ts";
 import type { Role } from "./define.ts";
-import { totals, trial } from "./ledger.ts";
+import { overdrawn, totals, trial } from "./ledger.ts";
 
 export interface Report { title: string; note: string; heads: string[]; rows: (string | number | null)[][] }
 /** Names of money columns start with "$". Their numbers are in cents. */
@@ -16,11 +16,11 @@ export const REPORTS: Record<string, { title: string; who?: Role[]; run: (q: Q, 
     return { title: "All lines of the books", note: "The plus side and the minus side must be equal.", heads: ["Code", "Name", "$Plus side", "$Minus side"], rows: gl.map((a) => { const v = t.get(a.code) ?? 0; return [a.code, a.name, v > 0 ? v : 0, v < 0 ? -v : 0]; }) };
   } },
   "call-report": { title: "Draft of the quarterly report", run: async (q, bank) => {
-    const t = await trial(q), s = totals(t), v = (c: string): Cents => t.get(c) ?? 0, cu = bank.cfg.kind === "cu";
+    const t = await trial(q), over = await overdrawn(q), s = totals(t, over), v = (c: string): Cents => t.get(c) ?? 0, cu = bank.cfg.kind === "cu";
     const loans = await many<{ state: LoanState; weights: number[]; own: Cents }>(q, "select l.state || jsonb_build_object('owed', l.owed) state, l.weights from loan l where status = 'active'");
     const late = (a: number, b: number): Cents => add(loans.filter((l) => { const n = daysLate(l.state); return n >= a && n <= b; }).map((l) => Math.round((l.state.principal * l.weights[0]!) / add(l.weights))));
     return { title: `Draft of the ${cu ? "NCUA 5300 report" : "bank Call Report"}`, note: "This is a draft with the main lines only. The real form has many more lines. The form numbers are not in it yet.", heads: ["Line", "$Amount"], rows: [
-      ["Cash", v("1000")], ["Money at the Federal Reserve and other banks", v("1005") + v("1006") + v("1008")], ["US government bonds", v("1100")], ["Local government bonds", v("1110")], ["Loans that we own", s.loans], ["Set aside for bad loans", v("1290")], ["All assets", s.assets],
+      ["Cash", v("1000")], ["Money at the Federal Reserve and other banks", v("1005") + v("1006") + v("1008")], ["US government bonds", v("1100")], ["Local government bonds", v("1110")], ["Loans that we own", s.loans], ["Of these loans: accounts below zero", over], ["Set aside for bad loans", v("1290")], ["All assets", s.assets],
       [cu ? "Shares and deposits" : "Deposits", s.deposits], [cu ? "Net worth" : "Owners' money", s.ownersMoney], ["Income this year", s.income], ["Costs this year, before tax", s.costs], ["Result this year, before tax", s.result],
       ["Loans 30 to 89 days late", late(30, 89)], ["Loans 90 days late or more", late(90, 99999)],
     ] };
@@ -33,7 +33,7 @@ export const REPORTS: Record<string, { title: string; who?: Role[]; run: (q: Q, 
     const rules = await loadRules(q, bank.cfg.kind), rows: Report["rows"] = [];
     const cash = await many<{ day: Day; id: string; name: string; way: string; amount: Cents }>(q, `select e.day, c.id, c.name, case when l.amount > 0 then 'Cash in' else 'Cash out' end way, sum(abs(l.amount))::bigint amount
       from entry e join line l on l.entry = e.id join acct a on a.id = l.acct and a.gl = '1000' join customer c on c.id = e.customer
-      where e.kind in ('cash-in','cash-out','loan-cash','loan-out-cash','fee','close') and e.day between $1 and $2 and not exists (select 1 from entry u where u.undoes = e.id)
+      where e.kind in ('cash-in','cash-out','loan-cash','loan-out-cash','fee','close','ira-in','ira-out','trust-in','trust-out') and e.day between $1 and $2 and not exists (select 1 from entry u where u.undoes = e.id)
         and not exists (select 1 from loan_event v join loan_event u on u.loan = v.loan and u.undoes = v.n where v.entry = e.id) group by 1, 2, 3, 4 order by 1, 2`, [from, to]);
     for (const x of cash) if (x.amount > Number(ruleOn(rules, "cash-report", bank.cfg.kind, x.day)?.value ?? Infinity)) rows.push([x.day, x.id, x.name, x.way, x.amount]);
     return { title: "Large cash", note: "People with more than $10,000 in cash in one day. All cash in counts together, and all cash out counts together. A person must file the real report.", heads: ["Day", "Customer", "Name", "Way", "$Amount"], rows };
