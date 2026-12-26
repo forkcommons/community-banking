@@ -11,6 +11,7 @@ export const KIND_NAME: Record<Kind, string> = { bank: "Community bank", cu: "Cr
 
 export interface Rule { id: string; kinds: Kind[]; name: string; plain: string; unit: "percent" | "cents" | "days" | "calendar-days" | "months" | "years" | "number" | "text" | "yes"; value: string; from: Day; to: Day | null; cite: string; url: string }
 const cfr = (s: string): string => `https://www.ecfr.gov/current/title-12/section-${s}`;
+const cfr31 = (s: string): string => `https://www.ecfr.gov/current/title-31/section-${s}`;
 const START = "2026-01-01", BANKS: Kind[] = ["bank", "npo", "city"], ALL: Kind[] = [...KINDS];
 /** Cards are at the three kinds that serve people: not the city bank. */
 const CARD: Kind[] = ["bank", "cu", "npo"];
