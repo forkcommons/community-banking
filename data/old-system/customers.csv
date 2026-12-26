@@ -1,6 +1,6 @@
-id,name,kind,address,tax_last4,since
-C-90001,Ada Oldfield,person,12 Aspen Street Vista Verde,1111,2020-03-04
-C-90002,Ben Oldfield,person,44 River Road Vista Verde,2222,2021-05-06
-C-90002,Ben Oldfield,person,44 River Road Vista Verde,2222,2021-05-06
-C-90003,,person,9 Main Street Vista Verde,3333,2022-01-02
-C-90004,Cora Oldfield,person,77 Mesa Lane Vista Verde,4444,2023-07-08
+id,name,kind,address,tax_last4,since,tax_number
+C-90001,Ada Oldfield,person,12 Aspen Street Vista Verde,1111,2020-03-04,900001111
+C-90002,Ben Oldfield,person,44 River Road Vista Verde,2222,2021-05-06,900002222
+C-90002,Ben Oldfield,person,44 River Road Vista Verde,2222,2021-05-06,900002222
+C-90003,,person,9 Main Street Vista Verde,3333,2022-01-02,900003333
+C-90004,Cora Oldfield,person,77 Mesa Lane Vista Verde,4444,2023-07-08,900004444

@@ -156,7 +156,7 @@ function TaxForms(): ReactNode {
     <Act type="tax.file" title="Ask for the file for the IRS" fields={[{ name: "year", label: "Year", kind: "number", value: last }, { name: "type", label: "Form", kind: "choice", options: TYPE_OPTIONS }, { name: "corrected", label: "The corrected forms", kind: "check" }]} />
     <Act type="tax.b-notice" title="The IRS says that a tax number is wrong" fields={[customerField, { name: "noticeDay", label: "Day of the IRS notice", kind: "date", value: me.day }]} />
     <Act type="tax.cure" title="Stop holding tax back" fields={[customerField, { name: "how", label: "What the customer brought", kind: "choice", options: [["w9", "A signed Form W-9"], ["ssa", "Social Security card or IRS letter"]] }, { name: "taxId", label: "Tax number, if we had none (made up, nine digits)", optional: true }]} />
-    <Act type="tax.pay" title="Send the held-back tax to the IRS (pretend)" fields={[]} />
+    <Act type="held-tax.pay" title="Send the held-back tax to the IRS (pretend)" fields={[]} />
     <Act type="tax.forgive" title="Forgive a written-off debt" fields={[{ name: "loan", label: "Loan number" }, { name: "amount", label: "Amount", kind: "money" }, { name: "code", label: "Reason code", kind: "choice", options: [["F", "F, we agreed"], ["G", "G, we stopped collecting"], ["A", "A, bankruptcy"], ["B", "B, court"], ["C", "C, too old to collect"], ["D", "D, foreclosure"], ["E", "E, probate"], ["H", "H, other"]] }, { name: "what", label: "What the debt was", value: "Personal loan" }]} />
     {!d ? <Load error={error} /> : <>
       {d.files.filter((f) => f.made_by === me.id).map((f) => <p key={f.key}><a href={`/api/${me.bank.id}/tax-files/${f.key}`}>Save the {f.type} file for {f.year}{f.corrected === "true" ? ", corrected" : ""} (draft)</a></p>)}
@@ -175,7 +175,7 @@ function CustomerExtra({ id }: { id: string }): ReactNode {
   const { data: p } = useBank<{ language: string; large: boolean; combined: boolean }>(`letter-prefs/${id}`);
   return <><h2>Letters</h2>{p && <p>Language: {p.language === "es" ? "Spanish" : "English"}. Large print: {p.large ? "yes" : "no"}. One statement for all accounts: {p.combined ? "yes" : "no"}.</p>}
     {p && <Act key={JSON.stringify(p)} type="letter.prefs" title="Change how this customer gets letters" fixed={{ customer: id }} fields={[{ name: "language", label: "Language", kind: "choice", options: LANGS, value: p.language }, { name: "large", label: "Large print", kind: "check", value: p.large ? "yes" : "" }, { name: "combined", label: "One statement for all accounts", kind: "check", value: p.combined ? "yes" : "" }]} />}
-    <Act type="papers.give" title="Make an opening paper" fixed={{ customer: id }} fields={[{ name: "paper", label: "Paper", kind: "choice", options: [["paper-rates", "Rates and fees"], ["paper-funds", "When you can use your money"], ["paper-electronic", "Electronic payments"], ["paper-privacy", "Privacy"]] }, { name: "product", label: "Kind of account, for rates (like checking)", optional: true }]} /></>;
+    <Act type="opening.give" title="Make an opening paper" fixed={{ customer: id }} fields={[{ name: "paper", label: "Paper", kind: "choice", options: [["paper-rates", "Rates and fees"], ["paper-funds", "When you can use your money"], ["paper-electronic", "Electronic payments"], ["paper-privacy", "Privacy"]] }, { name: "product", label: "Kind of account, for rates (like checking)", optional: true }]} /></>;
 }
 const AccountExtra = ({ id }: { id: string }): ReactNode => <><h2>Statement</h2><Act type="statement.make" title="Make a statement up to the last closed day" fixed={{ deposit: id }} fields={[]} /><p><Link page="statements">All statements</Link></p></>;
 
@@ -195,10 +195,10 @@ export default webArea({
       explain: () => ({ what: "Forms about interest, home loan interest and forgiven debt, and the tax held back from interest.", why: "Wrong or missing forms cost money. Customers need the copy for their own tax return.", go: "Look at what the forms would say now.", words: [["IRS", "The tax office of the United States."], ["Tax held back", "24% of interest that the bank must send to the IRS when a customer's tax number is missing or wrong."], ["Draft file", "A file in the shape that the IRS takes. It was never sent to the IRS. The banks are made up."]] }) },
   ],
   actions: {
-    "letter.send": "Send a letter", "letter.send-all": "Send all waiting letters", "letter.again": "Send a letter again", "letter.write": "Write a letter", "letter.template": "Change the words of letters", "letter.settings": "Change facts for letters", "letter.prefs": "Set how a customer gets letters", "papers.give": "Make an opening paper",
+    "letter.send": "Send a letter", "letter.send-all": "Send all waiting letters", "letter.again": "Send a letter again", "letter.write": "Write a letter", "letter.template": "Change the words of letters", "letter.settings": "Change facts for letters", "letter.prefs": "Set how a customer gets letters", "opening.give": "Make an opening paper",
     "statement.make": "Make a statement", "statement.send": "Send a statement", "statement.send-all": "Send all waiting statements", "dispute.open": "Open a case", "dispute.credit": "Give money back for now", "dispute.decide": "Decide a case", "dispute.loan": "Home loan error notice", "dispute.loan-answer": "Answer a home loan notice",
     "complaint.add": "Write down a complaint", "complaint.assign": "Give a complaint to a person", "complaint.longer": "Complaint needs more time", "complaint.fair": "Mark fair treatment", "complaint.close": "Close a complaint",
-    "tax.make": "Make tax forms", "tax.forgive": "Forgive a debt", "tax.b-notice": "Record an IRS notice", "tax.cure": "Stop holding tax back", "tax.pay": "Send held tax to the IRS", "tax.file": "Make a tax file",
+    "tax.make": "Make tax forms", "tax.forgive": "Forgive a debt", "tax.b-notice": "Record an IRS notice", "tax.cure": "Stop holding tax back", "held-tax.pay": "Send held tax to the IRS", "tax.file": "Make a tax file",
   },
   customer: CustomerExtra,
   account: AccountExtra,

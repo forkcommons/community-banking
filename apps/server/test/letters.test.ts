@@ -121,7 +121,7 @@ test("without a tax number 24% of each interest payment is held, after a letter,
   assert.equal(-(await bal(b, nosav)), 1_000_000 + rows.reduce((t, r) => t + r.interest, 0) - taken);
   assert.equal(await bal(b, GL.taxHeld), -taken);
   await clean(b);
-  await ok(b, "office", "tax.pay", {});
+  await ok(b, "office", "held-tax.pay", {});
   assert.equal(await bal(b, GL.taxHeld), 0);
   await refused(b, "office", "tax.cure", { customer: none, how: "w9" }, /Type the tax number/);
   await ok(b, "office", "tax.cure", { customer: none, how: "w9", taxId: "900445555" });

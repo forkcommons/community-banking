@@ -1,6 +1,7 @@
 // Tax held back from interest (backup withholding): 26 USC 3406 and IRS Publication 1281.
 import { add, addBusinessDays, dec, GL, nextBusinessDay, toCents } from "@cb/engine";
 import type { Cents } from "@cb/engine";
+import { NOT_ON_1099 } from "../../close.ts";
 import { many, one } from "../../db.ts";
 import { post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
@@ -39,8 +40,8 @@ export async function bNotice(c: Ctx, customer: string, noticeDay: string): Prom
 }
 
 /** The tax to hold from one interest payment to this account. */
-export async function holdBack(c: Ctx, d: { customer: string }, interest: Cents): Promise<Cents> {
-  if (interest <= 0 || !(await one(c.q, `${DUE} and c.id = $2`, [c.day, d.customer]))) return 0;
+export async function holdBack(c: Ctx, d: { id: string; customer: string }, interest: Cents): Promise<Cents> {
+  if (interest <= 0 || !(await one(c.q, `${DUE} and c.id = $2 and not exists (select 1 from deposit k where k.id = $3 and k.product in (${NOT_ON_1099}))`, [c.day, d.customer, d.id]))) return 0;
   await askForNumberIfNone(c, d.customer);
   return toCents(dec(interest).times(await num(c, "backup-withholding")).div(100));
 }
@@ -63,7 +64,7 @@ export async function noteTaxDue(c: Ctx): Promise<void> {
 export async function nightHold(c: Ctx): Promise<Cents> {
   const rows = await many<{ deposit: string; customer: string; interest: Cents; no_number: boolean }>(c.q, `select d.id deposit, d.customer, sum(-l.amount)::bigint interest, c.tax_secret is null no_number
     from entry e join line l on l.entry = e.id join deposit d on d.id = l.acct join customer c on c.id = d.customer
-    where e.day = $1 and e.kind = 'interest' and d.customer in (${DUE}) group by d.id, c.id having sum(-l.amount) > 0 order by d.id`, [c.day]);
+    where e.day = $1 and e.kind = 'interest' and d.product not in (${NOT_ON_1099}) and d.customer in (${DUE}) group by d.id, c.id having sum(-l.amount) > 0 order by d.id`, [c.day]);
   if (!rows.length) return 0;
   const percent = await num(c, "backup-withholding"), take = rows.map((r) => ({ ...r, tax: toCents(dec(r.interest).times(percent).div(100)) })).filter((r) => r.tax > 0);
   if (!take.length) return 0;

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { date, def, id, money, OFFICE, text, LENDERS } from "../../define.ts";
 import { many, one } from "../../db.ts";
 import type { Bank, Q } from "../../db.ts";
-import { post } from "../../ledger.ts";
+import { post, taxHeld } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { interestFor } from "../../reports.ts";
 import { hide, show } from "../../secrets.ts";
@@ -26,7 +26,7 @@ export async function amounts(q: Q, bank: Bank, year: number): Promise<Form[]> {
   const out: Form[] = (await interestFor(q, bank, year, [...held.keys()])).map((r) => ({ type: "1099-INT", customer: r.id, name: r.name, about: "", boxes: { "1": r.amount, "2": penalty.get(r.id) ?? 0, "4": held.get(r.id) ?? 0 } }));
   const limit = async (rule: string): Promise<number> => Number((await one<{ value: string }>(q, "select value from rule where id = $1 and from_day <= $2 order by from_day desc limit 1", [rule, `${year}-12-31`]))?.value ?? 60_000);
   const homes = await many<{ loan: string; customer: string; name: string; address: string | null; terms: LoanTerms; state: LoanState; upto: Cents | null; before: Cents | null; left: Cents | null }>(q, `select l.id loan, l.customer, c.name, c.address, l.terms, l.state, y.interest upto, p.interest "before", p.principal "left"
-    from loan l join customer c on c.id = l.customer left join loan_year y on y.loan = l.id and y.year = $1 left join loan_year p on p.loan = l.id and p.year = $1 - 1
+    from loan l join customer c on c.id = l.customer left join home_year y on y.loan = l.id and y.year = $1 left join home_year p on p.loan = l.id and p.year = $1 - 1
     where l.purpose = 'Home' and c.kind = 'person' and l.state is not null and l.terms->>'start' <= $2 order by l.id`, [year, `${year}-12-31`]);
   const min1098 = await limit("form-1098");
   for (const h of homes) {
@@ -156,10 +156,10 @@ export const taxCommands = {
       return { customer: x.customer };
     },
   }),
-  "tax.pay": def({
+  "held-tax.pay": def({
     title: "Send the held-back tax to the IRS", who: OFFICE, input: z.strictObject({}), second: () => "Sending money to the IRS needs a second person.",
     run: async (c) => {
-      const rows = await many<{ id: number; tax: Cents }>(c.q, "select id, tax from backup_tax where paid is null order by id for update"), total = add(rows.map((r) => r.tax));
+      const rows = await many<{ id: number; tax: Cents }>(c.q, "select id, tax from backup_tax where paid is null order by id for update"), total = (await taxHeld(c.q)).customers;
       if (!total) throw new RuleError("No held-back tax is waiting.");
       const entry = await post(c, { kind: "tax-paid", memo: "Held-back tax sent to the IRS (pretend)" }, [[GL.taxHeld, total], [GL.fed, -total]]);
       await c.q.query("update backup_tax set paid = $2, paid_entry = $3 where id = any($1)", [rows.map((r) => r.id), c.day, entry]);
@@ -181,7 +181,7 @@ export const taxCommands = {
 
 /** At the end of a year, keeps how much interest each home loan had paid, so that the next year counts only its own. */
 export async function snapshotLoans(c: Ctx): Promise<void> {
-  await c.q.query(`insert into loan_year select id, $1, (state->>'interestPaid')::bigint, (state->>'principal')::bigint from loan where purpose = 'Home' and state is not null
+  await c.q.query(`insert into home_year select id, $1, (state->>'interestPaid')::bigint, (state->>'principal')::bigint from loan where purpose = 'Home' and state is not null
     on conflict (loan, year) do update set interest = excluded.interest, principal = excluded.principal`, [yearOf(c.day)]);
 }
 export async function taxProof(q: Q): Promise<string[]> {

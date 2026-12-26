@@ -186,9 +186,9 @@ test("vendors, bills, checks, buildings, wear, costs paid ahead and payroll", as
   const askPay = async (job: string, title: string, yearly: number): Promise<string> => (await ok<{ request: string }>(b, "office", "payroll.person", { id: job, title, yearly, heldPercent: "20" })).request;
   const pr1 = await askPay("P-01", "Teller", 2_400_000); await ok(b, "boss", "payroll.person.ok", { request: pr1 });
   const pr2 = await askPay("P-02", "Manager", 4_800_000); await ok(b, "boss", "payroll.person.ok", { request: pr2 });
-  const rr = await ok<{ request: string }>(b, "office", "payroll.run", { period: "2026-10-2" });
+  const heldBefore = await bal(b, "2340"), rr = await ok<{ request: string }>(b, "office", "payroll.run", { period: "2026-10-2" });
   const pay = await ok<{ total: number; held: number }>(b, "boss", "payroll.run.ok", { request: rr.request });
-  assert.deepEqual(pay, { total: 300_000, held: 60_000 }); assert.equal(await bal(b, "2340"), -60_000);
+  assert.deepEqual(pay, { total: 300_000, held: 60_000 }); assert.equal((await bal(b, "2340")) - heldBefore, -60_000);
   await refused(b, "office", "payroll.run", { period: "2026-10-2" }, /already/);
   await refused(b, "office", "payroll.taxpay", { amount: 60_001 }, /more than/);
   await second(b, "office", "payroll.taxpay", { amount: 60_000 });
