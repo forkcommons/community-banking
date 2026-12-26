@@ -8,7 +8,8 @@ create index on task (area, about);
 -- A letter never changes after it is made. Only the day and the way that it went out are added.
 create table letter (
   id bigint generated always as identity primary key, customer text references customer, about text, kind text not null, title text not null, body text not null,
-  day date not null, made_by text references staff, sent date, way text check (way in ('mail','online','window')), check ((sent is null) = (way is null))
+  day date not null, made_by text references staff, sent date, way text check (way in ('mail','online','window')), check ((sent is null) = (way is null)),
+  keep_until date
 );
 create index on letter (customer);
 create index on letter (kind, about);

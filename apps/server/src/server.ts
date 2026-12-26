@@ -114,11 +114,14 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
   });
   app.post("/api/:bank/logout", async (r, reply) => { const b = bankOf(r), t = tokenOf(r, b); if (t) await b.pool.query("delete from session where token_hash = $1", [sha256(t)]); setCookie(reply, b, "", 0); return { ok: true }; });
 
+  /** Screens of books, risk, house and payments that show persons. Each look goes in the look log, like a list of customers. */
+  const PERSONAL = new Set(["unclear", "match", "bills", "bonds", "cash-plan", "loss-money", "spread", "house/building", "house/training", "house/records", "house/safety", "house/concerns", "wires", "instant", "bill-pay", "payments"]);
   const read: Tools["read"] = (path, jobs, work) => {
     app.get(`/api/:bank/${path}`, async (r, reply) => {
       const b = bankOf(r), w = await who(r, b, path === "me");
       if (jobs !== "all" && !jobs.includes(w.role)) throw new BadRequest("Your job does not include this page.", 403);
       const query = r.query as Record<string, string | undefined>, out = await work(b, w, { params: r.params as Record<string, string>, query }, reply);
+      if (PERSONAL.has(path)) await listed(b, w, path);
       // A person who gave a reason to open one staff account sees it as it is.
       // The names of colleagues as colleagues stay: only their customer records are hidden.
       if (!HIDDEN_FROM.includes(w.role) || path === "me" || path === "staff" || reply.sent || out === reply || opened.has(w)) return out;

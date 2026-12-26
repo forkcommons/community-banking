@@ -127,3 +127,59 @@ create table house_incident (
   told_to text, told_how text check (told_how in ('email','phone','other')), notice text, told_at timestamptz,
   closed_at timestamptz, close_note text
 );
+
+-- Door codes, alarm codes and safe combinations that were changed. The code itself is never kept.
+create table house_code (
+  id bigint generated always as identity primary key, day date not null, kind text not null check (kind in ('door','alarm','safe')),
+  name text not null, why text not null, by_staff text not null references staff, second text references staff
+);
+
+-- Every paper and letter gets its keep-until day from the keep-time table. A paper whose time starts
+-- at an event that has not happened yet (a loan still runs) has no day yet; the work of the night fills it in.
+create function keep_date(p_about text, p_customer text, p_letter text, p_day date) returns date language plpgsql stable as $$
+declare v_kind text; v_start date := p_day; v_today date; v_status text; k house_keep;
+begin
+  select day into v_today from bank_day;
+  if p_letter is not null then
+    v_kind := case
+      when p_letter = 'loan-estimate' then 'Mortgage loan disclosures (TRID)'
+      when p_letter = 'closing-disclosure' then 'Mortgage closing disclosures'
+      when p_letter = 'truth-in-lending' then 'Consumer loan disclosures (Truth in Lending)'
+      when p_letter in ('change-in-terms','certificate-end') then 'Deposit disclosures (Truth in Savings)'
+      when p_letter in ('adverse-action','counteroffer','incomplete') then
+        case when (select kind from customer where id = p_customer) = 'person' then 'Consumer loan applications (ECOA)' else 'Business loan applications (ECOA)' end
+      else 'Other letters and papers' end;
+  elsif p_about like 'check-%' then v_kind := 'Copies of checks';
+  elsif p_about = 'board' then v_kind := 'Board papers';
+  elsif p_about like 'dispute-%' then v_kind := 'Electronic payment records';
+  elsif p_about like 'pull-%' then
+    v_kind := 'Electronic payment records';
+    select status into v_status from ach_auth where 'pull-' || id = p_about;
+    v_start := case when v_status = 'stopped' then v_today end;
+  elsif p_about like 'L-%' then
+    v_kind := 'Loan files';
+    select status into v_status from loan where id = p_about;
+    v_start := case when v_status in ('declined','paid','lost') then coalesce((select max(day) from loan_event where loan = p_about), v_today) end;
+  elsif p_customer is not null then
+    v_kind := 'Customer identification records';
+    v_start := case when exists (select 1 from deposit where customer = p_customer and status = 'open')
+        or exists (select 1 from loan where customer = p_customer and status in ('asked','approved','active')) then null
+      when exists (select 1 from deposit where customer = p_customer) or exists (select 1 from loan where customer = p_customer) then
+        greatest((select max(closed) from deposit where customer = p_customer), (select max(e.day) from loan_event e join loan l on l.id = e.loan where l.customer = p_customer), p_day)
+      else p_day end;
+  else v_kind := 'Other letters and papers';
+  end if;
+  select * into k from house_keep where kind = v_kind;
+  if not found or v_start is null then return null; end if;
+  return (v_start + make_interval(years => coalesce(k.years, 0), months => coalesce(k.months, 0)))::date;
+end $$;
+create function keep_paper() returns trigger language plpgsql as $$ begin
+  if new.keep_until is null then new.keep_until := keep_date(new.about, new.customer, null, new.day); end if;
+  return new;
+end $$;
+create trigger paper_keep before insert on document for each row execute function keep_paper();
+create function keep_letter() returns trigger language plpgsql as $$ begin
+  if new.keep_until is null then new.keep_until := keep_date(new.about, new.customer, new.kind, new.day); end if;
+  return new;
+end $$;
+create trigger letter_keep before insert on letter for each row execute function keep_letter();
