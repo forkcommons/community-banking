@@ -5,7 +5,7 @@ alter table transfer
   add column same_day boolean not null default false, add column secc text not null default 'PPD', add column company text, add column company_id text,
   add column source text not null default 'person' check (source in ('person','repeat','payroll')), add column ref bigint, add column sent_day date;
 -- What a received entry said, and what we did with it later.
-alter table ach_item add column company text, add column secc text, add column note text, add column returned text;
+alter table ach_item add column company text, add column secc text, add column note text, add column returned text, add column wait_item text, add column wait_note text;
 
 create table ach_repeat (
   id bigint generated always as identity primary key, deposit text not null references deposit, name text not null, routing text not null, account text not null, code int not null,
@@ -28,7 +28,7 @@ create table ach_line (batch bigint not null references ach_batch, n int not nul
 -- A person's written yes to take money from an account at another bank.
 create table ach_auth (
   id bigint generated always as identity primary key, deposit text not null references deposit, name text not null, routing text not null, account text not null, code int not null,
-  purpose text not null check (purpose in ('deposit','loan')), loan text references loan, consent_way text not null, consent text not null, consent_day date not null,
+  purpose text not null check (purpose in ('deposit','loan')), loan text references loan, consent_way text not null, consent text not null, consent_day date not null, day_limit bigint not null check (day_limit > 0), document bigint references document,
   status text not null default 'active' check (status in ('active','stopped')), why text, test_file bigint references ach_file, test_trace text, ready_on date, made_by text references staff
 );
 create table ach_pull (
@@ -42,6 +42,14 @@ create table ach_back (id bigint generated always as identity primary key, file 
 -- Notices of change. 'out' is one that we send. 'in' is one that came to us.
 create table ach_noc (
   id bigint generated always as identity primary key, way text not null check (way in ('in','out')), file bigint not null, n int not null, change text not null, data text not null,
-  day date not null, sent bigint references ach_file, used text, foreign key (file, n) references ach_item
+  day date not null, sent bigint references ach_file, used text, target text check (target in ('repeat','auth')), target_id bigint,
+  old_account text, old_routing text, old_code int, new_account text, new_routing text, new_code int, applied date, foreign key (file, n) references ach_item
 );
 create table ach_window (day date not null, n int not null check (n between 1 and 3), file bigint not null references ach_file, primary key (day, n));
+-- A waiting line for money that needs a person, when the books area is not there.
+create sequence ach_wait_no;
+create table ach_wait (
+  id text primary key references acct, file bigint not null, n int not null, side text not null check (side in ('in','out')),
+  amount bigint not null check (amount > 0), memo text not null, day date not null, cleared date, cleared_entry bigint references entry, cleared_to text,
+  foreign key (file, n) references ach_item
+);

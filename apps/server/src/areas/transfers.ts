@@ -1,21 +1,22 @@
 // Transfers between banks, with ACH files. The parts are in the folder transfers/.
-import { ACH_MAX, AchError, addBusinessDays, addDays, CHANGE_CODES, GL, isBusinessDay, readCsv, RETURN_REASONS, routing, routingOk, RuleError, usd, writeAch } from "@cb/engine";
+import { ACH_MAX, AchError, addBusinessDays, addDays, CHANGE_CODES, day as asDay, GL, isBusinessDay, isCredit, readCsv, RETURN_REASONS, routing, routingOk, RuleError, usd, writeAch } from "@cb/engine";
 import type { AchEntry, Cents, Day } from "@cb/engine";
 import { z } from "zod";
 import { many, one } from "../db.ts";
-import { date, def, id, money, OFFICE, TELLERS, text } from "../define.ts";
+import { BadRequest, date, def, id, money, OFFICE, TELLERS, text } from "../define.ts";
 import type { Role } from "../define.ts";
-import { getDeposit, post } from "../ledger.ts";
+import { available, getDeposit, post } from "../ledger.ts";
 import type { Ctx } from "../ledger.ts";
 import { area, guard } from "../registry.ts";
 import type { PracticeKit } from "../registry.ts";
 import { sha256 } from "../secrets.ts";
 import { limitOf } from "../limits.ts";
-import { addDocument, finishTask } from "../shared.ts";
+import { addDocument, addTask, blockOn, finishTask } from "../shared.ts";
 import { makeTransfer, rule, runDay } from "./transfers/common.ts";
 import { dueDate, early, night, sendOut } from "./transfers/night.ts";
 import type { Every } from "./transfers/night.ts";
 import { receiveAch } from "./transfers/receive.ts";
+import { clearWait, waitProof } from "./transfers/wait.ts";
 
 /** The jobs that may see customers and their money. */
 const SEE: Role[] = ["teller", "lender", "manager", "operations", "compliance", "auditor"];
@@ -24,6 +25,10 @@ const amount = money.max(ACH_MAX, "One transfer can hold at most $99,999,999.99.
 const far = { name: text, routing: nine, account: number, type };
 const pay = (t: "checking" | "savings"): number => (t === "checking" ? 22 : 32), take = (t: "checking" | "savings"): number => (t === "checking" ? 27 : 37);
 const tooBig = async (c: Ctx, x: Cents): Promise<string | null> => { const top = await limitOf(c, "transfer"); return x > top ? `A transfer above ${usd(top)} needs a second person.` : null; };
+const last4 = (s: string): string => (s.length <= 4 ? s : `(ends in ${s.slice(-4)})`);
+const hideAccount = <T extends { account: string }>(x: T): object => ({ ...x, account: last4(x.account) });
+const hideCsv = (csv: string): string => csv.split("\n").map((line) => { const f = line.split(","); if (f.length === 5) f[2] = last4(f[2]!.trim()); return f.join(","); }).join("\n");
+const leaveDay = (d: Day): Day => (isBusinessDay(d) ? d : addBusinessDays(d, 1));
 
 interface Repeat { id: number; deposit: string; name: string; every: Every; first_day: Day; end_day: Day | null; done: number; status: string }
 /** Stops one date, or all payments. The person must say it at least three business days before (12 CFR 1005.10(c)). */
@@ -51,20 +56,28 @@ interface Item { day: Day; code: number; amount: Cents; entry: number | null; re
 const item = async (c: Ctx, file: number, n: number): Promise<Item & { account: string }> => {
   const i = await one<Item & { account: string }>(c.q, "select i.*, f.day, l.acct account from ach_item i join ach_file f on f.id = i.file left join line l on l.entry = i.entry and l.acct like 'A-%' where i.file = $1 and i.n = $2 for update of i", [file, n]);
   if (!i?.entry || !i.account) throw new RuleError("There is no such received entry that moved money.");
+  if (![22, 27, 32, 37].includes(i.code)) throw new RuleError("Only a received payment that moved money can be sent back. Returns, notices and test entries cannot.");
   if (i.returned) throw new RuleError("This entry was sent back already.");
   return i;
 };
 /** Takes back what a received entry did, and puts it in line to go back. */
 async function sendItBack(c: Ctx, x: { file: number; n: number }, i: Item & { account: string }, reason: string, statement: number | null): Promise<object> {
   const d = await getDeposit(c, i.account), debit = i.code % 10 >= 6, name = RETURN_REASONS.find((r) => r.code === reason)!.name;
-  if (!debit && d.balance < i.amount) throw new RuleError("The money is not in the account any more, so it cannot go back.");
+  if (!debit) {
+    const why = await blockOn(c, d.id, "out");
+    if (why !== null) {
+      await addTask(c, { area: "transfers", text: `A payment of ${usd(i.amount)} to ${d.holder} (account ${d.id}) could not be sent back: the account is blocked (${why}). The return was not sent.`, who: "operations", page: "transfer-returns", about: `item-${x.file}-${x.n}` });
+      return { blocked: why };
+    }
+    if (available(d) < i.amount) throw new RuleError("The money is not in the account any more, or it is on hold, so it cannot go back.");
+  }
   // A debit that goes back gives the customer the money at once. A credit that goes back takes it out again.
   const entry = await post(c, { kind: "transfer-back", memo: `${debit ? "Debit" : "Payment"} sent back: ${name}`, customer: d.customer, forced: true }, debit ? [[d.id, -i.amount], [GL.fed, i.amount]] : [[d.id, i.amount], [GL.fed, -i.amount]]);
   await c.q.query("update ach_item set returned = $3 where file = $1 and n = $2", [x.file, x.n, reason]);
   await c.q.query("insert into ach_back (file, n, reason, day, statement) values ($1,$2,$3,$4,$5)", [x.file, x.n, reason, c.day, statement]);
   return { entry };
 }
-const UNAUTHORIZED = ["R05", "R07", "R10", "R11"], PLAIN = RETURN_REASONS.filter((r) => r.days === 2 && !["R01", "R29"].includes(r.code)).map((r) => r.code);
+const UNAUTHORIZED = ["R05", "R07", "R10", "R11"], PLAIN = RETURN_REASONS.filter((r) => r.days === 2 && !["R01", "R29", "R31"].includes(r.code)).map((r) => r.code);
 
 async function companyRow(c: Ctx, company: number): Promise<{ id: number; customer: string; deposit: string; name: string; pays: boolean; collects: boolean; file_limit: Cents; day_limit: Cents; stopped: Day | null }> {
   const o = await one<Awaited<ReturnType<typeof companyRow>>>(c.q, "select * from ach_company where id = $1 for update", [company]);
@@ -78,13 +91,14 @@ async function batchWhy(c: Ctx, batch: number): Promise<string | null> {
   const b = await batchRow(c, batch), o = await companyRow(c, b.company);
   if (!(await one(c.q, "select 1 from ach_batch where company = $1 and status in ('approved','sent')", [o.id]))) return "This is the first file of this company, so a second person must look.";
   if (b.total > o.file_limit) return `This file is above the company's limit of ${usd(o.file_limit)} for each file.`;
-  const today = await one<{ t: Cents }>(c.q, "select coalesce(sum(total), 0)::bigint t from ach_batch where company = $1 and approved = $2 and status in ('approved','sent','held')", [o.id, c.day]);
+  const leave = leaveDay(c.day);
+  const today = await one<{ t: Cents }>(c.q, "select coalesce(sum(total), 0)::bigint t from ach_batch where company = $1 and (status = 'approved' or (status = 'sent' and sent_day = $2))", [o.id, leave]);
   return today!.t + b.total > o.day_limit ? `With this file, the company is above its limit of ${usd(o.day_limit)} for one day.` : null;
 }
 
 const commands = {
   "transfer.send": def({
-    title: "Send money to another bank", who: TELLERS, input: z.strictObject({ deposit: id, ...far, amount, sameDay: z.boolean().optional() }),
+    title: "Send money to another bank", who: TELLERS, input: z.strictObject({ deposit: id, ...far, amount, sameDay: z.boolean().optional() }), hide: hideAccount,
     second: (c, x) => tooBig(c, x.amount),
     run: async (c, x) => {
       if (x.sameDay) {
@@ -137,11 +151,56 @@ const commands = {
     await finishTask(c, "transfers", t.about);
     return {};
   } }),
+  "ach.wait-return": def({ title: "Send a waiting entry back", who: OFFICE, input: z.strictObject({ file: ref, n: ref, reason: z.string().regex(/^R\d\d$/) }), run: async (c, x) => {
+    if (!PLAIN.includes(x.reason)) throw new RuleError("Choose another return reason from the list.");
+    const row = await one<{ wait_item: string | null; code: number; day: Day }>(c.q, "select i.wait_item, i.code, f.day from ach_item i join ach_file f on f.id = i.file where i.file = $1 and i.n = $2 for update of i", [x.file, x.n]);
+    if (!row?.wait_item) throw new RuleError("This received entry is not waiting for a person.");
+    if (![22, 27, 32, 37].includes(row.code)) throw new RuleError("This entry cannot be sent back. Book it to the right account instead.");
+    const days = await rule(c, "return-days"), last = addBusinessDays(row.day, days - 1);
+    if (c.day > last) throw new RuleError(`It is too late to send this back through the network. The last day was ${last}. Book it to the right account instead.`);
+    const entry = await clearWait(c, row.wait_item, GL.fed, `Returned received entry ${x.file}-${x.n}: ${x.reason}`);
+    await c.q.query("update ach_item set result = $3, returned = $3, entry = $4, wait_item = null where file = $1 and n = $2", [x.file, x.n, x.reason, entry]);
+    await c.q.query("insert into ach_back (file, n, reason, day) values ($1,$2,$3,$4)", [x.file, x.n, x.reason, c.day]);
+    await finishTask(c, "transfers", `item-${x.file}-${x.n}`);
+    return { entry };
+  } }),
+  "ach.wait-book": def({ title: "Book a waiting entry to an account", who: OFFICE, input: z.strictObject({ file: ref, n: ref, to: id }), second: () => "Booking money from a waiting entry needs a second person.", run: async (c, x) => {
+    const row = await one<{ wait_item: string | null; code: number }>(c.q, "select wait_item, code from ach_item where file = $1 and n = $2 for update", [x.file, x.n]);
+    if (!row?.wait_item) throw new RuleError("This received entry is not waiting for a person.");
+    const d = await getDeposit(c, x.to);
+    if (d.type === "certificate") throw new RuleError("Money cannot go into a certificate.");
+    const side = isCredit(row.code) ? "in" : "out", why = await blockOn(c, d.id, side);
+    if (why !== null) throw new RuleError(`Account ${d.id} is blocked. ${why}`);
+    const entry = await clearWait(c, row.wait_item, d.id, `Booked received entry ${x.file}-${x.n} to account ${d.id}`);
+    await c.q.query("update ach_item set result = 'posted', entry = $3, wait_item = null where file = $1 and n = $2", [x.file, x.n, entry]);
+    await finishTask(c, "transfers", `item-${x.file}-${x.n}`);
+    return { entry };
+  } }),
+  "ach.noc-approve": def({
+    title: "Use a change notice from another bank", who: OFFICE, input: z.strictObject({ notice: ref }),
+    second: async (c, x) => {
+      const r = await one<{ applied: Day | null; target: string | null; old_account: string | null; new_account: string | null }>(c.q, "select applied, target, old_account, new_account from ach_noc where id = $1 and way = 'in'", [x.notice]);
+      if (!r || r.applied || !r.target) return null;
+      return r.new_account !== null && r.new_account !== r.old_account ? "Changing the account number for future payments needs a second person." : null;
+    },
+    run: async (c, x) => {
+      const r = await one<{ id: number; applied: Day | null; target: string | null; target_id: number | null; old_account: string | null; old_routing: string | null; old_code: number | null; new_account: string | null; new_routing: string | null; new_code: number | null }>(c.q, "select * from ach_noc where id = $1 and way = 'in' for update", [x.notice]);
+      if (!r) throw new RuleError("There is no such notice of change.");
+      if (r.applied) throw new RuleError("This change notice was used already.");
+      if (!r.target || !r.target_id) throw new RuleError("This notice does not change anything stored here.");
+      if (r.target === "repeat") await c.q.query("update ach_repeat set routing = coalesce($2, routing), account = coalesce($3, account), code = coalesce($4, code) where id = $1", [r.target_id, r.new_routing, r.new_account, r.new_code]);
+      else await c.q.query("update ach_auth set routing = coalesce($2, routing), account = coalesce($3, account), code = coalesce($4, code) where id = $1", [r.target_id, r.new_routing, r.new_account, r.new_code]);
+      const tail = (s: string | null): string => (s ? `ends in ${s.slice(-4)}` : "none");
+      await c.q.query("update ach_noc set applied = $2, used = $3 where id = $1", [r.id, c.day, `Used: account ${tail(r.old_account)} is now ${tail(r.new_account ?? r.old_account)}.`]);
+      await finishTask(c, "transfers", `noc-${r.id}`);
+      return { notice: r.id };
+    },
+  }),
 
   "repeat.add": def({
     title: "Set up a repeat payment", who: TELLERS,
     input: z.strictObject({ deposit: id, ...far, amount, every: z.enum(["once", "week", "two-weeks", "month"]), first: date, end: date.optional(), consentWay: z.enum(["paper", "online"]), consent: z.string().trim().min(5, "Write how the customer said yes.").max(1000) }),
-    second: (c, x) => tooBig(c, x.amount),
+    second: (c, x) => tooBig(c, x.amount), hide: hideAccount,
     run: async (c, x) => {
       const d = await getDeposit(c, x.deposit);
       if (d.type === "certificate") throw new RuleError("Money in a certificate must stay until it ends.");
@@ -157,25 +216,40 @@ const commands = {
 
   "pull.add": def({
     title: "Record a yes to take money from another bank", who: TELLERS,
-    input: z.strictObject({ deposit: id, ...far, purpose: z.enum(["deposit", "loan"]), loan: id.optional(), consentWay: z.enum(["paper", "online"]), consent: z.string().trim().min(5, "Write what the person signed.").max(1000) }),
+    input: z.strictObject({ deposit: id, ...far, purpose: z.enum(["deposit", "loan"]), loan: id.optional(), dayLimit: money, consentWay: z.enum(["paper", "online"]), consent: z.string().trim().min(5, "Write what the person signed.").max(1000),
+      document: z.string().max(5_600_000).optional(), docName: z.string().trim().min(1).max(100).optional(), docType: z.enum(["application/pdf", "image/png", "image/jpeg", "text/plain"]).optional() }),
+    hide: (x) => ({ ...x, account: last4(x.account), ...(x.document ? { document: `(attached ${x.docName ?? "paper"})` } : {}) }),
+    second: async (c, x) => { const top = await limitOf(c, "transfer"); return x.dayLimit > top ? `A limit above ${usd(top)} for one day needs a second person.` : null; },
     run: async (c, x) => {
       const d = await getDeposit(c, x.deposit);
       if (d.type === "certificate") throw new RuleError("Money cannot be added to a certificate.");
       if (x.purpose === "loan" && !(x.loan && (await one(c.q, "select 1 from loan where id = $1 and customer = $2 and status = 'active'", [x.loan, d.customer])))) throw new RuleError("Name a running loan of the same customer.");
+      if (x.document !== undefined && (!x.docName || !x.docType)) throw new RuleError("Give the name and kind of the attached paper.");
       await guard(c, { what: "payee", name: x.name, amount: 0, kind: "transfer-pull", customer: d.customer });
-      const a = await one<{ id: number }>(c.q, "insert into ach_auth (deposit, name, routing, account, code, purpose, loan, consent_way, consent, consent_day, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id",
-        [d.id, x.name, x.routing, x.account, take(x.type), x.purpose, x.purpose === "loan" ? x.loan : null, x.consentWay, x.consent, c.day, c.staff]);
+      const a = await one<{ id: number }>(c.q, "insert into ach_auth (deposit, name, routing, account, code, purpose, loan, consent_way, consent, consent_day, day_limit, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id",
+        [d.id, x.name, x.routing, x.account, take(x.type), x.purpose, x.purpose === "loan" ? x.loan : null, x.consentWay, x.consent, c.day, x.dayLimit, c.staff]);
+      const doc = await addDocument(c, { customer: d.customer, about: `pull-${a!.id}`, name: x.document ? x.docName! : `Recorded yes (${x.consentWay})`, type: x.document ? x.docType! : "text/plain", data: x.document ?? Buffer.from(x.consent).toString("base64") });
+      await c.q.query("update ach_auth set document = $2 where id = $1", [a!.id, doc]);
       return { permission: a!.id };
     },
   }),
   "pull.take": def({
     title: "Take money from another bank", who: TELLERS, input: z.strictObject({ permission: ref, amount }),
-    second: (c, x) => tooBig(c, x.amount),
+    second: async (c, x) => {
+      const a = await one<{ deposit: string }>(c.q, "select deposit from ach_auth where id = $1", [x.permission]);
+      if (!a) return null;
+      const open = await one<{ n: Cents }>(c.q, `select coalesce(sum(p.amount), 0)::bigint n from ach_pull p join deposit d on d.id = p.deposit
+        where d.customer = (select customer from deposit where id = $1) and (p.status in ('waiting','sent') or (p.status = 'settled' and p.free_on > $2))`, [a.deposit, c.day]);
+      const top = await limitOf(c, "transfer"), total = (open?.n ?? 0) + x.amount;
+      return total > top ? `Open pulls for this customer come to ${usd(total)} with this one. Above ${usd(top)} needs a second person.` : null;
+    },
     run: async (c, x) => {
-      const a = await one<{ deposit: string; name: string; routing: string; account: string; code: number; status: string; ready_on: Day | null; why: string | null }>(c.q, "select * from ach_auth where id = $1 for update", [x.permission]);
+      const a = await one<{ deposit: string; name: string; routing: string; account: string; code: number; status: string; ready_on: Day | null; why: string | null; day_limit: Cents }>(c.q, "select * from ach_auth where id = $1 for update", [x.permission]);
       if (a?.status !== "active") throw new RuleError(`There is no such permission, or it was stopped. ${a?.why ?? ""}`);
       if (!a.ready_on || a.ready_on > c.day) throw new RuleError(a.ready_on ? `The test entry is still out. You can take money from ${a.ready_on}.` : "The test entry goes out when the day closes. Wait for it.");
       const d = await getDeposit(c, a.deposit);
+      const used = await one<{ n: Cents }>(c.q, "select coalesce(sum(amount), 0)::bigint n from ach_pull where auth = $1 and made = $2 and status in ('waiting','sent','settled')", [x.permission, c.day]);
+      if ((used?.n ?? 0) + x.amount > a.day_limit) throw new RuleError(`This permission allows at most ${usd(a.day_limit)} each day.`);
       await guard(c, { what: "payee", name: a.name, amount: x.amount, kind: "transfer-pull", customer: d.customer });
       const p = await one<{ id: number }>(c.q, "insert into ach_pull (auth, deposit, name, routing, account, code, amount, made) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id", [x.permission, d.id, a.name, a.routing, a.account, a.code, x.amount, c.day]);
       return { pull: p!.id };
@@ -206,7 +280,7 @@ const commands = {
     return {};
   } }),
   "batch.make": def({
-    title: "Load a company file and show it", who: TELLERS, input: z.strictObject({ company: ref, way: z.enum(["pay", "collect"]), secc: z.enum(["PPD", "CCD"]), csv: z.string().min(1).max(200_000) }),
+    title: "Load a company file and show it", who: TELLERS, input: z.strictObject({ company: ref, way: z.enum(["pay", "collect"]), secc: z.enum(["PPD", "CCD"]), csv: z.string().min(1).max(200_000) }), hide: (x) => ({ ...x, csv: hideCsv(x.csv) }),
     run: async (c, x) => {
       const o = await companyRow(c, x.company);
       if (!(x.way === "pay" ? o.pays : o.collects)) throw new RuleError(`The agreement does not let ${o.name} ${x.way === "pay" ? "pay" : "collect"} this way.`);
@@ -241,14 +315,15 @@ const commands = {
 
 export default area({
   id: "transfers", commands,
-  tables: [["ach_repeat", "id"], ["ach_skip", "repeat, due"], ["ach_company", "id"], ["ach_batch", "id"], ["ach_line", "batch, n"], ["ach_auth", "id"], ["ach_pull", "id"], ["ach_back", "id"], ["ach_noc", "id"], ["ach_window", "day, n"]],
-  sequences: ["ach_repeat_id_seq", "ach_company_id_seq", "ach_batch_id_seq", "ach_auth_id_seq", "ach_pull_id_seq", "ach_back_id_seq", "ach_noc_id_seq"],
+  tables: [["ach_repeat", "id"], ["ach_skip", "repeat, due"], ["ach_company", "id"], ["ach_batch", "id"], ["ach_line", "batch, n"], ["ach_auth", "id"], ["ach_pull", "id"], ["ach_back", "id"], ["ach_noc", "id"], ["ach_window", "day, n"], ["ach_wait", "id"]],
+  sequences: ["ach_repeat_id_seq", "ach_company_id_seq", "ach_batch_id_seq", "ach_auth_id_seq", "ach_pull_id_seq", "ach_back_id_seq", "ach_noc_id_seq", "ach_wait_no"],
   early: (c, n) => early(c, n.businessDay),
   night: (c) => night(c),
   proof: async (q) => {
     const bad: string[] = [];
     for (const b of await many<{ id: number }>(q, "select b.id from ach_batch b where b.status = 'sent' and b.total <> case b.way when 'pay' then (select coalesce(sum(amount), 0) from transfer where source = 'payroll' and ref = b.id) else (select coalesce(sum(amount), 0) from ach_pull where batch = b.id) end")) bad.push(`Company file ${b.id}: its transfers do not add up to its total.`);
     for (const p of await many<{ id: number }>(q, "select id from ach_pull where status = 'settled' and hold is null")) bad.push(`Money from another bank (${p.id}) arrived without its hold.`);
+    bad.push(...(await waitProof(q)));
     return bad;
   },
   reads: (t) => {
@@ -260,25 +335,39 @@ export default area({
       problems: await many(b.pool, "select i.file, i.n, i.name, i.amount, i.code, left(i.result, 3) result, f.day from ach_item i join ach_file f on f.id = i.file where i.entry is null and i.result not in ('test ok','note only','return used','change noted') order by i.file desc, i.n limit 50"),
       notes: await many(b.pool, "select i.file, i.n, i.name, i.company, i.note, i.amount, f.day from ach_item i join ach_file f on f.id = i.file where i.note is not null order by i.file desc, i.n limit 30"),
     }));
-    t.read("transfer-returns", SEE, async (b, w) => {
+    t.read("transfer-returns", SEE, async (b, w, { query }) => {
       await t.log(b, w.id, "looked at returned transfers");
+      const day = await t.today(b), when = (s: string | undefined): Day | undefined => { if (!s) return undefined; try { return asDay(s); } catch { throw new BadRequest("That is not a real date."); } };
+      const from = when(query["from"]) ?? addDays(day, -60), to = when(query["to"]) ?? day;
+      const customer = (query["customer"] ?? "").trim(), account = (query["account"] ?? "").trim(), raw = (query["amount"] ?? "").trim();
+      const amountQ = raw ? Number(raw) : null;
+      if (raw && (!Number.isSafeInteger(amountQ) || (amountQ ?? 0) <= 0)) throw new BadRequest("The amount to find is not good.");
+      const where = `i.returned is null and f.way = 'in' and i.result = 'posted' and i.code in (22,27,32,37) and f.day between $1 and $2
+        and ($3 = '' or c.id ilike $4 or c.name ilike $4) and ($5 = '' or d.id ilike $6 or d.number ilike $6) and ($7::bigint is null or i.amount = $7)`;
+      const args = [from, to, customer, t.like(customer), account, t.like(account), amountQ];
+      const recent = await many<{ total: number }>(b.pool, `select i.file, i.n, i.name, i.company, i.amount, i.code, f.day, l.acct deposit, count(*) over ()::int total
+        from ach_item i join ach_file f on f.id = i.file join line l on l.entry = i.entry and l.acct like 'A-%'
+        join deposit d on d.id = l.acct join customer c on c.id = d.customer where ${where} order by f.day desc, i.file desc, i.n desc limit ${t.PAGE} offset $8`, [...args, t.skip(query["skip"])]);
       return {
-        reasons: RETURN_REASONS, changes: CHANGE_CODES, plain: PLAIN,
+        reasons: RETURN_REASONS, changes: CHANGE_CODES, plain: PLAIN, total: recent[0]?.total ?? 0,
         tasks: await many(b.pool, "select id, text, made from task where area = 'transfers' and done is null order by id"),
+        waiting: await many(b.pool, "select i.file, i.n, i.name, i.company, i.amount, i.code, i.wait_note why, f.day from ach_item i join ach_file f on f.id = i.file where i.wait_item is not null order by i.file, i.n limit 100"),
         out: await many(b.pool, "select b.id, b.reason, b.day, b.sent, i.name, i.amount from ach_back b join ach_item i on i.file = b.file and i.n = b.n order by b.id desc limit 50"),
         in: await many(b.pool, "select id, name, amount, why reason from transfer where status = 'returned' order by id desc limit 50"),
-        recent: await many(b.pool, "select i.file, i.n, i.name, i.company, i.amount, i.code, f.day, l.acct deposit from ach_item i join ach_file f on f.id = i.file join line l on l.entry = i.entry and l.acct like 'A-%' where i.returned is null and f.way = 'in' and i.result = 'posted' and i.code % 10 between 2 and 7 and i.code not in (21,26,31,36) and f.day >= (select day from bank_day) - 60 order by i.file desc, i.n limit 60"),
-        notices: await many(b.pool, "select o.id, o.way, o.change, o.day, o.sent, o.used, i.name from ach_noc o join ach_item i on i.file = o.file and i.n = o.n order by o.id desc limit 50"),
+        recent,
+        notices: await many(b.pool, "select o.id, o.way, o.change, o.day, o.sent, o.used, o.target, o.old_account, o.old_routing, o.old_code, o.new_account, o.new_routing, o.new_code, o.applied, i.name from ach_noc o join ach_item i on i.file = o.file and i.n = o.n order by o.id desc limit 50"),
       };
     });
     t.read("account-transfers/:id", SEE, async (b, w, { params }) => {
       const d = t.need(await one<{ id: string }>(b.pool, "select id from deposit where id = $1", [params["id"]]), "account");
       await t.log(b, w.id, "looked at the transfers of an account", d.id);
       return {
+        reasons: RETURN_REASONS, plain: PLAIN,
         repeats: await many(b.pool, "select id, name, right(account, 4) last4, amount, every, next_due, end_day, status, consent_way, (select array_agg(due order by due) from ach_skip s where s.repeat = r.id) skips from ach_repeat r where deposit = $1 order by id", [d.id]),
-        permissions: await many(b.pool, "select id, name, right(account, 4) last4, purpose, loan, status, ready_on, why from ach_auth where deposit = $1 order by id", [d.id]),
+        permissions: await many(b.pool, "select id, name, right(account, 4) last4, purpose, loan, status, ready_on, why, day_limit from ach_auth where deposit = $1 order by id", [d.id]),
         pulls: await many(b.pool, "select id, name, amount, status, free_on from ach_pull where deposit = $1 order by id desc limit 20", [d.id]),
         waiting: await many(b.pool, "select id, name, amount from transfer where deposit = $1 and status = 'waiting' order by id", [d.id]),
+        recent: await many(b.pool, "select i.file, i.n, i.name, i.company, i.amount, i.code, f.day, l.acct deposit from ach_item i join ach_file f on f.id = i.file join line l on l.entry = i.entry and l.acct = $1 where i.returned is null and f.way = 'in' and i.result = 'posted' and i.code in (22,27,32,37) and f.day >= (select day from bank_day) - 60 order by f.day desc, i.file desc, i.n desc limit 50", [d.id]),
       };
     });
     t.read("companies", SEE, async (b, w) => {
@@ -286,7 +375,7 @@ export default area({
       return {
         companies: await many(b.pool, "select o.id, o.name, o.customer, o.deposit, o.pays, o.collects, o.file_limit, o.day_limit, o.stopped, c.name holder from ach_company o join customer c on c.id = o.customer order by o.id"),
         batches: await many(b.pool, "select b.id, b.way, b.secc, b.total, b.items, b.status, b.why, b.made, o.name company from ach_batch b join ach_company o on o.id = b.company order by b.id desc limit 40"),
-        lines: await many(b.pool, "select l.batch, l.n, l.name, right(l.account, 4) last4, l.amount from ach_line l join ach_batch b on b.id = l.batch where b.status in ('preview','held','approved') order by l.batch, l.n limit 500"),
+        lines: await many(b.pool, "select l.batch, l.n, l.name, right(l.account, 4) last4, l.amount from ach_line l join ach_batch b on b.id = l.batch where b.status in ('preview','held','approved') order by l.batch, l.n"),
       };
     });
   },
@@ -311,7 +400,7 @@ async function practiceStart(k: PracticeKit): Promise<void> {
   const nell = await make("Nell Harbor", "person", 4_000), bakery = await make("Juniper Hollow Bakery", "business", 60_000);
   await k.act("demo-manager", "company.add", { customer: bakery.customer, deposit: bakery.deposit, name: "Juniper Bakery", pays: true, collects: true, fileLimit: 1_000_000, dayLimit: 2_000_000, agreement: "Signed company payment agreement, made up for practice." });
   await k.act("demo-teller", "repeat.add", { deposit: nell.deposit, name: "Larkspur Rentals", routing: FAR, account: "550020001", type: "checking", amount: 12_500, every: "week", first: k.day, consentWay: "paper", consent: "Signed form, made up for practice." });
-  await k.act("demo-teller", "pull.add", { deposit: nell.deposit, name: "Nell Harbor", routing: FAR, account: "550030001", type: "checking", purpose: "deposit", consentWay: "paper", consent: "Signed form, made up for practice." });
+  await k.act("demo-teller", "pull.add", { deposit: nell.deposit, name: "Nell Harbor", routing: FAR, account: "550030001", type: "checking", purpose: "deposit", dayLimit: 100_000, consentWay: "paper", consent: "Signed form, made up for practice." });
 }
 /** One file from another bank, written the way real files are. */
 const incoming = (k: PracticeKit, what: string, secc: string, entries: AchEntry[]): string => writeAch({ to: k.b.cfg.routing, from: FAR, toName: k.b.cfg.name, fromName: "Practice Bank", day: k.day, modifier: "B", batches: [{ company: "Practice Employer", companyId: "990000002", kind: secc, what, effective: k.day, odfi: FAR.slice(0, 8), entries }] });

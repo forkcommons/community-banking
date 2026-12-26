@@ -46,10 +46,11 @@ test("ACH: a changed, cut or strange file is refused", () => {
   for (const x of [text.replace("0000123456", "0000123457"), text.split("\n").slice(0, 5).join("\n"), text.split("\n").slice(0, 4).join("\n") + "\n" + ("9".repeat(94) + "\n").repeat(6), "hello", "", text + ("5".repeat(94) + "\n").repeat(10)]) assert.throws(() => readAch(x), AchError);
 });
 
-test("a transfer that we could not send back later is stopped at the door", () => {
+test("a strange entry is marked at the door, but a broken file is refused", () => {
   const make = (e: object): string => writeAch({ ...FILE, batches: [{ ...FILE.batches[0]!, entries: [{ ...FILE.batches[0]!.entries[0]!, ...e }] }] });
-  assert.throws(() => readAch(make({ code: 21 })), /return/); assert.throws(() => readAch(make({ returns: { reason: "R01", trace: "102000010000009" } })), /return/);
-  assert.throws(() => readAch(make({}).replace("0000123456", "0000000000").replaceAll("000000123456", "000000000000")), /zero/);
+  const oneBad = (x: string): string | undefined => readAch(x).batches[0]!.entries[0]!.bad;
+  assert.match(oneBad(make({ code: 21 }))!, /return/); assert.match(oneBad(make({ returns: { reason: "R01", trace: "102000010000009" } }))!, /return/);
+  assert.match(oneBad(make({}).replace("0000123456", "0000000000").replaceAll("000000123456", "000000000000"))!, /zero/);
   assert.throws(() => readAch(make({}).replaceAll("091000020000001", "ABC000020000001")), /trace/);
 });
 
@@ -82,4 +83,27 @@ test("ACH: corrected facts and a company's list", () => {
 test("ACH: every return reason has a name and a time limit", () => {
   for (const r of RETURN_REASONS) assert.ok(r.name && /^R\d\d$/.test(r.code));
   assert.equal(RETURN_REASONS.find((r) => r.code === "R10")!.days, 60);
+});
+
+test("ACH: a zero amount, an unknown addenda kind and a missing return note mark only that entry", () => {
+  const base = file([one, { ...one, trace: "091000020000002" }]);
+  const lines = base.trimEnd().split("\n"); let k = 0;
+  for (let i = 0; i < lines.length; i++) if (lines[i]!.startsWith("6")) { k++; if (k === 2) lines[i] = lines[i]!.slice(0, 29) + "0000000000" + lines[i]!.slice(39); }
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]!; if (l === "9".repeat(94)) continue;
+    if (l.startsWith("8")) lines[i] = l.slice(0, 32) + String(Number(l.slice(32, 44)) - 123_456).padStart(12, "0") + l.slice(44);
+    else if (l.startsWith("9")) lines[i] = l.slice(0, 43) + String(Number(l.slice(43, 55)) - 123_456).padStart(12, "0") + l.slice(55);
+  }
+  const z = readAch(lines.join("\n") + "\n").batches[0]!.entries;
+  assert.equal(z[0]!.bad, undefined); assert.match(z[1]!.bad!, /zero/);
+  const withNote = file([{ ...one, notes: ["note"] }, { ...one, trace: "091000020000002" }]);
+  const note = withNote.trimEnd().split("\n"); const at = note.findIndex((l) => l.startsWith("705"));
+  note[at] = "702" + note[at]!.slice(3);
+  const a = readAch(note.join("\n") + "\n").batches[0]!.entries;
+  assert.match(a[0]!.bad!, /addenda/); assert.equal(a[1]!.bad, undefined);
+  const ret = file([one, { ...one, trace: "091000020000002" }]).trimEnd().split("\n");
+  let j = 0;
+  for (let i = 0; i < ret.length; i++) if (ret[i]!.startsWith("6")) { j++; if (j === 1) ret[i] = ret[i]!.slice(0, 1) + "21" + ret[i]!.slice(3); }
+  const r = readAch(ret.join("\n") + "\n").batches[0]!.entries;
+  assert.match(r[0]!.bad!, /return/); assert.equal(r[1]!.bad, undefined);
 });

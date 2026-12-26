@@ -99,19 +99,25 @@ export async function early(c: Ctx, businessDay: boolean): Promise<void> {
   if (!businessDay) return;
   const effective = addBusinessDays(c.day, 1);
   await runRepeats(c); await runBatches(c);
-  await sendOut(c, effective, false); await sendBack(c, effective);
+  const sent = await attempt(c, () => sendOut(c, effective, false));
+  if (!sent.ok) await addTask(c, { area: "transfers", text: `The transfer file at night did not go out: ${sent.why}`, who: "operations", page: "transfers", about: "night-out" });
+  const back = await attempt(c, () => sendBack(c, effective));
+  if (!back.ok) await addTask(c, { area: "transfers", text: `The return file at night did not go out: ${back.why}`, who: "operations", page: "transfers", about: "night-returns" });
 }
 
 /** Money that we took from another bank arrives. It stays on hold until the time for a return has passed. */
 async function settlePulls(c: Ctx): Promise<void> {
   const days = await rule(c, "return-days");
   for (const p of await many<{ id: number; deposit: string; name: string; amount: Cents; effective: Day }>(c.q, "select * from ach_pull where status = 'sent' and effective <= $1 order by id for update", [c.day])) {
-    const d = (await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [p.deposit]))!;
-    // Forced: the money is on its way from the other bank, so a block cannot send it elsewhere. A block still keeps it in the account.
-    const entry = await post(c, { kind: "transfer-in", memo: `Money taken from ${p.name}'s account at another bank`, customer: d.customer, forced: true }, [[GL.fed, p.amount], [d.id, -p.amount]]);
-    const free = addBusinessDays(p.effective, days + 1);
-    const hold = await one<{ id: number }>(c.q, "insert into hold (deposit, amount, until, why, entry) values ($1,$2,$3,$4,$5) returning id", [d.id, p.amount, free, "The other bank can still send this back", entry]);
-    await c.q.query("update ach_pull set status = 'settled', hold = $2, free_on = $3 where id = $1", [p.id, hold!.id, free]);
+    const done = await attempt(c, async () => {
+      const d = (await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [p.deposit]))!;
+      // Forced: the money is on its way from the other bank, so a block cannot send it elsewhere. A block still keeps it in the account.
+      const entry = await post(c, { kind: "transfer-in", memo: `Money taken from ${p.name}'s account at another bank`, customer: d.customer, forced: true }, [[GL.fed, p.amount], [d.id, -p.amount]]);
+      const free = addBusinessDays(p.effective, days + 1);
+      const hold = await one<{ id: number }>(c.q, "insert into hold (deposit, amount, until, why, entry) values ($1,$2,$3,$4,$5) returning id", [d.id, p.amount, free, "The other bank can still send this back", entry]);
+      await c.q.query("update ach_pull set status = 'settled', hold = $2, free_on = $3 where id = $1", [p.id, hold!.id, free]);
+    });
+    if (!done.ok) await addTask(c, { area: "transfers", text: `Money from another bank (${p.id}) did not settle at night: ${done.why}`, who: "operations", page: "transfer-returns", about: `pull-${p.id}` });
   }
 }
 /** A loan payment that came from another bank is used when its hold ends. */

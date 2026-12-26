@@ -1,5 +1,5 @@
 // Loads a file from other banks. Each entry gets its own result, so one bad entry never stops the good ones.
-import { AchError, changeData, CHANGE_CODES, GL, isCredit, isNoteOnly, isPrenote, readAch, readChange, RETURN_REASON, RuleError } from "@cb/engine";
+import { AchError, changeData, CHANGE_CODES, GL, isCredit, isNoteOnly, isPrenote, readAch, readChange, RETURN_REASON, RuleError, usd } from "@cb/engine";
 import type { AchBatch, AchEntry, Cents, Day } from "@cb/engine";
 import { one } from "../../db.ts";
 import { available, DEPOSIT, post } from "../../ledger.ts";
@@ -7,6 +7,10 @@ import type { Ctx, DepositRow } from "../../ledger.ts";
 import { sha256 } from "../../secrets.ts";
 import { addTask, blockOn } from "../../shared.ts";
 import { attempt } from "./common.ts";
+import { park } from "./wait.ts";
+
+const ACCOUNT = /^[0-9A-Za-z-]{1,17}$/;
+const NEED: Record<string, ("routing" | "account" | "code")[]> = { C01: ["account"], C02: ["routing"], C03: ["routing", "account"], C05: ["code"], C06: ["account", "code"], C07: ["routing", "account", "code"] };
 
 export async function receiveAch(c: Ctx, content: string): Promise<object> {
   let f; try { f = readAch(content); } catch (e) { if (e instanceof AchError) throw new RuleError(`The file is not good. ${e.message}`); throw e; }
@@ -27,6 +31,11 @@ export async function receiveAch(c: Ctx, content: string): Promise<object> {
     await c.q.query("insert into ach_item (file, n, trace, code, account, name, amount, result, company, secc, note) values ($1,$2,$3,$4,$5,$6,$7,'new',$8,$9,$10)", [file.id, n, e.trace, e.code, e.account, e.name, e.amount, b.company, b.kind, e.notes?.join(" ") ?? null]);
     const tried = await attempt(c, () => one_(c, file.id, n, e, b));
     const r: Result = tried.ok ? tried.value : { result: "needs a person", why: tried.why };
+    // Money that cannot be placed yet waits in the unclear line, so it is never lost.
+    if (r.result === "needs a person" && !r.entry && e.amount > 0) {
+      const parked = await park(c, file.id, n, isCredit(e.code) ? "in" : "out", e.amount, r.why ? `${e.name}: ${r.why}` : `A received entry for ${e.name} needs a person.`);
+      r.entry = parked.entry;
+    }
     await c.q.query("update ach_item set result = $3, entry = $4 where file = $1 and n = $2", [file.id, n, r.result, r.entry ?? null]);
     if (/^R\d\d$/.test(r.result)) await c.q.query("insert into ach_back (file, n, reason, day) values ($1,$2,$3,$4)", [file.id, n, r.result, c.day]);
     if (r.result === "needs a person") await addTask(c, { area: "transfers", text: `A received entry for ${e.name} could not be used${r.why ? `: ${r.why}` : "."}`, who: "operations", page: "transfer-returns", about: `item-${file.id}-${n}` });
@@ -39,7 +48,7 @@ interface Result { result: string; entry?: number; why?: string }
 async function one_(c: Ctx, file: number, n: number, e: AchEntry, b: AchBatch): Promise<Result> {
   if (e.bad) return { result: "needs a person", why: e.bad };
   if (e.change) return noticeIn(c, file, n, e);
-  if (e.returns) return returnIn(c, e);
+  if (e.returns) return returnIn(c, file, n, e);
   if (e.routing !== c.bank.cfg.routing) return { result: "R13" };
   let d = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [e.account]), account = false;
   if (!d) {
@@ -65,13 +74,17 @@ async function noticeOut(c: Ctx, file: number, n: number, change: string, right:
 }
 
 /** Something that we sent came back. */
-async function returnIn(c: Ctx, e: AchEntry): Promise<Result> {
+async function returnIn(c: Ctx, file: number, n: number, e: AchEntry): Promise<Result> {
   const r = e.returns!, why = RETURN_REASON[r.reason] ?? r.reason;
   const t = await one<{ id: number; deposit: string; amount: Cents; status: string }>(c.q, "select id, deposit, amount, status from transfer where trace = $1 and status in ('sent','settled') and amount = $2 for update", [r.trace, e.amount]);
   if (t) {
     const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [t.deposit]);
-    if (d?.status !== "open") return { result: "needs a person", why: `it came back (${why}), and the account is closed` };
     await c.q.query("update transfer set status = 'returned', why = $2 where id = $1", [t.id, r.reason]);
+    if (d?.status !== "open") {
+      const parked = await park(c, file, n, "in", t.amount, `A transfer came back (${why}) to closed account ${t.deposit}.`, t.status === "sent" ? GL.transfersOut : GL.fed);
+      await addTask(c, { area: "transfers", text: `A transfer of ${usd(t.amount)} came back to closed account ${t.deposit}. The money is in the unclear line. Book it or tell the staff.`, who: "operations", page: "transfer-returns", about: `item-${file}-${n}` });
+      return { result: "posted", entry: parked.entry };
+    }
     // Forced: this is the customer's own money coming home, so a block does not stop it.
     const entry = await post(c, { kind: "transfer-back", memo: `Transfer came back: ${why}`, customer: d.customer, forced: true }, [[t.status === "sent" ? GL.transfersOut : GL.fed, t.amount], [d.id, -t.amount]]);
     return { result: "posted", entry };
@@ -83,6 +96,11 @@ async function returnIn(c: Ctx, e: AchEntry): Promise<Result> {
     if (p.status === "sent") return { result: "return used" };
     const d = (await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [p.deposit]))!;
     await c.q.query("update hold set until = $2 where id = $1 and until > $2", [p.hold, c.day]);
+    if (d.status !== "open") {
+      const parked = await park(c, file, n, "out", p.amount, `Money from another bank came back (${why}) to closed account ${p.deposit}.`, GL.fed);
+      await addTask(c, { area: "transfers", text: `Money from another bank (${usd(p.amount)}) came back to closed account ${p.deposit}. It is in the unclear line. Collect it or book it.`, who: "operations", page: "transfer-returns", about: `item-${file}-${n}` });
+      return { result: "posted", entry: parked.entry };
+    }
     // Forced: the other bank takes the money back even when it was spent. The account can go below zero.
     const entry = await post(c, { kind: "transfer-back", memo: `Money taken from another bank came back: ${why}`, customer: d.customer, forced: true }, [[d.id, p.amount], [GL.fed, -p.amount]]);
     if (p.amount > d.balance || p.paid) await addTask(c, { area: "transfers", text: `Money from another bank came back after it was used (account ${d.id}). Collect it from the customer.`, who: "teller", page: "transfer-returns", about: `pull-${p.id}` });
@@ -98,22 +116,38 @@ async function stopAuth(c: Ctx, auth: number, why: string): Promise<void> {
   await addTask(c, { area: "transfers", text: `We cannot take money from the other bank any more (permission ${auth}). ${why}. Speak with the customer.`, who: "teller", page: "transfer-returns", about: `auth-${auth}` });
 }
 
-/** The other bank says that our stored facts need a correction. We use it, and a person checks it. */
+/** The other bank says that our stored facts need a correction. We write it down, and a person must say yes before we use it. */
 async function noticeIn(c: Ctx, file: number, n: number, e: AchEntry): Promise<Result> {
   const x = e.change!, fix = readChange(x.code, x.data);
   const t = await one<{ source: string; ref: number | null }>(c.q, "select source, ref from transfer where trace = $1", [x.trace]);
   const p = await one<{ auth: number | null }>(c.q, "select auth from ach_pull where trace = $1", [x.trace]);
   const a = await one<{ id: number }>(c.q, "select id from ach_auth where test_trace = $1", [x.trace]);
-  if (!t && !p && !a) return { result: "needs a person", why: "a change notice that matches nothing that we sent" };
-  // A notice keeps the way of the money: pay stays pay, and a debit stays a debit.
-  const code = (last: number): number | null => (fix.code === undefined ? null : Math.floor(fix.code / 10) * 10 + last);
   const auth = p?.auth ?? a?.id;
-  let used = "Nothing is stored for later. Tell the person who gave us the facts.";
-  const facts = Object.entries(fix).map(([k, v]) => `${k === "code" ? "kind" : k}: ${k === "account" ? `ends in ${String(v).slice(-4)}` : k === "code" ? (Number(v) < 30 ? "checking" : "savings") : v}`).join(", ");
-  if (!facts) used = "We could not read the new facts.";
-  else if (t?.source === "repeat") { await c.q.query("update ach_repeat set routing = coalesce($2, routing), account = coalesce($3, account), code = coalesce($4, code) where id = $1", [t.ref, fix.routing ?? null, fix.account ?? null, code(2)]); used = `Repeat payment ${t.ref} now uses ${facts}.`; }
-  else if (auth) { await c.q.query("update ach_auth set routing = coalesce($2, routing), account = coalesce($3, account), code = coalesce($4, code) where id = $1", [auth, fix.routing ?? null, fix.account ?? null, code(7)]); used = `Permission ${auth} now uses ${facts}.`; }
-  const id = (await one<{ id: number }>(c.q, "insert into ach_noc (way, file, n, change, data, day, used) values ('in',$1,$2,$3,$4,$5,$6) returning id", [file, n, x.code, x.data, c.day, used]))!.id;
-  await addTask(c, { area: "transfers", text: `A bank says: ${CHANGE_CODES[x.code] ?? x.code}, for ${e.name}. ${used} Please check it.`, who: "operations", page: "transfer-returns", about: `noc-${id}` });
+  let target: { kind: "repeat" | "auth"; id: number; account: string; routing: string; code: number } | null = null;
+  if (t?.source === "repeat" && t.ref) {
+    const r = await one<{ account: string; routing: string; code: number }>(c.q, "select account, routing, code from ach_repeat where id = $1", [t.ref]);
+    if (r) target = { kind: "repeat", id: t.ref, ...r };
+  } else if (auth) {
+    const r = await one<{ account: string; routing: string; code: number }>(c.q, "select account, routing, code from ach_auth where id = $1", [auth]);
+    if (r) target = { kind: "auth", id: auth, ...r };
+  }
+  const need = NEED[x.code] ?? [], malformed = !need.length || need.some((k) => fix[k] === undefined) || (fix.account !== undefined && !ACCOUNT.test(fix.account));
+  const newCode = fix.code === undefined || !target ? null : Math.floor(fix.code / 10) * 10 + (target.kind === "repeat" ? 2 : 7);
+  const tail = (s: string | null): string => (s ? `ends in ${s.slice(-4)}` : "none");
+  let used: string, task: string, link: { target: "repeat" | "auth"; id: number } | null = null;
+  if (malformed) {
+    used = "Not used: the new facts do not have the right form.";
+    task = `A bank says: ${CHANGE_CODES[x.code] ?? x.code}, for ${e.name}. The notice was not used. Check the new account, routing and kind.`;
+  } else if (!target) {
+    used = "Nothing is stored for later. Tell the person who gave us the facts.";
+    task = `A bank says: ${CHANGE_CODES[x.code] ?? x.code}, for ${e.name}. ${used} Please check it.`;
+  } else {
+    link = { target: target.kind, id: target.id };
+    used = `Waits for a person to say yes. Account ${tail(target.account)} becomes ${tail(fix.account ?? target.account)}.`;
+    task = `A bank says: ${CHANGE_CODES[x.code] ?? x.code}, for ${e.name}. Account ${tail(target.account)} becomes ${tail(fix.account ?? target.account)}. A person must say yes before it is used.`;
+  }
+  const id = (await one<{ id: number }>(c.q, "insert into ach_noc (way, file, n, change, data, day, used, target, target_id, old_account, old_routing, old_code, new_account, new_routing, new_code) values ('in',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) returning id",
+    [file, n, x.code, x.data, c.day, used, link?.target ?? null, link?.id ?? null, target?.account ?? null, target?.routing ?? null, target?.code ?? null, fix.account ?? null, fix.routing ?? null, newCode]))!.id;
+  await addTask(c, { area: "transfers", text: task, who: "operations", page: "transfer-returns", about: `noc-${id}` });
   return { result: "change noted" };
 }

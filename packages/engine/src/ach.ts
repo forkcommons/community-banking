@@ -5,7 +5,7 @@ import type { Cents } from "./money.ts";
 import type { Day } from "./dates.ts";
 
 /** `notes` are payment notes (addenda 05). `returns` is a return (99). `change` is a notice of change (98). `bad` says why this one entry cannot be used. */
-export interface AchEntry { code: number; routing: string; account: string; amount: Cents; id: string; name: string; trace: string; notes?: string[]; returns?: { reason: string; trace: string }; change?: { code: string; trace: string; data: string }; bad?: string }
+export interface AchEntry { code: number; routing: string; account: string; amount: Cents; id: string; name: string; trace: string; notes?: string[]; returns?: { reason: string; trace: string }; change?: { code: string; trace: string; data: string }; bad?: string; badAddenda?: number }
 export interface AchBatch { company: string; companyId: string; kind: string; what: string; effective: Day; odfi: string; entries: AchEntry[] }
 export interface AchFile { to: string; from: string; toName: string; fromName: string; day: Day; modifier: string; batches: AchBatch[] }
 export class AchError extends Error { override name = "AchError"; }
@@ -33,7 +33,7 @@ export const RETURN_REASONS: readonly ReturnReason[] = [
   sixty("R10", "The customer says: I did not allow this"), sixty("R11", "Allowed, but not in this way (wrong amount or day)"), two("R12", "The account moved to another bank"),
   two("R13", "Wrong routing number"), two("R14", "The person who managed the money for another has died"), two("R15", "The account owner has died"),
   two("R16", "Account frozen"), two("R17", "The entry has an error"), two("R20", "This kind of account cannot take transfers"),
-  two("R23", "The receiver refuses the money"), two("R24", "The same entry came twice"), two("R29", "A business says: we did not allow this"), two("R31", "The sending bank agrees to take it back"),
+  two("R23", "The receiver refuses the money"), two("R24", "The same entry came twice"), two("R29", "A business says: we did not allow this"), { code: "R31", name: "The sending bank agrees to take it back", days: 0, count: "bank" },
 ];
 export const RETURN_REASON: Record<string, string> = Object.fromEntries(RETURN_REASONS.map((r) => [r.code, r.name]));
 export const CHANGE_CODES: Record<string, string> = {
@@ -85,6 +85,7 @@ export function readCsv(text: string): CsvLine[] {
 export const ACH_MAX: Cents = 9_999_999_999;
 export const isReturn = (code: number): boolean => [21, 26, 31, 36].includes(code);
 const addenda = (e: AchEntry): number => (e.notes?.length ?? 0) + (e.returns ? 1 : 0) + (e.change ? 1 : 0);
+const readAddenda = (es: readonly AchEntry[]): number => es.length + es.reduce((n, e) => n + addenda(e) + (e.badAddenda ?? 0), 0);
 
 export function routingOk(x: string): boolean {
   return /^\d{9}$/.test(x) && add([...x].map((d, i) => Number(d) * [3, 7, 1][i % 3]!)) % 10 === 0;
@@ -161,20 +162,20 @@ export function readAch(text: string): AchFile {
         if (type === "99") e.returns = { reason: l.slice(3, 6), trace: l.slice(6, 21) };
         else if (type === "98") e.change = { code: l.slice(3, 6), trace: l.slice(6, 21), data: l.slice(35, 64).trimEnd() };
         else if (type === "05") (e.notes ??= []).push(l.slice(3, 83).trimEnd());
-        else bad(n, `notes of kind ${type} are not supported (foreign payments are not)`);
+        else { e.bad ??= `We do not handle addenda of kind ${type}`; e.badAddenda = (e.badAddenda ?? 0) + 1; }
         break;
       }
       case "8": {
         if (!batch) return bad(n, "this end has no batch");
         const [d, c] = sums(batch.entries);
-        if (whole(l.slice(4, 10), n) !== count(batch.entries) || l.slice(10, 20) !== hash(batch.entries) || whole(l.slice(20, 32), n) !== d || whole(l.slice(32, 44), n) !== c) bad(n, "the batch totals do not match the transfers");
+        if (whole(l.slice(4, 10), n) !== readAddenda(batch.entries) || l.slice(10, 20) !== hash(batch.entries) || whole(l.slice(20, 32), n) !== d || whole(l.slice(32, 44), n) !== c) bad(n, "the batch totals do not match the transfers");
         file.batches.push(batch); batch = null;
         break;
       }
       case "9": {
         if (batch) bad(n, "the last batch has no end");
         const all = file.batches.flatMap((b) => b.entries), [d, c] = sums(all);
-        if (whole(l.slice(1, 7), n) !== file.batches.length || whole(l.slice(13, 21), n) !== count(all) || l.slice(21, 31) !== hash(all) || whole(l.slice(31, 43), n) !== d || whole(l.slice(43, 55), n) !== c) bad(n, "the file totals do not match");
+        if (whole(l.slice(1, 7), n) !== file.batches.length || whole(l.slice(13, 21), n) !== readAddenda(all) || l.slice(21, 31) !== hash(all) || whole(l.slice(31, 43), n) !== d || whole(l.slice(43, 55), n) !== c) bad(n, "the file totals do not match");
         closed = true;
         break;
       }
@@ -183,8 +184,9 @@ export function readAch(text: string): AchFile {
   });
   if (!closed) throw new AchError("The file has no end line.");
   for (const e of file.batches.flatMap((b) => b.entries)) {
-    if (isReturn(e.code) !== (e.returns !== undefined || e.change !== undefined)) throw new AchError(`Transfer ${e.trace}: a return needs a return code and a note with the reason`);
-    if (e.amount === 0 && !e.bad && !isPrenote(e.code) && !isNoteOnly(e.code) && !isReturn(e.code)) throw new AchError(`Transfer ${e.trace}: the amount is zero`);
+    // A strange entry gets its own result. Only a broken file stops the whole load.
+    if (isReturn(e.code) !== (e.returns !== undefined || e.change !== undefined)) e.bad ??= "A return needs a return code and a note with the reason";
+    if (e.amount === 0 && !e.bad && !isPrenote(e.code) && !isNoteOnly(e.code) && !isReturn(e.code)) e.bad = "The amount is zero";
   }
   return file;
 }
