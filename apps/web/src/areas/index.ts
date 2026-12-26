@@ -8,5 +8,6 @@ import cash from "./cash.tsx";
 import checks from "./checks.tsx";
 import customers from "./customers.tsx";
 import house from "./house.tsx";
+import risk from "./risk.tsx";
 
-export const AREAS: WebArea[] = [cash, cards, checks, house, board, access, books, customers];
+export const AREAS: WebArea[] = [cash, cards, checks, house, board, risk, access, books, customers];

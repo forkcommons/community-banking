@@ -141,8 +141,11 @@ async function moveAtEnd(c: Ctx, r: { id: string; customer: string; end_to: stri
   await notePaid(c, [r.id], [pay]);
   return true;
 }
+/** Sets aside money for bad loans: the method that the bank chose, or a fixed part of all loans that we own. */
 async function setReserve(c: Ctx): Promise<void> {
-  const t = await trial(c.q), target = toCents(dec(totals(t).loans).times(c.bank.cfg.reservePercent).div(100)), change = target + (t.get(GL.reserve) ?? 0);
+  let chosen: Cents | null = null;
+  for (const a of AREAS) { chosen = (await a.reserve?.(c)) ?? null; if (chosen !== null) break; }
+  const t = await trial(c.q), target = chosen ?? toCents(dec(totals(t).loans).times(c.bank.cfg.reservePercent).div(100)), change = target + (t.get(GL.reserve) ?? 0);
   if (change !== 0) await post(c, { kind: "reserve", memo: "Money set aside for bad loans" }, [[GL.coLoss, change], [GL.reserve, -change]]);
 }
 async function endYear(c: Ctx, t: Map<string, Cents>): Promise<void> {
