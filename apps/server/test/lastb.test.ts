@@ -11,6 +11,7 @@ import { sha256 } from "../src/secrets.ts";
 import { buildReport, loadDefs, formFor } from "../src/areas/returns/form.ts";
 import * as form from "../src/areas/returns/form.ts";
 import { draftOf, quarterRead } from "../src/areas/returns/quarter.ts";
+import { loadOld } from "../src/areas/returns/moving.ts";
 import { parentRead, PARENT_FIELDS } from "../src/areas/returns/parent.ts";
 import { act, answer, bank, clean, customer, dayOf, deliver, loan, ok, open, refused, until } from "./helpers.ts";
 
@@ -500,4 +501,87 @@ test("credit lines in use land on their loan line, and every data check passes",
     }
     for (const x of [lead, union]) await clean(x);
   } finally { for (const x of [lead, union]) await x.pool.end(); }
+});
+
+test("home loans: the place on the house is written down once, and the report uses it", async () => {
+  const names = [{ id: "plc", name: "Lead" }, { id: "plu", name: "Union" }];
+  const [lead, union] = await Promise.all([bank("plc", "bank", "2026-12-28", [names[1]!]), bank("plu", "cu", "2026-12-28", [names[0]!])]);
+  lead.id = "plc"; union.id = "plu";
+  const banks = new Map([["plc", lead], ["plu", union]]);
+  const app2 = buildServer(banks, { web: "/nowhere" });
+  try {
+    const who = await customer(lead, "Home Owner", "person"), acct = await open(lead, who, "checking", 100_000);
+    const own = await loan(lead, who, { purpose: "Home", amount: 2_000_000 }), car = await loan(lead, who, { purpose: "Car", amount: 500_000 });
+    await ok(lead, "lender", "loan.fund", { loan: own, to: acct });
+    await ok(lead, "lender", "loan.fund", { loan: car, to: acct });
+    const shared = await loan(lead, who, { purpose: "Home", amount: 3_000_000, parts: [{ lender: "plu", amount: 1_000_000 }] });
+    await deliver(banks);
+    const part = (await one<{ id: string }>(union.pool, "select id from bought"))!.id;
+    await ok(union, "boss", "part.answer", { part, yes: true });
+    await deliver(banks);
+    await ok(lead, "lender", "loan.fund", { loan: shared, to: acct });
+    await deliver(banks);
+    let rep = await report(lead);
+    assert.equal(lineOf(rep, "RCON 5367").value, null);
+    assert.deepEqual(rep.noPlace!.map((l) => l.id), [own, shared].sort());
+    assert.match((lineOf(rep, "RCON 5367") as unknown as { why: string }).why, new RegExp(`write down the place for these loans: .*${own}`));
+    assert.deepEqual((await report(union, "5300")).noPlace!.map((l) => l.id), [part], "our part of a partner's home loan is asked too");
+    await refused(lead, "lender", "home.place", { loan: car, place: "first" }, /not a home loan/);
+    await ok(lead, "lender", "home.place", { loan: own, place: "first" });
+    await ok(lead, "lender", "home.place", { loan: shared, place: "first" });
+    await ok(lead, "lender", "home.place", { loan: shared, place: "junior" });
+    await ok(union, "office", "home.place", { loan: part, place: "junior" });
+    rep = await report(lead);
+    assert.deepEqual([lineOf(rep, "RCON 5367").value, lineOf(rep, "RCON 5368").value, rep.noPlace!.length], [2_000_000, 2_000_000, 0]);
+    const theirs = await report(union, "5300");
+    assert.deepEqual([lineOf(theirs, "703A").value, lineOf(theirs, "386A").value], [0, 1_000_000]);
+    const log = await many<{ old: string | null; new: string | null }>(lead.pool, "select old, new from change where what = 'place of a home loan' and id = $1 order by n", [shared]);
+    assert.deepEqual(log.map((r) => [r.old, r.new]), [[null, "first"], ["first", "junior"]]);
+    const token = randomUUID();
+    await lead.pool.query("insert into session (token_hash, staff, expires) values ($1, 'teller', now() + interval '5 minutes')", [sha256(token)]);
+    const panel = async (id: string): Promise<unknown> => (await app2.inject({ method: "GET", url: `/api/plc/returns/home-place/${id}`, headers: { cookie: `cb_plc=${token}` } })).json();
+    assert.deepEqual(await panel(shared), { home: true, place: "junior" });
+    assert.deepEqual(await panel(car), { home: false, place: null });
+    const web = src("../../web/src/areas/returns.tsx");
+    assert.match(web, /loan: HomePlace/);
+    assert.match(web, /Write down the place for these loans/);
+    for (const x of [lead, union]) await clean(x);
+  } finally { await app2.close(); for (const x of [lead, union]) await x.pool.end(); }
+});
+
+test("moving: the file may say if a home loan is first or junior", async () => {
+  const x = await bank("plm", "bank", "2026-12-28");
+  try {
+    const head = "loan_id,customer_id,purpose,principal,rate,payments_left,next_due,due_day,autopay_account,place";
+    const row = (n: number, place: string): string => `L-9000${n},C-90001,Home,10000.00,6,120,2027-01-15,15,,${place}`;
+    const rep = await loadOld(x, {
+      customers: "id,name,kind,address,tax_last4,since\nC-90001,Moving Mary,person,1 Mesa Street,1234,2020-01-01\n",
+      accounts: "account_id,customer_id,product,opened\nA-90001,C-90001,checking,2020-01-01\n",
+      balances: "account_id,balance,accrued_interest,as_of\nA-90001,100.00,0.00,2026-12-28\n",
+      loans: [head, row(1, "first"), row(2, "junior"), row(3, ""), row(4, "second")].join("\n")
+    }, { day: "2026-12-28" });
+    assert.deepEqual(rep.failures.map((f) => f.key), ["L-90004"], JSON.stringify(rep.failures));
+    const rows = await many<{ old: string; place: number }>(x.pool, "select m.old, p.place from home_place p join moving_id m on m.kind = 'loan' and m.new = p.id order by m.old");
+    assert.deepEqual(rows.map((r) => [r.old, r.place]), [["L-90001", 1], ["L-90002", 2]]);
+    assert.equal((await report(x)).noPlace!.length, 1);
+  } finally { await x.pool.end(); }
+});
+
+test("a credit union with a farm loan can finish the 5300 loan check", async () => {
+  const x = await bank("plf", "cu", "2026-12-28");
+  try {
+    const who = await customer(x, "Farm Person", "person");
+    await open(x, who, "share", 500);
+    const acct = await open(x, who, "checking", 100_000);
+    const l = await loan(x, who, { purpose: "Farm equipment", amount: 1_000_000 });
+    await ok(x, "lender", "loan.fund", { loan: l, to: acct });
+    await until(x, "2027-01-01");
+    let rep = await report(x, "5300");
+    assert.equal(lineOf(rep, "718A5").value, null);
+    await ok(x, "office", "quarter.typed", { period: "2026-12-31", code: "718A5", value: "4000" });
+    rep = await report(x, "5300");
+    assert.deepEqual([lineOf(rep, "718A5").value, lineOf(rep, "400P").value], [400_000, 600_000]);
+    assert.equal(rep.checks.find((c) => c.id === "loans")!.pass, true, rep.checks.find((c) => c.id === "loans")!.text);
+    await clean(x);
+  } finally { await x.pool.end(); }
 });

@@ -1074,16 +1074,20 @@
      "code": "718A5",
      "line": "A-1 12",
      "name": "Amount of Commercial Loans/Lines of Credit Real Estate Secured",
-     "how": "fn:cuLoansCommercialRealEstate",
+     "how": "typed",
      "unit": "cents",
-     "why": "the split is not known"
+     "why": "the split is not known",
+     "zeroIf": "noFarmLoans"
     },
     {
      "code": "400P",
      "line": "A-1 13",
      "name": "Amount of Commercial Loans/Lines of Credit Not Real Estate Secured",
      "how": "fn:cuLoansCommercial",
-     "unit": "cents"
+     "unit": "cents",
+     "less": [
+      "718A5"
+     ]
     },
     {
      "code": "526",

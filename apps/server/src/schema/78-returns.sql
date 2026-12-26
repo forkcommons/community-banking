@@ -38,6 +38,15 @@ create table quarter_typed (
 );
 create index on quarter_typed (form, period, code, id);
 
+-- Is a home loan first on the house (1) or behind another loan (2)? Written by staff or brought by the moving-in file.
+-- The id is a loan, a home equity line, or our part of a partner's home loan.
+create table home_place (
+  id text primary key,
+  place int not null check (place in (1, 2)),
+  day date not null,
+  made_by text references staff
+);
+
 -- A service that helps the community (a class, a branch, advice). It belongs to our public file.
 create table community_service (
   id bigint generated always as identity primary key,

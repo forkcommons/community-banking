@@ -96,7 +96,9 @@ export async function makeBank(kind: Kind): Promise<Bank> {
     const picks = Array.from({ length: p.loans }, () => d.pick(types)), sizes = split(usd(p.lent), picks.map((t) => Math.round(1e6 * t[1] * (0.3 + d.next() * 1.4))));
     for (const [i, t] of picks.entries()) {
       const who = holders.length ? d.pick(holders) : { id: await add(business(d), "business"), acct: null }, dueDay = d.int(1, 28);
-      await bringLoan(c, { customer: who.id, purpose: t[0], principal: sizes[i]!, rate: (p.loanRate + (d.next() - 0.5) * 2).toFixed(2), count: d.int(Math.ceil(t[2] * 0.4), t[2]), firstDue: addMonths("2026-10-01", 0, dueDay), dueDay, autopay: d.next() < 0.6 ? who.acct : null });
+      const brought = await bringLoan(c, { customer: who.id, purpose: t[0], principal: sizes[i]!, rate: (p.loanRate + (d.next() - 0.5) * 2).toFixed(2), count: d.int(Math.ceil(t[2] * 0.4), t[2]), firstDue: addMonths("2026-10-01", 0, dueDay), dueDay, autopay: d.next() < 0.6 ? who.acct : null });
+      // What the old system said about each home loan: most are first on the house, every eighth one is behind another loan.
+      if (t[0] === "Home" || t[0] === "Housing") await q.query("insert into home_place (id, place, day) values ($1, $2, $3)", [brought, i % 8 === 0 ? 2 : 1, START]);
     }
     await post(c, { kind: "start", memo: "Money that was set aside for bad loans in the old system" }, [["3100", reserve], ["1290", -reserve]]);
   });

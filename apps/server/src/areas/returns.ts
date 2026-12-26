@@ -3,11 +3,12 @@ import { addDays, ruleOn } from "@cb/engine";
 import type { Day } from "@cb/engine";
 import { z } from "zod";
 import { addTask, finishTask } from "../shared.ts";
-import { BOSSES, date, def, id, longText, RuleError, text } from "../define.ts";
+import { BOSSES, date, def, id, LENDERS, longText, RuleError, text } from "../define.ts";
 import { loadRules, many, one } from "../db.ts";
+import type { Q } from "../db.ts";
 import { area } from "../registry.ts";
 import type { Tools } from "../registry.ts";
-import { draftCsv, formFor } from "./returns/form.ts";
+import { draftCsv, formFor, homePlaces, loanGroup, typedLoanTotals } from "./returns/form.ts";
 import { draftOf, makeDraft, quarterRead, setTyped, signReport } from "./returns/quarter.ts";
 import { communityRead, INCOME_OPTIONS, isPlace, REVENUE_OPTIONS } from "./returns/community.ts";
 import { EVENT_KINDS, eventLabel, ownerCompanyOnly, parentFill, parentRead, parentSend } from "./returns/parent.ts";
@@ -19,10 +20,16 @@ const eventValues = EVENT_KINDS.map(([k]) => k) as [string, ...string[]];
 const SEE = ["teller", "lender", "manager", "operations", "compliance", "auditor"] as const;
 const BOARD = ["manager", "operations", "compliance", "auditor", "board"] as const;
 
+/** True for a home loan, our part of a partner's home loan, or a home equity line. */
+async function homePurpose(q: Q, loan: string): Promise<boolean> {
+  const r = await one<{ purpose: string; line: boolean }>(q, "select purpose, false line from loan where id = $1 union all select purpose, false from bought where id = $1 union all select purpose, true from credit_line where id = $1 and kind = 'home'", [loan]);
+  return !!r && (r.line || loanGroup(r.purpose) === "home");
+}
+
 export default area({
   id: "returns",
   tables: [
-    ["quarter_report", "id"], ["quarter_typed", "id"], ["community_service", "id"], ["community_comment", "id"], ["community_income", "customer"],
+    ["quarter_report", "id"], ["quarter_typed", "id"], ["community_service", "id"], ["community_comment", "id"], ["community_income", "customer"], ["home_place", "id"],
     ["parent_event", "id"], ["parent_typed", "id"], ["parent_filed", "form, period"], ["moving_map", "file, theirs"], ["moving_run", "id"], ["moving_history", "run, account, day, memo"], ["moving_id", "kind, old"]
   ],
   sequences: ["quarter_report_id_seq", "quarter_typed_id_seq", "parent_typed_id_seq", "community_service_id_seq", "community_comment_id_seq", "parent_event_id_seq", "moving_run_id_seq"],
@@ -41,6 +48,15 @@ export default area({
       title: "Type a line of the quarterly report", who: ["operations", "manager", "compliance"],
       input: z.strictObject({ period: date, code: text, value: z.union([z.number(), z.string().max(500)]) }),
       run: async (c, x) => setTyped(c, x.period, x.code.trim(), x.value),
+    }),
+    "home.place": def({
+      title: "Write down if a home loan is first or junior", who: [...LENDERS, "operations"],
+      input: z.strictObject({ loan: id, place: z.enum(["first", "junior"]) }),
+      run: async (c, x) => {
+        if (!(await homePurpose(c.q, x.loan))) throw new RuleError(`${x.loan} is not a home loan.`);
+        await c.q.query("insert into home_place (id, place, day, made_by) values ($1,$2,$3,$4) on conflict (id) do update set place = excluded.place, day = excluded.day, made_by = excluded.made_by", [x.loan, x.place === "first" ? 1 : 2, c.day, c.staff]);
+        return { loan: x.loan, place: x.place };
+      },
     }),
     "community.income": def({
       title: "Set a borrower's income level", who: ["teller", "lender", "manager", "operations", "compliance"],
@@ -124,6 +140,10 @@ export default area({
     }),
   },
   reads: (t: Tools) => {
+    t.read("returns/home-place/:id", [...SEE], async (b, _w, r) => {
+      const loan = r.params["id"] ?? "", home = await homePurpose(b.pool, loan), place = home ? (await homePlaces(b.pool)).get(loan) : undefined;
+      return { home, place: place === 1 ? "first" : place === 2 ? "junior" : null };
+    });
     t.read("returns/quarter", [...BOARD], async (b, _w, r) => {
       const d = await t.today(b), x = await quarterRead(b.pool, b, d, r.query["period"] as Day | undefined);
       return {
@@ -143,6 +163,19 @@ export default area({
     t.read("returns/moving", ["operations", "manager", "admin", "auditor", "compliance"], async (b, w) => movingRead(b.pool, b.id, await t.today(b), w.role === "admin"));
   },
   practice: {
+    // Staff write down the place of the home loans that came without one. The nonprofit-owned bank leaves them for a visitor to do.
+    end: async (k) => {
+      if (k.b.cfg.kind === "npo") return;
+      // The credit union types the loan splits that the books cannot know, for the quarter that ended during the run. All made up.
+      const period = "2026-09-30";
+      if (k.b.cfg.kind === "cu" && k.day > period) {
+        const t = await typedLoanTotals(k.b.pool, k.b, k.day, period), fresh = Math.round(t.vehicle * 0.4);
+        for (const [code, cents] of [["385", fresh], ["370", t.vehicle - fresh], ["698C", t.other], ["718A5", 0]] as const) await k.act("demo-operations", "quarter.typed", { period, code, value: (cents / 100).toFixed(2) });
+      }
+      const known = await homePlaces(k.b.pool);
+      const rows = await many<{ id: string; purpose: string }>(k.b.pool, "select id, purpose from loan where status = 'active' union all select id, purpose from bought where status = 'active' order by id");
+      for (const [i, l] of rows.filter((r) => loanGroup(r.purpose) === "home" && !known.has(r.id)).entries()) await k.act("demo-lender", "home.place", { loan: l.id, place: i % 4 === 3 ? "junior" : "first" });
+    },
     start: async (k) => {
       if (k.b.cfg.kind === "city") return;
       await k.act("demo-operations", "community.service", { kind: "class", name: "First-time home buyer class", place: "school", note: "Saturday morning, free." });

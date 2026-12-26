@@ -51,7 +51,7 @@ export const READS = new Map<string, Role[] | "all">();
  * The screens that show no name, address, account number or note about a person. Every other screen writes in the record of looks,
  * so a new screen is recorded until someone puts it here on purpose. A test walks over all screens.
  */
-export const NO_PERSONAL: ReadonlySet<string> = new Set(["me", "products", "books", "book-lines", "closed", "reports", "kinds", "sar-count"]);
+export const NO_PERSONAL: ReadonlySet<string> = new Set(["me", "products", "books", "book-lines", "closed", "reports", "kinds", "sar-count", "returns/home-place/:id"]);
 /** Lines that only say "someone looked at this list". A page that asks again by itself writes them once in ten minutes. */
 const LIST_LINES: ReadonlySet<string> = new Set(["looked at the loan desk", "looked at what protects the loans", "looked at the fair-treatment figures", "looked at home loan data", "looked at a list", "looked at the list of looks", "looked at changed details", "opened the meetings page", "opened the owners and members page", "opened the audit page", "opened their findings page", "opened the secret cases page", "looked at customers to check", "looked at frozen accounts and court orders", "looked at deposit insurance", "looked at a list of papers", "looked at accounts below zero", "looked at sleeping accounts", "opened the tax forms", "looked at returned transfers", "looked at company payments"]);
 /** Which part of a list was asked for. The reason for opening a staff account is kept in its own line, not here. */

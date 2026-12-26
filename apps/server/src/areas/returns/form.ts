@@ -20,7 +20,8 @@ export interface Earlier { value: number | null; text: string | null; day: Day; 
 const numberOf = (x: number | null | undefined): number | null => x ?? null;
 export interface CheckResult { id: string; name: string; pass: boolean | null; text: string }
 export interface Unplaced { code: string; name: string; balance: Cents }
-export interface ReportData { form: FormId; title: string; source: string; period: Day; day: Day; schedules: { id: string; name: string }[]; lines: LineResult[]; checks: CheckResult[]; unplaced: Unplaced[]; counts: { filled: number; zero: number; unknown: number } }
+export interface NoPlace { id: string; purpose: string }
+export interface ReportData { noPlace?: NoPlace[]; form: FormId; title: string; source: string; period: Day; day: Day; schedules: { id: string; name: string }[]; lines: LineResult[]; checks: CheckResult[]; unplaced: Unplaced[]; counts: { filled: number; zero: number; unknown: number } }
 
 const cache = new Map<FormId, FormDef>();
 export function loadDefs(form: FormId): FormDef {
@@ -48,7 +49,7 @@ interface DepositRow { balance: Cents; type: string; product: string; template: 
 
 /** The rough group of a free-text loan purpose. A split that we cannot know stays unknown below. */
 type LoanGroup = "vehicle" | "home" | "farm" | "commercial" | "personal" | "otherRE" | "other";
-function loanGroup(purpose: string): LoanGroup {
+export function loanGroup(purpose: string): LoanGroup {
   const p = purpose.toLowerCase();
   if (/car|auto|vehicle/.test(p)) return "vehicle";
   if (/home|house|mortgage|housing/.test(p)) return "home";
@@ -71,13 +72,17 @@ class Calc {
   /** Home loans and lines that stand behind another mortgage. */
   junior = new Set<string>();
   drawn(kind: string, junior?: boolean): Cents { return add(this.lines.filter((l) => l.kind === kind && (junior === undefined || this.junior.has(l.id) === junior)).map((l) => l.principal)); }
-  /** Home loans whose file says they are first. */
+  /** Home loans whose place is known to be first. */
   first = new Set<string>();
-  /** Our own home loans by their place on the house, or null when a place is not known: no file says it, or we hold part of a partner's home loan. */
-  homeLoans(junior: boolean): Cents | null {
-    const home = this.active().filter((l) => loanGroup(l.purpose) === "home");
-    return this.boughtGroup("home") > 0 || home.some((l) => !this.first.has(l.id) && !this.junior.has(l.id)) ? null : add(home.filter((l) => this.junior.has(l.id) === junior).map((l) => this.own(l)));
+  /** Our home loans and our parts of partners' home loans. */
+  homeItems(): { id: string; purpose: string; principal: Cents }[] {
+    return [...this.active().filter((l) => loanGroup(l.purpose) === "home").map((l) => ({ id: l.id, purpose: l.purpose, principal: this.own(l) })),
+      ...this.bought.filter((b) => loanGroup(b.purpose) === "home").map((b) => ({ id: b.id, purpose: b.purpose, principal: b.part.principal }))];
   }
+  /** Those of them that still need a place written down. */
+  noPlace(): NoPlace[] { return this.homeItems().filter((l) => l.principal > 0 && !this.first.has(l.id) && !this.junior.has(l.id)).map(({ id, purpose }) => ({ id, purpose })); }
+  /** Home loans by their place on the house, or null when a place is not known. */
+  homeLoans(junior: boolean): Cents | null { return this.noPlace().length ? null : add(this.homeItems().filter((l) => this.junior.has(l.id) === junior).map((l) => l.principal)); }
   memberCount = 0; chargeOffs: Cents = 0; recoveries: Cents = 0; chargeOffsGroup = new Map<LoanGroup, Cents>();
 
   constructor(q: Q, bank: Bank, day: Day, period: Day, t: Map<string, Cents>, fl: Map<string, Cents>, loans: LoanRow[], bought: BoughtRow[], deposits: DepositRow[], days: Map<Day, Map<string, Cents>>, unplaced: Unplaced[], glNames: Map<string, string>, over: Cents, overGov: Cents, overdrawnCount: number) {
@@ -264,8 +269,9 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   cuLoansHomeFirst: (c) => { const v = c.homeLoans(false); return v === null ? null : v + c.drawn("home", false); },
   cuLoansHomeJunior: (c) => { const v = c.homeLoans(true); return v === null ? null : v + c.drawn("home", true); },
   cuLoansOtherRealEstate: (c) => c.group("otherRE"),
-  cuLoansCommercialRealEstate: (c) => (c.group("farm") > 0 ? null : 0),
-  cuLoansCommercial: (c) => c.group("commercial") + c.drawn("business"),
+  noFarmLoans: (c) => c.group("farm"),
+  // Farm loans are here until a person types the part that real estate secures on the line for that (718A5).
+  cuLoansCommercial: (c) => c.group("commercial") + c.group("farm") + c.drawn("business"),
   cuLoansOtherSecured: (c) => (c.group("other") > 0 ? null : 0),
   cuMemberShares: (c) => add(c.deposits.map((d) => d.balance)),
   cuTotalSharesDeposits: (c) => add(c.deposits.map((d) => d.balance)),
@@ -448,6 +454,16 @@ async function borrowDueShort(q: Q, lens: string | "other", day: Day): Promise<C
   return add(rows.filter((r) => r.matures !== null && r.matures <= addDays(day, 365)).map((r) => r.drawn));
 }
 
+/** The one place that says if a home loan, our part of a partner's home loan or a home equity line is first (1) or junior (2) on the house.
+ * What staff or the moving-in file wrote down comes first, then what the home loan file says. A home equity line stands behind a first mortgage unless somebody wrote otherwise. */
+export async function homePlaces(q: Q): Promise<Map<string, 1 | 2>> {
+  const rows = await many<{ id: string; place: number | null }>(q, `select x.id, coalesce(p.place, nullif(h.values->>'lien', '')::int, x.said) place from (
+      select l.id, case f.use when 'home-equity' then 2 when 'buy-home' then 1 when 'refinance-home' then 1 end said from loan l left join app_file f on f.loan = l.id
+      union all select id, null from bought union all select id, 2 from credit_line where kind = 'home') x
+    left join home_place p on p.id = x.id left join hmda_data h on h.loan = x.id`);
+  return new Map(rows.filter((r) => r.place !== null).map((r) => [r.id, r.place as 1 | 2]));
+}
+
 async function calc(q: Q, bank: Bank, day: Day, period: Day): Promise<Calc> {
   const priorDay = `${Number(period.slice(0, 4)) - 1}-12-31`, yearStart = `${period.slice(0, 4)}-01-01`;
   const snap = await one(q, "select 1 from day_balance where day = $1 limit 1", [period]);
@@ -528,9 +544,7 @@ async function calc(q: Q, bank: Bank, day: Day, period: Day): Promise<Calc> {
   for (const b of await bondsOn(c, ["1100", "1110"], "sale")) { c.afsCost += b.face; c.afsUnamort += await unamortized(c, b.id); }
   c.afsFair = await bondFair(c, ["1100", "1110"], "sale");
   c.lines = await linesOn(c);
-  // The place on the house: what the loan file says. A home equity loan or line stands behind a first mortgage, as in the HMDA report.
-  for (const r of await many<{ id: string; lien: string | null }>(q, `select l.id, coalesce(nullif(h.values->>'lien', ''), case f.use when 'home-equity' then '2' when 'buy-home' then '1' when 'refinance-home' then '1' end) lien from loan l left join app_file f on f.loan = l.id left join hmda_data h on h.loan = l.id
-    union all select l.id, coalesce(nullif(h.values->>'lien', ''), '2') from credit_line l left join hmda_data h on h.loan = l.id where l.kind = 'home'`)) if (r.lien) (r.lien === "2" ? c.junior : c.first).add(r.id);
+  for (const [id, place] of await homePlaces(q)) (place === 2 ? c.junior : c.first).add(id);
   // The method as it was on the report day: the last choice made by then.
   const method = (await one<{ m: string }>(q, "select input->>'method' m from command where type = 'cecl.method' and status = 'done' and day <= $1 order by coalesce(decided_at, made_at) desc limit 1", [asOf]))?.m
     ?? ((await one(q, "select 1 from command where type = 'cecl.method' and status = 'done' and day > $1 limit 1", [asOf])) ? "simple" : (await one<{ value: string }>(q, "select value from setting where key = 'reserve.method'"))?.value);
@@ -722,6 +736,11 @@ export function applyTyped(lines: LineResult[], typed: Map<string, TypedRow>): L
   return lines.map((l) => (l.how === "typed" ? typedLine(l, typed.get(l.code)) : l));
 }
 
+/** The loan totals on a report day that a person splits by hand on the 5300: vehicle loans (new or used) and other secured loans. */
+export async function typedLoanTotals(q: Q, bank: Bank, day: Day, period: Day): Promise<{ vehicle: Cents; other: Cents }> {
+  const c = await calc(q, bank, day, period);
+  return { vehicle: c.group("vehicle"), other: c.group("other") };
+}
 export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, period: Day): Promise<ReportData> {
   const def = loadDefs(form), c = await calc(q, bank, day, period), prior = await signedPrior(q, form, period), lines: LineResult[] = [];
   const typed = await loadTyped(q, form, period);
@@ -741,7 +760,9 @@ export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, peri
     if (l.how.startsWith("gl:")) v = c.t.get(l.how.slice(3)) ?? 0;
     else if (l.how.startsWith("fn:")) { const fn = F[l.how.slice(3)]; if (!fn) throw new Error(`There is no way to work out ${l.code}: ${l.how}`); v = await fn(c); }
     else throw new Error(`There is no way to work out ${l.code}: ${l.how}`);
-    if (v === null) lines.push({ ...base, why: l.why ?? "we do not have this", state: "unknown", value: null });
+    const ask = v === null && /^fn:(rcHome|cuLoansHome)/.test(l.how) ? c.noPlace() : [];
+    if (ask.length) lines.push({ ...base, why: `write down the place for these loans: ${ask.slice(0, 8).map((x) => x.id).join(", ")}${ask.length > 8 ? ` and ${ask.length - 8} more` : ""}`, state: "unknown", value: null });
+    else if (v === null) lines.push({ ...base, why: l.why ?? "we do not have this", state: "unknown", value: null });
     else {
       // What a person typed on a line of its own is not counted a second time.
       const val = unit === "percent" ? r4(v) : Math.round(v) - add((l.less ?? []).map((x) => numberOf(typed.get(x)?.value) ?? 0));
@@ -751,7 +772,7 @@ export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, peri
   }
   const map = Object.fromEntries(lines.map((l) => [l.code, l]));
   return {
-    form, title: `${def.title}: ${bank.cfg.name}`, source: def.source, period, day: period < day ? period : day, schedules: def.schedules.map((s) => ({ id: s.id, name: s.name })), lines, checks: checksFor(form, map, c, prior), unplaced: c.unplaced,
+    form, title: `${def.title}: ${bank.cfg.name}`, source: def.source, period, day: period < day ? period : day, schedules: def.schedules.map((s) => ({ id: s.id, name: s.name })), lines, checks: checksFor(form, map, c, prior), unplaced: c.unplaced, noPlace: c.noPlace(),
     counts: { filled: lines.filter((l) => l.state === "filled").length, zero: lines.filter((l) => l.state === "zero").length, unknown: lines.filter((l) => l.state === "unknown").length },
   };
 }
