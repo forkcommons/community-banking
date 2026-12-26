@@ -42,34 +42,37 @@ To make the practice data fresh: stop the service, run `node src/seed.ts --repla
 
 ## What it does
 
-- Customers, accounts, savings interest, certificates, and holds on checks
-- Loans: application, limits, a second person's yes, payout, payments, late fees, losses, undo
-- Loans that several lenders share, each with its own books
-- Transfer files in the form that US banks use (ACH), in and out
-- Close of the day, with a check of every account
-- Statements, a draft of the quarterly report, large cash, tax form list
-- Sign-in with a password and a phone code, five jobs, and a record of every action
-- A full copy in one open file, and a way to load it into an empty system
+The full list, with what each part still lacks, is in [the gap report](gap-report.md). In short:
 
-## Not done
+- **Customers:** who they are, joint owners, helpers, minors, deaths, court orders, papers.
+- **Crime checks:** blocked people, large cash, strange activity, cases, reports.
+- **The window:** drawers, vault, machines, safe boxes, bank checks, night drops, branches.
+- **Accounts:** many kinds, fees, overdrafts, retirement accounts, business accounts, sweeps.
+- **Checks, cards and payments:** checks in and out, stops, debit cards, wires, instant payments, bills, transfer files (ACH).
+- **Loans:** application to payoff, collateral, co-borrowers, credit lines, building loans, balloon loans, moving rates, shared and sold parts, grades, late loans, losses.
+- **Letters and tax forms:** statements, notices, disputes, complaints, Spanish, large print.
+- **The books:** full list of ledger lines, bills, wages, equipment, budget, owners' payments.
+- **Risk and reports:** money supply, interest risk, loan-loss money, drafts of the government reports.
+- **The board, audit, staff and building:** minutes, policies, findings, training, keys, plans for bad days.
+- **The customer's own online banking,** made for a phone first. On the start page, choose "Enter as a customer".
 
-- Debit cards, a phone app for customers, and links to real networks. We left these out on purpose.
-- The report forms are drafts with the main lines only.
-- Bonds can be bought only in the setup, not on a screen.
-- A partner cannot agree to a new rate on a shared loan, so the program does not allow one.
-- A certificate that ends starts again by itself. There is no screen to stop that.
-- Tax on the owners' profit is not booked. Results are before tax.
-- Cash in the vault can go below zero without a warning.
-- Letters to customers, such as loan papers and privacy notices.
+## What is pretend
 
-## Before a real bank can use it
+The program makes our side and a clean plug. The other side is a stand-in that we wrote:
 
-1. A bank or credit union that wants to try it, and a company to run it day and night.
-2. A security test by people who did not build it.
-3. A legal review of every limit and report.
-4. The program must use a database user that does not own the tables. Today it owns them, so a person with that password could switch off the protection.
-5. Backups that someone tests, and a second machine.
-6. Turn off `demo` in the settings. In demo mode anyone can enter without a password.
+- the card network and the card printer
+- the Federal Reserve: cash orders, checks, wires, instant payments, transfer files
+- the credit bureaus, and the lists of blocked people and of people in the military (made-up names)
+- the offices that get reports and tax forms. The program makes the file. It sends nothing.
+- text messages and email to customers. They show inside the program.
+
+## What must happen outside the program
+
+1. A safety test by people who did not build it.
+2. A legal review of every limit, letter and report. Nobody with a law degree has read them.
+3. Real links to the networks above.
+4. A machine that is set up as [operations.md](operations.md) says: locked disk, backups each hour, a second machine. The scripts are here and tried. They are not switched on for the copy with made-up data.
+5. Turn off `demo` in the settings. In demo mode anyone can enter without a password.
 
 ## License
 
