@@ -7,7 +7,8 @@ import { BadRequest, date, def, id, LENDERS, money, rate, TELLERS, text } from "
 import type { Role } from "../../define.ts";
 import type { Ctx } from "../../ledger.ts";
 import { hide, sha256, show } from "../../secrets.ts";
-import { addDocument, addLetter, addTask, finishTask } from "../../shared.ts";
+import { addDocument, addTask, finishTask } from "../../shared.ts";
+import { langOf, write } from "../letters/core.ts";
 import { passed } from "../customers/identity.ts";
 import { code } from "./auth.ts";
 import { commandOf, mine, notify, today, userRow, watchers } from "./core.ts";
@@ -190,7 +191,10 @@ export const applyCommands = {
       if (r.kind !== "account") throw new RuleError("Send a loan application to the loan list and decide there. Then the right letter goes out.");
       await c.q.query("update online_apply set state = 'declined', note = $2, decided_by = $3, decided = $4 where id = $1", [r.id, x.why, c.staff, c.day]);
       await finishTask(c, "online", `apply-${r.id}`);
-      if (r.customer) await addLetter(c, { customer: r.customer, kind: "apply-no", title: "About your application for an account", about: `apply-${r.id}`, body: ["We could not open the account that you asked for. If you have a question, please call us."] });
+      if (r.customer) {
+        const lang = await langOf(c.q, r.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
+        await write(c, { customer: r.customer, kind: "apply-no", title: T("About your application for an account", "Sobre su solicitud de cuenta"), about: `apply-${r.id}`, body: [T("We could not open the account that you asked for. If you have a question, please call us.", "No pudimos abrir la cuenta que usted pidió. Si tiene una pregunta, por favor llámenos.")] }, lang);
+      }
       await tell(c, r, "We could not say yes. Please call us.");
       return { application: r.id };
     },
