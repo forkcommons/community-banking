@@ -23,7 +23,7 @@ export default area({
   sequences: ["unclear_no", "unclear_note_id_seq", "stmt_id_seq", "vendor_no", "vendor_req_no", "pay_request_no", "payrun_request_no", "bill_no", "asset_no", "dividend_no"],
   secrets: { vendor: { account_secret: "account", new_secret: "new_account" } },
   reads: (t) => {
-    t.read("lines", "all", async (b) => ({ depts: DEPTS, rows: (await many<{ code: string }>(b.pool, "select g.code, g.name, g.grp \"group\", g.by_hand, g.active, m.under, a.balance, exists (select 1 from line l where l.acct = a.id) used from gl g left join gl_more m on m.code = g.code left join acct a on a.id = g.code order by g.code")).map((r) => ({ ...r, main: MAIN.has(r.code) })) }));
+    t.read("book-lines", "all", async (b) => ({ depts: DEPTS, rows: (await many<{ code: string }>(b.pool, "select g.code, g.name, g.grp \"group\", g.by_hand, g.active, m.under, a.balance, exists (select 1 from line l where l.acct = a.id) used from gl g left join gl_more m on m.code = g.code left join acct a on a.id = g.code order by g.code")).map((r) => ({ ...r, main: MAIN.has(r.code) })) }));
     t.read("unclear", OFFICE_SEE.concat("teller"), async (b) => ({ items: await unclearList(b.pool, await t.today(b)), staff: await many(b.pool, "select id, name from staff where active and role <> 'system' order by id"), targets: await many(b.pool, "select code, name from gl where by_hand and active and code not in ('1400','2380') order by code") }));
     t.read("match", OFFICE_SEE, async (b, _w, { query }) => {
       const account = Object.hasOwn(OUTSIDE, query["account"] ?? "") ? query["account"]! : "1005";

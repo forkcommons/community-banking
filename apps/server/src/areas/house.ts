@@ -451,7 +451,7 @@ export default area({
         return { update: id };
       },
     }),
-    "outside.add": def({
+    "house.outside.add": def({
       title: "Record an outside security test", who: ["admin", "compliance"],
       input: z.strictObject({ who: text, what: longText, result: text }),
       run: async (c, x) => {

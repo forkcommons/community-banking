@@ -13,7 +13,7 @@ import { practice } from "./plans/practice.ts";
 import { floatOf, nightOnRates, openFloats, rateCommands } from "./plans/rates.ts";
 
 const SEE: Role[] = ["teller", "lender", "manager", "operations", "compliance", "auditor"];
-const lineLine = (l: LineRow): object => { const s = l.state; return { id: l.id, customer: l.customer, borrower: l.borrower, kind: KIND_WORD[l.kind], purpose: l.purpose, status: l.status, limit: s?.limit ?? l.terms.limit, used: s?.principal ?? 0, rate: s?.rate ?? l.terms.rate, daysLate: s ? lineDaysLate(s) : 0, frozen: s?.frozen ?? false }; };
+const lineLine = (l: LineRow): object => { const s = l.state; return { id: l.id, customer: l.customer, borrower: l.borrower, kind: KIND_WORD[l.kind], purpose: l.purpose, status: l.status, limit: s?.limit ?? l.terms.limit, used: s?.principal ?? 0, rate: s?.rate ?? l.terms.rate, daysLate: s ? lineDaysLate(s) : 0, frozen: s?.frozen ?? false, stopped: s?.stopped ?? false }; };
 
 export default area({
   id: "plans",

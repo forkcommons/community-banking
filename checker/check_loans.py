@@ -195,6 +195,10 @@ class Loan:
                     b.amount = max(0, cents(self.interest) - older)
                 if self.plan.get("kind") == "build" and i + 1 == self.plan["months"]:
                     self.replan()
+                    if self.principal == 0 and cents(self.interest) == 0 and self.fees == 0:
+                        self.status, self.interest, self.stopped = "paid", Fraction(0), False
+                        for x in self.bills:
+                            x.amount = x.paid
             elif not b.io and (b.due == self.today or (final and self.today > b.due)):
                 room = max(0, self.principal + cents(self.interest) - sum(x.amount - x.paid for x in self.bills[:i]))
                 if final or b.amount - b.paid > room:
@@ -405,6 +409,8 @@ class Line:
             case "lose":
                 self.status, self.lost, self.principal = "lost", self.principal, 0
                 self.interest, self.fees, self.stopped = Fraction(0), 0, False
+            case "resume":
+                self.stopped = False
             case other:
                 raise ValueError(other)
 

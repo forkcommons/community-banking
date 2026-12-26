@@ -10,7 +10,7 @@ import { coverFromLine } from "./areas/plans/lines.ts";
 import type { LoanRow } from "./loans.ts";
 import { AREAS } from "./registry.ts";
 import { sha256 } from "./secrets.ts";
-import { blockOn } from "./shared.ts";
+import { addTask, blockOn } from "./shared.ts";
 
 export async function notePaid(c: Ctx, deposits: string[], amounts: Cents[]): Promise<void> {
   await c.q.query("insert into interest_paid select d, $1, a from unnest($2::text[], $3::bigint[]) x(d, a) where a <> 0 on conflict (deposit, year) do update set amount = interest_paid.amount + excluded.amount", [yearOf(c.day), deposits, amounts]);
@@ -51,12 +51,25 @@ async function payLoans(c: Ctx): Promise<number> {
     const soon = s.owed.some((o) => o.due > c.day && o.due <= addDays(c.day, BILL_DAYS) && o.paid < o.amount), due = Math.min(payoff(s), bills + (soon ? 0 : s.fees));
     if (due <= 0) continue;
     let d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [l.autopay]);
-    if (d?.status === "open" && available(d) < due && (await coverFromLine(c, d.id, due))) d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [l.autopay]);
-    if (d?.status !== "open" || available(d) < due) continue; // it stays unpaid, and the late rules start
-    if (await blockOn(c, d.id, "out")) continue; // the same for a blocked account
-    const entry = await moveLoan(c, l, pay(s, l.terms, due), l.autopay!, { kind: "loan-pay", memo: `Automatic payment, loan ${l.id}` });
-    await addEvent(c, l.id, { type: "pay", day: c.day, amount: due }, l.autopay, entry);
-    n++;
+    const why = d?.status === "open" ? (await blockOn(c, d.id, "in")) ?? (await blockOn(c, d.id, "out")) : null;
+    if (why) {
+      await addTask(c, { area: "lending", text: `Automatic payment for loan ${l.id} did not run: account ${d!.id} is blocked. ${why}`, who: "lender", page: "loans", about: l.id, due: c.day });
+      continue;
+    }
+    if (d?.status !== "open") continue; // it stays unpaid, and the late rules start
+    await c.q.query("savepoint autopay");
+    try {
+      if (available(d) < due && (await coverFromLine(c, d.id, due))) d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [l.autopay]);
+      if (d?.status !== "open" || available(d) < due) { await c.q.query("release savepoint autopay"); continue; }
+      const entry = await moveLoan(c, l, pay(s, l.terms, due), l.autopay!, { kind: "loan-pay", memo: `Automatic payment, loan ${l.id}` });
+      await addEvent(c, l.id, { type: "pay", day: c.day, amount: due }, l.autopay, entry);
+      await c.q.query("release savepoint autopay");
+      n++;
+    } catch (e) {
+      if (!(e instanceof RuleError)) throw e;
+      await c.q.query("rollback to savepoint autopay");
+      await addTask(c, { area: "lending", text: `Automatic payment for loan ${l.id} did not run: ${e.message}`, who: "lender", page: "loans", about: l.id, due: c.day });
+    }
   }
   return n;
 }

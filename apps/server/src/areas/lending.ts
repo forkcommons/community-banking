@@ -1,5 +1,5 @@
 // Loans, from the application to the last payment, and parts of partners' loans.
-import { GL, maturity, openLoan, RuleError, ruleOn, schedule } from "@cb/engine";
+import { addDays, GL, maturity, openLoan, RuleError, ruleOn, schedule } from "@cb/engine";
 import type { Basis, Cents, Finding, LoanTerms, Plan } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, def, from, id, LENDERS, money, rate, TELLERS, text } from "../define.ts";
@@ -13,6 +13,7 @@ import { area } from "../registry.ts";
 import { boardAmount, boardSaidYes, boughtTotal, committee, isInsider, needsBoard, noteChange, otherOwner, overToday } from "../limits.ts";
 import { usd } from "../work.ts";
 import { windowReceipt } from "./cash/helpers.ts";
+import { lead } from "./plans/rates.ts";
 
 const count = z.number().int(), plan = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("interest-only"), months: count.min(1).max(479) }), z.strictObject({ kind: z.literal("balloon"), over: count.min(2).max(600) }),
@@ -92,6 +93,14 @@ export default area({ id: "lending", commands: {
       const terms: LoanTerms = { ...l.terms, start: c.day, firstDue: firstDueFor(c.day, l.terms.dueDay!, l.terms.plan) };
       await c.q.query("update loan set terms = $2, apr = $3 where id = $1", [l.id, terms, aprOf(terms, l.fee)]);
       l.terms = terms;
+      // The first change must still leave time for the letters after the money goes out (12 CFR 1026.20(c), (d)).
+      const float = await one<{ every: number; home: boolean; next_change: string }>(c.q, "select every, home, next_change from loan_float where loan = $1 for update", [l.id]);
+      if (float) {
+        const kind = c.bank.cfg.kind, rules = await loadRules(c.q, kind);
+        const arm = float.home ? Number(ruleOn(rules, "arm-first-days", kind, c.day)?.value ?? 0) + 15 : 0;
+        const min = addDays(c.day, Math.max(lead(float.every) + 40, arm));
+        if (float.next_change < min) await c.q.query("update loan_float set next_change = $2, pending = null, told_first = false where loan = $1", [l.id, min]);
+      }
       if (x.to !== "cash") { const d = await getDeposit(c, x.to); if (d.customer !== l.customer) throw new RuleError("The money must go to the borrower's own account."); if (d.type === "certificate") throw new RuleError("Choose a checking or savings account."); }
       const build = terms.plan?.kind === "build";
       if (build && !(await one(c.q, "select 1 from build_item where loan = $1", [l.id]))) throw new RuleError("Write the building budget first.");
@@ -116,6 +125,7 @@ export default area({ id: "lending", commands: {
     title: "Change a loan's rate", who: LENDERS, input: z.strictObject({ loan: id, rate, why: text.optional() }), second: () => "A new rate needs a second person.",
     run: async (c, x) => {
       if ((await getLoan(c, x.loan)).weights.length > 1) throw new RuleError("Partner lenders own parts of this loan at the old rate. Ask them for a new rate on the loan's page.");
+      if (await one(c.q, "select 1 from loan_part where loan = $1 and status <> 'declined'", [x.loan])) throw new RuleError("A part of this loan is offered for sale. Finish the sale or take the offer back first.");
       if (await one(c.q, "select 1 from loan_float where loan = $1", [x.loan])) throw new RuleError("This loan follows a public rate. Its rate changes on its change days.");
       const rules = await loadRules(c.q, c.bank.cfg.kind), top = ruleOn(rules, "top-rate", c.bank.cfg.kind, c.day);
       if (top && Number(x.rate) > Number(top.value)) throw new RuleError(`The law does not allow this. The highest rate is ${top.value}%.`);

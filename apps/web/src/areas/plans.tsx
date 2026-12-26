@@ -25,8 +25,8 @@ export function planShape(input: Record<string, unknown>): Record<string, unknow
 const PLAN_NAME: Record<string, string> = { "interest-only": "Interest only first", balloon: "One big last payment", seasons: "Chosen months only", every: "Every few months", build: "Building loan" };
 const STATUS: Record<string, string> = { asked: "Waits for a yes", declined: "Not made", open: "Open", closed: "Closed", lost: "Written off" };
 
-interface LineRow { id: string; customer: string; borrower: string; kind: string; purpose: string; status: string; limit: number; used: number; rate: string; daysLate: number; frozen: boolean }
-const lineState = (l: LineRow): ReactNode => (l.daysLate > 0 ? <span className="tag watch">{l.daysLate} days late</span> : l.frozen ? "Frozen" : STATUS[l.status]);
+interface LineRow { id: string; customer: string; borrower: string; kind: string; purpose: string; status: string; limit: number; used: number; rate: string; daysLate: number; frozen: boolean; stopped: boolean }
+const lineState = (l: LineRow): ReactNode => (l.daysLate > 0 ? <span className="tag watch">{l.daysLate} days late</span> : l.stopped ? "Stopped" : l.frozen ? "Frozen" : STATUS[l.status]);
 
 function Lines({ id }: { id: string }): ReactNode { return id.startsWith("R-") ? <OneLine id={id} /> : <LineList />; }
 function LineList(): ReactNode {
@@ -37,7 +37,7 @@ function LineList(): ReactNode {
 }
 interface Statement { from: string; closed: string; previous: number; items: { day: string; what: string; amount: number }[]; interest: number; fees: number; balance: number; average: number; rates: string[]; due: string | null; minimum: number; lateFee: number }
 interface LineData extends LineRow { deposit: string | null; follows: string | null; maxRate: string | null; margin: string | null; terms: { drawUntil: string; ends: string; dueDay: number }; interest: number; fees: number; payoff: number; free: number; bills: { due: string; amount: number }[]; reasons: Record<string, string> | null; statement: Statement | null; events: { n: number; day: string; type: string; data: { amount?: number; rate?: string; limit?: number; on?: boolean }; entry: number | null }[] }
-const EVENT: Record<string, string> = { draw: "Money taken", pay: "Payment", rate: "New rate", limit: "New limit", freeze: "Freeze", waive: "Fee taken off", close: "Closed", lose: "Written off" };
+const EVENT: Record<string, string> = { draw: "Money taken", pay: "Payment", rate: "New rate", limit: "New limit", freeze: "Freeze", waive: "Fee taken off", close: "Closed", lose: "Written off", resume: "Interest counts as income again" };
 function OneLine({ id }: { id: string }): ReactNode {
   const { go } = useApp(), [month, setMonth] = useState(""), { data: l, error } = useBank<LineData>(`lines/${id}${month ? `?month=${month}` : ""}`);
   if (!l) return <Load error={error} />;
@@ -51,7 +51,8 @@ function OneLine({ id }: { id: string }): ReactNode {
       {l.frozen ? <Act type="line.freeze" title="Allow borrowing again" fixed={{ ...fixed, on: false }} fields={[]} /> : <Act type="line.freeze" title="Stop new borrowing" fixed={{ ...fixed, on: true }} fields={l.reasons ? [{ name: "reason", label: "Reason that the law allows", kind: "choice", options: Object.entries(l.reasons) }] : [{ name: "reason", label: "Why", optional: true }]} />}
       <Act type="line.limit" title="Change the limit" fixed={fixed} fields={[{ name: "limit", label: "New limit", kind: "money" }, ...(l.reasons ? [{ name: "reason", label: "If lower: the reason that the law allows", kind: "choice" as const, options: Object.entries(l.reasons) }] : [])]} />
       {!l.follows && <Act type="line.rate" title="Change the rate" fixed={fixed} fields={[{ name: "rate", label: "New rate, percent" }]} />}
-      <Act type="line.waive" title="Take off a late fee" fixed={fixed} fields={[amount]} /><Act type="line.close" title="Close the line" fixed={fixed} fields={[]} /><Act type="line.lose" title="Write off this line" fixed={fixed} fields={[{ name: "why", label: "Why" }]} /></>}
+      <Act type="line.waive" title="Take off a late fee" fixed={fixed} fields={[amount]} /><Act type="line.close" title="Close the line" fixed={fixed} fields={[]} /><Act type="line.lose" title="Write off this line" fixed={fixed} fields={[{ name: "why", label: "Why" }]} />
+      {l.stopped && <Act type="line.resume" title="Count interest again" fixed={fixed} fields={[]} />}</>}
     {l.status === "lost" && <Act type="line.pay" title="Take money for a line that was written off" fixed={{ ...fixed, from: "cash" }} fields={[amount]} />}
     {l.bills.length > 0 && <><h2>Bills that are not paid</h2><Table heads={["Due", ">Still to pay"]} rows={l.bills.map((b) => [date(b.due), full(b.amount)])} /></>}
     {s && <section><h2>Statement</h2><label className="find">Month<input type="month" value={month || s.closed.slice(0, 7)} onChange={(e) => setMonth(e.target.value)} /></label>
@@ -87,7 +88,7 @@ interface Panel { status: string; plan: { kind: string; months?: number | number
 function LoanPanel({ id }: { id: string }): ReactNode {
   const { data: d, error } = useBank<Panel>(`plans/loan/${id}`);
   if (!d) return <Load error={error} />;
-  const fixed = { loan: id }, before = d.status === "asked" || d.status === "approved", active = d.status === "active", build = d.plan?.kind === "build", waiting = d.sale.find((s) => s.status === "asked"), open = d.asks.filter((a) => !a.closed);
+  const fixed = { loan: id }, before = d.status === "asked" || d.status === "approved", active = d.status === "active", build = d.plan?.kind === "build", waiting = d.sale.find((s) => s.status === "asked"), pending = d.sale.find((s) => s.status === "asked" || s.status === "accepted"), open = d.asks.filter((a) => !a.closed);
   return <>
     {d.plan && <section><h2>Payment plan: {PLAN_NAME[d.plan.kind]}</h2><p>{d.plan.kind === "balloon" ? `The payments are sized as if the loan lasted ${d.plan.over} months. The last one pays all that is left.` : build ? `Money goes out in steps. The first ${String(d.plan.months)} payments are interest only, on the money that is out. Then the equal payments are worked out from that amount.` : d.plan.kind === "interest-only" ? `The first ${String(d.plan.months)} payments are interest only.` : `The first payments are due on ${d.dates.slice(0, 6).map(date).join(", ")}.`}</p></section>}
     {build && <section><h2>Building budget</h2><p>{full(d.lent)} of {full(d.amount)} is paid out.</p><Table heads={["Line", "Work", ">Budget", ">Done, by inspection", ">Paid out"]} rows={d.items.map((i) => [i.n, i.what, full(i.budget), full(i.done), full(i.drawn)])} />
@@ -101,7 +102,8 @@ function LoanPanel({ id }: { id: string }): ReactNode {
       {active && !d.gov.first_paid && d.gov.first_fee > 0 && <Act type="gov.first-fee" title="Pay the first fee" fixed={fixed} fields={[{ name: "charge", label: "Charge it to the borrower", kind: "check" }, { name: "from", label: "From cash, or an account", value: "cash" }]} />}</section> : null}
     {before && <Act type="loan.guarantee" title="Put a government promise on it" fixed={fixed} fields={[{ name: "program", label: "Program", kind: "choice", options: [["sba", "SBA"], ["fsa", "Farm Service Agency"]] }, { name: "percent", label: "Promised part, percent" }, { name: "number", label: "Their number for this loan" }, { name: "firstFee", label: "First fee", kind: "money", optional: true }, { name: "yearly", label: "Yearly fee, percent", optional: true }]} />}
     {d.sale.length > 0 && <section><h2>Parts offered or sold</h2><Table heads={["Lender", ">Amount", "Answer"]} rows={d.sale.map((s) => [s.lender, full(s.amount), s.status])} /></section>}
-    {active && !d.shared && !build && <><Act type="loan.sell" title="Sell a part of this loan" fixed={fixed} fields={[{ name: "lender", label: "Partner short name, or an outside lender's name" }, { name: "amount", label: "Part of what is still owed", kind: "money" }]} />{d.sale.length > 0 && <Act type="loan.sell.close" title="Finish the sale" fixed={fixed} fields={[]} />}</>}
+    {active && !d.shared && !build && <><Act type="loan.sell" title="Sell a part of this loan" fixed={fixed} fields={[{ name: "lender", label: "Partner short name, or an outside lender's name" }, { name: "amount", label: "Part of what is still owed", kind: "money" }]} />{pending && <Act type="loan.sell.close" title="Finish the sale" fixed={fixed} fields={[]} />}</>}
+    {pending && !d.shared && <Act type="loan.sell.cancel" title="Take back the offer" fixed={fixed} fields={[]} />}
     {waiting && <Act type="part.outside" title="Write down the outside lender's answer" fixed={{ ...fixed, lender: waiting.lender }} fields={[{ name: "yes", label: "They said yes", kind: "check" }]} />}
     {active && d.shared && <Act type="loan.rate.ask" title="Ask the other owners for a new rate" fixed={fixed} fields={[{ name: "rate", label: "New rate, percent" }]} />}
     {d.asks.length > 0 && <Table heads={["Asked", "Lender", ">Rate", "Answer"]} rows={d.asks.map((a) => [date(a.day), a.lender, `${a.rate}%`, a.answer === null ? (a.closed ? "Ended" : "Waits") : a.answer ? "Yes" : "No"])} />}
@@ -128,8 +130,8 @@ export default webArea({
       explain: () => ({ what: "Some loans follow a public rate. When it moves, the loan's rate and payment move too, inside set limits.", why: "The borrower must be told in time. For a home loan the law says when: 210 to 240 days before the first new payment for the first change, and 60 to 120 days for each change that moves the payment.", go: "Type in a new value of the public rate. A second person checks it.", words: [["Index", "The public rate that a loan follows."], ["Margin", "The points that the lender adds to the public rate."], ["Cap", "A limit on how far the rate can move."], ["Floor", "The lowest the rate can go."]] }) },
   ],
   actions: {
-    "line.ask": "Application for a credit line", "line.decide": "Yes or no to a credit line", "line.draw": "Money from a credit line", "line.pay": "Payment on a credit line", "line.freeze": "Stop or allow borrowing", "line.limit": "New limit for a line", "line.rate": "New rate for a line", "line.waive": "Late fee taken off a line", "line.close": "Close a credit line", "line.lose": "Write off a credit line",
-    "index.add": "New public rate", "index.value": "Value of a public rate", "loan.float": "Rate follows a public rate", "outside.add": "New outside lender", "part.outside": "Answer of an outside lender", "loan.sell": "Offer a part of a loan", "loan.sell.close": "Finish a sale", "loan.rate.ask": "Ask for a new rate on a shared loan", "part.rate.answer": "Answer a wish for a new rate",
+    "line.ask": "Application for a credit line", "line.decide": "Yes or no to a credit line", "line.draw": "Money from a credit line", "line.pay": "Payment on a credit line", "line.freeze": "Stop or allow borrowing", "line.limit": "New limit for a line", "line.rate": "New rate for a line", "line.waive": "Late fee taken off a line", "line.close": "Close a credit line", "line.lose": "Write off a credit line", "line.resume": "Count interest again on a line",
+    "index.add": "New public rate", "index.value": "Value of a public rate", "loan.float": "Rate follows a public rate", "outside.add": "New outside lender", "part.outside": "Answer of an outside lender", "loan.sell": "Offer a part of a loan", "loan.sell.close": "Finish a sale", "loan.sell.cancel": "Take back an offer to sell", "loan.rate.ask": "Ask for a new rate on a shared loan", "part.rate.answer": "Answer a wish for a new rate",
     "build.budget": "Building budget", "build.inspect": "Building inspection", "build.draw": "Building step paid out", "loan.guarantee": "Government promise", "gov.first-fee": "First guarantee fee", "gov.send": "Monthly government report",
   },
 });

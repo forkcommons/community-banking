@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { add, addDays, addMonths, advance, apply, daysLate, interestDue, loanPosting, nextDue, openLoan, outlook, parts, partPosting, pastDue, pay, payoff, replay, schedule, split, advanceLine, applyLine, lineInterest, linePayoff, loanApr, movedRate, openLine, planDates } from "../src/index.ts";
+import { add, addDays, addMonths, advance, apply, daysLate, interestDue, loanPosting, nextDue, openLoan, outlook, parts, partPosting, pastDue, pay, payoff, replay, schedule, split, advanceLine, applyLine, lineFree, lineInterest, linePayoff, loanApr, movedRate, openLine, planDates } from "../src/index.ts";
 import type { LineTerms, LoanTerms, Part, Posting } from "../src/index.ts";
 import { rng, story } from "./helpers.ts";
 
@@ -138,4 +138,33 @@ test("a credit line: borrow, bill, pay and borrow again", () => {
   assert.equal(linePayoff(s), 0);
   assert.equal(applyLine(s, t, { type: "draw", day: s.day, amount: 1_000_000 }).principal, 1_000_000);
   assert.throws(() => applyLine(advanceLine(t, s, "2028-03-22"), t, { type: "draw", day: "2028-03-22", amount: 1 }), /ended/);
+});
+
+test("a stopped line cannot lend, and resume waits for catch-up", () => {
+  const t: LineTerms = { limit: 1_000_000, rate: "7.3", start: "2027-03-22", drawUntil: "2028-03-22", ends: "2028-03-22", dueDay: 25, minPercent: "2", minAmount: 2500, lateFee: 2500, graceDays: 10 };
+  let s = applyLine(openLine(t), t, { type: "draw", day: t.start, amount: 500_000 });
+  s = advanceLine(t, s, "2027-08-01");
+  assert.equal(s.stopped, true);
+  assert.equal(lineFree(t, s), 0);
+  assert.throws(() => applyLine(s, t, { type: "draw", day: s.day, amount: 1 }), /stopped/);
+  assert.throws(() => applyLine(s, t, { type: "resume", day: s.day }), /catch up/);
+  const late = add(s.owed.filter((o) => o.due < s.day).map((o) => o.amount - o.paid));
+  const caught = applyLine(s, t, { type: "pay", day: s.day, amount: late });
+  assert.ok(caught.principal > 0); assert.equal(caught.stopped, true);
+  const resumed = applyLine(caught, t, { type: "resume", day: caught.day });
+  assert.equal(resumed.stopped, false); assert.ok(lineFree(t, resumed) > 0);
+});
+
+test("a building loan with no draws becomes paid when the building time ends", () => {
+  const t: LoanTerms = { ...T, principal: 1_000_000, rate: "6", basis: "actual/365", start: "2026-10-01", firstDue: "2026-11-01", dueDay: 1, count: 24, plan: { kind: "build", months: 2 }, lateFee: 0, graceDays: 10 };
+  const s = advance(t, openLoan(t), "2026-12-02");
+  assert.equal(s.status, "paid"); assert.equal(s.principal, 0);
+});
+
+test("a sale closes for all that is left when the balance has fallen", () => {
+  const t: LoanTerms = { ...T, principal: 1_000_000, rate: "6", basis: "actual/365", start: "2026-10-01", firstDue: "2026-11-01", dueDay: 1, count: 12, lateFee: 0, graceDays: 10 };
+  const s = openLoan(t), x = apply(s, t, { type: "sell", day: s.day, amount: 1_000_000 });
+  assert.deepEqual(x.sold!.w, [0, 1_000_000]);
+  assert.equal(parts(x, [0, 1_000_000])[1]!.principal, 1_000_000);
+  assert.throws(() => apply(s, t, { type: "sell", day: s.day, amount: 1_000_001 }), /more than/);
 });

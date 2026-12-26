@@ -7,7 +7,7 @@ import type { Commands } from "../../define.ts";
 import { loadRules, many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
 import { post } from "../../ledger.ts";
-import { activeLoan, addEvent, isOutside, rateAnswer, saveLoan, send } from "../../loans.ts";
+import { activeLoan, addEvent, getLoan, isOutside, rateAnswer, saveLoan, send } from "../../loans.ts";
 import { hide } from "../../secrets.ts";
 
 /** What lenders outside our system own of our loans now, and what we still have to send them. */
@@ -48,6 +48,7 @@ export const partnerCommands: Commands = {
     run: async (c, x) => {
       const l = await activeLoan(c, x.loan);
       if (l.status !== "active" || l.weights.length > 1) throw new RuleError("Only an active loan that is all our own can be sold in part.");
+      if (x.amount >= l.state.principal) throw new RuleError("We must keep a part of our own loan.");
       // The engine knows the rules of a sale. Try it on a copy before we ask.
       apply(l.state, l.terms, { type: "sell", day: l.state.day, amount: x.amount });
       if (await one(c.q, "select 1 from loan_part where loan = $1 and status <> 'declined'", [l.id])) throw new RuleError("A part of this loan is offered already.");
@@ -65,14 +66,30 @@ export const partnerCommands: Commands = {
       const l = await activeLoan(c, x.loan), p = await one<{ lender: string; amount: number; status: string }>(c.q, "select lender, amount, status from loan_part where loan = $1", [l.id]);
       if (l.weights.length > 1 || !p) throw new RuleError("No sale of this loan is waiting.");
       if (p.status !== "accepted") throw new RuleError(p.status === "declined" ? "The other lender said no." : "The other lender did not answer yet.");
-      const e = { type: "sell" as const, day: l.state.day, amount: p.amount }, next = apply(l.state, l.terms, e), waiting = next.sold!.accrued;
+      // The borrower may have paid down since the offer. Sell no more than is still owed today.
+      const amount = Math.min(p.amount, l.state.principal);
+      if (amount <= 0) throw new RuleError("The loan is paid in full. There is no part left to sell. Take back the offer.");
+      const e = { type: "sell" as const, day: l.state.day, amount }, next = apply(l.state, l.terms, e), waiting = next.sold!.accrued;
       // The buyer pays its part and its share of the interest that waits. From now on we owe it that share when the borrower pays.
-      const entry = await post(c, { kind: "partners", memo: `Part of loan ${l.id} sold to ${p.lender}`, customer: l.customer }, [[GL.fed, p.amount + waiting], [GL.partsSold, -p.amount], [GL.partnerInterest, -waiting]]);
+      const entry = await post(c, { kind: "partners", memo: `Part of loan ${l.id} sold to ${p.lender}`, customer: l.customer }, [[GL.fed, amount + waiting], [GL.partsSold, -amount], [GL.partnerInterest, -waiting]]);
       l.weights = [...next.sold!.w];
       await c.q.query("update loan set weights = $2, own_part = $3 where id = $1", [l.id, JSON.stringify(l.weights), l.weights[0]]);
+      if (amount !== p.amount) await c.q.query("update loan_part set amount = $2 where loan = $1 and status <> 'declined'", [l.id, amount]);
       await saveLoan(c, l, next);
       await addEvent(c, l.id, e, null, entry);
-      return { loan: l.id, paidToUs: p.amount + waiting };
+      return { loan: l.id, paidToUs: amount + waiting };
+    },
+  }),
+  "loan.sell.cancel": def({
+    title: "Take back an offer to sell a part", who: LENDERS, input: z.strictObject({ loan: id }),
+    run: async (c, x) => {
+      const l = await getLoan(c, x.loan);
+      if (l.weights.length > 1) throw new RuleError("The sale is finished. It cannot be taken back.");
+      const p = await one<{ lender: string }>(c.q, "select lender from loan_part where loan = $1 and status <> 'declined' order by n limit 1", [l.id]);
+      if (!p) throw new RuleError("No offer for this loan is open.");
+      await c.q.query("update loan_part set status = 'declined' where loan = $1 and status <> 'declined'", [l.id]);
+      await send(c, p.lender, { type: "cancel", loan: l.id });
+      return { loan: l.id };
     },
   }),
   "loan.rate.ask": def({

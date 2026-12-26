@@ -1,6 +1,6 @@
 // Rates that move: a public rate, how each loan follows it, and the letters before a payment changes.
-import { addDays, addMonths, advance, changeRate, movedRate, RuleError, ruleOn, usd as money } from "@cb/engine";
-import type { Day, Follow, LoanState } from "@cb/engine";
+import { addDays, addMonths, advance, changeRate, movedRate, pay, RuleError, ruleOn, usd as money } from "@cb/engine";
+import type { Day, Follow, LoanState, LoanTerms } from "@cb/engine";
 import { z } from "zod";
 import { date, def, id, LENDERS, OFFICE, rate, text } from "../../define.ts";
 import type { Commands } from "../../define.ts";
@@ -24,15 +24,40 @@ async function rateFor(c: Ctx, f: FloatRow, current: string, on: Day): Promise<{
   const moved = movedRate(value, follow(f), current);
   return { rate: top && Number(moved) > Number(top.value) ? top.value : moved, value, day: on };
 }
-/** The first payment that is due after a day. */
-const firstAfter = (s: LoanState, day: Day): Day | undefined => s.owed.find((o) => o.due > day && !o.io)?.due ?? s.owed.find((o) => o.due > day)?.due;
+/** The first payment that is due after a day, also when it pays only interest. */
+const firstAfter = (s: LoanState, day: Day): Day | undefined => s.owed.find((o) => o.due > day)?.due;
 /** How many days before the first new payment we write. 12 CFR 1026.20(c): 60 to 120, or 25 to 120 when the rate changes every 2 months or more often. */
-const lead = (every: number): number => (every <= 2 ? 40 : 90);
+export const lead = (every: number): number => (every <= 2 ? 40 : 90);
+
+/** The loan on `day` if each payment from today up to then comes on time. Bills already late today stay late. */
+function onTime(t: LoanTerms, s: LoanState, day: Day): LoanState {
+  if (day <= s.day) return s;
+  const terms = { ...t, lateFee: 0 };
+  let at = s;
+  for (const o of s.owed) {
+    if (o.due < s.day || o.due >= day || o.paid >= o.amount) continue;
+    if (at.status !== "active") break;
+    at = advance(terms, at, o.due);
+    const b = at.owed.find((x) => x.n === o.n);
+    if (!b || b.paid >= b.amount) continue;
+    const due = b.amount - b.paid;
+    // Older late bills stay late. They count only once, later, as bills behind the loan.
+    const late = at.owed.map((x) => x.due < s.day && x.paid < x.amount);
+    const marked = late.some(Boolean) ? { ...at, owed: at.owed.map((x, i) => (late[i] ? { ...x, paid: x.amount } : x)) } : at;
+    const paid = pay(marked, terms, due);
+    at = late.some(Boolean) ? { ...paid, owed: paid.owed.map((x, i) => (late[i] ? { ...x, paid: at.owed[i]!.paid } : x)) } : paid;
+  }
+  return at.day < day ? advance(terms, at, day) : at;
+}
 
 async function rateLetter(c: Ctx, l: LoanRow, s: LoanState, f: FloatRow, next: { rate: string; value: string; day: Day }, due: Day, first: boolean): Promise<void> {
   // What the loan will look like on the change day, if every payment comes on time, and then with the new rate.
-  const at = advance({ ...l.terms, lateFee: 0 }, s, f.next_change > s.day ? f.next_change : s.day);
-  const old = at.owed.find((o) => o.due === due)?.amount ?? 0, moved = changeRate(at, l.terms, next.rate).owed.find((o) => o.due === due)?.amount ?? old;
+  const at = onTime({ ...l.terms, lateFee: 0 }, s, f.next_change > s.day ? f.next_change : s.day);
+  const oldAt = due > at.day ? advance({ ...l.terms, lateFee: 0 }, at, due) : at;
+  const old = oldAt.owed.find((o) => o.due === due)?.amount ?? 0;
+  const movedAt = changeRate(at, l.terms, next.rate);
+  const movedDue = due > movedAt.day ? advance({ ...l.terms, lateFee: 0 }, movedAt, due) : movedAt;
+  const moved = movedDue.owed.find((o) => o.due === due)?.amount ?? old;
   const name = (await one<{ name: string; source: string }>(c.q, "select name, source from rate_index where id = $1", [f.idx]))!;
   const caps = [f.cap_each ? `One change can move the rate at most ${f.cap_each} points.` : "", f.cap_life ? `The rate can never be more than ${f.cap_life} points above the first rate, ${f.start_rate}%.` : "", `The rate can never be less than ${f.floor}%.`].filter(Boolean).join(" ");
   await addLetter(c, { customer: l.customer, kind: first ? "rate-first" : "rate", about: l.id, title: first ? `The first rate change of loan ${l.id} is coming` : `New rate and payment for loan ${l.id}`, body: [

@@ -1,5 +1,5 @@
 // Building loans: a budget, inspections, and money paid out in steps.
-import { apply, GL, RuleError, usd as money } from "@cb/engine";
+import { apply, GL, pastDue, RuleError, usd as money } from "@cb/engine";
 import { z } from "zod";
 import { def, from, id, LENDERS, money as amountIn, text } from "../../define.ts";
 import type { Commands } from "../../define.ts";
@@ -44,6 +44,7 @@ export const buildCommands: Commands = {
     title: "Pay out a step of a building loan", who: LENDERS, second: () => "Paying out money needs a second person.", input: z.strictObject({ loan: id, n, amount: amountIn, to: from }),
     run: async (c, x) => {
       const l = await activeLoan(c, x.loan), item = await one<Item>(c.q, "select * from build_item where loan = $1 and n = $2 for update", [l.id, x.n]);
+      if (pastDue(l.state) > 0) throw new RuleError("This building loan is behind. Catch up before more money goes out.");
       if (!item) throw new RuleError(`The budget has no line ${x.n}.`);
       if (x.amount > item.done - item.drawn) throw new RuleError(`The inspection shows ${money(item.done)} of work on ${item.what}, and ${money(item.drawn)} was paid. At most ${money(item.done - item.drawn)} can go out now.`);
       if (x.to !== "cash") { const d = await getDeposit(c, x.to); if (d.customer !== l.customer || d.type === "certificate") throw new RuleError("The money must go to the borrower's own checking or savings account."); }

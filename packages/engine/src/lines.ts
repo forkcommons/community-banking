@@ -40,7 +40,8 @@ export type LineEvent =
   | { type: "freeze"; day: Day; on: boolean }
   | { type: "waive"; day: Day; amount: Cents }
   | { type: "close"; day: Day }
-  | { type: "lose"; day: Day };
+  | { type: "lose"; day: Day }
+  | { type: "resume"; day: Day };
 
 export const openLine = (t: LineTerms): LineState => ({ day: t.start, status: "open", frozen: false, limit: t.limit, rate: t.rate, principal: 0, accrued: "0", fees: 0, stopped: false, owed: [], drawn: 0, principalPaid: 0, interestPaid: 0, feesPaid: 0, lost: 0, recovered: 0 });
 export const lineInterest = (s: LineState): Cents => toCents(dec(s.accrued));
@@ -53,7 +54,7 @@ export function lineDaysLate(s: LineState): number {
   return first ? Math.max(0, daysBetween(first.due, s.day)) : 0;
 }
 /** What can still be taken today. */
-export const lineFree = (t: LineTerms, s: LineState): Cents => (s.status !== "open" || s.frozen || s.day >= t.drawUntil || linePastDue(s) > 0 ? 0 : Math.max(0, s.limit - s.principal));
+export const lineFree = (t: LineTerms, s: LineState): Cents => (s.status !== "open" || s.frozen || s.stopped || s.day >= t.drawUntil || linePastDue(s) > 0 ? 0 : Math.max(0, s.limit - s.principal));
 
 export function advanceLine(t: LineTerms, from: LineState, to: Day): LineState {
   if (to < from.day) throw new RangeError("a credit line cannot go back in time");
@@ -96,6 +97,7 @@ export function applyLine(from: LineState, t: LineTerms, e: LineEvent): LineStat
       cents(e.amount);
       if (e.amount <= 0) throw new RuleError("The amount must be more than zero.");
       if (s.frozen) throw new RuleError("This line is frozen. No more money can be taken.");
+      if (s.stopped) throw new RuleError("This line is stopped. Turn interest back on before more money goes out.");
       if (s.day >= t.drawUntil) throw new RuleError("The time for taking money has ended.");
       if (linePastDue(s) > 0) throw new RuleError("A bill is late. Pay it before you take more.");
       if (s.principal + e.amount > s.limit) throw new RuleError(`That is over the limit. ${(Math.max(0, s.limit - s.principal) / 100).toFixed(2)} is free.`);
@@ -117,6 +119,10 @@ export function applyLine(from: LineState, t: LineTerms, e: LineEvent): LineStat
       s.status = "closed"; break;
     case "lose":
       s.status = "lost"; s.lost = s.principal; s.principal = 0; s.accrued = "0"; s.fees = 0; s.stopped = false; break;
+    case "resume":
+      if (!s.stopped) throw new RuleError("This line already counts its interest.");
+      if (lineDaysLate(s) > 0) throw new RuleError("The borrower must catch up first.");
+      s.stopped = false; break;
   }
   return s;
 }

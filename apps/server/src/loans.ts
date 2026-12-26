@@ -42,8 +42,10 @@ const GROUP = "with root as (select coalesce(linked_to, id) id from customer whe
 /** What the borrower can still take from us without a new yes: unused credit lines and building loans. A line counts with its whole limit. */
 export async function borrowerOther(c: Ctx, customer: string, notId = ""): Promise<Cents> {
   return (await one<{ total: Cents }>(c.q, `${GROUP} select (
-      coalesce((select sum(case when (l.state->>'frozen')::boolean then (l.state->>'principal')::bigint else greatest((l.state->>'limit')::bigint, (l.state->>'principal')::bigint) end) from credit_line l join grp on grp.id = l.customer where l.status = 'open' and l.id <> $2), 0)
-    + coalesce((select sum((l.terms->>'principal')::bigint - (l.state->>'lent')::bigint) from loan l join grp on grp.id = l.customer where l.status = 'active' and l.terms->'plan'->>'kind' = 'build' and l.id <> $2), 0))::bigint total`, [customer, notId]))!.total;
+      coalesce((select sum(greatest((l.state->>'limit')::bigint, (l.state->>'principal')::bigint)) from credit_line l join grp on grp.id = l.customer where l.status = 'open' and l.id <> $2), 0)
+    + coalesce((select sum((l.terms->>'principal')::bigint - (l.state->>'lent')::bigint) from loan l join grp on grp.id = l.customer
+        where l.status = 'active' and l.terms->'plan'->>'kind' = 'build' and l.id <> $2
+          and (l.state->>'day')::date < (select max((o->>'due')::date) from jsonb_array_elements(coalesce(l.owed, '[]'::jsonb)) o where o ? 'io')), 0))::bigint total`, [customer, notId]))!.total;
 }
 /** The part of our own loans that a government promises to pay. For one borrower's group, or for all loans. */
 export async function guaranteed(q: Q, customer: string | null = null, notLoan = ""): Promise<Cents> {
@@ -77,10 +79,10 @@ export async function moveLoan(c: Ctx, l: LoanRow, next: LoanState, cash: string
   return entry;
 }
 export async function saveLoan(c: Ctx, l: LoanRow, next: LoanState): Promise<void> {
-  const { owed, ...rest } = next, same = l.state !== null && JSON.stringify(l.state.owed) === JSON.stringify(owed);
+  const { owed, ...rest } = next, same = l.state !== null && JSON.stringify(l.state.owed) === JSON.stringify(owed), before = l.state;
   await c.q.query("update loan set state = $2, status = $3, owed = coalesce($4, owed) where id = $1", [l.id, rest, next.status, same ? null : JSON.stringify(owed)]);
   l.state = next;
-  if (l.weights.length > 1) await tellPartners(c, l, next);
+  if (l.weights.length > 1) await tellPartners(c, l, next, before ?? undefined);
 }
 export async function addEvent(c: Ctx, loan: string, e: LoanEvent | { type: "undo"; day: Day }, cash: string | null, entry: number | null, undoes: number | null = null): Promise<void> {
   const { type, day, ...data } = e;
@@ -111,7 +113,7 @@ export async function undoEvent(c: Ctx, loan: string, n: number): Promise<number
 export const advanceLoan = (l: LoanRow, to: Day): LoanState => advance(l.terms, l.state!, to);
 
 // ---- Partner lenders. Each lender has its own database. They talk only with notices, as two real lenders do.
-export interface StateNotice { type: "state"; loan: string; part: Part; paidOver: Cents; status: string; daysLate: number; seqOf: number; rate?: string }
+export interface StateNotice { type: "state"; loan: string; part: Part; paidOver: Cents; status: string; daysLate: number; seqOf: number; rate?: string; wroteOff?: boolean; rateChanged?: boolean }
 export type Notice =
   | { type: "offer"; loan: string; borrower: string; purpose: string; rate: string; matures: Day; whole: Cents; amount: Cents }
   | { type: "answer"; loan: string; yes: boolean }
@@ -125,7 +127,9 @@ export const isOutside = async (c: Ctx, lender: string): Promise<boolean> => !!(
 async function tellOutside(c: Ctx, lender: string, n: Notice): Promise<void> {
   const say = n.type === "offer" ? ["We offer you a part of a loan.", `Loan ${n.loan}, ${n.borrower}: ${n.purpose}. Your part is ${(n.amount / 100).toFixed(2)} at ${n.rate}% a year. The loan ends on ${n.matures}.`, "Please answer yes or no in writing. If you say yes, you also pay your part of the interest that is waiting on the day of the sale."]
     : n.type === "rate-ask" ? ["May we change the rate?", `Loan ${n.loan}: we ask to change the rate to ${n.rate}% a year. Please answer yes or no in writing. The rate stays as it is until every owner says yes.`]
-    : n.type === "cancel" ? ["The offer is taken back.", `Loan ${n.loan} will not be made. You owe nothing.`] : null;
+    : n.type === "cancel" ? ["The offer is taken back.", `Loan ${n.loan} will not be made. You owe nothing.`]
+    : n.type === "state" && n.wroteOff ? ["Loan written off", `Loan ${n.loan} was written off on ${c.day}. Your part of the loss is ${(n.part.lost / 100).toFixed(2)} dollars.`]
+    : n.type === "state" && n.rateChanged ? ["New rate", `The rate on loan ${n.loan} is now ${n.rate}% a year, from ${c.day}. Your part of the loan follows the new rate.`] : null;
   if (say) await addLetter(c, { customer: null, kind: "lender", about: n.loan, title: `To ${lender}: ${say[0]}`, body: say.slice(1) });
 }
 export async function send(c: Ctx, partner: string, body: Notice): Promise<void> {
@@ -133,10 +137,10 @@ export async function send(c: Ctx, partner: string, body: Notice): Promise<void>
   if (!c.bank.cfg.partners.some((p) => p.id === partner)) throw new RuleError(`${partner} is not a partner lender.`);
   await c.q.query("insert into notice_out (partner, body) values ($1, $2)", [partner, body]);
 }
-async function tellPartners(c: Ctx, l: LoanRow, s: LoanState): Promise<void> {
-  const all = parts(s, l.weights);
+async function tellPartners(c: Ctx, l: LoanRow, s: LoanState, before?: LoanState): Promise<void> {
+  const all = parts(s, l.weights), wroteOff = !!before && before.status !== "lost" && s.status === "lost", rateChanged = !!before && before.status === "active" && s.status === "active" && before.rate !== s.rate;
   for (const p of await many<{ n: number; lender: string; paid_over: Cents }>(c.q, "select n, lender, paid_over from loan_part where loan = $1 order by n", [l.id])) {
-    await send(c, p.lender, { type: "state", loan: l.id, part: all[p.n]!, paidOver: p.paid_over, status: s.status, daysLate: daysLate(s), seqOf: 0, rate: s.rate });
+    await send(c, p.lender, { type: "state", loan: l.id, part: all[p.n]!, paidOver: p.paid_over, status: s.status, daysLate: daysLate(s), seqOf: 0, rate: s.rate, ...(wroteOff ? { wroteOff } : {}), ...(rateChanged ? { rateChanged } : {}) });
   }
 }
 /** Pays each partner what we collected for it. Runs at the end of a month. */
@@ -184,7 +188,9 @@ export async function receive(c: Ctx, partner: string, seq: number, n: Notice): 
   if (n.type === "offer") {
     const checks = await testPart(c, { borrower: n.borrower, amount: n.amount, rate: n.rate });
     const { rows } = await c.q.query<{ no: number }>("select nextval('bought_no') no");
-    await c.q.query("insert into bought (id, lender, loan, borrower, purpose, rate, matures, whole, amount, status, checks) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,'offered',$10) on conflict (lender, loan) do nothing",
+    await c.q.query(`insert into bought (id, lender, loan, borrower, purpose, rate, matures, whole, amount, status, checks) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,'offered',$10)
+      on conflict (lender, loan) do update set borrower = excluded.borrower, purpose = excluded.purpose, rate = excluded.rate, matures = excluded.matures, whole = excluded.whole,
+        amount = excluded.amount, status = 'offered', part = null, seq = 0, paid_over = 0, days_late = 0, checks = excluded.checks where bought.status = 'declined'`,
       [`P-${String(rows[0]!.no).padStart(4, "0")}`, partner, n.loan, n.borrower, n.purpose, n.rate, n.matures, n.whole, n.amount, JSON.stringify(checks)]);
     return;
   }
@@ -192,10 +198,10 @@ export async function receive(c: Ctx, partner: string, seq: number, n: Notice): 
   if (n.type === "cancel") { if (b && ["offered", "accepted"].includes(b.status)) await c.q.query("update bought set status = 'declined' where id = $1", [b.id]); return; }
   if (!b || !["accepted", "active", "paid", "lost"].includes(b.status) || seq <= b.seq) return;
   if (n.rate !== undefined) await c.q.query("update bought set rate = $2 where id = $1", [b.id, n.rate]);
-  const p = partPosting(b.part, n.part, b.amount), over = n.paidOver - b.paid_over;
+  const bought = b.part ? b.amount : n.part.principal, p = partPosting(b.part, n.part, bought), over = n.paidOver - b.paid_over;
   if (over !== 0) for (const [a, v] of [[GL.fed, over], [GL.fromPartners, -over]] as const) { const x = (p.get(a) ?? 0) + v; if (x === 0) p.delete(a); else p.set(a, x); }
   if (p.size) await post(c, { kind: "part", memo: `${b.part ? "News" : "We paid for our part"} from ${c.bank.cfg.partners.find((x) => x.id === partner)?.name ?? partner}: ${b.borrower}` }, p);
-  await c.q.query("update bought set part = $2, seq = $3, paid_over = $4, status = $5, days_late = $6 where id = $1", [b.id, n.part, seq, n.paidOver, n.status, n.daysLate]);
+  await c.q.query("update bought set part = $2, seq = $3, paid_over = $4, status = $5, days_late = $6, amount = $7 where id = $1", [b.id, n.part, seq, n.paidOver, n.status, n.daysLate, bought]);
 }
 /** One owner answers our wish for a new rate. When every owner said yes, the rate changes. One no ends it. */
 export async function rateAnswer(c: Ctx, loan: string, lender: string, rate: string, yes: boolean): Promise<void> {

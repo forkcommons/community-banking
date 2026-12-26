@@ -9,7 +9,7 @@ import type { Q } from "../../db.ts";
 import { available, cashOf, getDeposit, post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { mustPass, testLoan } from "../../loans.ts";
-import { addLetter } from "../../shared.ts";
+import { addLetter, blockOn } from "../../shared.ts";
 import { isMember, no, source } from "../../work.ts";
 import { latestValue } from "./rates.ts";
 
@@ -48,6 +48,7 @@ export async function coverFromLine(c: Ctx, deposit: string | { id: string }, am
   if (!l?.state) return 0;
   const d = await getDeposit(c, acct), short = amount - available(d);
   if (short <= 0) return 0;
+  if (await blockOn(c, acct, "in") || await blockOn(c, acct, "out")) return 0;
   // Money that the account is below zero, or must keep, counts in the gap too.
   const gap = short + Math.max(0, d.held + d.min_balance - d.balance);
   if (gap > lineFree(l.terms, l.state)) return 0;
@@ -100,7 +101,7 @@ async function statementLetter(c: Ctx, l: LineRow, month: string): Promise<void>
 
 /** Runs each night: interest, late fees, the monthly bill, the statement and a new rate. */
 export async function nightOnLines(c: Ctx, next: Day): Promise<number> {
-  const lines = await many<LineRow>(c.q, `${LINE} where l.status = 'open' order by l.id for update of l`), all = new Map<string, Cents>();
+  const lines = await many<LineRow>(c.q, `${LINE} where l.status in ('open', 'lost') order by l.id for update of l`), all = new Map<string, Cents>();
   for (const l of lines) {
     const s = advanceLine(l.terms, l.state!, next);
     for (const [a, v] of own(linePosting(l.state, s, GL.fed), l.id)) all.set(a, (all.get(a) ?? 0) + v);
@@ -108,17 +109,19 @@ export async function nightOnLines(c: Ctx, next: Day): Promise<number> {
   }
   const p = [...all].filter(([, v]) => v !== 0);
   if (p.length) await post(c, { kind: "loan-interest", memo: "One night of credit line interest and late fees" }, p);
-  if (dayOfMonth(next) === 1) for (const l of lines) {
+  if (dayOfMonth(next) === 1) for (const l of lines) if (l.status === "open") {
     await statementLetter(c, l, addDays(next, -1).slice(0, 7));
     if (l.idx) await followIndex(c, l);
   }
-  return lines.filter((l) => lineDaysLate(l.state!) > 0).length;
+  return lines.filter((l) => l.status === "open" && lineDaysLate(l.state!) > 0).length;
 }
 /** A line that follows a public rate gets the new rate on the first of each month. */
 async function followIndex(c: Ctx, l: LineRow): Promise<void> {
   const value = await latestValue(c.q, l.idx!, l.state!.day);
   if (value === null) return;
-  const rate = movedRate(value, { margin: l.margin!, floor: "0", round: "0", start: l.terms.rate, ...(l.max_rate ? { capLife: String(Math.max(0, Number(l.max_rate) - Number(l.terms.rate))) } : {}) }, l.state!.rate);
+  const moved = movedRate(value, { margin: l.margin!, floor: "0", round: "0", start: l.terms.rate, ...(l.max_rate ? { capLife: String(Math.max(0, Number(l.max_rate) - Number(l.terms.rate))) } : {}) }, l.state!.rate);
+  const top = ruleOn(await loadRules(c.q, c.bank.cfg.kind), "top-rate", c.bank.cfg.kind, l.state!.day);
+  const rate = top && Number(moved) > Number(top.value) ? top.value : moved;
   if (rate !== l.state!.rate) await move(c, l, { type: "rate", day: l.state!.day, rate }, GL.fed, { kind: "loan-change", memo: `New rate, line ${l.id}` });
 }
 
@@ -205,8 +208,10 @@ export const lineCommands: Commands = {
   }),
   "line.freeze": def({
     title: "Stop or allow new borrowing on a line", who: LENDERS, input: z.strictObject({ line: id, on: z.boolean(), reason: text.optional() }),
+    second: (_c, x) => (x.on ? null : "Allowing new borrowing again needs a second person."),
     run: async (c, x) => {
       const l = await getLine(c, x.line), s = state(l), reason = x.on ? why(l, x.reason) : "";
+      if (!x.on) mustPass(await testLoan(c, { customer: l.customer, ownPart: s.limit, rate: s.rate, id: l.id }));
       await move(c, l, { type: "freeze", day: s.day, on: x.on }, GL.fed, { kind: "loan-change", memo: `Line ${l.id}` });
       await addLetter(c, { customer: l.customer, kind: "line", about: l.id, title: x.on ? `No new borrowing on line ${l.id}` : `You can borrow again on line ${l.id}`, body: [x.on ? `From ${c.day} you cannot take more money from the line. The reason: ${reason} You still pay back what you owe.` : `From ${c.day} you can take money from the line again, up to its limit.`] });
       return { line: l.id };
@@ -245,6 +250,10 @@ export const lineCommands: Commands = {
   "line.lose": def({
     title: "Write off a credit line", who: LENDERS, input: z.strictObject({ line: id, why: text }), second: () => "A write-off needs a second person.",
     run: async (c, x) => { const l = await getLine(c, x.line); return { line: l.id, entry: await move(c, l, { type: "lose", day: state(l).day }, GL.fed, { kind: "loan-change", memo: `Line ${l.id} written off` }) }; },
+  }),
+  "line.resume": def({
+    title: "Count interest again on a stopped line", who: LENDERS, input: z.strictObject({ line: id }), second: () => "This needs a second person.",
+    run: async (c, x) => { const l = await getLine(c, x.line); return { line: l.id, entry: await move(c, l, { type: "resume", day: state(l).day }, GL.fed, { kind: "loan-change", memo: `Interest counts as income again, line ${l.id}` }) }; },
   }),
 };
 

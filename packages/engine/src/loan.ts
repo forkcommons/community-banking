@@ -98,7 +98,14 @@ function bill(s: LoanState, t: LoanTerms): void {
   if (o.io) {
     if (o.paid === 0) o.amount = Math.max(0, interestDue(s) - older);
     // The building time ends. The equal payments are worked out from what was really paid out.
-    if (t.plan?.kind === "build" && o.n === t.plan.months) replan(s, t);
+    if (t.plan?.kind === "build" && o.n === t.plan.months) {
+      replan(s, t);
+      // Nothing was drawn, so there is nothing left to pay.
+      if (s.principal === 0 && interestDue(s) === 0 && s.fees === 0) {
+        s.status = "paid"; s.accrued = "0"; s.stopped = false;
+        for (const x of s.owed) x.amount = x.paid;
+      }
+    }
     return;
   }
   const rest = Math.max(0, s.principal + interestDue(s) - older);
@@ -195,7 +202,7 @@ export function apply(from: LoanState, t: LoanTerms, e: LoanEvent): LoanState {
     case "sell": {
       if (from.status !== "active" || from.stopped || from.sold) throw new RuleError("A part can be sold once, of a loan that is paid on time.");
       if (t.plan?.kind === "build") throw new RuleError("A part of a building loan cannot be sold.");
-      if (!Number.isSafeInteger(e.amount) || e.amount <= 0 || e.amount >= from.principal) throw new RuleError("We must keep a part of our own loan.");
+      if (!Number.isSafeInteger(e.amount) || e.amount <= 0 || e.amount > from.principal) throw new RuleError("The part cannot be more than what is still owed.");
       const w: [number, number] = [from.principal - e.amount, e.amount];
       return { ...copy(from), sold: { w, interestPaid: from.interestPaid, lost: from.lost, recovered: from.recovered, accrued: split(interestDue(from), w)[1]! } };
     }

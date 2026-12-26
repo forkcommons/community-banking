@@ -10,6 +10,7 @@ import { one } from "../db.ts";
 import { sha256 } from "../secrets.ts";
 import { area, guard } from "../registry.ts";
 import { overToday, ownInFile } from "../limits.ts";
+import { blockOn } from "../shared.ts";
 export default area({ id: "transfers", commands: {
   "transfer.send": def({
     title: "Send money to another bank", who: TELLERS, input: z.strictObject({ deposit: id, name: text, routing: z.string().refine(routingOk, "That is not a good routing number."), account: z.string().regex(/^[0-9A-Za-z-]{1,17}$/), type: z.enum(["checking", "savings"]), amount: money.max(ACH_MAX, "One transfer can hold at most $99,999,999.99.") }),
@@ -49,12 +50,28 @@ async function receiveAch(c: Ctx, content: string): Promise<object> {
       else result = "needs a person";
     } else {
       let d = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [e.account]);
-      // An overdraft line fills the account, so that the payment does not bounce.
-      if (!credit && d?.status === "open" && d.type !== "certificate" && available(d) < e.amount && (await coverFromLine(c, d.id, e.amount))) d = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [e.account]);
-      if (!d) result = "R03"; else if (d.status !== "open") result = "R02";
+      let blocked = false;
+      if (d?.status === "open" && d.type !== "certificate") {
+        const why = credit ? await blockOn(c, d.id, "in") : (await blockOn(c, d.id, "in")) ?? (await blockOn(c, d.id, "out"));
+        if (why) blocked = true;
+        // An overdraft line fills the account, so that the payment does not bounce.
+        else if (!credit && available(d) < e.amount && (await coverFromLine(c, d.id, e.amount))) d = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [e.account]);
+      }
+      if (blocked) result = "R01";
+      else if (!d) result = "R03"; else if (d.status !== "open") result = "R02";
       else if (d.type === "certificate") result = "R03";
       else if (!credit && available(d) < e.amount) result = "R01";
-      else entry = await post(c, { kind: credit ? "transfer-in" : "transfer-debit", memo: `${b.company}: ${b.what}`, customer: d.customer }, credit ? [[GL.fed, e.amount], [d.id, -e.amount]] : [[d.id, e.amount], [GL.fed, -e.amount]]);
+      else {
+        await c.q.query("savepoint ach_item");
+        try {
+          entry = await post(c, { kind: credit ? "transfer-in" : "transfer-debit", memo: `${b.company}: ${b.what}`, customer: d.customer }, credit ? [[GL.fed, e.amount], [d.id, -e.amount]] : [[d.id, e.amount], [GL.fed, -e.amount]]);
+          await c.q.query("release savepoint ach_item");
+        } catch (err) {
+          if (!(err instanceof RuleError)) throw err;
+          await c.q.query("rollback to savepoint ach_item");
+          result = "R01";
+        }
+      }
     }
     if (entry) done++; else refused++;
     await c.q.query("insert into ach_item values ($1,$2,$3,$4,$5,$6,$7,$8,$9)", [file.id, n, e.trace, e.code, e.account, e.name, e.amount, result, entry]);
