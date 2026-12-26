@@ -299,6 +299,13 @@ class Loan:
             case "lose":
                 self.status, self.lost, self.principal = "lost", self.principal, 0
                 self.interest, self.fees, self.stopped = Fraction(0), 0, False
+            case "new-terms":
+                # A new loan pays this one off. Interest that never counted as income does not become income now.
+                was_stopped, earned = self.stopped, cents(self.interest)
+                self.pay(e["amount"], False)
+                if was_stopped:
+                    self.interest_paid -= earned
+                    self.stopped = True
             case other:
                 raise ValueError(other)
 
