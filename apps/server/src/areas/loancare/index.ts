@@ -28,12 +28,12 @@ function reads(t: Tools): void {
     return {
       day: d,
       rows: await callList(b.pool, d),
-      notes: await many(b.pool, "select n.id, n.loan, c.name borrower, n.day, n.time, n.kind, n.note, n.by, n.warning from collect_note n join loan l on l.id = n.loan join customer c on c.id = l.customer order by n.day desc, n.id desc limit 50"),
-      promises: await many(b.pool, "select p.id, p.loan, c.name borrower, p.made, p.due, p.amount, p.status, p.note, p.checked from promise p join loan l on l.id = p.loan join customer c on c.id = l.customer order by p.status = 'open' desc, p.due desc, p.id desc limit 50"),
-      repos: await many(b.pool, "select r.loan, c.name borrower, r.day, r.step, r.earliest_sale, r.proceeds, r.note, r.by from repo_step r join loan l on l.id = r.loan join customer c on c.id = l.customer order by r.id desc limit 50"),
-      legal: await many(b.pool, "select s.loan, c.name borrower, s.day, s.stage, s.note, s.by from legal_step s join loan l on l.id = s.loan join customer c on c.id = l.customer order by s.id desc limit 50"),
-      cures: await many(b.pool, "select u.loan, c.name borrower, u.day, u.deadline, u.amount from cure_notice u join loan l on l.id = u.loan join customer c on c.id = l.customer order by u.id desc limit 20"),
-      cases: await many(b.pool, "select k.loan, c.name borrower, k.owner, k.lawyer, k.legal_stage, k.opened from collect_case k join loan l on l.id = k.loan join customer c on c.id = l.customer order by k.loan limit 200"),
+      notes: await many(b.pool, "select n.id, n.loan, c.name borrower, n.day, n.time, n.kind, n.note, n.by, n.warning from collect_note n join credits l on l.id = n.loan join customer c on c.id = l.customer order by n.day desc, n.id desc limit 50"),
+      promises: await many(b.pool, "select p.id, p.loan, c.name borrower, p.made, p.due, p.amount, p.status, p.note, p.checked from promise p join credits l on l.id = p.loan join customer c on c.id = l.customer order by p.status = 'open' desc, p.due desc, p.id desc limit 50"),
+      repos: await many(b.pool, "select r.loan, c.name borrower, r.day, r.step, r.earliest_sale, r.proceeds, r.note, r.by from repo_step r join credits l on l.id = r.loan join customer c on c.id = l.customer order by r.id desc limit 50"),
+      legal: await many(b.pool, "select s.loan, c.name borrower, s.day, s.stage, s.note, s.by from legal_step s join credits l on l.id = s.loan join customer c on c.id = l.customer order by s.id desc limit 50"),
+      cures: await many(b.pool, "select u.loan, c.name borrower, u.day, u.deadline, u.amount from cure_notice u join credits l on l.id = u.loan join customer c on c.id = l.customer order by u.id desc limit 20"),
+      cases: await many(b.pool, "select k.loan, c.name borrower, k.owner, k.lawyer, k.legal_stage, k.opened from collect_case k join credits l on l.id = k.loan join customer c on c.id = l.customer order by k.loan limit 200"),
       letters: await many(b.pool, "select l.id, l.about, c.name borrower, l.kind, l.title, l.body, l.day, l.sent from letter l left join customer c on c.id = l.customer where l.kind in ('collect','cure','repo-notice','credit-neg','setoff') order by l.id desc limit 30"),
       staff: await many(b.pool, "select id, name from staff where active and role in ('teller','lender','manager','operations') and id <> 'system' order by id"),
       rules: { cureDefault: ruleNum(rules, "cure-default-days", b.cfg.kind, d, 10), cureDays: ruleNum(rules, "cure-days", b.cfg.kind, d, 20), callFrom: ruleNum(rules, "call-from", b.cfg.kind, d, 8), callTo: ruleNum(rules, "call-to", b.cfg.kind, d, 21), callWeek: ruleNum(rules, "call-week", b.cfg.kind, d, 7), repoNotice: ruleNum(rules, "repo-notice-days", b.cfg.kind, d, 10), smallServicer: ruleNum(rules, "small-servicer-loans", b.cfg.kind, d, 5000), forecloseWait: ruleNum(rules, "foreclose-wait-days", b.cfg.kind, d, 120) },
@@ -43,7 +43,7 @@ function reads(t: Tools): void {
     const d = await t.today(b), rows = await gradeRows(b.pool, d), limit = await getSetting(b.pool, REVIEW_LIMIT_KEY, REVIEW_LIMIT_DEFAULT), rules = await loadRules(b.pool, b.cfg.kind);
     return {
       day: d, rows, watch: rows.filter((r) => r.grade !== null && r.grade >= 4), limit, names: GRADE_NAMES, plain: GRADE_PLAIN,
-      papers: await many(b.pool, "select p.id, p.loan, c.name borrower, p.name, p.kind, p.as_of, p.missing, p.got from loan_paper p join loan l on l.id = p.loan join customer c on c.id = l.customer order by p.missing desc, p.loan, p.id limit 200"),
+      papers: await many(b.pool, "select p.id, p.loan, c.name borrower, p.name, p.kind, p.as_of, p.missing, p.got from loan_paper p join credits l on l.id = p.loan join customer c on c.id = l.customer order by p.missing desc, p.loan, p.id limit 200"),
       help: await many(b.pool, "select h.id, h.old_loan, h.new_loan, c.name borrower, h.day, h.rate_before, h.rate_after, h.extend_months, h.skip_payments, h.forgiven from loan_help h join customer c on c.id = h.customer order by h.id desc limit 50"),
       bureau: await bureauLists(b.pool), small: ruleNum(rules, "small-servicer-loans", b.cfg.kind, d, 5000), delinquent: ruleNum(rules, "mortgage-delinquent-days", b.cfg.kind, d, 45),
     };
