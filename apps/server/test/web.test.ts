@@ -112,3 +112,18 @@ test("every table is in the full copy, also the tables of each area", async () =
   assert.deepEqual(Object.keys(end.counts).sort(), tables.map((x) => x.t).sort());
   assert.deepEqual(Object.keys(end.next).sort(), seq.map((x) => x.s).sort());
 });
+test("the board and the admin see no customer names", async () => {
+  await b.pool.query("insert into block (deposit, way, kind, why, from_day) values ($1, 'out', 'test', 'A test.', '2027-01-02')", [acct]);
+  for (const who of ["board", "admin"]) {
+    const headers = { ...HOST, cookie: await session(who) }, get = (p: string): ReturnType<FastifyInstance["inject"]> => app.inject({ url: `/api/web/${p}`, headers }) as never;
+    for (const p of ["today", "rules", "approvals", "reports", "books", "closed"]) { const r = await get(p); assert.equal(r.statusCode, 200, p); assert.doesNotMatch(r.body, /Quote/, `${who} ${p}`); }
+    for (const p of ["customers", `deposits/${acct}`, "reports/interest-forms", "reports/large-cash", "reports/late-loans", "entries"]) assert.equal((await get(p)).statusCode, 403, `${who} ${p}`);
+  }
+  assert.doesNotMatch((await app.inject({ url: "/api/web/actions", headers: { ...HOST, cookie: await session("admin") } })).body, /Quote/);
+});
+test("a blocked account stops its owner, and an undo, but not the close of the day", async () => {
+  await b.pool.query("insert into block (deposit, way, kind, why, from_day) values ($1, 'both', 'test', 'A test.', '2027-01-02')", [acct]);
+  const o = await ok(b, "teller", "loan.autopay", { loan: L, deposit: acct }); assert.ok(o);
+  await assert.rejects(ok(b, "teller", "cash.out", { deposit: acct, amount: 100 }), /blocked/);
+  await until(b, "2027-03-05");
+});
