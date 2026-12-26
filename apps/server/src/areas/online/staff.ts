@@ -89,6 +89,21 @@ export const staffCommands = {
       return { check: made.check, free: made.free };
     },
   }),
+  "my.batch": def({
+    title: "Send a company file from online banking", who: [],
+    input: z.strictObject({ company: z.number().int().positive(), way: z.enum(["pay", "collect"]), secc: z.enum(["PPD", "CCD"]), csv: z.string().min(1).max(100_000) }),
+    hide: (x) => ({ company: x.company, way: x.way, secc: x.secc }),
+    // Two people of the business said yes already. The bank's own check comes on top, for every file.
+    second: () => "A company file from online banking. The bank looks before it leaves.",
+    run: async (c, x) => {
+      const make = commandOf("batch.make")!, send = commandOf("batch.send")!;
+      const { batch } = await make.run(c, make.input.parse(x)) as { batch: number };
+      await send.run(c, { batch });
+      const user = (await one<{ u: string }>(c.q, "select input->>'online' u from command where key = $1", [c.command]))!.u;
+      await notify(c.q, user, "The bank said yes to your list", "Your list goes out when the bank makes its next file.");
+      return { batch };
+    },
+  }),
   "my.address": def({
     title: "A new address from online banking", who: [], yes: HELP, input: z.strictObject({ customer: id, address: text }), second: () => "A new address from online banking needs a yes by the bank.",
     run: async (c, x) => {

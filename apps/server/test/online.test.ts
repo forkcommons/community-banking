@@ -315,6 +315,45 @@ test("a business: rights for each account, limits, and two people for large paym
   await clean(b);
 });
 
+test("a company list: one person of the business makes it, another says yes, then the bank looks", async () => {
+  const company = (await ok<{ company: number }>(b, "office", "company.add", { customer: biz, deposit: bizAcct, name: "Gadget Works", pays: true, collects: true, fileLimit: 100_000, dayLimit: 200_000, agreement: "Signed company agreement" })).company;
+  const o = await session(U.owner);
+  const made = (await done(o, "user.add", { name: "Lee Lister" })).user;
+  await activate(made, "lister");
+  const k = await session(made), x = { company, way: "pay", secc: "PPD", csv: `Ann Vale,${DRAWN},550010001,checking,400.00` };
+  const batches = async (): Promise<number> => (await one<{ n: number }>(b.pool, "select count(*) n from ach_batch where company = $1", [company]))!.n;
+  // Without the right to pay, and a person of another company.
+  await done(o, "user.rights", { user: made, account: bizAcct, see: true, may_pay: false, approve: false, top: 0 });
+  await no(k, "company.file", x, 403, /did not give you this right/);
+  assert.deepEqual((await get(k, "requests")).companies, []);
+  const otherFirm = await customer(b, "Other Firm", "business", { taxId: "900555555", address: "2 Birch Street" });
+  await open(b, otherFirm, "checking", 100_000);
+  const stranger = await invite(otherFirm);
+  await activate(stranger, "stranger");
+  const s = await session(stranger);
+  await no(s, "company.file", x, 404, /no such company/);
+  await no(await session(U.ann), "company.file", x, 404, /no such company/);
+  await done(o, "user.rights", { user: made, account: bizAcct, see: true, may_pay: true, approve: true, top: 50_000 });
+  await no(k, "company.file", { ...x, csv: `Ann Vale,${DRAWN},550010001,checking,600.00` }, 400, /up to/);
+  await no(k, "company.file", { ...x, csv: "Ann,1,2" }, 400, /Line 1/);
+  assert.equal((await done(k, "company.file", x)).status, "business");
+  const request = (await get(o, "requests")).rows[0];
+  assert.match(request.what, /Pay list of 1/);
+  assert.equal((await get(k, "requests")).rows[0].canYes, false, "the maker is offered no yes");
+  await no(k, "request.approve", { request: request.id }, 403, /Another person/);
+  await no(s, "request.approve", { request: request.id }, 404, /no such request/);
+  assert.equal(await batches(), 0);
+  assert.equal((await done(o, "request.approve", { request: request.id })).status, "waiting");
+  assert.equal(await batches(), 0, "nothing is made before the bank looks");
+  const key = (await one<{ key: string }>(b.pool, "select key from command where type = 'my.batch' and status = 'waiting'"))!.key;
+  const waiting = (await call("GET", "approvals", undefined, await staffSession("boss"))).json().waiting.find((w: any) => w.key === key);
+  assert.match(waiting.detail, /Pay list of 1 for Gadget Works, \$400\.00/);
+  assert.doesNotMatch(JSON.stringify(waiting.input), /550010001/);
+  assert.equal((await answer(b, "boss", key)).status, "done");
+  assert.equal((await one<{ status: string }>(b.pool, "select status from ach_batch where company = $1", [company]))!.status, "approved");
+  await clean(b);
+});
+
 test("the customer sees no words that are only for staff", async () => {
   await b.pool.query("update staff set name = 'Zed Staffname ' || id where role <> 'system'");
   const a = await session(U.ann);

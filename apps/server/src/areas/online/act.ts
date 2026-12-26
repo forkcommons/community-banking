@@ -1,6 +1,6 @@
 // What a signed-in customer can do. Money and card work go through the same commands as the staff's,
 // run by the program with the customer's name written in them, so the limits, the second person and the log are the same.
-import { routingOk, usd } from "@cb/engine";
+import { AchError, readCsv, routingOk, usd } from "@cb/engine";
 import type { Cents } from "@cb/engine";
 import { z } from "zod";
 import type { Outcome } from "../../commands.ts";
@@ -197,6 +197,24 @@ export const ACTIONS = {
   "consent.yes": act({ input: z.strictObject({ code: z.string().max(12) }), run: async (e, x) => { owns(e.u); await consentYes(e.b, e.u, x.code); return done("Saved. Your papers will come here."); } }),
   "consent.no": act({ input: z.strictObject({}), run: async (e) => { owns(e.u); await consentOff(e.b, e.u); return done("Saved. Your papers will come by mail."); } }),
   "apply": act({ input: applyInput, run: async (e, x) => { owns(e.u); return done("We received it. Staff will look at it.", await applyFor(e.b, x, e.u)); } }),
+  // A list of a business that pays people or collects from them. It always takes two people of the business, and then the bank looks.
+  "company.file": act({
+    input: z.strictObject({ company: z.coerce.number().int().positive(), way: z.enum(["pay", "collect"]), secc: z.enum(["PPD", "CCD"]), csv: z.string().min(1).max(100_000) }),
+    run: async (e, x) => {
+      const o = await one<{ deposit: string; name: string; pays: boolean; collects: boolean }>(e.b.pool, "select deposit, name, pays, collects from ach_company where id = $1 and customer = $2 and stopped is null", [x.company, e.u.customer]);
+      if (!o || e.u.role === "person") throw new BadRequest("There is no such company agreement.", 404);
+      const m = await mine(e.b.pool, e.u, o.deposit, "pay");
+      if (!(x.way === "pay" ? o.pays : o.collects)) throw no(`Your agreement with the bank does not let you ${x.way} this way.`, 400);
+      let lines;
+      try { lines = readCsv(x.csv); } catch (error) { if (error instanceof AchError) throw no(error.message, 400); throw error; }
+      const total = lines.reduce((t, l) => t + l.amount, 0);
+      if (m.top !== null && total > m.top) throw no(`Your business lets you pay up to ${usd(m.top)} at one time.`, 400);
+      if (await one(e.b.pool, "select 1 from online_request where asked = $1", [e.key])) return { status: "business", message: "It waits for a second person of your business." };
+      await e.b.pool.query(`insert into online_request (customer, "user", type, input, amount, account, what, asked, day) values ($1,$2,'my.batch',$3,$4,$5,$6,$7,(select day from bank_day))`,
+        [e.u.customer, e.u.id, x, total, o.deposit, `${x.way === "pay" ? "Pay list" : "Collect list"} of ${lines.length} for ${o.name}`, e.key]);
+      return { status: "business", message: "It waits for a second person of your business. Then the bank looks at it." };
+    },
+  }),
   "request.approve": act({
     input: z.strictObject({ request: z.number().int().positive() }), risky: () => true,
     run: async (e, x) => {

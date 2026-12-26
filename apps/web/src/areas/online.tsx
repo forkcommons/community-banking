@@ -340,8 +340,11 @@ function Settings(s: Screen): ReactNode {
 }
 interface Person { id: string; name: string; status: string; role: string }
 function Business(s: Screen): ReactNode {
-  const req = useMy<{ rows: { id: number; what: string; amount: number; who: string; day: string; state: string; canYes: boolean; canNo: boolean }[] }>(s, "requests");
-  return <><h2>Payments that need a second person</h2>{req.view}{req.data && <ul className="history">{req.data.rows.map((r) => <li key={r.id}><span>{r.what}: <b>{full(r.amount)}</b><small>{r.who}, {date(r.day)}. {r.state}</small></span>
+  const req = useMy<{ companies: { id: number; name: string; pays: boolean; collects: boolean }[]; rows: { id: number; what: string; amount: number; who: string; day: string; state: string; canYes: boolean; canNo: boolean }[] }>(s, "requests");
+  const firms = req.data?.companies ?? [];
+  return <>{firms.length > 0 && <><h2>Pay staff or collect bills</h2><p className="note">One line for each: name, routing number, account number, checking or savings, amount. A second person of your business says yes, and then the bank looks.</p>
+    <Do bank={s.bank} action="company.file" title="Make a list" button="Send for a second yes" done={s.done} fields={[{ name: "company", label: "Agreement", kind: "choice", options: firms.map((f) => [String(f.id), f.name]) }, { name: "way", label: "What it does", kind: "choice", options: [["pay", "Pay people"], ["collect", "Collect money"]] },
+      { name: "secc", label: "Who is on the list", kind: "choice", options: [["PPD", "People"], ["CCD", "Businesses"]] }, { name: "csv", label: "The list", kind: "long" }]} /></>}<h2>Payments that need a second person</h2>{req.view}{req.data && <ul className="history">{req.data.rows.map((r) => <li key={r.id}><span>{r.what}: <b>{full(r.amount)}</b><small>{r.who}, {date(r.day)}. {r.state}</small></span>
     <span>{r.canYes && <Press bank={s.bank} action="request.approve" input={{ request: r.id }} label="Say yes" done={s.done} />}{r.canNo && <Press bank={s.bank} action="request.decline" input={{ request: r.id }} label="Say no" done={s.done} quiet />}</span></li>)}{!req.data.rows.length && <li>Nothing waits.</li>}</ul>}
     {s.home.role === "owner" && <People {...s} />}</>;
 }

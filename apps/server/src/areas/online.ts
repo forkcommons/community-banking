@@ -1,6 +1,6 @@
 // Online banking: the customer's own side, and the staff pages that belong to it.
 // Every customer route is under /api/:bank/my. The rights test is `mine` in online/core.ts.
-import { RuleError } from "@cb/engine";
+import { RuleError, usd } from "@cb/engine";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { many, one, tx } from "../db.ts";
@@ -160,11 +160,17 @@ export default area({
   // Nobody can sign in as this name: it has no password, and the sign-in of staff does not take its role.
   seed: async (q) => { await q.query("insert into staff (id, name, role) values ('online', 'Online banking', 'system') on conflict (id) do nothing"); },
   routes,
-  approval: async (q, _type, input) => {
+  approval: async (q, type, input) => {
     const user = input["online"];
     if (typeof user !== "string") return null;
     const u = await one<{ name: string }>(q, "select name from online_user where id = $1", [user]);
-    return `Asked in online banking by ${u?.name ?? "a customer"} (${user}).`;
+    let words = `Asked in online banking by ${u?.name ?? "a customer"} (${user}).`;
+    if (type === "my.batch") {
+      // What the bank is asked to send, and which second person of the business said yes.
+      const r = await one<{ what: string; amount: number; yes: string }>(q, `select r.what, r.amount, s.name yes from online_request r join online_user s on s.id = r.second join command c on c.key = r.command where r.type = 'my.batch' and r."user" = $1 and c.status = 'waiting' and (r.input->>'company')::bigint = $2 order by r.id desc limit 1`, [user, input["company"]]);
+      if (r) words = `${r.what}, ${usd(r.amount)} in all. ${words} ${r.yes} of the business said yes.`;
+    }
+    return words;
   },
   night: async (c, n) => {
     const papers = await deliverPapers(c);

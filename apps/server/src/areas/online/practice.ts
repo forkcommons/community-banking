@@ -45,14 +45,15 @@ export async function start(k: PracticeKit): Promise<void> {
     `select c.id, c.name from customer c join deposit d on d.customer = c.id join acct a on a.id = d.id join product p on p.id = d.product
      where c.kind = any($1) and d.status = 'open' and p.type <> 'certificate' and c.id <> all($2) and not c.is_owner and c.id not in (select customer from staff where customer is not null)
        and c.id not in (select customer from cust_actor) and d.id not in (select deposit from cust_order) and d.id not in (select deposit from cust_account) and d.id not in (select deposit from block where lifted is null)
-     group by c.id, c.name order by count(distinct d.id) desc, sum(-a.balance) desc, c.id limit 1`, [what, not]);
+     group by c.id, c.name order by exists (select 1 from ach_company f where f.customer = c.id and f.stopped is null) desc, count(distinct d.id) desc, sum(-a.balance) desc, c.id limit 1`, [what, not]);
   const person = await pick(kind === "city" ? ["government"] : ["person"], []);
   const business = person && await pick(kind === "city" ? ["government"] : ["business", "nonprofit"], [person.id]);
   if (!person || !business) return;
   await make(k, person.id, kind === "city" ? "Pat Rademaker" : person.name, "person", "demo-person");
   const owner = await make(k, business.id, "Olive Underhay", "owner", "demo-owner");
   const clerk = await make(k, business.id, "Casey Vasquell", "member", "demo-clerk");
-  const mineAccounts = await accounts(k, business.id), first = mineAccounts[0]!;
+  const company = await one<{ id: number; deposit: string }>(k.b.pool, "select id, deposit from ach_company where customer = $1 and stopped is null order by id limit 1", [business.id]);
+  const mineAccounts = await accounts(k, business.id), first = mineAccounts.find((a) => a.id === company?.deposit) ?? mineAccounts[0]!;
   await k.b.pool.query('insert into online_right ("user", account, may_see, may_pay, may_approve, top) values ($1,$2,true,true,false,$3)', [clerk, first.id, 500_000]);
   await k.b.pool.query("insert into online_business (customer, two_above) values ($1, $2)", [business.id, 100_000]);
   const p = (await userOf(k, "demo-person"))!, o = (await userRow(k.b.pool, owner))!, c = (await userRow(k.b.pool, clerk))!;
@@ -71,6 +72,13 @@ export async function start(k: PracticeKit): Promise<void> {
   await does(k, p, "payee.add", { name: "Vista Verde Water", address: "1 Spring Road, Vista Verde", routing: FAR, account: "5550123" });
   // A payment of the business that waits for its owner.
   await does(k, c, "transfer.bank", { from: first.id, name: "Foothill Supply", routing: FAR, account: "7700123", type: "checking", amount: 150_000 });
+  // A pay list: the clerk makes it, the owner says yes, and then it waits for the bank.
+  if (company) {
+    await does(k, c, "company.file", { company: company.id, way: "pay", secc: "PPD", csv: `Rosa Quill,${FAR},550010001,checking,410.00\nTheo Marsh,${FAR},550010002,checking,385.00` });
+    // The clerk may make a list, but the owner says yes. The clerk has no right to say yes.
+    const list = await one<{ id: number }>(k.b.pool, "select id from online_request where type = 'my.batch' and state = 'waiting' order by id desc limit 1");
+    if (list) await does(k, o, "request.approve", { request: list.id });
+  }
   // A new person asks for a loan online.
   if (kind !== "city") {
     const form = { kind: "loan" as const, amount: kind === "cu" ? 900_000 : 2_500_000, months: 48, purpose: "A car for work", signName: "Robin Castellan" };

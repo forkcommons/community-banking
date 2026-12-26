@@ -132,6 +132,8 @@ export async function requests(b: Bank, u: User): Promise<object> {
   if (u.role === "person") throw nof();
   const ids = await visible(b, u);
   return {
+    companies: await many(b.pool, `select o.id, o.name, o.pays, o.collects, o.deposit from ach_company o where o.customer = $1 and o.stopped is null and o.deposit = any($2)
+      and ($3 or exists (select 1 from online_right r where r."user" = $4 and r.account = o.deposit and r.may_pay))`, [u.customer, ids, u.role === "owner", u.id]),
     rows: (await many<{ id: number; what: string; amount: number; account: string; state: string; day: Day; who: string; user: string; result: string | null; approve: boolean }>(b.pool,
       `select r.id, r.what, r.amount, r.account, r.state, r.day, m.name who, r."user", c.status result, coalesce((select may_approve from online_right x where x."user" = $3 and x.account = r.account), false) approve
        from online_request r join online_user m on m.id = r."user" left join command c on c.key = r.command where r.customer = $1 and r.account = any($2) order by r.state <> 'waiting', r.id desc limit 40`, [u.customer, ids, u.id]))
