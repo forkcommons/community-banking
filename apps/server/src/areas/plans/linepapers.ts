@@ -12,7 +12,7 @@ import type { Application } from "../origination/core.ts";
 import { scoreOf, specificDays } from "../origination/math.ts";
 import { HOME_REASONS, HOME_REASONS_ES } from "./lines.ts";
 import type { LineRow } from "./lines.ts";
-import { PRIME, PRIME_SOURCE } from "./prime.ts";
+import { PRIME, PRIME_SOURCE, PRIME_SOURCE_ES } from "./prime.ts";
 
 /** A home equity line of a person is consumer credit on a home: 12 CFR 1026.6, 1026.15 and 1026.40 are about it. */
 export const consumerHome = (l: LineRow): boolean => l.kind === "home" && l.person;
@@ -74,13 +74,14 @@ async function variable(c: Ctx, l: LineRow, lang: Lang): Promise<string[]> {
   const i = (await one<{ name: string; source: string }>(c.q, "select name, source from rate_index where id = $1", [l.idx]))!;
   const max = Number(l.max_rate), at = monthOf(l, EXAMPLE, max), earliest = addMonths(`${c.day.slice(0, 7)}-01`, 1, 1);
   const rows = history(l).map((r) => P(lang, `${r.year}: index ${percent(r.index)}, APR ${percent(r.rate)}, first smallest payment ${money(r.first)}, owed at the end of the year ${money(r.left)}`, `${r.year}: índice ${percent(r.index)}, APR ${percent(r.rate)}, primer pago mínimo ${money(r.first)}, se debe al final del año ${money(r.left)}`)).join("\n");
+  const source = P(lang, PRIME_SOURCE, PRIME_SOURCE_ES);
   return [P(lang,
     `The Annual Percentage Rate, the payment and the time to pay may change because the rate is variable. The rate follows the index "${i.name}". Source of information about the index: ${i.source}. The rate is the index plus a margin of ${l.margin ?? "0"} points. It can change on the first of each month. Ask us about the current index value, margin and Annual Percentage Rate; today the rate is ${percent(l.terms.rate)}. The rate does not include costs other than interest.`,
     `La Tasa de Porcentaje Anual (APR), el pago y el plazo pueden cambiar porque la tasa es variable. La tasa sigue el índice "${i.name}". Fuente de información sobre el índice: ${i.source}. La tasa es el índice más un margen de ${l.margin ?? "0"} puntos. Puede cambiar el primer día de cada mes. Pregúntenos por el valor actual del índice, el margen y la APR; hoy la tasa es ${percent(l.terms.rate)}. La tasa no incluye costos distintos del interés.`),
   P(lang,
     `There is no limit on how much the rate can change in a year or in one change. The highest Annual Percentage Rate is ${l.max_rate}%. A higher rate makes the interest and the smallest payment larger; the payment has no limit of its own and no rate is carried over to a later time. At the highest rate, the smallest monthly payment on ${money(EXAMPLE)} is ${money(at.pay)}. The earliest the highest rate can apply is ${earliest}.`,
     `No hay límite de cuánto puede cambiar la tasa en un año ni en un solo cambio. La APR más alta es ${l.max_rate}%. Una tasa más alta hace mayores el interés y el pago mínimo; el pago no tiene un límite propio y ninguna tasa se guarda para después. Con la tasa más alta, el pago mínimo mensual sobre ${money(EXAMPLE)} es ${money(at.pay)}. Lo más pronto que puede aplicarse la tasa más alta es el ${earliest}.`),
-  `${P(lang, `History of the last 15 years, with ${money(EXAMPLE)} taken at the start of 2012 and only the smallest payments made. It uses the bank prime rate (${PRIME_SOURCE}) with our margin and highest rate. It shows the past, not what will happen. If your line follows another index, that index may move differently.`, `Historia de los últimos 15 años, con ${money(EXAMPLE)} tomados al inicio de 2012 y pagando solo los mínimos. Usa la tasa preferencial bancaria (Federal Reserve H.15, serie MPRIME, enero de cada año, leída el 2026-12-26) con nuestro margen y nuestra tasa más alta. Muestra el pasado, no lo que va a pasar. Si su línea sigue otro índice, ese índice puede moverse de otra manera.`)}\n${rows}`,
+  `${P(lang, `History of the last 15 years, with ${money(EXAMPLE)} taken at the start of 2012 and only the smallest payments made. It uses the bank prime rate (${source}) with our margin and highest rate. It shows the past, not what will happen. If your line follows another index, that index may move differently.`, `Historia de los últimos 15 años, con ${money(EXAMPLE)} tomados al inicio de 2012 y pagando solo los mínimos. Usa la tasa preferencial bancaria (${source}) con nuestro margen y nuestra tasa más alta. Muestra el pasado, no lo que va a pasar. Si su línea sigue otro índice, ese índice puede moverse de otra manera.`)}\n${rows}`,
   P(lang, "Each monthly statement tells you the rate.", "Cada estado mensual le dice la tasa."),
   ];
 }

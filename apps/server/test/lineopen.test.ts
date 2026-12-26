@@ -7,7 +7,7 @@ import { addMonths } from "@cb/engine";
 import { many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import { floodZone } from "../src/areas/origination/math.ts";
-import { PRIME_SOURCE } from "../src/areas/plans/prime.ts";
+import { PRIME_SOURCE_ES } from "../src/areas/plans/prime.ts";
 import { act, answer, bank, clean, customer, dayOf, ok, open, refused, until } from "./helpers.ts";
 import { SAME, spanishLetters, wrong } from "./spanish.ts";
 
@@ -161,7 +161,7 @@ test("the home line letters are in Spanish for a customer who chose Spanish", as
     await ok(b, "lender", "papers.sign", { loan: R });
     const all = await spanishLetters(b.pool);
     assert.deepEqual(all.map((p) => p.kind).sort(), ["line-agreement", "line-application", "line-opening", "right-to-cancel", "right-to-cancel"]);
-    for (const p of all) assert.deepEqual(wrong(p, "--- In English ---", [...SAME, "Test lineopen_es", PRIME_SOURCE, "Home rate", "Made up", "MPRIME"]), []);
+    for (const p of all) assert.deepEqual(wrong(p, "--- In English ---", [...SAME, "Test lineopen_es", PRIME_SOURCE_ES, "Home rate", "Made up", "MPRIME"]), []);
     for (const l of await many<{ title: string; body: string }>(b.pool, "select title, body from letter")) assert.doesNotMatch(`${l.title}\n${l.body}`, BROKEN);
   } finally { await b.pool.end(); }
 });
