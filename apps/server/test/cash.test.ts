@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { after, before, test } from "node:test";
-import { addDays, addMonths } from "@cb/engine";
+import { addDays, addMonths, GL } from "@cb/engine";
 import { createDatabase, many, one, tx } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import cashArea, { payBankCheck } from "../src/areas/cash.ts";
 import { greedyCounts } from "../src/areas/cash/helpers.ts";
+import { post } from "../src/ledger.ts";
 import { exportAll, importAll } from "../src/portable.ts";
+import { AREAS } from "../src/registry.ts";
+import type { Area } from "../src/registry.ts";
+import { REPORTS, toCsv } from "../src/reports.ts";
 import { buildServer } from "../src/server.ts";
 import { sha256, show } from "../src/secrets.ts";
 import { act, answer, bal, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
@@ -45,6 +49,10 @@ test("branches: two branches, staff and customers belong to one, and the report 
   assert.ok((north![2] as number) >= 2, "the lender made the entries at the north branch");
   assert.ok((north![3] as number) > 0);
   assert.ok(rep.rows.some((r) => r[0] === "BR-01"));
+  assert.deepEqual(rep.heads, ["Branch", "Name", "Entries", "$Money moved"]);
+  const money = north![3] as number, csv = toCsv(rep);
+  assert.ok(!csv.split("\r\n")[0]!.includes(">"), "the CSV header has no column mark");
+  assert.ok(csv.includes((money / 100).toFixed(2)), "the CSV shows dollars and cents");
 });
 
 test("drawers: with drawers on, cash needs an open drawer; cash goes through the drawer and stops at its limit", async () => {
@@ -237,8 +245,9 @@ test("bank checks and money orders: sell, pay from the check file, void, lost, a
   // Lost check: the waiting time is 90 days after the date of the check. Before then the bank may pay it.
   const p = await ok<{ check: string }>(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 25_000, from: annAcct, payee: "Plumber", buyer: ann });
   const today = await dayOf(b);
+  await b.pool.query("update bank_check set day = $2 where number = $1", [p.check, addDays(today, -10)]);
   const lost = await ok<{ waitUntil: string }>(b, "teller", "bankcheck.lost", { number: p.check, why: "Lost in the mail" });
-  assert.equal(lost.waitUntil, addDays(today, 90));
+  assert.equal(lost.waitUntil, addDays(today, 80), "the waiting time runs from the date of the check, not the day it was reported lost");
   assert.equal((await one<{ done: string | null }>(b.pool, "select done from task where area = 'cash' and about = $1", [p.check]))!.done, null);
   await ok(b, "office", "bankcheck.pay", { number: p.check, amount: 25_000 });
   assert.equal((await one<{ status: string }>(b.pool, "select status from bank_check where number = $1", [p.check]))!.status, "paid");
@@ -248,11 +257,14 @@ test("bank checks and money orders: sell, pay from the check file, void, lost, a
   await ok(b, "teller", "bankcheck.lost", { number: q.check, why: "Lost" });
   await b.pool.query("update bank_check set wait_until = $2 where number = $1", [q.check, today]);
   await refused(b, "office", "bankcheck.pay", { number: q.check, amount: 20_000 }, /claim can be enforced/);
+  const chk0 = await bal(b, "2310"), fed0 = await bal(b, "1005");
   const cl = await act(b, "boss", "bankcheck.claim", { number: q.check });
   assert.equal(cl.status, "waiting");
   const claimed = await answer(b, "boss2", cl.key, true);
   assert.equal(claimed.status, "done", claimed.error ?? "");
   assert.equal((await one<{ status: string }>(b.pool, "select status from bank_check where number = $1", [q.check]))!.status, "claimed");
+  assert.equal(await bal(b, "2310"), chk0 + 20_000, "the bank check debt is cleared");
+  assert.equal(await bal(b, "1005"), fed0 - 20_000, "the claimant is paid from our Federal Reserve account");
   const q2 = await ok<{ check: string }>(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 10_000, from: annAcct, payee: "Nurse", buyer: ann });
   await ok(b, "teller", "bankcheck.lost", { number: q2.check, why: "Lost" });
   const early = await act(b, "boss", "bankcheck.claim", { number: q2.check });
@@ -270,9 +282,12 @@ test("bank checks and money orders: sell, pay from the check file, void, lost, a
   const cmd = await one<{ input: string }>(b.pool, "select input::text input from command where type = 'bankcheck.sell' order by made_at desc limit 1");
   assert.ok(!cmd!.input.includes(idNum), "the full ID number is not kept in the action log");
   await ok(b, "teller", "bankcheck.sell", { kind: "money_order", amount: 200_000, from: "cash", payee: "Shop", buyerName: "Repeat Buyer" });
+  const firstRepeat = (await one<{ number: string }>(b.pool, "select number from bank_check order by number desc limit 1"))!.number;
   await refused(b, "teller", "bankcheck.sell", { kind: "money_order", amount: 150_000, from: "cash", payee: "Shop", buyerName: "Repeat Buyer" }, /needs the buyer's name/);
   await ok(b, "teller", "bankcheck.sell", { kind: "money_order", amount: 150_000, from: "cash", payee: "Shop", buyerName: "Repeat Buyer", buyerAddress: "8 Elm St", buyerBorn: "1960-06-01", idKind: "Colorado driver license", idNumber: "D1112222" });
-  assert.equal((await one<{ total: number }>(b.pool, "select total from instrument_log order by id desc limit 1"))!.total, 350_000);
+  const lastLog = await one<{ total: number; checks: { number: string }[] }>(b.pool, "select total, checks from instrument_log order by id desc limit 1");
+  assert.equal(lastLog!.total, 350_000);
+  assert.deepEqual(lastLog!.checks.map((c) => c.number), [firstRepeat, (await one<{ number: string }>(b.pool, "select number from bank_check order by number desc limit 1"))!.number]);
 });
 
 test("cash machines: their own account under cash, load, count and a difference", async () => {
@@ -364,6 +379,13 @@ test("the pages and the branch report open for staff, need sign-in, and show no 
     const win = (await app.inject({ url: "/api/cash/window", headers: { cookie } })).json() as { branch: { name: string }; receipts: unknown[] };
     assert.equal(win.branch.name, "Main branch");
     assert.ok(win.receipts.length > 0);
+    const boxData = (await app.inject({ url: "/api/cash/boxes", headers: { cookie } })).json() as { branches: { id: string }[] };
+    assert.ok(boxData.branches.some((x) => x.id === "BR-02"), "the box form can offer a branch with no box yet");
+    for (const who of ["admin", "board"]) {
+      const t = `read-test-${who}`;
+      await b.pool.query("insert into session (token_hash, staff, expires) values ($1, $2, now() + interval '5 minutes')", [sha256(t), who]);
+      for (const p of ["window", "cash", "bank-checks", "boxes"]) assert.equal((await app.inject({ url: `/api/cash/${p}`, headers: { cookie: `cb_cash=${t}` } })).statusCode, 403, `${who} sees no names on ${p}`);
+    }
   } finally { await app.close(); }
 });
 
@@ -386,6 +408,11 @@ test("day close refuses while a drawer is open; old bank checks go to the unclai
   assert.equal((await one<{ status: string }>(b.pool, "select status from bank_check where number = $1", [oldCheck.check]))!.status, "unclaimed");
   assert.equal((await one<{ status: string }>(b.pool, "select status from bank_check where number = $1", [oldOrder.check]))!.status, "unclaimed");
   await refused(b, "office", "bankcheck.pay", { number: oldCheck.check, amount: 40_000 }, /unclaimed/);
+  // An unclaimed check can still be cleared by voiding it. The money goes back to the buyer's account.
+  const bob0 = await one<{ b: number }>(b.pool, "select -balance::bigint b from acct where id = $1", [bobAcct]);
+  await ok(b, "teller", "bankcheck.void", { number: oldCheck.check, why: "Cleared from the unclaimed list" });
+  assert.equal((await one<{ status: string }>(b.pool, "select status from bank_check where number = $1", [oldCheck.check]))!.status, "void");
+  assert.equal((await one<{ b: number }>(b.pool, "select -balance::bigint b from acct where id = $1", [bobAcct]))!.b, bob0!.b + 40_000);
   // Proof: every account with gl 1000 is the vault, a drawer or a machine, and none is below zero.
   const bad = await many<{ id: string }>(b.pool, "select id from acct where gl = '1000' and balance < 0");
   assert.deepEqual(bad, []);
@@ -406,4 +433,248 @@ test("a full copy carries every cash table and opens the ID number only outside"
     assert.deepEqual(drawers.map((d) => d.id), [T1, T2]);
     assert.equal((await one<{ n: number }>(pool, "select count(*)::int n from receipt"))!.n, (await one<{ n: number }>(b.pool, "select count(*)::int n from receipt"))!.n);
   } finally { await pool.end(); }
+});
+
+async function openT1(counts = greedyCounts(500_000)): Promise<void> {
+  if (!(await one(b.pool, "select 1 from drawer_session where drawer = $1 and status = 'open'", [T1]))) await ok(b, "teller", "drawer.open", { drawer: T1, counts });
+}
+async function closeT1(): Promise<void> {
+  if (await one(b.pool, "select 1 from drawer_session where drawer = $1 and status = 'open'", [T1])) await ok(b, "teller", "drawer.close", { drawer: T1, counts: greedyCounts(await bal(b, T1)) });
+}
+
+test("a drawer count, a machine load and a machine count each need a second person; a vault move needs the drawer's teller", async () => {
+  const o = await act(b, "teller", "drawer.open", { drawer: T1, counts: greedyCounts(500_000) });
+  assert.equal(o.status, "waiting"); assert.match(o.why ?? "", /second person/);
+  assert.equal(await bal(b, T1), 0, "nothing moves until the second person says yes");
+  await assert.rejects(answer(b, "teller", o.key, true), /job/);
+  assert.equal((await answer(b, "boss2", o.key, true)).status, "done");
+  assert.equal(await bal(b, T1), 500_000);
+  assert.equal((await one<{ open_second_by: string | null }>(b.pool, "select open_second_by from drawer_session where drawer = $1 and status = 'open'", [T1]))!.open_second_by, "boss2");
+
+  const m0 = await bal(b, "M-001");
+  const ld = await act(b, "office", "machine.load", { machine: "M-001", amount: 10_000 });
+  assert.equal(ld.status, "waiting"); assert.match(ld.why ?? "", /second person/);
+  assert.equal(await bal(b, "M-001"), m0, "the machine does not change before the second person says yes");
+  assert.equal((await answer(b, "boss", ld.key, true)).status, "done");
+  assert.equal(await bal(b, "M-001"), m0 + 10_000);
+  assert.equal((await one<{ second_by: string | null }>(b.pool, "select second_by from machine_load order by id desc limit 1"))!.second_by, "boss");
+
+  const mc = await act(b, "teller", "machine.count", { machine: "M-001", counts: greedyCounts(m0 + 10_000) });
+  assert.equal(mc.status, "waiting"); assert.match(mc.why ?? "", /second person/);
+  assert.equal((await answer(b, "boss2", mc.key, true)).status, "done");
+
+  const cl = await act(b, "teller", "drawer.close", { drawer: T1, counts: greedyCounts(await bal(b, T1)) });
+  assert.equal(cl.status, "waiting"); assert.match(cl.why ?? "", /second person/);
+  assert.equal((await one<{ status: string }>(b.pool, "select status from drawer_session where drawer = $1 order by id desc limit 1", [T1]))!.status, "open");
+  assert.equal((await answer(b, "boss2", cl.key, true)).status, "done");
+  assert.equal((await one<{ close_second_by: string | null }>(b.pool, "select close_second_by from drawer_session where drawer = $1 order by id desc limit 1", [T1]))!.close_second_by, "boss2");
+  assert.equal(await bal(b, T1), 0);
+
+  await openT1();
+  await refused(b, "boss", "vault.move", { drawer: T1, way: "to_vault", amount: 10_000, reason: "Not my drawer" }, /drawer's teller/);
+  await closeT1();
+});
+
+test("a bank check from an account needs an owner and a second person above the teller limit; payees are checked", async () => {
+  await openT1();
+  await ok(b, "teller", "deposit.owner", { deposit: bobAcct, customer: ann, role: "beneficiary" });
+  await refused(b, "teller", "visit.do", { customer: ann, steps: [{ type: "cash.out", deposit: bobAcct, amount: 1_000 }] }, /not for customer/);
+  await refused(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 1_000, from: bobAcct, payee: "Shop", buyer: ann }, /not an owner or signer/);
+  await ok(b, "teller", "deposit.owner", { deposit: bobAcct, customer: ann, role: "joint" });
+  await ok(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 1_000, from: bobAcct, payee: "Shop", buyer: ann });
+  await refused(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 1_000, from: bobAcct, payee: "Shop", buyerName: "Someone" }, /customer number of the account owner/);
+
+  const dana = await customer(b, "Dana", "person", { address: "4 Main St" });
+  const danaAcct = await open(b, dana, "checking", 1_000_000);
+  const big = await act(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 600_000, from: danaAcct, payee: "Friend", buyer: dana });
+  assert.equal(big.status, "waiting"); assert.match(big.why ?? "", /second person/);
+  const done = await answer(b, "boss2", big.key, true);
+  assert.equal(done.status, "done", done.error ?? "");
+  assert.equal((await one<{ buyer: string; from_account: string }>(b.pool, "select buyer, from_account from bank_check where number = $1", [(done.result as { check: string }).check]))!.buyer, dana);
+
+  const seen: string[] = [];
+  const probe: Area = { id: "payee-probe", look: async (_c, x) => { if (x.what === "payee") seen.push(x.name); } };
+  AREAS.push(probe);
+  try { await ok(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 1_000, from: bobAcct, payee: "Checked Payee", buyer: ann }); }
+  finally { AREAS.splice(AREAS.indexOf(probe), 1); }
+  assert.ok(seen.includes("Checked Payee"), "the payee name check hook was called");
+
+  const tBefore = await bal(b, T1);
+  const cashCheck = await ok<{ check: string }>(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 50_000, from: "cash", payee: "Shop", buyerName: "Cash Buyer" });
+  assert.equal(await bal(b, T1), tBefore + 50_000);
+  const vo = await act(b, "teller", "bankcheck.void", { number: cashCheck.check, why: "Sold by mistake" });
+  assert.equal(vo.status, "waiting");
+  assert.equal((await answer(b, "boss2", vo.key, true)).status, "done");
+  assert.equal((await one<{ status: string }>(b.pool, "select status from bank_check where number = $1", [cashCheck.check]))!.status, "void");
+  assert.equal(await bal(b, T1), tBefore, "voiding a cash-bought check takes the cash back out of the drawer");
+  await closeT1();
+});
+
+test("refusals by job are enforced", async () => {
+  await assert.rejects(act(b, "teller", "cash.setting", { name: "vault_limit", cents: 1 }), /job/);
+  await assert.rejects(act(b, "office", "cash.case", { case: 1, note: "Not my job" }), /job/);
+  await assert.rejects(act(b, "admin", "bankcheck.sell", { kind: "bank_check", amount: 1_000, from: "cash", payee: "Shop", buyerName: "Someone" }), /job/);
+  await assert.rejects(act(b, "watch", "branch.add", { name: "No branch" }), /job/);
+  await assert.rejects(act(b, "board", "vault.count", { counts: {} }), /job/);
+});
+
+test("a cash buyer is added up by customer number, name or ID, and every check of the day is in the log", async () => {
+  await openT1();
+  const day = await dayOf(b);
+  const first = await ok<{ check: string }>(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 299_900, from: "cash", payee: "Shop", buyer: ann });
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from instrument_log where day = $1", [day]))!.n, 0);
+  await refused(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 299_900, from: "cash", payee: "Shop", buyerName: "Ann" }, /needs the buyer's name/);
+  const second = await ok<{ check: string; log: number }>(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 299_900, from: "cash", payee: "Shop", buyerName: "Ann", buyerAddress: "1 Main St", buyerBorn: "1980-01-02", idKind: "Colorado driver license", idNumber: "D5554321" });
+  const log1 = await one<{ checks: { number: string }[]; total: number; id_last4: string }>(b.pool, "select checks, total, id_last4 from instrument_log where id = $1", [second.log]);
+  assert.equal(log1!.total, 599_800); assert.equal(log1!.id_last4, "4321");
+  assert.deepEqual(log1!.checks.map((c) => c.number).sort(), [first.check, second.check].sort());
+  const linked = await many<{ number: string }>(b.pool, "select number from bank_check where log_id = $1 order by number", [second.log]);
+  assert.equal(linked.length, 2);
+  const third = await ok<{ check: string; log: number }>(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 299_900, from: "cash", payee: "Shop", buyerName: "Ann Alias", buyerAddress: "1 Main St", buyerBorn: "1980-01-02", idKind: "Colorado driver license", idNumber: "D5554321" });
+  const log2 = await one<{ checks: { number: string }[]; total: number }>(b.pool, "select checks, total from instrument_log where id = $1", [third.log]);
+  assert.equal(log2!.total, 899_700); assert.equal(log2!.checks.length, 3, "all checks of the day are in the log");
+  assert.ok(log2!.checks.some((c) => c.number === first.check) && log2!.checks.some((c) => c.number === second.check) && log2!.checks.some((c) => c.number === third.check));
+  await closeT1();
+});
+
+test("a waiting drawer or machine count is refused when the balance changed since the count was asked", async () => {
+  await openT1();
+  const expected = await bal(b, T1);
+  const w = await act(b, "teller", "drawer.close", { drawer: T1, counts: greedyCounts(expected) });
+  assert.equal(w.status, "waiting");
+  await ok(b, "teller", "cash.in", { deposit: annAcct, amount: 1_000 });
+  const late = await answer(b, "boss2", w.key, true);
+  assert.equal(late.status, "refused"); assert.match(late.error ?? "", /Count again/);
+  assert.equal((await one<{ status: string }>(b.pool, "select status from drawer_session where drawer = $1 order by id desc limit 1", [T1]))!.status, "open");
+  await closeT1();
+
+  const m0 = await bal(b, "M-001");
+  const mc = await act(b, "teller", "machine.count", { machine: "M-001", counts: greedyCounts(m0) });
+  assert.equal(mc.status, "waiting");
+  await ok(b, "office", "machine.load", { machine: "M-001", amount: 10_000 });
+  const mLate = await answer(b, "boss2", mc.key, true);
+  assert.equal(mLate.status, "refused"); assert.match(mLate.error ?? "", /Count again/);
+  assert.equal(await bal(b, "M-001"), m0 + 10_000);
+});
+
+test("the vault count is compared with the books at the time of the first count", async () => {
+  const vault = await bal(b, "1000");
+  const c = await ok<{ count: number }>(b, "teller", "vault.count", { counts: greedyCounts(vault) });
+  await openT1(greedyCounts(50_000));
+  const conf = await ok<{ status: string; difference: number }>(b, "boss", "vault.confirm", { count: c.count, counts: greedyCounts(vault) });
+  assert.equal(conf.status, "confirmed"); assert.equal(conf.difference, 0);
+  await closeT1();
+  assert.equal(await bal(b, "1000"), vault);
+});
+
+test("closing a cash difference case needs a second person who did not count the cash", async () => {
+  await ok(b, "office", "cash.order", { branch: "BR-01", amount: 100_000, bags: ["BAG-A"], courier: "Practice Courier (pretend)" });
+  const arr = await ok<{ case: number }>(b, "teller", "cash.arrive", { order: "CO-0003", amount: 99_000, note: "Short one strap" });
+  const req = await act(b, "boss", "cash.case", { case: arr.case, note: "Counted again and settled" });
+  assert.equal(req.status, "waiting"); assert.match(req.why ?? "", /second person/);
+  assert.equal((await answer(b, "boss2", req.key, true)).status, "done");
+
+  await ok(b, "office", "cash.order", { branch: "BR-01", amount: 100_000, bags: ["BAG-B"], courier: "Practice Courier (pretend)" });
+  const arr2 = await ok<{ case: number }>(b, "boss", "cash.arrive", { order: "CO-0004", amount: 99_000, note: "Short one strap" });
+  const req2 = await act(b, "boss2", "cash.case", { case: arr2.case, note: "Write it off" });
+  assert.equal(req2.status, "waiting");
+  const bad = await answer(b, "boss", req2.key, true);
+  assert.equal(bad.status, "refused"); assert.match(bad.error ?? "", /person who counted/);
+  assert.equal((await one<{ status: string }>(b.pool, "select status from cash_case where id = $1", [arr2.case]))!.status, "open");
+});
+
+test("a night drop uses the deposit rules, and the large cash report sees night drops and unnamed buyers", async () => {
+  const d3 = await ok<{ drawer: string }>(b, "office", "drawer.add", { teller: "boss", branch: "BR-01", limit: 100_000_000 });
+  assert.equal(d3.drawer, "T-003");
+  await ok(b, "boss", "drawer.open", { drawer: "T-003", counts: greedyCounts(50_000_000) });
+  const gov = await customer(b, "City Fund", "government");
+  const govAcct = (await ok<{ deposit: string }>(b, "boss", "deposit.open", { customer: gov, product: "checking", amount: 50_000_000 })).deposit;
+  await ok(b, "boss", "drawer.close", { drawer: "T-003", counts: greedyCounts(await bal(b, "T-003")) });
+
+  const cert = (await ok<{ deposit: string }>(b, "teller", "deposit.open", { customer: carol, product: "cd12", amount: 50_000, from: carolAcct })).deposit;
+  await refused(b, "teller", "nightdrop.drop", { branch: "BR-01", bag: "ND-CERT", customer: carol, deposit: cert, amount: 10_000 }, /cannot add money to a certificate/);
+
+  const drop = (await ok<{ drop: number }>(b, "teller", "nightdrop.drop", { branch: "BR-01", bag: "ND-GOV", customer: gov, deposit: govAcct, amount: 1_000_000 })).drop;
+  await refused(b, "teller", "nightdrop.open", { drop, amount: 1_000_000 }, /Safe bonds/);
+
+  const day = await dayOf(b);
+  const carolDrop = (await ok<{ drop: number }>(b, "teller", "nightdrop.drop", { branch: "BR-01", bag: "ND-CAROL", customer: carol, deposit: carolAcct, amount: 1_500_000 })).drop;
+  await ok(b, "teller", "nightdrop.open", { drop: carolDrop, amount: 1_500_000 });
+  await openT1();
+  await ok(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 1_200_000, from: "cash", payee: "Landlord", buyerName: "Visitor Buyer", buyerAddress: "7 Road", buyerBorn: "1970-01-01", idKind: "Colorado driver license", idNumber: "D9998888" });
+  const rep = await REPORTS["large-cash"]!.run(b.pool, b, day, day);
+  assert.ok(rep.rows.some((r) => r[0] === day && r[1] === carol && r[2] === "Carol" && r[3] === "Cash in" && (r[4] as number) >= 1_500_000), "a night drop is cash of the customer");
+  assert.ok(rep.rows.some((r) => r[0] === day && r[1] === null && r[2] === "Visitor Buyer" && r[3] === "Cash in" && r[4] === 1_200_000), "a cash buyer who is not a customer is in the report");
+  await closeT1();
+});
+
+test("a visit receipt nets cash in and cash out; an unpaid box is late; proof finds bad records and ignores another area's unclear items", async () => {
+  await openT1();
+  const v = await ok<{ amount: number; lines: { what: string }[] }>(b, "teller", "visit.do", { customer: ann, steps: [{ type: "cash.in", deposit: annAcct, amount: 10_000 }, { type: "cash.out", deposit: annAcct, amount: 10_000 }] });
+  assert.equal(v.amount, 0); assert.deepEqual(v.lines.map((l) => l.what), ["Cash in", "Cash out"]);
+  const cb = await ok<{ amount: number }>(b, "teller", "visit.do", { customer: ann, steps: [{ type: "cashback", deposit: annAcct, amount: 50_000, back: 5_000 }] });
+  assert.equal(cb.amount, 45_000);
+  await closeT1();
+
+  const box = (await ok<{ box: string }>(b, "office", "box.add", { branch: "BR-02", size: "small" })).box;
+  await ok(b, "teller", "box.rentout", { box, renters: [bob] });
+  const todo = await cashArea.todo!(b.pool, await dayOf(b));
+  assert.ok(todo.some((x) => x.id === box && /rent has not been paid/.test(x.text)));
+
+  const day = await dayOf(b);
+  await b.pool.query("insert into machine_load (machine, day, staff, amount) values ('M-001', $1, 'teller', 5000)", [day]);
+  let bad = await cashArea.proof!(b.pool);
+  assert.ok(bad.some((x) => /Machine M-001/.test(x)), "proof fails when a machine record does not match the books");
+  await b.pool.query("delete from machine_load where machine = 'M-001' and amount = 5000 and not exists (select 1 from entry e where e.id = machine_load.entry)");
+
+  await openT1();
+  await b.pool.query("update drawer_session set open_total = open_total + 100 where drawer = $1 and status = 'open'", [T1]);
+  bad = await cashArea.proof!(b.pool);
+  assert.ok(bad.some((x) => x.includes(`Drawer ${T1}`)), "proof fails when an open drawer session does not match the books");
+  await b.pool.query("update drawer_session set open_total = open_total - 100 where drawer = $1 and status = 'open'", [T1]);
+  await closeT1();
+
+  await assert.rejects(tx(b.pool, async (q) => {
+    await post({ q, bank: b, day, staff: "system", command: null }, { kind: "other-area", memo: "Foreign unclear item" }, [[GL.unclearOut, 500], [GL.cash, -500]]);
+    assert.deepEqual(await cashArea.proof!(q), []);
+    throw new Error("rollback-probe");
+  }), /rollback-probe/);
+  await clean(b);
+});
+
+test("actions that move no paper money do not ask for a drawer; a cash loan payment keeps the drawer limit", async () => {
+  await openT1();
+  const dana = (await one<{ id: string }>(b.pool, "select id from customer where name = 'Dana'"))!.id;
+  const danaAcct = (await one<{ id: string }>(b.pool, "select id from deposit where customer = $1 order by id limit 1", [dana]))!.id;
+  const mv = await ok<{ entry: number }>(b, "teller", "move", { from: danaAcct, to: bobAcct, amount: 1_000 });
+  await ok(b, "boss", "entry.undo", { entry: mv.entry, why: "Wrong account" });
+  await closeT1();
+
+  await ok(b, "lender", "loan.rate", { loan: L, rate: "6.4" });
+  const n = (await one<{ n: number }>(b.pool, "select n from loan_event where loan = $1 and type = 'rate' order by n desc limit 1", [L]))!.n;
+  await ok(b, "boss", "loan.undo", { loan: L, n, why: "Wrong rate" });
+
+  await openT1(greedyCounts(9_900_000));
+  await refused(b, "teller", "loan.pay", { loan: L, amount: 150_000, from: "cash" }, /holds at most/);
+  await closeT1();
+});
+
+test("an approved waiting visit keeps the real ID number", { skip: "Needs command.secret from area-lock; enable after that merge" }, async () => {
+  await openT1();
+  const ivy = await customer(b, "Ivy", "person", { address: "5 Main St", born: "1982-02-03" });
+  const ivyAcct = await open(b, ivy, "checking", 700_000);
+  const o = await act(b, "teller", "visit.do", {
+    customer: ivy,
+    steps: [
+      { type: "bankcheck.sell", kind: "bank_check", amount: 300_000, from: "cash", payee: "Shop", buyer: ivy, buyerName: "Ivy", buyerAddress: "5 Main St", buyerBorn: "1982-02-03", idKind: "Colorado driver license", idNumber: "D7654321" },
+      { type: "cash.out", deposit: ivyAcct, amount: 600_000 },
+    ],
+  });
+  assert.equal(o.status, "waiting");
+  const done = await answer(b, "boss2", o.key, true);
+  assert.equal(done.status, "done", done.error ?? "");
+  const lg = await one<{ id_secret: string; id_last4: string }>(b.pool, "select id_secret, id_last4 from instrument_log where name = 'Ivy' order by id desc limit 1");
+  assert.equal(lg!.id_last4, "4321");
+  assert.equal(show(lg!.id_secret), "D7654321");
+  await closeT1();
 });
