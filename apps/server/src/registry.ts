@@ -13,6 +13,7 @@ export type Look =
   | { what: "customer"; name: string; customer: string }          // a new customer, or a new name
   | { what: "open"; customer: string; product: string }            // a new account
   | { what: "in" | "out"; deposit: DepositRow; amount: Cents; kind: string } // money comes into, or leaves, a customer's account
+  | { what: "cash"; acct: string; amount: Cents; way: "in" | "out"; kind: string } // paper money moves into, or out of, a cash account
   | { what: "payee"; name: string; amount: Cents; kind: string; customer: string | null }; // someone outside gets or sends money
 export interface Night { next: Day; monthEnd: boolean; yearEnd: boolean; businessDay: boolean }
 export interface LoanLook { customer: string; ownPart: Cents; rate: string; id?: string }
@@ -65,7 +66,7 @@ export interface Area {
   /** Rows that a new institution starts with, such as the table of legal keep times. Runs inside the setup transaction. */
   seed?: (q: Q) => Promise<void>;
   /** What happens in this area at a practice institution. */
-  practice?: { start?: (k: PracticeKit) => Promise<void>; day?: (k: PracticeKit) => Promise<void>; end?: (k: PracticeKit) => Promise<void> };
+  practice?: { start?: (k: PracticeKit) => Promise<void>; open?: (k: PracticeKit) => Promise<void>; day?: (k: PracticeKit) => Promise<void>; end?: (k: PracticeKit) => Promise<void> };
 }
 export const area = (a: Area): Area => a;
 export const AREAS: Area[] = [];

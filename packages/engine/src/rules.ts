@@ -92,6 +92,10 @@ export const RULES: readonly Rule[] = [
   r("dividend-form", BANKS, "Dividend tax form", "Send a form 1099-DIV for this much or more in a year.", "cents", "1000", "IRS instructions for Form 1099-DIV", "https://www.irs.gov/instructions/i1099div"),
   r("affiliate-all", ["npo"], "Dealings with the owner and its companies together", "All covered dealings with the owner and its companies, added together, may not be more than this part of the owners' money.", "percent", "20", "12 USC 371c(a)(1)", "https://www.law.cornell.edu/uscode/text/12/371c"),
   r("member-check-days", ["cu"], "How often to check members' accounts", "The supervisory committee must check members' passbooks and accounts against the books at least this often.", "calendar-days", "730", "12 CFR 715.8(a)", cfr("715.8")),
+  r("cash-instrument-log", ALL, "Log of bank checks bought with cash", "A bank check or money order bought with $3,000 or more in cash needs a log with the buyer and the check numbers.", "cents", "300000", "31 CFR 1010.415", "https://www.ecfr.gov/current/title-31/section-1010.415"),
+  r("lost-check-days", ALL, "Wait after a lost bank check", "A lost bank check claim is enforceable on this day after the date of the check, or later if claimed later.", "days", "90", "C.R.S. 4-3-312(b)(1)", "https://colorado.public.law/statutes/crs_4-3-312"),
+  r("unclaimed-check-days", ALL, "Old bank check goes to the unclaimed list", "An unpaid bank check is presumed abandoned about three years after it was issued.", "days", "1096", "C.R.S. 38-13-201(1)(m)", "https://colorado.public.law/statutes/crs_38-13-201"),
+  r("unclaimed-order-days", ALL, "Old money order goes to the unclaimed list", "An unpaid money order is presumed abandoned about seven years after it was issued.", "days", "2557", "C.R.S. 38-13-201(1)(b)", "https://colorado.public.law/statutes/crs_38-13-201"),
 ];
 export const ruleOn = (rules: readonly Rule[], id: string, kind: Kind, day: Day): Rule | undefined =>
   rules.filter((x) => x.id === id && x.kinds.includes(kind) && x.from <= day && (x.to === null || day <= x.to)).sort((a, b) => (a.from < b.from ? 1 : -1))[0];

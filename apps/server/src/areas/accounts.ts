@@ -3,12 +3,13 @@ import { addDays, dec, earlyPenalty, GL, nightInterest, RuleError, toCents, usd 
 import type { Cents, Day } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, date, def, from, id, money, rate, TELLERS, text } from "../define.ts";
-import { into, nextNo, no, openDeposit, publicMoneyOk } from "../work.ts";
+import { canDeposit, into, nextNo, no, openDeposit, publicMoneyOk } from "../work.ts";
 import { cashOf, getDeposit, mustHave, post } from "../ledger.ts";
 import { many, one } from "../db.ts";
 import { notePaid } from "../close.ts";
 import { hide } from "../secrets.ts";
 import { area, guard } from "../registry.ts";
+import { windowReceipt } from "./cash/helpers.ts";
 import { mustKnow } from "./customers/identity.ts";
 
 const UNDO = new Set(["cash-in", "cash-out", "check-in", "move"]);
@@ -28,7 +29,7 @@ export default area({ id: "accounts", commands: {
   }),
   "deposit.open": def({
     title: "Open an account", who: TELLERS, input: z.strictObject({ customer: id, product: text, amount: money, from: from.default("cash") }),
-    run: async (c, x) => ({ deposit: await openDeposit(c, x) }),
+    run: async (c, x) => { const deposit = await openDeposit(c, x); await windowReceipt(c, { what: "Open account", amount: x.amount, deposit, customer: x.customer }); return { deposit }; },
   }),
   "deposit.owner": def({
     title: "Add an owner to an account", who: TELLERS, input: z.strictObject({ deposit: id, customer: id, role: z.enum(["joint", "beneficiary"]) }),
@@ -56,10 +57,11 @@ export default area({ id: "accounts", commands: {
       const interest = toCents(dec(d.accrued)), pay = Math.max(0, interest);
       const kept = d.type === "certificate" && d.matures && d.rate ? Math.min(d.balance + pay, earlyPenalty(d.balance, d.rate, d.penalty_days, d.opened, c.day, d.matures)) : 0;
       const out = d.balance + pay - kept;
-      if (d.balance !== 0 || interest !== 0) await post(c, { kind: "close", memo: `Account ${deposit} closed${kept ? `, early penalty ${usd(kept)}` : ""}`, customer: d.customer }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.inFees, -kept], [await cashOf(c), -out]]);
+      if (d.balance !== 0 || interest !== 0) await post(c, { kind: "close", memo: `Account ${deposit} closed${kept ? `, early penalty ${usd(kept)}` : ""}`, customer: d.customer }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.inFees, -kept], [out !== 0 ? await cashOf(c) : GL.cash, -out]]);
       await c.q.query("update deposit set status = 'closed', closed = $2, accrued = 0 where id = $1", [deposit, c.day]);
       await notePaid(c, [deposit], [pay]);
-      return { paid: out, interest: pay, penalty: kept };
+      const receipt = await windowReceipt(c, { what: "Account closed", amount: out, deposit, customer: d.customer });
+      return { paid: out, interest: pay, penalty: kept, receipt };
     },
   }),
   "cash.in": def({
@@ -71,14 +73,15 @@ export default area({ id: "accounts", commands: {
         if (owed <= 0) throw new RuleError(`Account ${d.id} is closed.`);
         if (x.amount > owed) throw new RuleError(`Account ${d.id} is closed. Only ${usd(owed)} is owed.`);
       }
-      if (d.type === "certificate") throw new RuleError("You cannot add money to a certificate.");
-      return { entry: await into(c, d, x.amount, "cash-in", "Cash deposit") };
+      canDeposit(d);
+      const entry = await into(c, d, x.amount, "cash-in", "Cash deposit"), receipt = await windowReceipt(c, { what: "Cash deposit", amount: x.amount, deposit: d.id });
+      return { entry, receipt };
     },
   }),
   "cash.out": def({
     title: "Cash withdrawal", who: TELLERS, input: z.strictObject({ deposit: id, amount: money }),
     second: (c, x) => (x.amount > c.bank.cfg.tellerLimit ? `More than ${usd(c.bank.cfg.tellerLimit)} in cash needs a second person.` : null),
-    run: async (c, x) => { const d = await getDeposit(c, x.deposit); mustHave(d, x.amount); return { entry: await post(c, { kind: "cash-out", memo: "Cash withdrawal", customer: d.customer }, [[d.id, x.amount], [await cashOf(c), -x.amount]]) }; },
+    run: async (c, x) => { const d = await getDeposit(c, x.deposit); mustHave(d, x.amount); const entry = await post(c, { kind: "cash-out", memo: "Cash withdrawal", customer: d.customer }, [[d.id, x.amount], [await cashOf(c), -x.amount]]); const receipt = await windowReceipt(c, { what: "Cash withdrawal", amount: x.amount, deposit: d.id }); return { entry, receipt }; },
   }),
   "move": def({
     title: "Move money between accounts", who: TELLERS, input: z.strictObject({ from: id, to: id, amount: money }),
@@ -89,7 +92,8 @@ export default area({ id: "accounts", commands: {
       if (dst.type === "certificate") throw new RuleError("You cannot add money to a certificate.");
       const entry = await post(c, { kind: "move", memo: `Moved from ${x.from} to ${x.to}`, customer: src.customer }, [[x.from, x.amount], [x.to, -x.amount]]);
       await publicMoneyOk(c, dst);
-      return { entry };
+      const receipt = await windowReceipt(c, { what: "Money moved between accounts", amount: x.amount, deposit: x.from });
+      return { entry, receipt };
     },
   }),
   "entry.undo": def({
@@ -115,8 +119,9 @@ export default area({ id: "accounts", commands: {
       }
       await c.q.query("delete from hold where entry = $1", [x.entry]);
       // Cash goes back to the drawer of the person who does this now. A check that is still on its way comes off that list.
-      const cash = await cashOf(c);
-      return { entry: await post(c, { kind: "undo", memo: `Undo of entry ${e.id}: ${x.why}`, customer: e.customer, undoes: e.id }, lines.map((l) => [/^(1000|T-)/.test(l.acct) ? cash : l.acct, -l.amount])) };
+      const hasCash = lines.some((l) => l.acct === GL.cash || /^[TM]-/.test(l.acct));
+      const cash = hasCash ? await cashOf(c) : null;
+      return { entry: await post(c, { kind: "undo", memo: `Undo of entry ${e.id}: ${x.why}`, customer: e.customer, undoes: e.id }, lines.map((l) => [cash !== null && (l.acct === GL.cash || /^[TM]-/.test(l.acct)) ? cash : l.acct, -l.amount])) };
     },
   }),
   "product.rate": def({

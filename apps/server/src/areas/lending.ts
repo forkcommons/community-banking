@@ -9,6 +9,7 @@ import { activeLoan, firstDueFor, getLoan, moveLoan, mustPass, send, testLoan, t
 import type { BoughtRow } from "../loans.ts";
 import { loadRules, many, one } from "../db.ts";
 import { area } from "../registry.ts";
+import { windowReceipt } from "./cash/helpers.ts";
 
 export default area({ id: "lending", commands: {
   "loan.ask": def({
@@ -74,7 +75,7 @@ export default area({ id: "lending", commands: {
   }),
   "loan.pay": def({
     title: "Loan payment", who: TELLERS, input: z.strictObject({ loan: id, amount: money, from, principalOnly: z.boolean().default(false) }),
-    run: async (c, x) => ({ loan: x.loan, entry: await payLoan(c, x.loan, x.amount, x.from, x.principalOnly) }),
+    run: async (c, x) => { const entry = await payLoan(c, x.loan, x.amount, x.from, x.principalOnly); const receipt = await windowReceipt(c, { what: "Loan payment", amount: x.amount, loan: x.loan, from: x.from }); return { loan: x.loan, entry, receipt }; },
   }),
   "loan.undo": def({
     title: "Undo a loan payment", who: LENDERS, input: z.strictObject({ loan: id, n: z.number().int().positive(), why: text }), second: () => "Undoing a payment needs a second person.",

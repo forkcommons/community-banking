@@ -5,6 +5,7 @@ import accounts from "./accounts.ts";
 import board from "./board.ts";
 import books from "./books.ts";
 import cards from "./cards/index.ts";
+import cash from "./cash.ts";
 import checks from "./checks.ts";
 import customers from "./customers.ts";
 import house from "./house.ts";
@@ -13,4 +14,4 @@ import office from "./office.ts";
 import shared from "./shared.ts";
 import transfers from "./transfers.ts";
 
-register(shared, accounts, lending, transfers, cards, checks, office, house, board, books, customers);
+register(shared, accounts, cash, lending, transfers, cards, checks, office, house, board, books, customers);

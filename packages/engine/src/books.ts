@@ -8,7 +8,7 @@ import type { LoanState } from "./loan.ts";
 export type Group = "asset" | "debt" | "equity" | "income" | "cost";
 export interface GlAccount { code: string; name: string; group: Group; detail: boolean; byHand: boolean }
 export const GL = {
-  cash: "1000", fed: "1005", checksOut: "1006", otherBanks: "1008", fromPartners: "1010", safeBonds: "1100", localBonds: "1110", bondInterest: "1120",
+  cash: "1000", cashOnWay: "1002", fed: "1005", checksOut: "1006", otherBanks: "1008", fromPartners: "1010", safeBonds: "1100", localBonds: "1110", bondInterest: "1120",
   loans: "1200", partsSold: "1205", partsBought: "1210", loanInterest: "1220", loanFees: "1230", lines: "1240", lineInterest: "1245", reserve: "1290",
   takenBack: "1300", buildings: "1310", wear: "1315", paidAhead: "1320", owedToUs: "1330", unclearOut: "1400",
   deposits: "2000", depositInterest: "2100", toPartners: "2200", partnerInterest: "2210", transfersOut: "2300",
@@ -62,7 +62,7 @@ const MORE: readonly string[] = [
   "5476 Customer refunds", "5477 Other small costs",
 ];
 export const CHART: readonly GlAccount[] = [
-  a("1000", "Cash in the vault and the drawers", "asset", { detail: true }), a("1005", "Our account at the Federal Reserve", "asset", { byHand: true }), a("1006", "Checks on their way to other banks", "asset"), a("1008", "Our money at other banks", "asset", { detail: true, byHand: true }), a("1010", "Owed to us by partner lenders", "asset"),
+  a("1000", "Cash in the vault and the drawers", "asset", { detail: true }), a("1002", "Cash on the way", "asset"), a("1005", "Our account at the Federal Reserve", "asset", { byHand: true }), a("1006", "Checks on their way to other banks", "asset"), a("1008", "Our money at other banks", "asset", { detail: true, byHand: true }), a("1010", "Owed to us by partner lenders", "asset"),
   a("1100", "US government bonds", "asset"), a("1110", "Local government bonds", "asset"), a("1120", "Bond interest earned, not yet received", "asset"),
   a("1200", "Loans", "asset", { detail: true }), a("1205", "Parts of our loans that partners own", "asset"), a("1210", "Our parts of partners' loans", "asset"),
   a("1220", "Loan interest earned, not yet paid", "asset"), a("1230", "Late fees not yet paid", "asset"), a("1240", "Credit lines, the part in use", "asset", { detail: true }), a("1245", "Credit line interest earned, not yet paid", "asset"), a("1290", "Set aside for bad loans", "asset", { byHand: true }),
