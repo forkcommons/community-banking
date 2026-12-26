@@ -1,7 +1,7 @@
 // Services that every area can use. Each one takes the open work (Ctx), so it is kept or lost together with the rest of the command.
 import { RuleError } from "@cb/engine";
 import type { Day } from "@cb/engine";
-import { many, one } from "./db.ts";
+import { one } from "./db.ts";
 import type { Role } from "./define.ts";
 import type { Ctx } from "./ledger.ts";
 import { sha256 } from "./secrets.ts";
@@ -30,14 +30,18 @@ export async function addDocument(c: Ctx, d: { customer: string | null; about?: 
   if (!TYPES.includes(d.type)) throw new RuleError("Only PDF, PNG, JPEG and plain text can be kept.");
   const data = Buffer.from(d.data, "base64");
   if (!data.length || data.length > 4_000_000) throw new RuleError("The file is empty, or larger than 4 MB.");
-  return (await one<{ id: number }>(c.q, "insert into document (customer, about, name, type, size, sha256, data, day, keep_until, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id", [d.customer, d.about ?? null, d.name, d.type, data.length, sha256(data.toString("base64")), data, c.day, d.keepUntil ?? null, by(c)]))!.id;
+  return (await one<{ id: number }>(c.q, "insert into document (customer, about, name, type, size, sha256, data, day, keep_until, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id", [d.customer, d.about ?? null, d.name, d.type, data.length, sha256(data), data, c.day, d.keepUntil ?? null, by(c)]))!.id;
 }
 
 export interface Block { deposit: string; way: "in" | "out" | "both"; kind: string; why: string; until?: Day | null }
 export async function addBlock(c: Ctx, b: Block): Promise<number> { return (await one<{ id: number }>(c.q, "insert into block (deposit, way, kind, why, from_day, until, made_by) values ($1,$2,$3,$4,$5,$6,$7) returning id", [b.deposit, b.way, b.kind, b.why, c.day, b.until ?? null, by(c)]))!.id; }
 export async function liftBlock(c: Ctx, id: number): Promise<void> { if (!(await c.q.query("update block set lifted = $2, lifted_by = $3 where id = $1 and lifted is null", [id, c.day, by(c)])).rowCount) throw new RuleError("There is no such block, or it was lifted already."); }
+/** Why a block stops this money, or null. Work at night must ask this first, because a refusal there stops the whole close. */
+export async function blockOn(c: Ctx, deposit: string, way: "in" | "out"): Promise<string | null> {
+  return (await one<{ why: string }>(c.q, "select why from block where deposit = $1 and lifted is null and (until is null or until >= $2) and way in ('both', $3) order by id limit 1", [deposit, c.day, way]))?.why ?? null;
+}
 /** Stops money that a block does not allow. Work of the program with `forced` does not come here. */
 export async function notBlocked(c: Ctx, deposit: string, way: "in" | "out"): Promise<void> {
-  const b = await many<{ why: string }>(c.q, "select why from block where deposit = $1 and lifted is null and (until is null or until >= $2) and way in ('both', $3) order by id limit 1", [deposit, c.day, way]);
-  if (b[0]) throw new RuleError(`Account ${deposit} is blocked. ${b[0].why}`);
+  const why = await blockOn(c, deposit, way);
+  if (why !== null) throw new RuleError(`Account ${deposit} is blocked. ${why}`);
 }
