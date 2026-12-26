@@ -322,7 +322,7 @@ export default area({ id: "access",
     const kind = c.bank.cfg.kind, days = Number(ruleOn(await loadRules(c.q, kind), "cd-notice", kind, c.day)!.value);
     const due = await many<{ id: string; customer: string; name: string; months: number; penalty_days: number; min_balance: Cents; matures: Day; at_end: string; rate: string | null }>(c.q, `select d.id, d.customer, p.name, p.months, p.penalty_days, p.min_balance, d.matures, d.at_end,
       (select r.rate from product_rate r where r.product = p.id and r.from_day <= $1 order by r.from_day desc limit 1) rate
-      from deposit d join product p on p.id = d.product where p.type = 'certificate' and d.status = 'open' and d.at_end <> 'wait' and d.matures > $1 and d.matures <= $2
+      from deposit d join product p on p.id = d.product where p.type = 'certificate' and d.status = 'open' and d.matures > $1 and d.matures <= $2
       and not exists (select 1 from letter l where l.kind = 'certificate-end' and l.about = d.id and l.day >= d.matures - 90) order by d.id`, [n.next, addDays(n.next, days)]);
     for (const d of due) await addLetter(c, { customer: d.customer, about: d.id, kind: "certificate-end", title: `Your certificate ${d.id} ends on ${d.matures}`, body: [
       `Your ${d.name.toLowerCase()}, number ${d.id}, ends on ${d.matures}.`,

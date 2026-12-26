@@ -32,7 +32,14 @@ try {
   assert.notEqual(spawnSync("bash", [join(here, "verify.sh"), file], { env: { ...env, CB_BACKUP_KEY_FILE: join(work, "other.key") } }).status, 0); done("another key does not open it");
   const far = `${userInfo().username}@localhost:${join(work, "second")}`;
   if (spawnSync("ssh", ["-o", "BatchMode=yes", `${userInfo().username}@localhost`, "true"]).status === 0) { assert.match(sh("copy.sh", [file], { CB_COPY_TO: far }), /copied/); done("the copy over ssh (to this machine itself)"); }
-  else console.log(`NOT TESTED: copy.sh over ssh. ${hostname()} does not take ssh from itself.`);
+  else {
+    // Stand-ins for ssh and scp that work on this machine. They try the steps of copy.sh, not the network.
+    writeFileSync(join(work, "ssh"), '#!/usr/bin/env bash\nshift 3; bash -c "$*"\n', { mode: 0o755 });
+    writeFileSync(join(work, "scp"), '#!/usr/bin/env bash\nshift 3; n=$#; to=${!n}; cp "${@:1:n-1}" "${to#*:}"\n', { mode: 0o755 });
+    assert.match(sh("copy.sh", [file], { CB_COPY_TO: far, PATH: `${work}:${process.env["PATH"]}` }), /copied/); done("the steps of the copy, with stand-ins for ssh and scp");
+    console.log(`NOT TESTED: copy.sh over a real network. ${hostname()} does not take ssh from itself.`);
+  }
+  assert.notEqual(spawnSync("bash", [join(here, "copy.sh"), file], { env: { ...env, CB_COPY_TO: join(work, "same") } }).status, 0); done("a folder on the same machine is not accepted as a second machine");
 
   sh("roles.sh", [db]);
   sql(db, `alter role ${app} password '${password}'`);
