@@ -194,7 +194,7 @@ function NpoOwner({ d }: { d: { ownersMoney: number; covered: number; limits: { 
     <Table heads={["Limit", "Most allowed", "Now", "Status"]} rows={d.limits.map((l) => [`${l.value}% (${l.cite})`, full(l.max), full(d.covered), d.covered > l.max ? `${ICON.fail} Over` : `${ICON.pass} Within`])} />
     <h2>Loans to the owner</h2>
     <p>Rate of the owner's loans against the average rate of the other loans: {d.otherLoanRate ? `${d.otherLoanRate}% for others` : "no other loans yet"}.</p>
-    <Table heads={["Loan", "Who", "Status", "Rate"]} rows={d.ownLoans.map((l) => [l.id, l.name, l.status, `${l.rate}%`])} />
+    <Table heads={["Loan or line", "Who", "Status", "Rate"]} rows={d.ownLoans.map((l) => [l.id, l.name, l.status, `${l.rate}%`])} />
     <h2>Dealings with the owner</h2>
     <Table heads={["Number", "Day", "Owner", "Kind", "What", "Amount", "Who pays", "Market price", "Terms"]} rows={d.dealings.map((x) => [String(x.id), date(x.day), x.owner, x.kind, x.what, full(x.amount), x.bank_pays ? "Bank" : "Owner", x.market === null ? "Not given" : full(x.market), x.market === null ? "" : (x.bank_pays ? x.amount <= x.market : x.amount >= x.market) ? "Market terms" : "Not on market terms"])} />
     <p><Link page="reports" id="owner-report">The report for the nonprofit&apos;s board</Link></p>

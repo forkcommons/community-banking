@@ -11,7 +11,7 @@ import { available, DEPOSIT, getDeposit, post } from "../ledger.ts";
 import type { Ctx, DepositRow } from "../ledger.ts";
 import { loadRules, many, one } from "../db.ts";
 import type { Q } from "../db.ts";
-import { NORMAL, addDocument, addLetter, addTask, blockOn, finishTask } from "../shared.ts";
+import { NORMAL, addDocument, addLetter, addTask, blockOn, finishTask, sendLetter } from "../shared.ts";
 import { sha256 } from "../secrets.ts";
 import { unclear } from "../unclear.ts";
 import { windowReceipt } from "./cash/helpers.ts";
@@ -20,11 +20,18 @@ import { coverFromLine, lineRoom } from "./plans/lines.ts";
 import { takeFee, takeFeeEntry } from "../fees.ts";
 import { into } from "../work.ts";
 import { ADDRESS } from "./loancare/common.ts";
-import { keepPaidCopies } from "./checks/picture.ts";
+import { keepPaidCopies, onePage } from "./checks/picture.ts";
+import { notify, watchers } from "./online/core.ts";
 import { noteChange } from "../limits.ts";
 import { area } from "../registry.ts";
 
 type CheckKind = "government" | "bank" | "own" | "other";
+/** The hour of the day at the bank now. A bank day comes from the books, but the set hour of an answer needs a real clock. Tests set it. */
+export const clock = { hour: (): number => Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: "America/Denver" }).format(new Date())) };
+/** The most letters of one stored picture (about 1 MB), and the most checks in one picture file, so that the file stays small enough to hold. */
+export const PICTURE_LETTERS = 1_400_000, FILE_CHECKS = 50;
+export const TOO_LARGE = "That picture is too large. Take it again at a smaller size, up to 1 MB.";
+const OWN_WAIT = "Waits for a second person: it is the account of the person who loaded the file";
 interface Setting { match_hour: number; stop_fee: Cents; return_fee: Cents; picture_limit_day: Cents; picture_limit_item: Cents; checkbook_fee: Cents }
 interface CheckRow {
   id: number; deposit: string; customer: string; routing: string; account: string; number: string; amount: Cents; kind: CheckKind; day: Day; state: string;
@@ -35,7 +42,7 @@ interface CheckRow {
 interface OnUsRow {
   id: number; file: number; n: number; check_no: string; account: string; amount: Cents; payee: string; written: Day | null; day: Day; state: string;
   reason: string | null; warning: string | null; deposit: string | null; entry: number | null; fee: Cents; match_id: number | null;
-  bank_check: boolean; decided_by: string | null; decided: Day | null; check_item: number | null;
+  bank_check: boolean; decided_by: string | null; decided: Day | null; check_item: number | null; answer_day: Day | null;
 }
 /** The end day of a stop that lasts until the customer takes it back. */
 const NO_END = "9999-12-31";
@@ -227,9 +234,9 @@ async function queueOwnCheck(c: Ctx, checkId: number, x: TakeInput): Promise<voi
   const lists = await matchLists(c, drawer.id), warning = await checkbookWarning(c, drawer.id, x.number), short = available(drawer) < x.amount;
   const line = ownLine(c, x.number, drawer.number, x.amount);
   if (lists.length && !onList(lists, x.number, x.amount)) {
-    const s = await setting(c), warn = [warning, short ? "There is not enough money in the account." : null].filter(Boolean).join(" ") || null;
+    const warn = [warning, short ? "There is not enough money in the account." : null].filter(Boolean).join(" ") || null;
     const onId = await addOnUs(c, null, 0, line, "match", { reason: "Not on the business's list", warning: warn, deposit: drawer.id, match_id: lists[0]!.id, check_item: checkId });
-    await addTask(c, { area: "checks", text: `Say yes or no to check ${x.number} of ${usd(x.amount)} from account ${drawer.id} by ${hourText(s.match_hour)}. No answer sends it back.`, due: c.day, who: "operations", page: "checks-match", about: `on_us-${onId}` });
+    await askBusiness(c, { id: onId, check_no: x.number, amount: x.amount, deposit: drawer.id }, drawer);
   } else if (short) {
     const onId = await addOnUs(c, null, 0, line, "decision", { reason: "Not enough money", warning, deposit: drawer.id, check_item: checkId });
     await addTask(c, { area: "checks", text: `Decide on check ${x.number} of ${usd(x.amount)} from account ${drawer.id} today: pay it or send it back. No answer sends it back.`, due: c.day, who: "operations", page: "checks", about: `on_us-${onId}` });
@@ -360,12 +367,17 @@ async function returnDeposited(c: Ctx, checkId: number, why: string, fee: Cents)
   if (item && ["taken", "sent", "cleared"].includes(item.state)) await returnCheck(c, item, why, fee);
 }
 
+const REASON_ES: Record<string, string> = {
+  "Account closed": "La cuenta está cerrada", "Stop payment": "Usted detuvo el pago", "Not enough money": "No había suficiente dinero",
+  "No answer by the set hour, so it went back": "No hubo respuesta a tiempo, así que se devolvió", "Business said no (not on its list)": "El negocio dijo que no (no está en su lista)",
+  "We could not pay it from this account": "No pudimos pagarlo desde esta cuenta", "The rules of this account do not allow this payment": "Las reglas de esta cuenta no permiten este pago",
+};
 async function returnOutLetter(c: Ctx, o: OnUsRow, d: DepositRow | undefined, reason: string, fee: Cents): Promise<void> {
   if (!d) return;
   const lang = await langOf(c.q, d.customer);
   await write(c, ({ es }) => ({ customer: d.customer, kind: "return-out", title: es ? "Un cheque que usted escribió volvió sin pagar" : "A check you wrote came back unpaid", about: `on_us-${o.id}`, body: es ? [
     `Un cheque de ${usd(o.amount)} (número ${o.check_no}) escrito contra su cuenta ${d.id} volvió sin pagar el ${c.day}.`,
-    `La razón es: ${reason}.${fee > 0 ? ` Cobramos a su cuenta un cargo por cheque devuelto de ${usd(fee)}.` : ""}`,
+    `La razón es: ${REASON_ES[reason] ?? reason}.${fee > 0 ? ` Cobramos a su cuenta un cargo por cheque devuelto de ${usd(fee)}.` : ""}`,
     "Si cree que esto es un error, avísenos.",
   ] : [
     `A check for ${usd(o.amount)} (number ${o.check_no}) that was written on your account ${d.id} came back unpaid on ${c.day}.`,
@@ -396,14 +408,29 @@ function parseFile(content: string, today: Day): FileCheck[] {
   return out;
 }
 
-function pictureFile(routing: string, day: Day, items: CheckRow[]): string {
+async function pictureFile(c: Ctx, day: Day, items: CheckRow[]): Promise<string> {
   // Simple documented text form. The real picture standard, X9.100-187, is not free and this is not it.
-  return [`CHECKPICTURE 1 ${routing} ${day}`, ...items.map((i) => `${i.id}|${i.number}|${i.routing}|${i.account}|${i.amount}|${i.kind}`)].join("\n") + "\n";
+  // Each line carries the stored front and back pictures. A check taken at the window without a picture gets a drawn one that says it is made up.
+  const docIds = items.flatMap((i) => [i.front_doc, i.back_doc].filter((x): x is number => x !== null));
+  const docs = docIds.length ? new Map((await many<{ id: number; type: string; data: Buffer }>(c.q, "select id, type, data from document where id = any($1)", [docIds])).map((d) => [d.id, d])) : new Map<number, { id: number; type: string; data: Buffer }>();
+  const img = (id: number | null): { type: string; data: string } | null => { const d = id === null ? undefined : docs.get(id); return d ? { type: d.type, data: d.data.toString("base64") } : null; };
+  const lines = items.map((i) => {
+    const front = img(i.front_doc) ?? { type: "application/pdf", data: onePage([
+      [24, 182, 12, `${c.bank.cfg.name} (made up)`], [330, 182, 12, `No. ${i.number}`], [280, 160, 11, `Date: ${i.day}`],
+      [24, 130, 11, `Pay to the order of: ${i.kind} check`], [320, 130, 13, usd(i.amount)],
+      [24, 80, 11, `Routing ${i.routing}   Account ${i.account}   Check ${i.number}`],
+      [24, 48, 11, "A made-up picture of a check taken at the window. No picture was stored."],
+      [24, 24, 9, `Check deposit ${i.id}, taken on ${i.day}. This picture is made up.`],
+    ]).toString("base64") };
+    const back = img(i.back_doc);
+    return `${i.id}|${i.number}|${i.routing}|${i.account}|${i.amount}|${i.kind}|${front.type}|${front.data}|${back?.type ?? ""}|${back?.data ?? ""}`;
+  });
+  return [`CHECKPICTURE 1 ${c.bank.cfg.routing} ${day}`, ...lines].join("\n") + "\n";
 }
 
-async function addOnUs(c: Ctx, file: number | null, n: number, line: FileCheck, state: string, more: { reason?: string | null; warning?: string | null; deposit?: string | null; entry?: number | null; fee?: Cents; match_id?: number | null; bank_check?: boolean; decided_by?: string | null; check_item?: number | null } = {}): Promise<number> {
-  const r = await one<{ id: number }>(c.q, "insert into on_us (file, n, check_no, account, amount, payee, written, day, state, reason, warning, deposit, entry, fee, match_id, bank_check, decided_by, decided, check_item) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) returning id",
-    [file, n, line.checkNo, line.account, line.amount, line.payee, line.written, c.day, state, more.reason ?? null, more.warning ?? null, more.deposit ?? null, more.entry ?? null, more.fee ?? 0, more.match_id ?? null, more.bank_check ?? line.bankCheck, more.decided_by ?? null, more.decided_by ? c.day : null, more.check_item ?? null]);
+async function addOnUs(c: Ctx, file: number | null, n: number, line: FileCheck, state: string, more: { reason?: string | null; warning?: string | null; deposit?: string | null; entry?: number | null; fee?: Cents; match_id?: number | null; bank_check?: boolean; decided_by?: string | null; check_item?: number | null; answer_day?: Day } = {}): Promise<number> {
+  const r = await one<{ id: number }>(c.q, "insert into on_us (file, n, check_no, account, amount, payee, written, day, state, reason, warning, deposit, entry, fee, match_id, bank_check, decided_by, decided, check_item, answer_day) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) returning id",
+    [file, n, line.checkNo, line.account, line.amount, line.payee, line.written, c.day, state, more.reason ?? null, more.warning ?? null, more.deposit ?? null, more.entry ?? null, more.fee ?? 0, more.match_id ?? null, more.bank_check ?? line.bankCheck, more.decided_by ?? null, more.decided_by ? c.day : null, more.check_item ?? null, more.answer_day ?? null]);
   return r!.id;
 }
 
@@ -426,6 +453,44 @@ async function checkbookWarning(c: Ctx, deposit: string, checkNo: string): Promi
   return ranges.length ? `Check number ${checkNo} is outside the checkbook ranges ordered for this account.` : `No checkbook was ordered for this account, so check number ${checkNo} is not in an ordered range.`;
 }
 
+/** What this account does when a check is not on the business's list and nobody answers before the close. */
+async function standingChoice(c: Ctx, deposit: string): Promise<"pay" | "return"> {
+  return (await one<{ choice: "pay" | "return" }>(c.q, "select choice from check_choice where deposit = $1", [deposit]))?.choice ?? "return";
+}
+
+/** Tells the business the same day: a letter in its language, and a message in online banking for each person who may see the account. */
+async function askBusiness(c: Ctx, o: { id: number; check_no: string; amount: Cents; payee?: string | null; deposit: string }, d: DepositRow, until: Day = c.day): Promise<void> {
+  const today = until === c.day, when = today ? "today" : `on ${until}`, cuando = today ? "de hoy" : `del ${until}`;
+  const s = await setting(c), choice = await standingChoice(c, d.id);
+  await addTask(c, { area: "checks", text: `Say yes or no to check ${o.check_no} of ${usd(o.amount)} from account ${d.id} by ${hourText(s.match_hour)} ${when}. The business can answer in online banking. No answer uses the account's standing choice (${choice === "pay" ? "pay" : "send it back"}).`, due: until, who: "operations", page: "checks-match", about: `on_us-${o.id}` });
+  const lang = await langOf(c.q, d.customer);
+  const letter = await write(c, ({ T }) => ({
+    customer: d.customer, kind: "match", title: T("A check is not on your list", "Un cheque no está en su lista"), about: `on_us-${o.id}`,
+    body: [
+      T(`A check for ${usd(o.amount)} (number ${o.check_no}) came to us on ${c.day} against account ${d.id}. It is not on the list of checks that your business gave us.`, `Un cheque de ${usd(o.amount)} (número ${o.check_no}) llegó el ${c.day} contra la cuenta ${d.id}. No está en la lista de cheques que su negocio nos dio.`),
+      T(`Please answer in online banking before ${hourText(s.match_hour)} ${when}: yes to pay it, or no to send it back. You can also call us or come to the bank.`, `Por favor responda en la banca en línea antes de las ${hourText(s.match_hour)} ${cuando}: sí para pagarlo, o no para devolverlo. También puede llamarnos o venir al banco.`),
+      T(`If we have no answer by then, we will follow the standing choice for this account: ${choice === "pay" ? "pay it" : "send it back"}.`, `Si no recibimos respuesta a tiempo, seguiremos la decisión fija de esta cuenta: ${choice === "pay" ? "pagarlo" : "devolverlo"}.`),
+    ],
+  }), lang);
+  await sendLetter(c, letter, "mail");
+  for (const u of await watchers(c.q, d.customer, d.id)) await notify(c.q, u.id, "A check is not on your list", `Check ${o.check_no} for ${usd(o.amount)} from account ending ${d.number.slice(-4)} is not on the list that your business gave us. Answer yes or no in online banking before ${hourText(s.match_hour)} ${when}. With no answer, your business's standing choice applies.`);
+}
+
+/** Only an owner of the business, or a member with the right to pay from this account, can answer for its check. */
+async function mayAnswerOnline(q: Q, user: string | null, deposit: string): Promise<void> {
+  const u = user ? await one<{ id: string; customer: string; role: string; status: string; locked: Day | null }>(q, "select id, customer, role, status, locked from online_user where id = $1", [user]) : undefined;
+  if (!u || u.status !== "active" || u.locked) throw new RuleError("There is no such account.");
+  const d = await one<{ customer: string; status: string; type: string }>(q, "select d.customer, d.status, p.type from deposit d join product p on p.id = d.product where d.id = $1", [deposit]);
+  if (!d || d.customer !== u.customer) throw new RuleError("There is no such account.");
+  if (d.status !== "open") throw new RuleError("This account is closed.");
+  if (d.type === "certificate") throw new RuleError("Money in a certificate must stay until it ends.");
+  if (u.role === "member") {
+    const r = await one<{ may_see: boolean; may_pay: boolean }>(q, 'select may_see, may_pay from online_right where "user" = $1 and account = $2', [u.id, deposit]);
+    if (!r?.may_see) throw new RuleError("There is no such account.");
+    if (!r.may_pay) throw new RuleError("Your business did not give you this right.");
+  }
+}
+
 /** Pays a check drawn on us, or sends it back if the customer has not enough money and no person says yes. */
 async function payOnUs(c: Ctx, o: OnUsRow, d: DepositRow, memo: string): Promise<number> {
   if (o.check_item) {
@@ -442,16 +507,128 @@ async function otherSideFee(c: Ctx, o: OnUsRow, charged: Cents, s: Setting): Pro
   const it = await one<{ deposit: string }>(c.q, "select deposit from check_item where id = $1", [o.check_item]);
   return it?.deposit === o.deposit ? 0 : s.return_fee;
 }
-/** The close of the day: default answer is "return" for checks that wait (UCC 4-302, midnight deadline). */
-async function closeOnUs(c: Ctx, o: OnUsRow, s: Setting, closed = false): Promise<void> {
+interface WaitingResult { item: number; state: string; entry?: number; fee?: number }
+/** Pays a check that waited for an answer. Used by a person, by the business in online banking, and by the account's standing choice. */
+async function payWaiting(c: Ctx, o: OnUsRow, why: string | undefined, decidedBy: string | null, memo = `Check ${o.check_no} paid after a person said yes`, staff = true): Promise<WaitingResult> {
+  let d = o.deposit ? await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [o.deposit]) : undefined;
+  if (!d || d.status !== "open") throw new RuleError("The account is closed. Send the check back instead.");
+  if (d.type === "certificate") throw new RuleError("A check cannot be paid from a certificate account. Send it back instead.");
+  if (await stopped(c, d.id, { check: o.check_no })) throw new RuleError("The customer stopped this check. Send it back instead.");
+  if (available(d) < o.amount && (await coverFromLine(c, d.id, o.amount))) d = (await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [d.id]))!;
+  const short = available(d) < o.amount;
+  // A business or a standing choice only says that the check is real. Without the money, staff decide, as for every other check.
+  if (short && !staff) {
+    await c.q.query("update on_us set state = 'decision', reason = 'Not enough money', warning = 'There is not enough money in the account.', answer_day = null where id = $1", [o.id]);
+    await finishTask(c, "checks", `on_us-${o.id}`);
+    await addTask(c, { area: "checks", text: `Decide on check ${o.check_no} of ${usd(o.amount)} from account ${d.id} today: pay it or send it back. No answer sends it back.`, due: c.day, who: "operations", page: "checks", about: `on_us-${o.id}` });
+    return { item: o.id, state: "decision" };
+  }
+  const reason = why ?? (o.state === "match" ? (short ? "Business said yes; paid anyway, overdraft" : "Business said yes") : o.reason === OWN_WAIT ? "Paid after a second person looked" : "Paid anyway, overdraft");
+  const entry = await payOnUs(c, o, d, memo);
+  await c.q.query("update on_us set state = 'paid', entry = $2, reason = $3, decided_by = $4, decided = $5 where id = $1", [o.id, entry, reason, decidedBy, c.day]);
+  await finishTask(c, "checks", `on_us-${o.id}`);
+  return { item: o.id, state: "paid", entry };
+}
+/** Sends a check that waited for an answer back to the depositor. */
+async function returnWaiting(c: Ctx, o: OnUsRow, why: string | undefined, decidedBy: string | null, closed = false): Promise<WaitingResult> {
+  const s = await setting(c), d = o.deposit ? await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [o.deposit]) : undefined;
   const want = o.state === "decision" && !closed ? s.return_fee : 0;
-  const reason = closed ? "Account closed" : o.state === "match" ? "No answer by the set hour, so it went back" : "Not enough money";
-  const d = o.deposit ? await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [o.deposit]) : undefined;
+  const reason = why ?? (o.state === "match" ? "Business said no (not on its list)" : "Not enough money");
   const fee = want > 0 && o.deposit && d ? await takeFee(c, o.deposit, "returned", `Check ${o.check_no} came back unpaid (item ${o.id})`, want, true) : 0;
-  await c.q.query("update on_us set state = 'returned', reason = $2, fee = $3 where id = $1", [o.id, reason, fee]);
+  await c.q.query("update on_us set state = 'returned', reason = $2, fee = $3, decided_by = $4, decided = $5 where id = $1", [o.id, reason, fee, decidedBy, c.day]);
   await returnOutLetter(c, o, d, reason, fee);
   await finishTask(c, "checks", `on_us-${o.id}`);
   if (o.check_item) await returnDeposited(c, o.check_item, reason, await otherSideFee(c, o, fee, s));
+  return { item: o.id, state: "returned", fee };
+}
+/** The close of the day: a check that waits goes back, unless the account's standing choice is to pay (UCC 4-302, midnight deadline). */
+async function closeOnUs(c: Ctx, o: OnUsRow, s: Setting, closed = false): Promise<void> {
+  // A check of the loader's own account is good when the money is there: nobody has to bounce it for that.
+  const own = o.state === "decision" && o.reason === OWN_WAIT;
+  if (!closed && o.deposit && (own || (o.state === "match" && (await standingChoice(c, o.deposit)) === "pay"))) {
+    await c.q.query("savepoint on_us_default");
+    try {
+      const why = own ? "Paid at the close: nobody else decided" : "No answer today: the account's standing choice is to pay";
+      const r = await payWaiting(c, o, why, null, own ? `Check ${o.check_no} paid at the close` : `Check ${o.check_no} paid: the account's standing choice`, false);
+      await c.q.query("release savepoint on_us_default");
+      if (r.state === "decision") await returnWaiting(c, { ...o, state: "decision" }, "Not enough money", null);
+      return;
+    } catch (e) {
+      if (!(e instanceof RuleError)) throw e;
+      await c.q.query("rollback to savepoint on_us_default");
+      // The sentence of the refusal is for staff. The letter gets words for a customer.
+      const d = await one<{ status: string }>(c.q, "select status from deposit where id = $1", [o.deposit]);
+      await returnWaiting(c, o, d?.status !== "open" ? "Account closed" : (await stopped(c, o.deposit, { check: o.check_no })) ? "Stop payment" : "We could not pay it from this account", null);
+      return;
+    }
+  }
+  const reason = closed ? "Account closed" : o.state === "match" ? "No answer by the set hour, so it went back" : "Not enough money";
+  await returnWaiting(c, o, reason, null, closed);
+}
+
+async function isOwn(c: Ctx, deposit: string): Promise<boolean> {
+  try { await notOwn(c.q, c.staff, { id: deposit }); return false; } catch (e) { if (e instanceof RuleError) return true; throw e; }
+}
+
+/** A line that broke a rule keeps its account, and the holder and staff are told, as for other returns. */
+async function ruleReturn(c: Ctx, file: number, n: number, line: FileCheck, why: string): Promise<void> {
+  const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [line.account]);
+  const onId = await addOnUs(c, file, n, line, "returned", { reason: why, ...(d ? { deposit: d.id } : {}) });
+  if (!d) return;
+  await returnOutLetter(c, { id: onId, amount: line.amount, check_no: line.checkNo } as OnUsRow, d, "The rules of this account do not allow this payment", 0);
+  await addTask(c, { area: "checks", text: `Check ${line.checkNo} of ${usd(line.amount)} from account ${d.id} was sent back by a rule: ${why}`, due: c.day, who: "operations", page: "checks", about: `on_us-${onId}` });
+}
+
+/** Does the work for one check line of the daily file. A refusal gives back the file line, so one check never stops the rest. */
+async function processFileLine(c: Ctx, file: number, n: number, line: FileCheck, s: Setting, rules: readonly Rule[]): Promise<"paid" | "returned" | "waiting" | "unclear"> {
+  if (line.bankCheck) {
+    const dupBank = await one(c.q, `select 1 from on_us where bank_check and amount = $1 and ${NORM("check_no")} = $2 and state in ('paid', 'decision', 'match', 'unclear') limit 1`, [line.amount, normCheckNo(line.checkNo)]);
+    if (dupBank) { await addOnUs(c, file, n, line, "returned", { reason: "Same check twice", bank_check: true }); return "returned"; }
+    let why: string | null = null;
+    try { await payBankCheck(c, line.checkNo, line.amount); } catch (e) { if (e instanceof RuleError) why = e.message; else throw e; }
+    await addOnUs(c, file, n, line, why ? "returned" : "paid", { reason: why ?? "Bank check paid", bank_check: true });
+    return why ? "returned" : "paid";
+  }
+  const dup = await one(c.q, `select 1 from on_us where ${BARE("account")} = $1 and ${NORM("check_no")} = $2 and amount = $3 and state in ('paid', 'decision', 'match', 'unclear') limit 1`, [bare(line.account), normCheckNo(line.checkNo), line.amount]);
+  const ownDup = await one(c.q, `select 1 from check_item where kind = 'own' and ${BARE("account")} = $1 and amount = $2 and (number_key = $3 or number_key is null) and state in ('taken', 'paid') and not (state = 'taken' and entry is not null and exists (select 1 from entry u where u.undoes = check_item.entry)) limit 1`, [bare(line.account), line.amount, normCheckNo(line.checkNo)]);
+  if (dup || ownDup) { await addOnUs(c, file, n, line, "returned", { reason: "Same check twice" }); return "returned"; }
+  const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [line.account]);
+  if (!d) {
+    const onId = await addOnUs(c, file, n, line, "unclear", { reason: `No account with number ${line.account}` });
+    const uid = await unclear(c, "out", line.amount, `Check ${line.checkNo} of ${usd(line.amount)} from account ${line.account}, payee ${line.payee}`, `on_us-${onId}`);
+    const entry = await post(c, { kind: "unclear-out", memo: `Check ${line.checkNo}: no account with number ${line.account}` }, [[uid, line.amount], [GL.fed, -line.amount]]);
+    await c.q.query("update on_us set entry = $2 where id = $1", [onId, entry]);
+    await addTask(c, { area: "checks", text: `Find the account for check ${line.checkNo} of ${usd(line.amount)} (account number ${line.account} was wrong)`, due: addDays(c.day, 5), who: "operations", page: "checks", about: `on_us-${onId}` });
+    return "unclear";
+  }
+  if (d.status !== "open") { await addOnUs(c, file, n, line, "returned", { reason: "Account closed", deposit: d.id }); return "returned"; }
+  if (d.type === "certificate") { await addOnUs(c, file, n, line, "returned", { reason: "A check cannot be paid from a certificate account.", deposit: d.id }); return "returned"; }
+  const stop = await quickReturn(c, d, line, rules);
+  if (stop) { await addOnUs(c, file, n, line, "returned", { reason: stop.why, deposit: d.id }); return "returned"; }
+  // The line is only asked for room here. It is drawn when the check is paid.
+  const warning = await checkbookWarning(c, d.id, line.checkNo), short = available(d) < line.amount && !(await lineRoom(c, d.id, line.amount));
+  const lists = await matchLists(c, d.id);
+  if (lists.length && !onList(lists, line.checkNo, line.amount, line.payee)) {
+    const warn = [warning, short ? "There is not enough money in the account." : null].filter(Boolean).join(" ") || null;
+    const onId = await addOnUs(c, file, n, line, "match", { reason: "Not on the business's list", warning: warn, deposit: d.id, match_id: lists[0]!.id });
+    await askBusiness(c, { id: onId, check_no: line.checkNo, amount: line.amount, payee: line.payee, deposit: d.id }, d);
+    return "waiting";
+  }
+  if (short) {
+    const onId = await addOnUs(c, file, n, line, "decision", { reason: "Not enough money", warning, deposit: d.id });
+    await addTask(c, { area: "checks", text: `Decide on check ${line.checkNo} of ${usd(line.amount)} from account ${d.id} today: pay it or send it back. No answer sends it back.`, due: c.day, who: "operations", page: "checks", about: `on_us-${onId}` });
+    return "waiting";
+  }
+  // The own-money rule stops a person from deciding, not a good check from being paid: a second person decides.
+  if (await isOwn(c, d.id)) {
+    const onId = await addOnUs(c, file, n, line, "decision", { reason: OWN_WAIT, warning, deposit: d.id });
+    await addTask(c, { area: "checks", text: `Check ${line.checkNo} of ${usd(line.amount)} is on the account of the person who loaded the file. Another person must pay it or send it back today.`, due: c.day, who: "operations", page: "checks", about: `on_us-${onId}` });
+    return "waiting";
+  }
+  if (available(d) < line.amount) await coverFromLine(c, d.id, line.amount);
+  const entry = await post(c, { kind: "check-paid", memo: `Check ${line.checkNo} paid from ${d.id}`, customer: d.customer }, [[d.id, line.amount], [GL.fed, -line.amount]]);
+  await addOnUs(c, file, n, line, "paid", { warning, deposit: d.id, entry });
+  return "paid";
 }
 
 const checkInInput = z.strictObject({
@@ -463,7 +640,7 @@ const checkInInput = z.strictObject({
 
 export default area({
   id: "checks",
-  tables: [["check_setting", "one"], ["check_file", "id"], ["check_match", "id"], ["check_item", "id"], ["on_us", "id"], ["check_stop", "id"], ["checkbook", "id"]],
+  tables: [["check_setting", "one"], ["check_file", "id"], ["check_match", "id"], ["check_item", "id"], ["on_us", "id"], ["check_stop", "id"], ["checkbook", "id"], ["check_choice", "deposit"]],
   sequences: ["check_no", "checkbook_no", "check_file_id_seq", "check_item_id_seq", "check_stop_id_seq", "check_match_id_seq", "checkbook_id_seq", "on_us_id_seq"],
   commands: {
     "check.in": def({
@@ -479,8 +656,8 @@ export default area({
       title: "Deposit a check by picture", who: TELLERS,
       input: checkInInput.extend({
         number: z.string().trim().min(1).max(40),
-        front: z.strictObject({ data: z.string().min(1).max(5_500_000), type: z.enum(["image/png", "image/jpeg"]), name: text.optional() }),
-        back: z.strictObject({ data: z.string().min(1).max(5_500_000), type: z.enum(["image/png", "image/jpeg"]), name: text.optional() }),
+        front: z.strictObject({ data: z.string().min(1).max(PICTURE_LETTERS, TOO_LARGE), type: z.enum(["image/png", "image/jpeg"]), name: text.optional() }),
+        back: z.strictObject({ data: z.string().min(1).max(PICTURE_LETTERS, TOO_LARGE), type: z.enum(["image/png", "image/jpeg"]), name: text.optional() }),
       }),
       hide: (x) => ({ ...x, front: { ...x.front, data: `(${x.front.data.length} letters)` }, back: { ...x.back, data: `(${x.back.data.length} letters)` } }),
       run: (c, x) => depositByPicture(c, x),
@@ -521,49 +698,18 @@ export default area({
         let paid = 0, returned = 0, waiting = 0, unclearCount = 0;
         for (const [i, line] of lines.entries()) {
           const n = i + 1;
-          if (line.bankCheck) {
-            const dupBank = await one(c.q, `select 1 from on_us where bank_check and amount = $1 and ${NORM("check_no")} = $2 and state in ('paid', 'decision', 'match', 'unclear') limit 1`, [line.amount, normCheckNo(line.checkNo)]);
-            if (dupBank) { await addOnUs(c, file.id, n, line, "returned", { reason: "Same check twice", bank_check: true }); returned++; continue; }
-            let why: string | null = null;
-            try { await payBankCheck(c, line.checkNo, line.amount); } catch (e) { if (e instanceof RuleError) why = e.message; else throw e; }
-            await addOnUs(c, file.id, n, line, why ? "returned" : "paid", { reason: why ?? "Bank check paid", bank_check: true });
-            if (why) returned++; else paid++;
-            continue;
+          await c.q.query("savepoint check_line");
+          let out: "paid" | "returned" | "waiting" | "unclear";
+          try {
+            out = await processFileLine(c, file.id, n, line, s, rules);
+            await c.q.query("release savepoint check_line");
+          } catch (e) {
+            if (!(e instanceof RuleError)) throw e;
+            await c.q.query("rollback to savepoint check_line");
+            await ruleReturn(c, file.id, n, line, e.message);
+            out = "returned";
           }
-          const dup = await one(c.q, `select 1 from on_us where ${BARE("account")} = $1 and ${NORM("check_no")} = $2 and amount = $3 and state in ('paid', 'decision', 'match', 'unclear') limit 1`, [bare(line.account), normCheckNo(line.checkNo), line.amount]);
-          const ownDup = await one(c.q, `select 1 from check_item where kind = 'own' and ${BARE("account")} = $1 and amount = $2 and (number_key = $3 or number_key is null) and state in ('taken', 'paid') and not (state = 'taken' and entry is not null and exists (select 1 from entry u where u.undoes = check_item.entry)) limit 1`, [bare(line.account), line.amount, normCheckNo(line.checkNo)]);
-          if (dup || ownDup) { await addOnUs(c, file.id, n, line, "returned", { reason: "Same check twice" }); returned++; continue; }
-          let d = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [line.account]);
-          if (!d) {
-            const onId = await addOnUs(c, file.id, n, line, "unclear", { reason: `No account with number ${line.account}` });
-            const uid = await unclear(c, "out", line.amount, `Check ${line.checkNo} of ${usd(line.amount)} from account ${line.account}, payee ${line.payee}`, `on_us-${onId}`);
-            const entry = await post(c, { kind: "unclear-out", memo: `Check ${line.checkNo}: no account with number ${line.account}` }, [[uid, line.amount], [GL.fed, -line.amount]]);
-            await c.q.query("update on_us set entry = $2 where id = $1", [onId, entry]);
-            await addTask(c, { area: "checks", text: `Find the account for check ${line.checkNo} of ${usd(line.amount)} (account number ${line.account} was wrong)`, due: addDays(c.day, 5), who: "operations", page: "checks", about: `on_us-${onId}` });
-            unclearCount++; continue;
-          }
-          if (d.status !== "open") { await addOnUs(c, file.id, n, line, "returned", { reason: "Account closed", deposit: d.id }); returned++; continue; }
-          if (d.type === "certificate") { await addOnUs(c, file.id, n, line, "returned", { reason: "A check cannot be paid from a certificate account.", deposit: d.id }); returned++; continue; }
-          const stop = await quickReturn(c, d, line, rules);
-          if (stop) { await addOnUs(c, file.id, n, line, "returned", { reason: stop.why, deposit: d.id }); returned++; continue; }
-          // The line is only asked for room here. It is drawn when the check is paid.
-          const warning = await checkbookWarning(c, d.id, line.checkNo), short = available(d) < line.amount && !(await lineRoom(c, d.id, line.amount));
-          const lists = await matchLists(c, d.id);
-          if (lists.length && !onList(lists, line.checkNo, line.amount, line.payee)) {
-            const warn = [warning, short ? "There is not enough money in the account." : null].filter(Boolean).join(" ") || null;
-            const onId = await addOnUs(c, file.id, n, line, "match", { reason: "Not on the business's list", warning: warn, deposit: d.id, match_id: lists[0]!.id });
-            await addTask(c, { area: "checks", text: `Say yes or no to check ${line.checkNo} of ${usd(line.amount)} from account ${d.id} by ${hourText(s.match_hour)}. No answer sends it back.`, due: c.day, who: "operations", page: "checks-match", about: `on_us-${onId}` });
-            waiting++; continue;
-          }
-          if (short) {
-            const onId = await addOnUs(c, file.id, n, line, "decision", { reason: "Not enough money", warning, deposit: d.id });
-            await addTask(c, { area: "checks", text: `Decide on check ${line.checkNo} of ${usd(line.amount)} from account ${d.id} today: pay it or send it back. No answer sends it back.`, due: c.day, who: "operations", page: "checks", about: `on_us-${onId}` });
-            waiting++; continue;
-          }
-          if (available(d) < line.amount) await coverFromLine(c, d.id, line.amount);
-          const entry = await post(c, { kind: "check-paid", memo: `Check ${line.checkNo} paid from ${d.id}`, customer: d.customer }, [[d.id, line.amount], [GL.fed, -line.amount]]);
-          await addOnUs(c, file.id, n, line, "paid", { warning, deposit: d.id, entry });
-          paid++;
+          if (out === "paid") paid++; else if (out === "returned") returned++; else if (out === "waiting") waiting++; else unclearCount++;
         }
         await keepPaidCopies(c);
         return { file: file.id, paid, returned, waiting, unclear: unclearCount };
@@ -580,29 +726,38 @@ export default area({
         const o = await one<OnUsRow>(c.q, "select * from on_us where id = $1 for update", [x.item]);
         if (!o) throw new RuleError(`There is no check ${x.item} in the list.`);
         if (!["decision", "match"].includes(o.state)) throw new RuleError("This check does not wait for an answer.");
-        const s = await setting(c);
-        let d = o.deposit ? await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [o.deposit]) : undefined;
+        if (o.deposit) await notOwn(c.q, c.staff, { id: o.deposit });
+        if (x.pay) { const r = await payWaiting(c, o, x.why, c.staff); await keepPaidCopies(c); return r; }
+        return returnWaiting(c, o, x.why, c.staff);
+      },
+    }),
+    "match.choice": def({
+      title: "Set the standing choice for a business check that is not on its list", who: WINDOW,
+      input: z.strictObject({ deposit: id, choice: z.enum(["pay", "return"]) }),
+      run: async (c, x) => {
+        const d = await getDeposit(c, x.deposit);
+        await c.q.query("insert into check_choice (deposit, choice, day, made_by) values ($1,$2,$3,$4) on conflict (deposit) do update set choice = excluded.choice, day = excluded.day, made_by = excluded.made_by", [d.id, x.choice, c.day, c.staff]);
+        return { deposit: d.id, choice: x.choice };
+      },
+    }),
+    "my.match": def({
+      title: "Answer a check that is not on the business's list, from online banking", who: [],
+      input: z.strictObject({ item: z.number().int().positive(), pay: z.boolean() }),
+      run: async (c, x) => {
+        const who = (await one<{ u: string | null }>(c.q, "select input->>'online' u from command where key = $1", [c.command]))?.u ?? null;
+        const o = await one<OnUsRow>(c.q, "select * from on_us where id = $1 for update", [x.item]);
+        if (!o || o.state !== "match" || !o.deposit) throw new RuleError("There is no such check waiting for an answer.");
+        await mayAnswerOnline(c.q, who, o.deposit);
+        const s = await setting(c), until = o.answer_day ?? o.day;
+        if (c.day > until || (c.day === until && clock.hour() >= s.match_hour)) throw new RuleError(`The time to answer ended at ${hourText(s.match_hour)}. Please call us.`);
         if (x.pay) {
-          if (!d || d.status !== "open") throw new RuleError("The account is closed. Send the check back instead.");
-          if (d.type === "certificate") throw new RuleError("A check cannot be paid from a certificate account. Send it back instead.");
-          if (await stopped(c, d.id, { check: o.check_no })) throw new RuleError("The customer stopped this check. Send it back instead.");
-          if (available(d) < o.amount && (await coverFromLine(c, d.id, o.amount))) d = (await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [d.id]))!;
-          const short = available(d) < o.amount;
-          const reason = x.why ?? (o.state === "match" ? (short ? "Business said yes; paid anyway, overdraft" : "Business said yes") : "Paid anyway, overdraft");
-          const entry = await payOnUs(c, o, d, `Check ${o.check_no} paid after a person said yes`);
-          await c.q.query("update on_us set state = 'paid', entry = $2, reason = $3, decided_by = $4, decided = $5 where id = $1", [o.id, entry, reason, c.staff, c.day]);
-          await finishTask(c, "checks", `on_us-${o.id}`);
+          const top = (await one<{ top: Cents | null }>(c.q, `select r.top from online_user u join online_right r on r."user" = u.id and r.account = $2 where u.id = $1 and u.role = 'member'`, [who, o.deposit]))?.top ?? null;
+          if (top !== null && o.amount > top) throw new RuleError(`Your business lets you pay up to ${usd(top)} at one time.`);
+          const r = await payWaiting(c, o, undefined, c.staff, undefined, false);
           await keepPaidCopies(c);
-          return { item: o.id, state: "paid", entry };
+          return r;
         }
-        const want = o.state === "decision" ? s.return_fee : 0;
-        const fee = want > 0 && d ? await takeFee(c, d.id, "returned", `Check ${o.check_no} came back unpaid (item ${o.id})`, want, true) : 0;
-        const reason = x.why ?? (o.state === "match" ? "Business said no (not on its list)" : "Not enough money");
-        await c.q.query("update on_us set state = 'returned', reason = $2, fee = $3, decided_by = $4, decided = $5 where id = $1", [o.id, reason, fee, c.staff, c.day]);
-        await returnOutLetter(c, o, d, reason, fee);
-        await finishTask(c, "checks", `on_us-${o.id}`);
-        if (o.check_item) await returnDeposited(c, o.check_item, reason, await otherSideFee(c, o, fee, s));
-        return { item: o.id, state: "returned", fee };
+        return returnWaiting(c, o, undefined, c.staff);
       },
     }),
     "stop.add": def({
@@ -753,6 +908,7 @@ export default area({
     t.read("checks-match", SEE, async (b) => ({
       lists: await many(b.pool, "select m.id, m.day, m.deposit, c.name holder, jsonb_array_length(m.items) n, m.made_by from check_match m join customer c on c.id = m.customer order by m.id desc limit 30"),
       waiting: await many(b.pool, "select o.*, c.name holder from on_us o left join deposit d on d.id = o.deposit left join customer c on c.id = d.customer where o.state in ('decision', 'match') order by o.id"),
+      choices: await many(b.pool, "select deposit, choice from check_choice order by deposit"),
       setting: await settingOf(b.pool),
       recent: await many(b.pool, "select o.*, c.name holder from on_us o left join deposit d on d.id = o.deposit left join customer c on c.id = d.customer where o.state in ('paid', 'returned') order by o.id desc limit 40"),
     }));
@@ -783,8 +939,11 @@ export default area({
     // The picture files that we made for other banks.
     const FILES: Role[] = ["manager", "operations", "auditor"];
     // The list shows only the last four digits of each account. The download is the whole file, and it goes in the look log.
-    const masked = (content: string): string => content.split("\n").map((line) => { const x = line.split("|"); if (x.length > 3) x[3] = `...${x[3]!.slice(-4)}`; return x.join("|"); }).join("\n");
-    t.read("checks-files", FILES, async (b) => ({ files: (await many<{ content: string }>(b.pool, "select id, day, items, amount, content from check_file where way = 'out' order by id desc limit 60")).map((f) => ({ ...f, content: masked(f.content) })) }));
+    const masked = (content: string): string => content.split("\n").map((line) => {
+      const x = line.split("|");
+      if (x.length > 3) x[3] = `...${x[3]!.slice(-4)}`;
+    }).join("\n");
+    t.read("checks-files", FILES, async (b) => ({ files: (await many<{ content: string }>(b.pool, "select id, day, items, amount, regexp_replace(content, '[A-Za-z0-9+/]{100,}={0,2}', '(picture)', 'g') content from check_file where way = 'out' order by id desc limit 60")).map((f) => ({ ...f, content: masked(f.content) })) }));
     t.read("checks-files/:id", FILES, async (b, w, { params }, reply) => {
       const f = t.need(await one<{ content: string }>(b.pool, "select content from check_file where id = $1 and way = 'out'", [t.skip(params["id"])]), "file");
       await t.log(b, w.id, "took a check picture file", params["id"]!);
@@ -829,7 +988,16 @@ export default area({
       const lists = await matchLists(c, d.id), warning = await checkbookWarning(c, d.id, it.number), short = available(d) < it.amount && !(await lineRoom(c, d.id, it.amount)), line = ownLine(c, it.number, d.number, it.amount);
       if (lists.length && !onList(lists, it.number, it.amount)) {
         const warn = [warning, short ? "There is not enough money in the account." : null].filter(Boolean).join(" ") || null;
-        await addOnUs(c, null, 0, line, "match", { reason: "Not on the business's list", warning: warn, deposit: d.id, match_id: lists[0]!.id, check_item: it.id });
+        // The day is closing, so the business can only answer on the next banking day. The law allows that until midnight of the
+        // banking day after the check came (UCC 4-302). When it is later than that, staff decide.
+        const next = addBusinessDays(c.day, 1);
+        if (c.day < addBusinessDays(it.day, 1)) {
+          const onId = await addOnUs(c, null, 0, line, "match", { reason: "Not on the business's list", warning: warn, deposit: d.id, match_id: lists[0]!.id, check_item: it.id, answer_day: next });
+          await askBusiness(c, { id: onId, check_no: it.number, amount: it.amount, payee: line.payee, deposit: d.id }, d, next);
+        } else {
+          const onId = await addOnUs(c, null, 0, line, "decision", { reason: "Not on the business's list", warning: warn, deposit: d.id, check_item: it.id, answer_day: next });
+          await addTask(c, { area: "checks", text: `Decide on check ${it.number} of ${usd(it.amount)} from account ${d.id}: it is not on the business's list, and it is too late to ask the business.`, due: next, who: "operations", page: "checks", about: `on_us-${onId}` });
+        }
         continue;
       }
       if (short) {
@@ -843,7 +1011,7 @@ export default area({
     }
     // Checks that wait for a person at the end of the day go back (midnight deadline, UCC 4-302).
     let defaulted = 0;
-    for (const o of await many<OnUsRow>(c.q, "select * from on_us where state in ('decision', 'match') order by id for update")) {
+    for (const o of await many<OnUsRow>(c.q, "select * from on_us where state in ('decision', 'match') and coalesce(answer_day, day) <= $1 order by id for update", [c.day])) {
       const closed = o.state === "decision" && !!o.deposit && !(await one(c.q, "select 1 from acct a join deposit d on d.id = a.id where a.id = $1 and d.status = 'open'", [o.deposit]));
       await closeOnUs(c, o, s, closed);
       defaulted++;
@@ -858,11 +1026,11 @@ export default area({
       if (total > 0) await post(c, { kind: "checks-collected", memo: `${settled.length} checks reached the Federal Reserve` }, [[GL.fed, total], [GL.checksOut, -total]]);
       checksCollected = total;
       const take = await many<CheckRow>(c.q, "select * from check_item where state = 'taken' and kind <> 'own' order by id for update");
-      if (take.length) {
-        const content = pictureFile(c.bank.cfg.routing, c.day, take);
-        const file = await one<{ id: number }>(c.q, "insert into check_file (way, day, hash, content, items, amount) values ('out', $1, $2, $3, $4, $5) returning id", [c.day, sha256(content), content, take.length, add(take.map((x) => x.amount))]);
-        await c.q.query("update check_item set state = 'sent', sent_file = $2, sent_day = $1 where id = any($3)", [c.day, file!.id, take.map((x) => x.id)]);
-        checksSent = take.length;
+      for (let at = 0; at < take.length; at += FILE_CHECKS) {
+        const batch = take.slice(at, at + FILE_CHECKS), content = await pictureFile(c, c.day, batch);
+        const file = await one<{ id: number }>(c.q, "insert into check_file (way, day, hash, content, items, amount) values ('out', $1, $2, $3, $4, $5) returning id", [c.day, sha256(content), content, batch.length, add(batch.map((x) => x.amount))]);
+        await c.q.query("update check_item set state = 'sent', sent_file = $2, sent_day = $1 where id = any($3)", [c.day, file!.id, batch.map((x) => x.id)]);
+        checksSent += batch.length;
       }
     }
     return { checksSent, checksCollected, checksPaidInside: paidInside, checksReturned: back, checksDefaulted: defaulted };

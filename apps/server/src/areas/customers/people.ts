@@ -60,6 +60,12 @@ async function endDeathBlock(c: Ctx, deposit: string, why: string): Promise<void
 const living = (c: Ctx, deposit: string, role: "joint" | "beneficiary"): Promise<{ id: string; name: string }[]> =>
   many(c.q, "select c.id, c.name from deposit_owner o join customer c on c.id = o.customer where o.deposit = $1 and o.role = $2 and not exists (select 1 from cust_death x where x.customer = c.id) order by c.id", [deposit, role]);
 
+/** What one owner set up before stops when the owners must act together: cards and nightly moves. */
+async function stopOnePerson(c: Ctx, deposit: string): Promise<void> {
+  await c.q.query("update card set status = 'closed', closed = $2 where deposit = $1 and status in ('ordered','active','locked')", [deposit, c.day]);
+  await c.q.query("delete from sweep where deposit = $1 or (other = $1 and refill)", [deposit]);
+}
+
 export const peopleCommands = {
   "owner.remove": def({
     title: "Take an owner or beneficiary off an account", who: TELLERS, input: z.strictObject({ deposit: id, customer: id, why: longText }), second: () => "Taking a name off an account needs a second person.",
@@ -75,6 +81,7 @@ export const peopleCommands = {
       await getDeposit(c, x.deposit);
       if (x.rights === "together" && !(await living(c, x.deposit, "joint")).length) throw new RuleError("This account has one owner. Add a second owner first.");
       await c.q.query("insert into cust_account (deposit, together) values ($1,$2) on conflict (deposit) do update set together = excluded.together", [x.deposit, x.rights === "together"]);
+      if (x.rights === "together") await stopOnePerson(c, x.deposit);
       return { deposit: x.deposit };
     },
   }),

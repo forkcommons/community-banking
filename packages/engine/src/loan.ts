@@ -18,7 +18,8 @@ export interface LoanTerms extends Terms {
   order: Bucket[]; // what a payment covers first
 }
 /** `io` marks a bill that asks only for the interest earned. Its amount is set on its due day. */
-export interface Owed { n: number; due: Day; amount: Cents; paid: Cents; late?: boolean; io?: boolean }
+// fees: on a credit line bill, the part of what is still unpaid that is fees.
+export interface Owed { n: number; due: Day; amount: Cents; paid: Cents; late?: boolean; io?: boolean; fees?: Cents }
 /** A part of the loan that was sold after the start. The totals say what had happened before the sale. */
 export interface Sold { w: [number, number]; interestPaid: Cents; lost: Cents; recovered: Cents; accrued: Cents }
 export interface LoanState {

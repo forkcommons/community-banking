@@ -16,26 +16,27 @@ create table loan_year (
 create table loan_change_letter (loan text not null references loan, n int not null, letter bigint not null references letter, primary key (loan, n));
 
 -- I8: collections
-create table collect_case (loan text primary key references loan, owner text, lawyer text, legal_stage text, opened date);
+-- A number here is a loan or a credit line, so it points at its account in the books, which both have.
+create table collect_case (loan text primary key references acct, owner text, lawyer text, legal_stage text, opened date);
 create table collect_note (
-  id bigint generated always as identity primary key, loan text not null references loan, day date not null, time text,
+  id bigint generated always as identity primary key, loan text not null references acct, day date not null, time text,
   kind text not null check (kind in ('call','visit','letter','email','other')), note text not null, by text not null, warning text
 );
 create index on collect_note (loan, day);
 create table promise (
-  id bigint generated always as identity primary key, loan text not null references loan, made date not null, due date not null,
+  id bigint generated always as identity primary key, loan text not null references acct, made date not null, due date not null,
   amount bigint not null check (amount > 0), paid_start bigint not null, note text,
   status text not null default 'open' check (status in ('open','kept','broken')), checked date
 );
 create index on promise (loan, status);
 -- Letters for each time late: 10, 30, 60, early-call, early-notice, credit-neg. A new time late gets its own letters.
 create table collect_letter (
-  id bigint generated always as identity primary key, loan text not null references loan, kind text not null, day date not null,
+  id bigint generated always as identity primary key, loan text not null references acct, kind text not null, day date not null,
   episode date not null, letter bigint references letter
 );
 create index on collect_letter (loan, kind, episode);
 create table cure_notice (
-  id bigint generated always as identity primary key, loan text not null references loan, day date not null, deadline date not null,
+  id bigint generated always as identity primary key, loan text not null references acct, day date not null, deadline date not null,
   amount bigint not null check (amount > 0), letter bigint not null references letter, by text
 );
 create table repo_step (
@@ -43,7 +44,7 @@ create table repo_step (
   step text not null check (step in ('order','taken','notice','sale')), earliest_sale date, proceeds bigint, surplus bigint not null default 0, surplus_paid bigint not null default 0, note text, by text
 );
 create table legal_step (
-  id bigint generated always as identity primary key, loan text not null references loan, day date not null,
+  id bigint generated always as identity primary key, loan text not null references acct, day date not null,
   stage text not null check (stage in ('demand','lawsuit','judgment','garnishment','closed')), note text, by text
 );
 
@@ -57,13 +58,13 @@ create table loan_help (
 
 -- I10: risk grades, history and papers
 create table loan_grade (
-  id bigint generated always as identity primary key, loan text not null references loan, day date not null,
+  id bigint generated always as identity primary key, loan text not null references acct, day date not null,
   grade int not null check (grade between 1 and 8), reason text not null, by text not null
 );
 create index on loan_grade (loan, id);
 create trigger loan_grade_fixed before update or delete on loan_grade for each row execute function never();
 create table loan_paper (
-  id bigint generated always as identity primary key, loan text not null references loan, name text not null,
+  id bigint generated always as identity primary key, loan text not null references acct, name text not null,
   kind text not null check (kind in ('financial','tax','insurance','appraisal','other')), as_of date, got date,
   missing boolean not null default false, note text, by text, day date not null
 );
@@ -76,11 +77,11 @@ create table bureau_file (
   status text not null default 'made' check (status in ('made','sent')), ack text, sent date
 );
 create table bureau_fix (
-  id bigint generated always as identity primary key, loan text not null references loan, day date not null, field text not null,
+  id bigint generated always as identity primary key, loan text not null references acct, day date not null, field text not null,
   old_value text, new_value text not null, why text not null, by text not null, file bigint references bureau_file
 );
 create table bureau_dispute (
-  id bigint generated always as identity primary key, loan text not null references loan, day date not null, what text not null,
+  id bigint generated always as identity primary key, loan text not null references acct, day date not null, what text not null,
   due date not null, status text not null default 'open' check (status in ('open','resolved')), result text, closed date, by text not null
 );
 

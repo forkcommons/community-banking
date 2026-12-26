@@ -18,7 +18,7 @@ create table card_auth (
   day date not null, posted date, kind text not null check (kind in ('shop','online','atm')), place text check (place in ('own','other')),
   merchant text not null, amount bigint not null check (amount > 0), final bigint check (final is null or final >= 0),
   fee bigint not null default 0 check (fee >= 0),
-  status text not null check (status in ('held','posted','released','expired','declined')),
+  status text not null check (status in ('held','posted','released','expired','declined','undone')),
   reason text, forced boolean not null default false, hold bigint, until date,
   entry bigint references entry, settle_on date, settled date, settle_entry bigint references entry,
   -- True when the yes used the customer's overdraft. Only then does the payment cost the overdraft fee.
@@ -26,7 +26,9 @@ create table card_auth (
   -- True when the yes counted on the room of the overdraft line. The line is drawn when the payment posts, not before.
   on_line boolean not null default false,
   -- The entry of the cash machine fee. It links the fee to its row in fee_taken, so it is given back only once.
-  fee_entry bigint references entry
+  fee_entry bigint references entry,
+  -- Our own cash machine that paid out the cash, and the day its account was lowered.
+  machine text references machine
 );
 create index on card_auth (card, day);
 create index on card_auth (deposit, day);

@@ -303,17 +303,24 @@ function Cards(s: Screen): ReactNode {
   return <>{d.view}{d.data && (d.data.rows.length ? <ul className="history">{d.data.rows.map((c) => <li key={c.id}><span>{w("cardEnds", { last4: c.last4 })}<small>{c.status === "active" ? w("cardOn") : c.status === "locked" ? (c.mine ? w("lockedByYou") : w("lockedCall")) : w("notOnYet")}</small></span>
     {c.status === "active" ? <Press bank={s.bank} action="card.lock" input={{ card: c.id }} label={w("lock")} name={w("lockCard", { last4: c.last4 })} done={s.done} /> : c.mine ? <Press bank={s.bank} action="card.unlock" input={{ card: c.id }} label={w("unlock")} name={w("unlockCard", { last4: c.last4 })} done={s.done} /> : null}</li>)}</ul> : <p>{w("noCards")}</p>)}</>;
 }
+interface MatchRow { id: number; deposit: string; last4: string; check_no: string; amount: number; payee: string; warning: string | null; choice: string }
 function Checks(s: Screen): ReactNode {
   const { w, lang } = useW();
   const { bank, home, done } = s, mineAccounts = home.accounts.filter((a) => a.pay && a.type !== "certificate");
-  const d = useMy<{ books: { deposit: string; first_no: number; last_no: number; day: string }[]; stops: { deposit: string; check_no: string | null; end_day: string }[]; deposits: { id: number; number: string; amount: number; day: string; state: string; looked: boolean }[] }>(s, "checks");
+  const d = useMy<{ books: { deposit: string; first_no: number; last_no: number; day: string }[]; stops: { deposit: string; check_no: string | null; end_day: string }[]; deposits: { id: number; number: string; amount: number; day: string; state: string; looked: boolean }[]; matches: MatchRow[]; matchHour: number }>(s, "checks");
   const acct: F = { name: "account", label: w("accountWord"), kind: "choice", options: choices(mineAccounts, w, lang) };
   if (!mineAccounts.length) return <p>{w("noCheckAccount")}</p>;
+  const hour = (h: number): string => `${h % 12 === 0 ? 12 : h % 12}:00 ${h < 12 ? "AM" : "PM"}`;
   return <>
+    {d.view}{d.data && d.data.matches.length > 0 && <section className="act"><h3>{w("checkNotOnList")}</h3><p className="note">{w("checkNotOnListNote", { hour: hour(d.data.matchHour) })}</p>
+      <ul className="history">{d.data.matches.map((m) => <li key={m.id}><span>{w("checkAwaiting", { number: m.check_no, amount: full(m.amount), last4: m.last4 })}
+        <small>{m.payee ? w("payeeOnCheck", { payee: m.payee }) : ""}{m.warning ? ` ${m.warning}` : ""} {w("standingChoice", { choice: m.choice === "pay" ? w("standingPay") : w("standingReturn") })}</small></span>
+        <span className="press"><Press bank={bank} action="match.answer" input={{ item: m.id, pay: true }} label={w("payIt")} name={w("sayYesTo", { what: w("checkNo", { number: m.check_no }), amount: full(m.amount) })} done={done} />
+          <Press bank={bank} action="match.answer" input={{ item: m.id, pay: false }} label={w("sendItBack")} name={w("sayNoTo", { what: w("checkNo", { number: m.check_no }), amount: full(m.amount) })} done={done} quiet /></span></li>)}</ul></section>}
     {home.can["picture"] && <Picture {...s} accounts={mineAccounts} />}
     {home.can["stop"] && <Do bank={bank} action="check.stop" title={w("stopCheck")} fields={[acct, { name: "check", label: w("checkNumber") }, { name: "reason", label: w("why") }]} done={done} />}
     {home.can["checkbook"] && <Do bank={bank} action="checkbook" title={w("orderCheckbooks")} fields={[acct]} button={w("orderChecks")} done={done} />}
-    {d.view}{d.data && <>
+    {d.data && <>
       {d.data.deposits.length > 0 && <><h3>{w("checksByPicture")}</h3><ul className="history">{d.data.deposits.map((c) => <li key={c.id}><span>{w("checkNo", { number: c.number })}<small>{dateIn(c.day, lang)}. {c.looked ? c.state : w("waitsLook")}</small>
         <span><a href={`/api/${bank}/my/check-image/${c.id}/front`} aria-label={w("frontOf", { number: c.number })} target="_blank" rel="noreferrer">{w("front")}</a> · <a href={`/api/${bank}/my/check-image/${c.id}/back`} aria-label={w("backOf", { number: c.number })} target="_blank" rel="noreferrer">{w("back")}</a></span></span><span className="n">{full(c.amount)}</span></li>)}</ul></>}
       {d.data.stops.length > 0 && <><h3>{w("stoppedChecks")}</h3><ul className="history">{d.data.stops.map((x, i) => <li key={i}><span>{w("checkNo", { number: x.check_no ?? "" })}</span><span>{w("untilDay", { date: dateIn(x.end_day, lang) })}</span></li>)}</ul></>}

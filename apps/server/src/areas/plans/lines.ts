@@ -333,7 +333,10 @@ export const lineCommands: Commands = {
   "line.pay": def({
     title: "Payment on a credit line", who: TELLERS, input: z.strictObject({ line: id, amount: amountIn, from }),
     run: async (c, x) => {
-      const l = await getLine(c, x.line), s = state(l), cash = await source(c, x.from, x.amount);
+      const l = await getLine(c, x.line), s = state(l);
+      // A part that was forgiven is not owed any more, so it cannot be paid.
+      if (s.status === "lost" && x.amount > s.lost - s.recovered - (await one<{ n: Cents }>(c.q, "select coalesce(sum(amount), 0)::bigint n from forgiven_debt where loan = $1", [l.id]))!.n) throw new RuleError("That is more than is still owed on this written-off line.");
+      const cash = await source(c, x.from, x.amount);
       return { line: l.id, entry: await move(c, l, { type: "pay", day: s.day, amount: x.amount }, cash, { kind: x.from === "cash" ? "loan-cash" : "line-pay", memo: `Payment, credit line ${l.id}` }) };
     },
   }),
