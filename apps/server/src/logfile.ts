@@ -5,7 +5,7 @@ import { appendFileSync, chmodSync, closeSync, fstatSync, mkdirSync, openSync, r
 import { join } from "node:path";
 import { sha256 } from "./secrets.ts";
 
-const TAIL = 65_536, KEPT_OUT = /^(name|holder|borrower|address|phone|email|born|why|memo|note|title|body|content|data|password|old)$/;
+const TAIL = 65_536, KEPT_OUT = /^(name|holder|borrower|address|phone|email|born|why|memo|note|title|body|content|data|password|old|values)$/;
 /** Fields where people type, in which a name or an address can stand. A number of a record or a short code in them stays. */
 const TYPED = /^(text|subject|summary|reason|answer|what|executor|payee|lawyer|calledBy|people|narrative|who|with|visitor|lender|by|insuredBy|valuedBy|propertyStreet|propertyCity|propertyZip|toldTo|happened|earlier|fairWhy|exitPlan)$/;
 const CODE = /^([A-Z]{1,3}-\d+|R\d\d|\d+(\.\d+)?)$/;
