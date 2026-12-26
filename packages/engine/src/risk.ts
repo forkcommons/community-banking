@@ -1,7 +1,7 @@
 // Risk math with no database and no clock. Every rule here has a hand-worked test.
 import { add, dec, toCents } from "./money.ts";
 import type { Cents, Decimal } from "./money.ts";
-import { daysBetween } from "./dates.ts";
+import { addDays, dayOfMonth, daysBetween, daysInMonth, isMonthEnd } from "./dates.ts";
 import type { Day } from "./dates.ts";
 
 // ---- Bonds. Prices use annual coupons and a made-up yield curve (rate against years to the end). ----
@@ -21,17 +21,67 @@ export function curveYield(curve: readonly CurvePoint[], years: number): string 
   const t = dec(years).minus(lo.years).div(dec(hi.years).minus(lo.years));
   return dec(lo.yield).plus(dec(hi.yield).minus(lo.yield).times(t)).toFixed(4);
 }
-/** Price for $100 of face value: annual coupons of `couponPct` for the years left, discounted at `yieldPct`. */
+/** Price for $100 of face value: annual coupons of `couponPct` for the years left, discounted at `yieldPct`. A part of a year counts as a part. */
 export function bondPrice(couponPct: string, yieldPct: string, years: number): string {
   if (years <= 0) return "100.0000";
-  const n = Math.max(1, Math.ceil(years)), c = dec(couponPct), y = dec(yieldPct).div(100), one = dec(1).plus(y);
+  const c = dec(couponPct), q = dec(1).plus(dec(yieldPct).div(100));
+  const n = Math.floor(years - 1e-12), f = years - n;
   let pv = dec(0);
-  for (let k = 1; k <= n; k++) pv = pv.plus(c.div(one.pow(k)));
-  pv = pv.plus(dec(100).div(one.pow(n)));
-  return pv.toDecimalPlaces(4).toFixed(4);
+  for (let k = 0; k <= n; k++) pv = pv.plus(c.div(q.pow(f + k)));
+  pv = pv.plus(dec(100).div(q.pow(years)));
+  const accrued = c.times(dec(1).minus(f));
+  return pv.minus(accrued).toDecimalPlaces(4).toFixed(4);
 }
 /** The value of `face` cents at a price for each $100. */
 export const bondValue = (face: Cents, price4: string): Cents => toCents(dec(face).times(price4).div(100));
+
+const endOfMonth = (d: Day): Day => `${d.slice(0, 7)}-${String(daysInMonth(Number(d.slice(0, 4)), Number(d.slice(5, 7)))).padStart(2, "0")}`;
+const nextCoupon = (d: Day): Day => (isMonthEnd(d) ? endOfMonth(addDays(d, 1)) : endOfMonth(d));
+const prevMonthEnd = (d: Day): Day => (isMonthEnd(d) ? d : addDays(`${d.slice(0, 8)}01`, -1));
+/** Time from `day` to `target` in monthly coupon periods. A part of a period counts as a part. */
+function periodTime(day: Day, target: Day): number {
+  let t = 0, cur = day;
+  while (cur < target) {
+    const prev = prevMonthEnd(cur), next = nextCoupon(cur), stop = target < next ? target : next;
+    t += daysBetween(cur, stop) / daysBetween(prev, next);
+    cur = stop;
+  }
+  return t;
+}
+/** Coupon dates from `day` to `matures`: each month end, and the end date. close.ts pays at each month end. */
+function couponDates(day: Day, matures: Day): Day[] {
+  const out: Day[] = [];
+  if (matures <= day) return out;
+  let p = endOfMonth(day);
+  while (p < matures) { out.push(p); p = nextCoupon(p); }
+  if (out[out.length - 1] !== matures) out.push(matures);
+  return out;
+}
+export interface BondQuote { clean: string; accrued: string }
+/**
+ * Clean price and interest earned so far, for $100 of face value. Coupons are monthly, as close.ts pays them.
+ * The coming coupons and the face are discounted by their real time to payment. Interest earned is counted from
+ * the first day of the month, because close.ts pays the month's interest at each month end.
+ */
+export function bondQuote(couponPct: string, yieldPct: string, day: Day, matures: Day): BondQuote {
+  const c = dec(couponPct);
+  if (matures <= day) return { clean: "100.0000", accrued: "0.000000" };
+  const q = dec(1).plus(dec(yieldPct).div(1200));
+  const pays = couponDates(day, matures);
+  let pv = dec(0);
+  for (const p of pays) {
+    let coupon = c.div(12);
+    if (!isMonthEnd(p)) {
+      // A final part of a month: part of a coupon period.
+      const prev = prevMonthEnd(p), next = nextCoupon(prev);
+      coupon = c.div(12).times(daysBetween(prev, p)).div(daysBetween(prev, next));
+    }
+    const flow = coupon.plus(p === matures ? 100 : 0);
+    pv = pv.plus(flow.div(q.pow(periodTime(day, p))));
+  }
+  const accrued = c.times(dayOfMonth(day) - 1).div(365);
+  return { clean: pv.minus(accrued).toDecimalPlaces(4).toFixed(4), accrued: accrued.toFixed(6) };
+}
 
 // ---- Cash plan buckets. ----
 export type CashBucket = "days" | "weeks" | "year" | "later";
@@ -50,17 +100,23 @@ export function against(value: number, limit: number, kind: "max" | "min"): Stat
   return value < limit ? "fail" : value < limit * 1.1 ? "watch" : "pass";
 }
 
-// ---- Money for bad loans (CECL), by group, with WARM: annual loss rate times years left. ----
+// ---- Money for bad loans (CECL), by group, with WARM: annual loss rate times the average years left of principal. ----
 export interface CeclGroup { id: string; name: string; purposes: string[]; historyRate: string; forecast: string; reason: string }
-export interface CeclLoan { id: string; group: string; principal: Cents; daysLate: number; matures: Day }
+export interface CeclLoan { id: string; group: string; principal: Cents; daysLate: number; matures: Day; warmYears?: number }
 export interface CeclRow { loan: string; group: string; principal: Cents; years: number; annualRate: string; allowance: Cents; individual: boolean }
 export interface CeclResult { rows: CeclRow[]; total: Cents; byGroup: { id: string; name: string; principal: Cents; allowance: Cents }[] }
+/** Weighted average remaining maturity: each principal payment counts by the years until it is due. */
+export function warmYears(day: Day, payments: readonly { due: Day; principal: Cents }[]): number {
+  const total = add(payments.map((p) => p.principal));
+  if (total <= 0) return 0;
+  return payments.reduce((t, p) => t + (Math.max(0, daysBetween(day, p.due)) / 365) * p.principal, 0) / total;
+}
 /** A loan this many days late is tested by itself. Its rate comes from the assumptions, not the group. */
 export function ceclCalc(loans: readonly CeclLoan[], groups: readonly CeclGroup[], day: Day, late: { lateDays: number; late30: string; late90: string }): CeclResult {
   const rows: CeclRow[] = [];
   for (const l of loans) {
     const g = groups.find((x) => x.id === l.group) ?? groups[groups.length - 1]!;
-    const years = Math.max(0, daysBetween(day, l.matures) / 365);
+    const years = l.warmYears !== undefined ? Math.max(0, l.warmYears) : Math.max(0, daysBetween(day, l.matures) / 365);
     if (l.daysLate >= late.lateDays) {
       const rate = l.daysLate >= 90 ? late.late90 : late.late30;
       rows.push({ loan: l.id, group: "late", principal: l.principal, years, annualRate: rate, allowance: toCents(dec(l.principal).times(rate).div(100)), individual: true });
@@ -98,6 +154,7 @@ function shockPath(shock: number, mode: "once" | "slow", month: number): number 
   return mode === "once" ? shock : shock * Math.min(1, month / 12);
 }
 const marketBase = (curve: readonly CurvePoint[]): number => Number(curveYield(curve, 1));
+const zeroFloor = (x: Decimal): Decimal => (x.isNegative() ? dec(0) : x);
 function projectedIncome(items: readonly RateItem[], input: ShockInput, shock: number): Cents {
   const base = marketBase(input.curve), a = input.assumptions;
   let income = dec(0);
@@ -107,21 +164,24 @@ function projectedIncome(items: readonly RateItem[], input: ShockInput, shock: n
     if (it.kind === "loan" || it.kind === "bond") {
       const n = monthsTo(input.day, it.matures), beta = it.kind === "loan" ? a.loanBeta : a.bondBeta;
       for (let k = 1; k <= input.months; k++) {
+        const again = zeroFloor(dec(base).plus(dec(shockPath(shock, input.mode, k)).times(beta)));
         if (n === 0 || k > n) {
-          const r = dec(base).plus(dec(shockPath(shock, input.mode, k)).times(beta));
-          income = income.plus(bal.times(r).div(100).div(12));
+          income = income.plus(bal.times(again).div(100).div(12));
+        } else if (it.kind === "loan") {
+          const left = bal.times(n - k + 1).div(n);
+          // Principal that is paid back is lent again at the new rate from that month on.
+          income = income.plus(left.times(rate).div(100).div(12)).plus(bal.minus(left).times(again).div(100).div(12));
         } else {
-          const left = it.kind === "loan" ? bal.times(n - k + 1).div(n) : bal;
-          income = income.plus(left.times(rate).div(100).div(12));
+          income = income.plus(bal.times(rate).div(100).div(12));
         }
       }
     } else if (it.kind === "fed") {
-      for (let k = 1; k <= input.months; k++) income = income.plus(bal.times(shockPath(shock, input.mode, k)).div(100).div(12));
+      for (let k = 1; k <= input.months; k++) income = income.plus(bal.times(zeroFloor(dec(shockPath(shock, input.mode, k)))).div(100).div(12));
     } else {
       const beta = it.kind === "checking" ? a.betaChecking : it.kind === "savings" ? a.betaSavings : 1;
       const n = isNmd(it.kind) ? 0 : monthsTo(input.day, it.matures);
       for (let k = 1; k <= input.months; k++) {
-        const r = n === 0 || k > n ? rate.plus(dec(shockPath(shock, input.mode, k)).times(beta)) : rate;
+        const r = zeroFloor(n === 0 || k > n ? rate.plus(dec(shockPath(shock, input.mode, k)).times(beta)) : rate);
         income = income.minus(bal.times(r).div(100).div(12));
       }
     }
@@ -136,15 +196,25 @@ function annualFlows(items: readonly RateItem[], input: ShockInput, shock: numbe
   for (const it of items) {
     const bal = dec(it.balance), rate = dec(it.rate);
     if (it.kind === "fed" || it.kind === "cash") { fed += it.balance; continue; }
-    const n = isNmd(it.kind) ? Math.max(1, Math.ceil(a.nmdLife)) : Math.max(1, Math.ceil(Math.max(0, daysBetween(input.day, it.matures ?? input.day)) / 365));
+    const n = isNmd(it.kind) ? Math.max(1, Math.ceil(a.nmdLife)) : Math.max(1, Math.round(Math.max(0, daysBetween(input.day, it.matures ?? input.day)) / 365));
     const addFlow = (list: Flow[], year: number, amount: Decimal): void => { list.push({ year, amount: toCents(amount) }); };
     const beta = it.kind === "checking" ? a.betaChecking : it.kind === "savings" ? a.betaSavings : 0;
-    const depRate = shocked && isNmd(it.kind) ? rate.plus(dec(shock).times(beta)) : rate;
+    const depRate = zeroFloor(shocked && isNmd(it.kind) ? rate.plus(dec(shock).times(beta)) : rate);
     for (let y = 1; y <= n; y++) {
-      const start = bal.times(n - y + 1).div(n), principal = bal.div(n);
-      const interest = isNmd(it.kind) ? start.times(depRate).div(100) : start.times(rate).div(100);
-      const flow = principal.plus(interest);
-      if (isAsset(it.kind)) addFlow(assets, y, flow); else addFlow(liabilities, y, flow);
+      if (isNmd(it.kind)) {
+        const start = bal.times(n - y + 1).div(n), principal = bal.div(n);
+        const flow = principal.plus(start.times(depRate).div(100));
+        addFlow(liabilities, y, flow);
+      } else if (it.kind === "loan") {
+        const start = bal.times(n - y + 1).div(n), principal = bal.div(n);
+        const flow = principal.plus(start.times(rate).div(100));
+        addFlow(assets, y, flow);
+      } else {
+        // Bonds, certificates and borrowings pay interest each year and all the principal at the end.
+        const principal = y === n ? bal : dec(0);
+        const flow = principal.plus(bal.times(rate).div(100));
+        if (isAsset(it.kind)) addFlow(assets, y, flow); else addFlow(liabilities, y, flow);
+      }
     }
   }
   return { assets, liabilities, fed };
@@ -154,16 +224,18 @@ export function rateWhatIf(input: ShockInput): ShockResult {
   const baseIncome = projectedIncome(input.items, input, 0), shockedIncome = projectedIncome(input.items, input, input.shock);
   const baseMarket = marketBase(input.curve), spread = input.assumptions.discountSpread;
   const base = annualFlows(input.items, input, 0, false), shock = annualFlows(input.items, input, input.shock, true);
-  const baseAssets = pv(base.assets, baseMarket + spread) + base.fed, baseLiab = pv(base.liabilities, baseMarket + spread);
-  const shockAssets = pv(shock.assets, baseMarket + input.shock + spread) + shock.fed, shockLiab = pv(shock.liabilities, baseMarket + input.shock + spread);
+  const baseRate = Math.max(0, baseMarket + spread), shockRate = Math.max(0, baseMarket + input.shock + spread);
+  const baseAssets = pv(base.assets, baseRate) + base.fed, baseLiab = pv(base.liabilities, baseRate);
+  const shockAssets = pv(shock.assets, shockRate) + shock.fed, shockLiab = pv(shock.liabilities, shockRate);
   const eveBase = baseAssets - baseLiab, eveShock = shockAssets - shockLiab;
-  const eveDeltaPct = eveBase > 0 ? ((eveBase - eveShock) / eveBase) * 100 : 0;
+  const fall = (before: Cents, after: Cents): number => (before > 0 ? ((before - after) / before) * 100 : after < before ? 100 : 0);
+  const eveDeltaPct = fall(eveBase, eveShock);
   return {
     incomeBase: baseIncome, incomeShock: shockedIncome, incomeDelta: shockedIncome - baseIncome,
     eveBase, eveShock, eveDelta: eveShock - eveBase, eveDeltaPct,
     nevRatio: shockAssets > 0 ? (eveShock / shockAssets) * 100 : 0,
     baseNevRatio: baseAssets > 0 ? (eveBase / baseAssets) * 100 : 0,
-    nevSensitivity: eveBase > 0 ? ((eveBase - eveShock) / eveBase) * 100 : 0,
+    nevSensitivity: fall(eveBase, eveShock),
   };
 }
 // NCUA supervisory test in simple form: +300 points shock. NCUA SL 22-01: low is above 7% and below 40%; high is below 4% or above 65%.
@@ -182,10 +254,11 @@ export const CU_WEIGHTS: Record<ExposureClass, number> = { cash: 0, govt: 0, dep
 export function riskWeightedAssets(exposures: readonly { cls: ExposureClass; amount: Cents }[], weights: Record<ExposureClass, number>): Cents {
   return toCents(exposures.reduce((t, e) => t.plus(dec(e.amount).times(weights[e.cls]).div(100)), dec(0)));
 }
-/** All three ratios, as percent. A simple bank has only common equity, so all three numbers are the same. */
-export function capitalRatios(capital: Cents, rwa: Cents): { cet1: number; tier1: number; total: number } {
+/** All three ratios, as percent. A simple bank has only common equity, so tier 1 and common equity are the same. Total capital adds the allowance, up to 1.25% of risk-weighted assets (12 CFR 324.20(d)(3)). */
+export function capitalRatios(capital: Cents, rwa: Cents, allowance: Cents = 0): { cet1: number; tier1: number; total: number } {
   const p = rwa > 0 ? (capital / rwa) * 100 : 0;
-  return { cet1: p, tier1: p, total: p };
+  const tier2 = Math.min(Math.max(0, allowance), rwa * 0.0125);
+  return { cet1: p, tier1: p, total: rwa > 0 ? ((capital + tier2) / rwa) * 100 : 0 };
 }
 export type PurposeClass = "residential" | "commercial" | "construction" | "consumer";
 export function loanPurpose(purpose: string): PurposeClass {
@@ -201,11 +274,12 @@ export function exposureClass(purpose: string, daysLate: number): ExposureClass 
   if (daysLate >= 90) return c === "residential" ? "other" : "past_due";
   return c === "residential" ? "loan_residential" : c === "construction" ? "loan_construction" : c === "commercial" ? "loan_commercial" : "loan_consumer";
 }
-/** 2006 interagency CRE guidance: building and land loans count as construction. Business, farm and small business count as CRE. */
+/** 2006 interagency CRE guidance (71 FR 74580): building and land are construction. CRE is rental or investment real estate; owner-occupied and farm loans are not in it. */
 export type CreClass = "none" | "construction" | "cre";
 export function creClass(purpose: string): CreClass {
   const p = purpose.toLowerCase();
+  if (/owner[- ]occupied/.test(p)) return "none";
   if (/building|construction|land/.test(p)) return "construction";
-  if (/business|farm|commercial/.test(p)) return "cre";
+  if (/commercial real estate|rental|multifamily|nonfarm|nonresidential|investment property/.test(p)) return "cre";
   return "none";
 }

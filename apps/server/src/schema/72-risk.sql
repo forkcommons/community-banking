@@ -24,6 +24,11 @@ create table bond_price (
   bond text not null references bond, day date not null, price numeric not null, value bigint not null, yield numeric not null, gain bigint not null,
   primary key (bond, day)
 );
+-- Book value of a bond: face plus a premium, or minus a discount, spread in equal parts by day to the end date.
+create table bond_book (
+  bond text primary key references bond, clean bigint not null, premium bigint not null, left bigint not null,
+  bought date not null, matures date not null
+);
 
 -- Credit lines from the Federal Home Loan Bank or the Fed (pretend). Each borrowing has its own ledger account B-00001.
 create sequence risk_line_no start 1;
