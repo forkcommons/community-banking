@@ -8,6 +8,7 @@ import books from "./books.ts";
 import cards from "./cards/index.ts";
 import cash from "./cash.ts";
 import checks from "./checks.ts";
+import crime from "./crime/index.ts";
 import customers from "./customers.ts";
 import house from "./house.ts";
 import lending from "./lending.ts";
@@ -16,4 +17,4 @@ import risk from "./risk.ts";
 import shared from "./shared.ts";
 import transfers from "./transfers.ts";
 
-register(shared, accounts, cash, lending, transfers, cards, checks, office, house, board, risk, access, books, customers);
+register(shared, accounts, crime, cash, lending, transfers, cards, checks, office, house, board, risk, access, books, customers);

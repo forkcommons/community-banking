@@ -10,12 +10,12 @@ import type { Report } from "./reports.ts";
 export interface Who { id: string; name: string; role: Role }
 /** Before something happens, each area may look at it. An area stops it with a RuleError. */
 export type Look =
-  | { what: "customer"; name: string; customer: string }          // a new customer, or a new name
-  | { what: "open"; customer: string; product: string }            // a new account
-  | { what: "in" | "out"; deposit: DepositRow; amount: Cents; kind: string } // money comes into, or leaves, a customer's account
+  | { what: "customer"; name: string; customer: string; kind?: string; born?: string | null; address?: string | null } // a new customer, or a new name
+  | { what: "open"; customer: string; product: string }            // a new account or loan
+  | { what: "in" | "out"; deposit: DepositRow; amount: Cents; kind: string; cash?: boolean; customer?: string | null } // money comes into, or leaves, a customer's account
   | { what: "loan"; loan: string }                                   // money moves on a loan
   | { what: "cash"; acct: string; amount: Cents; way: "in" | "out"; kind: string } // paper money moves into, or out of, a cash account
-  | { what: "payee"; name: string; amount: Cents; kind: string; customer: string | null }; // someone outside gets or sends money
+  | { what: "payee"; name: string; amount: Cents; kind: string; customer: string | null; routing?: string; account?: string }; // someone outside gets or sends money
 export interface Night { next: Day; monthEnd: boolean; yearEnd: boolean; businessDay: boolean }
 export interface LoanLook { customer: string; ownPart: Cents; rate: string; id?: string; count?: number }
 export interface Ask { params: Record<string, string>; query: Record<string, string | undefined> }
@@ -55,6 +55,8 @@ export interface Area {
   routes?: (app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools) => void;
   reports?: Record<string, { title: string; who?: Role[]; run: (q: Q, bank: Bank, from: Day, to: Day) => Promise<Report> }>;
   look?: (c: Ctx, x: Look) => Promise<void>;
+  /** Runs after a refusal that carried a Hold, outside the rolled-back part of the action. */
+  held?: (c: Ctx, data: unknown) => Promise<void>;
   /** More tests of a loan before anyone can approve it. */
   loanChecks?: (c: Ctx, x: LoanLook) => Promise<Finding[]>;
   /** The ledger account for paper money that this staff member uses now, if the area knows it. */

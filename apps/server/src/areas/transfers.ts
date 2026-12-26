@@ -6,6 +6,7 @@ import { def, id, money, OFFICE, TELLERS, text } from "../define.ts";
 import { available, DEPOSIT, getDeposit, mustHave, post } from "../ledger.ts";
 import type { Ctx, DepositRow } from "../ledger.ts";
 import { one } from "../db.ts";
+import { blockOn } from "../shared.ts";
 import { sha256 } from "../secrets.ts";
 import { area, guard } from "../registry.ts";
 import { overToday, ownInFile } from "../limits.ts";
@@ -15,7 +16,7 @@ export default area({ id: "transfers", commands: {
     second: (c, x) => overToday(c, "transfer", x.amount, "in transfers"),
     run: async (c, x) => {
       const d = await getDeposit(c, x.deposit); mustHave(d, x.amount);
-      await guard(c, { what: "payee", name: x.name, amount: x.amount, kind: "transfer-out", customer: d.customer });
+      await guard(c, { what: "payee", name: x.name, amount: x.amount, kind: "transfer-out", customer: d.customer, routing: x.routing, account: x.account });
       const entry = await post(c, { kind: "transfer-out", memo: `Transfer to ${x.name}`, customer: d.customer }, [[d.id, x.amount], [GL.transfersOut, -x.amount]]);
       const t = await one<{ id: number }>(c.q, "insert into transfer (deposit, name, routing, account, code, amount) values ($1,$2,$3,$4,$5,$6) returning id", [d.id, x.name, x.routing, x.account, x.type === "checking" ? 22 : 32, x.amount]);
       return { entry, transfer: t!.id };
@@ -44,12 +45,13 @@ async function receiveAch(c: Ctx, content: string): Promise<object> {
     const credit = isCredit(e.code);
     if (e.returns) {
       const t = await one<{ id: number; deposit: string; amount: Cents }>(c.q, "update transfer set status = 'returned', why = $2 where trace = $1 and status = 'settled' and amount = $3 returning id, deposit, amount", [e.returns.trace, e.returns.reason, e.amount]);
-      if (t) { const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [t.deposit]); if (d?.status === "open") entry = await post(c, { kind: "transfer-back", memo: `Transfer came back: ${e.returns.reason}`, customer: d.customer }, [[GL.fed, t.amount], [d.id, -t.amount]]); else result = "needs a person"; }
+      if (t) { const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [t.deposit]); if (d?.status === "open") entry = await post(c, { kind: "transfer-back", memo: `Transfer came back: ${e.returns.reason}`, customer: d.customer, forced: true }, [[GL.fed, t.amount], [d.id, -t.amount]]); else result = "needs a person"; }
       else result = "needs a person";
     } else {
       const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [e.account]);
       if (!d) result = "R03"; else if (d.status !== "open") result = "R02";
       else if (d.type === "certificate") result = "R03";
+      else if (await blockOn(c, d.id, credit ? "in" : "out")) result = "R16";
       else if (!credit && available(d) < e.amount) result = "R01";
       else entry = await post(c, { kind: credit ? "transfer-in" : "transfer-debit", memo: `${b.company}: ${b.what}`, customer: d.customer }, credit ? [[GL.fed, e.amount], [d.id, -e.amount]] : [[d.id, e.amount], [GL.fed, -e.amount]]);
     }

@@ -11,6 +11,7 @@ export const KIND_NAME: Record<Kind, string> = { bank: "Community bank", cu: "Cr
 
 export interface Rule { id: string; kinds: Kind[]; name: string; plain: string; unit: "percent" | "cents" | "days" | "calendar-days" | "months" | "years" | "number" | "text" | "yes"; value: string; from: Day; to: Day | null; cite: string; url: string }
 const cfr = (s: string): string => `https://www.ecfr.gov/current/title-12/section-${s}`;
+const cfr31 = (s: string): string => `https://www.ecfr.gov/current/title-31/section-${s}`;
 const START = "2026-01-01", BANKS: Kind[] = ["bank", "npo", "city"], ALL: Kind[] = [...KINDS];
 /** Cards are at the three kinds that serve people: not the city bank. */
 const CARD: Kind[] = ["bank", "cu", "npo"];
@@ -117,6 +118,21 @@ export const RULES: readonly Rule[] = [
   r("cu-rbc-adequate", ["cu"], "Risk-based capital, adequately capitalized", "A complex credit union needs this risk-based capital ratio to be adequately capitalized.", "percent", "8", "12 CFR 702.102(a)(2)(ii)", cfr("702.102")),
   r("cre-construction", ["bank", "npo", "city"], "Building and land loans", "The 2006 interagency guidance calls this a concentration when construction and land development loans reach this part of total capital.", "percent", "100", "Interagency Guidance on Concentrations in Commercial Real Estate Lending, 71 FR 74580 (Dec. 12, 2006), FDIC FIL-104-2006", "https://www.fdic.gov/news/financial-institution-letters/2006/fil06104.html"),
   r("cre-total", ["bank", "npo", "city"], "Commercial real estate loans", "The 2006 interagency guidance calls this a concentration when CRE loans reach this part of total capital and grew 50% or more in 36 months.", "percent", "300", "Interagency Guidance on Concentrations in Commercial Real Estate Lending, 71 FR 74580 (Dec. 12, 2006), FDIC FIL-104-2006", "https://www.fdic.gov/news/financial-institution-letters/2006/fil06104.html"),
+  r("cash-same-day", ALL, "Cash in one day counts together", "Several cash moves by or for one person in one day count as one when the total is more than this amount.", "cents", "1000000", "31 CFR 1010.313(b)", cfr31("1010.313")),
+  r("ctr-days", ALL, "Large cash report time", "File the large cash report within this many calendar days after the cash day.", "calendar-days", "15", "31 CFR 1010.306(a)(1)", cfr31("1010.306")),
+  r("ctr-keep", ALL, "Keep large cash reports", "Keep a copy of each large cash report for this many years.", "years", "5", "31 CFR 1010.306(a)(2)", cfr31("1010.306")),
+  r("exempt-review", ALL, "Excused business review", "Review each excused business at least once a year.", "years", "1", "31 CFR 1020.315(d)", cfr31("1020.315")),
+  r("ofac-block-days", ALL, "Blocked property report time", "Report blocked property to OFAC within this many business days.", "days", "10", "31 CFR 501.603(b)(1)(i)", cfr31("501.603")),
+  r("ofac-annual-held", ALL, "Blocked property yearly date", "The yearly report covers blocked property held on this date.", "text", "June 30", "31 CFR 501.603(b)(2)(i)", cfr31("501.603")),
+  r("ofac-annual-due", ALL, "Blocked property yearly report due", "The yearly blocked property report is due by this date.", "text", "September 30", "31 CFR 501.603(b)(2)(i)", cfr31("501.603")),
+  r("sar-days", ALL, "Suspicious activity report time", "File a suspicious activity report within this many calendar days after the bank first sees the facts.", "calendar-days", "30", "31 CFR 1020.320(b)(3); 12 CFR 21.11(d)", cfr31("1020.320")),
+  r("sar-days-no-suspect", ALL, "Extra time with no suspect", "If no suspect is known on the first day, filing can wait this many more calendar days.", "calendar-days", "30", "31 CFR 1020.320(b)(3)", cfr31("1020.320")),
+  r("sar-max-days", ALL, "Longest time to file", "Never more than this many calendar days after the bank first sees the facts.", "calendar-days", "60", "31 CFR 1020.320(b)(3)", cfr31("1020.320")),
+  r("sar-keep", ALL, "Keep a suspicious activity report", "Keep a copy and the papers behind it for this many years after filing.", "years", "5", "31 CFR 1020.320(d); 12 CFR 21.11(g)", cfr31("1020.320")),
+  r("sar-review-days", ALL, "Check again after a report", "Suggested practice, not a rule: look again after this many calendar days to see if the activity continued.", "calendar-days", "90", "FinCEN SAR Filing Instructions, Continuing Reports", "https://bsaefiling.fincen.gov/resources/FinCENSARFilingInstructions.pdf"),
+  r("req314-days", ALL, "Government name request answer time", "Answer a government name request within this many calendar days after it is posted.", "calendar-days", "14", "31 CFR 1010.520; FinCEN 314(a) fact sheet", "https://www.fincen.gov/system/files/shared/314afactsheet.pdf"),
+  r("req314-accounts", ALL, "Government name request account search", "Search accounts kept during this many months before the request.", "months", "12", "31 CFR 1010.520(b)(3)(i)", cfr31("1010.520")),
+  r("req314-transactions", ALL, "Government name request transaction search", "Search transactions during this many months before the request.", "months", "6", "31 CFR 1010.520(b)(3)(i)", cfr31("1010.520")),
 ];
 export const ruleOn = (rules: readonly Rule[], id: string, kind: Kind, day: Day): Rule | undefined =>
   rules.filter((x) => x.id === id && x.kinds.includes(kind) && x.from <= day && (x.to === null || day <= x.to)).sort((a, b) => (a.from < b.from ? 1 : -1))[0];
