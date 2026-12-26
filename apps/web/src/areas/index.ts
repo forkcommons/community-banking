@@ -11,6 +11,7 @@ import customers from "./customers.tsx";
 import house from "./house.tsx";
 import letters from "./letters.tsx";
 import loancare from "./loancare.tsx";
+import online from "./online.tsx";
 import origination from "./origination.tsx";
 import payments from "./payments.tsx";
 import plans from "./plans.tsx";
@@ -19,4 +20,4 @@ import returns from "./returns.tsx";
 import risk from "./risk.tsx";
 import transfers from "./transfers.tsx";
 
-export const AREAS: WebArea[] = [crime, cash, origination, plans, loancare, transfers, payments, cards, checks, products, letters, house, board, risk, access, books, returns, customers];
+export const AREAS: WebArea[] = [crime, cash, origination, plans, loancare, transfers, payments, cards, checks, products, letters, house, board, risk, access, online, books, returns, customers];
