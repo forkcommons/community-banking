@@ -525,7 +525,7 @@ export default area({
         const volunteers = await many(b.pool, "select id, name, role, since, until from volunteer order by until nulls first, id");
         const supervisory = await many(b.pool, "select m.id, m.name, m.term_from, m.term_to from member m join body bd on bd.id = m.body where bd.kind = 'supervisory' order by m.name");
         const audits = await many(b.pool, "select cc.year, cc.day, cc.result from committee_check cc join body bd on bd.id = cc.body order by cc.year desc");
-        const twoYear = await one<{ day: Day | null }>(b.pool, "select max(day) day from confirm_round where kind = 'members'");
+        const twoYear = await one<{ day: Day | null }>(b.pool, "select max(day) as day from confirm_round where kind = 'members'");
         return { kind, membership, checks, members, onDay: on, volunteers, supervisory, audits, lastMemberCheck: twoYear?.day ?? null };
       }
       if (kind === "npo") {
@@ -583,7 +583,7 @@ export default area({
       const y = yearOf(c.day);
       if (!(await one(c.q, "select 1 from committee_check where year = $1 and kind = 'annual audit'", [y]))) await addTask(c, { area: "board", text: `The supervisory committee must finish its audit for ${y}`, due: `${y}-12-31`, who: "board", page: "owners", about: `audit:${y}` });
       const rules = await loadRules(c.q, "cu"), r = ruleOn(rules, "member-check-days", "cu", c.day);
-      const last = await one<{ day: Day | null }>(c.q, "select max(day) day from confirm_round where kind = 'members'");
+      const last = await one<{ day: Day | null }>(c.q, "select max(day) as day from confirm_round where kind = 'members'");
       if (r) {
         const due = last?.day ? addDays(last.day, Number(r.value)) : c.day;
         if (due <= addDays(c.day, 30)) await addTask(c, { area: "audit", text: "Check members' accounts against the books, every two years", due, who: "manager", page: "audit", about: "members-check" });
@@ -634,6 +634,8 @@ export default area({
       if (k.b.cfg.kind === "bank") {
         const who = await one<{ id: string }>(k.b.pool, "select id from customer where kind = 'person' order by id limit 1");
         if (who) await k.act("demo-auditor", "finding.add", { text: "Two board members did not sign the conflicts form.", risk: "medium", source: "audit", owner: "demo-operations", due: "2026-10-20" }, false);
+        await k.act("demo-manager", "packet.send", { month: "2026-09" }, false);
+        await k.act("demo-auditor", "audit.make", { purpose: "Visit in the first weeks", from: "2026-09-26", to: k.day, seed: 2026 }, false);
       }
     },
   },

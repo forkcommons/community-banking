@@ -10,7 +10,7 @@ import { act, bank, clean, customer, dayOf, ok, open, refused, until } from "./h
 
 let b: Bank, ann = "", ben = "";
 before(async () => {
-  b = await bank("board-bank", "bank", "2026-10-01");
+  b = await bank("boardtbank", "bank", "2026-10-01");
   ann = await customer(b, "Ann Packet", "person");
   ben = await customer(b, "Ben Packet", "person");
 });
@@ -84,7 +84,7 @@ test("policies: a new version needs a second person, and an unrenewed policy is 
 });
 
 test("owners: shares add up to the setup, move with two people, and each share is one vote", async () => {
-  const bankOwner = await bank("board-owners", "bank", "2026-10-01");
+  const bankOwner = await bank("boardtowners", "bank", "2026-10-01");
   const a = await customer(bankOwner, "Owner A"), c2 = await customer(bankOwner, "Owner B");
   await ok(bankOwner, "admin", "shares.total", { total: 1000 });
   await ok(bankOwner, "office", "share.move", { from: null, to: a, shares: 600, why: "First issue" });
@@ -105,7 +105,7 @@ test("owners: shares add up to the setup, move with two people, and each share i
 });
 
 test("a credit union: a person who fails the check cannot open an account, and the audit and member checks are kept", async () => {
-  const cu = await bank("board-cu", "cu", "2026-10-01");
+  const cu = await bank("boardtcu", "cu", "2026-10-01");
   const cal = await customer(cu, "Cal Field"), dee = await customer(cu, "Dee Field"), eve = await customer(cu, "Eve Field");
   await refused(cu, "boss", "join.check", { customer: cal, ok: true, basis: "Lives here" }, /field of membership first/);
   await ok(cu, "admin", "membership.set", { text: "People who live or work in the county." });
@@ -134,7 +134,7 @@ test("a credit union: a person who fails the check cannot open an account, and t
 });
 
 test("a nonprofit: a dealing with the owner that is not on market terms is refused, and covered dealings stop at 10%", async () => {
-  const np = await bank("board-npo", "npo", "2026-10-01");
+  const np = await bank("boardtnpo", "npo", "2026-10-01");
   const owner = await customer(np, "Owner Company", "nonprofit");
   const stranger = await customer(np, "Other Company", "business");
   await np.pool.query("update customer set is_owner = true where id = $1", [owner]);
@@ -151,7 +151,7 @@ test("an audit packet: the same seed gives the same sample, made again from the 
   const xs = ["A-00001", "A-00002", "A-00003", "A-00004", "A-00005", "A-00006"];
   assert.deepEqual(sampleOf(7, xs, 3), sampleOf(7, xs, 3));
   assert.notDeepEqual(sampleOf(7, xs, 3), sampleOf(8, xs, 3));
-  const a = await bank("board-audit", "bank", "2026-10-01");
+  const a = await bank("boardtaudit", "bank", "2026-10-01");
   const person = await customer(a, "Audit Person");
   await open(a, person, "checking", 1_000_000);
   await ok(a, "auditor", "audit.make", { purpose: "Yearly visit", from: "2026-10-01", to: "2026-10-01", seed: 42 });
@@ -163,7 +163,7 @@ test("an audit packet: the same seed gives the same sample, made again from the 
 });
 
 test("letters to prove balances: a disagreement needs an amount, and a second letter waits 10 business days", async () => {
-  const l = await bank("board-letters", "bank", "2026-10-01");
+  const l = await bank("boardtletters", "bank", "2026-10-01");
   const p = await customer(l, "Letter Person"), q = await customer(l, "Other Person");
   const d1 = await open(l, p, "checking", 1_000_000), d2 = await open(l, q, "checking", 2_000_000);
   const round = (await ok<{ round: number; letters: number }>(l, "office", "confirm.make", { kind: "balances", method: "above", cutoff: 100, seed: 3 })).round;
@@ -183,9 +183,9 @@ test("letters to prove balances: a disagreement needs an amount, and a second le
 });
 
 test("findings: the owner answers, an auditor closes with the proof, and the owner cannot close it", async () => {
-  const f = await bank("board-findings", "bank", "2026-10-01");
+  const f = await bank("boardtfindings", "bank", "2026-10-01");
   const proof = await ok<{ paper: number }>(f, "office", "paper.add", { name: "proof.txt", type: "text/plain", data: Buffer.from("Fixed on Oct 2").toString("base64") });
-  await refused(f, "office", "finding.add", { text: "Old date", risk: "low", source: "inside", owner: "office", due: "2026-09-01" }, /not be in the past/);
+  await refused(f, "auditor", "finding.add", { text: "Old date", risk: "low", source: "inside", owner: "office", due: "2026-09-01" }, /not be in the past/);
   const id = (await ok<{ finding: number }>(f, "auditor", "finding.add", { text: "Two forms are missing.", risk: "medium", source: "audit", owner: "office", due: "2026-11-30" })).finding;
   await refused(f, "boss", "finding.answer", { finding: id, answer: "Done" }, /Only the owner/);
   await refused(f, "auditor", "finding.close", { finding: id }, /has not answered/);
@@ -201,7 +201,7 @@ test("findings: the owner answers, an auditor closes with the proof, and the own
 });
 
 test("the auditor can open the board pages and the audit files, and a stranger cannot", async () => {
-  const w = await bank("board-web", "bank", "2026-10-01");
+  const w = await bank("boardtweb", "bank", "2026-10-01");
   const wp = await customer(w, "Web Visit Person");
   await open(w, wp, "checking", 1_000_000);
   await ok(w, "auditor", "audit.make", { purpose: "Visit", from: "2026-10-01", to: "2026-10-01", seed: 5 });
