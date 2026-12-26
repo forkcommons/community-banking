@@ -1,6 +1,6 @@
 // Legal limits. Each number is a setting with dates, so a law can change without new code.
 // We read each source on December 25, 2026. `from` is the first day that this program uses the number,
-// not the day that the law began.
+// not the day that the law began. The insider and certificate rows were read on December 26, 2026.
 import { add } from "./money.ts";
 import type { Cents } from "./money.ts";
 import type { Day } from "./dates.ts";

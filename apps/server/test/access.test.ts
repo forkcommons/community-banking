@@ -193,6 +193,8 @@ test("no one works on their own money, or says yes to it", async () => {
   for (const p of [`customers/${me}`, `deposits/${k}`, `loans/${l}`]) { const r = await get(p, teller); assert.equal(r.code, 403, p); assert.match(r.body, /Staff account/); assert.ok(!r.body.includes("Terry")); }
   assert.equal((await get(`customers/${me}?reason=${encodeURIComponent("The customer called")}`, teller)).code, 200);
   assert.equal((await get(`customers/${me}`, manager)).code, 200);
+  await b.pool.query("update staff set name = 'Terry Teller-Own' where id = 'terry'");
+  assert.match((await get("staff", teller)).body, /Terry Teller-Own/, "the staff list still shows the name of a colleague");
   assert.ok((await one(b.pool, "select 1 from log where what = 'opened a staff account' and about like '%The customer called'")));
   assert.match((await get("access/looks", manager)).body, /The customer called/);
   const report = await get("reports/insider-activity?from=2026-10-01&to=2026-12-31", manager); assert.equal(report.code, 200); assert.match(report.body, /Terry Teller-Own/);

@@ -112,7 +112,8 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
       if (jobs !== "all" && !jobs.includes(w.role)) throw new BadRequest("Your job does not include this page.", 403);
       const query = r.query as Record<string, string | undefined>, out = await work(b, w, { params: r.params as Record<string, string>, query }, reply);
       // A person who gave a reason to open one staff account sees it as it is.
-      if (!HIDDEN_FROM.includes(w.role) || reply.sent || out === reply || query["reason"]?.trim()) return out;
+      // The names of colleagues as colleagues stay: only their customer records are hidden.
+      if (!HIDDEN_FROM.includes(w.role) || path === "me" || path === "staff" || reply.sent || out === reply || query["reason"]?.trim()) return out;
       const names = new Set((await staffAccounts(b.pool)).map((x) => x.name));
       return names.size ? maskNames(out, names) : out;
     });
