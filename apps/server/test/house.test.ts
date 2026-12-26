@@ -346,9 +346,9 @@ test("insurance signs and law words match the kind of institution", () => {
   assert.ok(cu);
   assert.equal(cu.agency, "NCUA");
   assert.equal(cu.pretend, false);
-  assert.match(securityLaw("cu"), /748/);
+  assert.match(securityLaw("cu"), /748\.0/);
   assert.match(securityLaw("bank"), /326/);
-  assert.match(securityExplain("cu"), /748/);
+  assert.match(securityExplain("cu"), /748\.0/);
   assert.match(fileLaw("cu"), /1785/);
   assert.match(fileLaw("bank"), /1829/);
   assert.equal(consentLabel("cu"), "Needs NCUA consent");

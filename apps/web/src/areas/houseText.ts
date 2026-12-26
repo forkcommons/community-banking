@@ -28,10 +28,10 @@ export function insuranceSign(kind: Kind, demo = false, where: "screen" | "windo
 }
 
 export const securityLaw = (kind: Kind): string => kind === "cu"
-  ? "12 CFR 748.1 and 748.2 ask for a written security program, steps for opening and closing, training, and a report to the board each year."
+  ? "12 CFR 748.0 asks for a written security program, steps for opening and closing, training, and a report to the board each year."
   : "12 CFR 21 subpart A and 12 CFR 326 subpart A ask for a written security program, steps for opening and closing, training, and a report to the board each year.";
 export const securityExplain = (kind: Kind): string => kind === "cu"
-  ? "12 CFR 748.1 and 748.2 ask for written security steps. Two people and a time for each step make a record that an examiner can read."
+  ? "12 CFR 748.0 asks for written security steps. Two people and a time for each step make a record that an examiner can read."
   : "12 CFR 21 subpart A and 12 CFR 326 subpart A ask for written security steps. Two people and a time for each step make a record that an examiner can read.";
 export const fileLaw = (kind: Kind): string => kind === "cu"
   ? "12 USC 1785(d) says a person convicted of a crime of dishonesty may not work at an insured credit union without the NCUA's written consent."
