@@ -17,3 +17,4 @@
 .langpick button[aria-pressed=true]{border:2px solid var(--accent);color:var(--accent);font-weight:700}
 .my h4{margin:12px 0 6px}
 @media print{.mytabs,.myhead button,.back,.paper button,.fake,header{display:none}}
+.my [aria-live]{grid-column:1/-1}
