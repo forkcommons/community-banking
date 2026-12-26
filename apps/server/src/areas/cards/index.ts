@@ -53,8 +53,8 @@ async function orderCard(c: Ctx, x: { deposit: { id: string; number: string; cus
   const number = cardNumber(n), last4 = number.slice(-4), ends = addMonths(c.day, 48);
   await c.q.query("insert into card (id, number_secret, last4, deposit, status, ordered, ends, replaces, replace_why, limit_atm, limit_shop, limit_online) values ($1,$2,$3,$4,'ordered',$5,$6,$7,$8,$9,$10,$11)",
     [cardId, hide(number), last4, x.deposit.id, c.day, ends, x.replaces ?? null, x.replaceWhy ?? null, x.limits.atm, x.limits.shop, x.limits.online]);
-  const lang = await langOf(c.q, x.deposit.customer), es = lang === "es";
-  const letter = await write(c, {
+  const lang = await langOf(c.q, x.deposit.customer);
+  const letter = await write(c, ({ es }) => ({
     customer: x.deposit.customer, about: cardId, kind: "card", title: es ? "Su nueva tarjeta de débito está en camino" : "Your new debit card is on the way",
     body: es ? [
     `${c.bank.cfg.name} pidió una nueva tarjeta de débito para la cuenta ${x.deposit.number}. La tarjeta termina en ${last4}.`,
@@ -67,7 +67,7 @@ async function orderCard(c: Ctx, x: { deposit: { id: string; number: string; cus
       "Turn the card on when it comes. You can lock it at any time on the Cards page.",
       "A real debit card has a personal number (PIN) and a security code. The bank never keeps the security code. Keep both secret.",
     ],
-  }, lang);
+  }), lang);
   return { id: cardId, letter };
 }
 
@@ -308,8 +308,8 @@ export default area({
         await c.q.query("insert into card_dispute (id, card, deposit, customer, day, why, amount, due, long_due, max_liable, opened_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)", [caseId, k.id, d.id, d.customer, c.day, x.why, amount, due, longDue, maxLiable, c.staff]);
         for (const r of claims) await c.q.query("insert into card_dispute_item (dispute, auth, amount) values ($1,$2,$3)", [caseId, r.id, r.amount]);
         await addTask(c, { area: "cards", text: `Card dispute ${caseId}: decide within ${newAccount ? 20 : 10} business days`, who: "operations", page: "card-disputes", about: caseId, due });
-        const lang = await langOf(c.q, d.customer), es = lang === "es";
-        await write(c, { customer: d.customer, about: caseId, kind: "card-dispute", title: es ? "Recibimos su aviso sobre un pago con tarjeta" : "We received your card payment report", body: es ? [
+        const lang = await langOf(c.q, d.customer);
+        await write(c, ({ es }) => ({ customer: d.customer, about: caseId, kind: "card-dispute", title: es ? "Recibimos su aviso sobre un pago con tarjeta" : "We received your card payment report", body: es ? [
           `${c.bank.cfg.name} recibió su aviso sobre ${usd(amount)} en pagos con tarjeta en la cuenta ${d.number}. Caso ${caseId}.`,
           `Bloqueamos la tarjeta de inmediato.${newCard ? ` Pedimos una tarjeta nueva para la cuenta ${d.number}.` : ""} Revisaremos los pagos en un plazo de ${newAccount ? 20 : 10} días hábiles.`,
           "Guarde esta carta. Puede pedirnos los documentos que usamos.",
@@ -317,7 +317,7 @@ export default area({
           `${c.bank.cfg.name} received your report about ${usd(amount)} in card payments on account ${d.number}. Case ${caseId}.`,
           `We locked the card at once.${newCard ? ` We ordered a new card for account ${d.number}.` : ""} We will look into the payments within ${newAccount ? 20 : 10} business days.`,
           "Keep this letter. You can ask us for the papers we use.",
-        ] }, lang);
+        ] }), lang);
         return { dispute: caseId, due, longDue, amount, card: k.id, ...(newCard ? { newCard } : {}) };
       },
     }),
@@ -342,8 +342,8 @@ export default area({
         await c.q.query("update card_dispute set state = 'provisional', credited = credited + $2, withheld = $3, entry = coalesce(entry, $4) where id = $1", [d.id, credit, x.withhold, entry]);
         await finishTask(c, "cards", d.id);
         await addTask(c, { area: "cards", text: `Card dispute ${d.id}: finish by ${d.long_due}`, who: "operations", page: "card-disputes", about: d.id, due: d.long_due });
-        const lang = await langOf(c.q, d.customer), es = lang === "es";
-        await write(c, { customer: d.customer, about: d.id, kind: "card-dispute", title: es ? "Devolvimos dinero a su cuenta por ahora" : "We put money back in your account for now", body: es ? [
+        const lang = await langOf(c.q, d.customer);
+        await write(c, ({ es }) => ({ customer: d.customer, about: d.id, kind: "card-dispute", title: es ? "Devolvimos dinero a su cuenta por ahora" : "We put money back in your account for now", body: es ? [
           `Pusimos ${usd(credit)} de vuelta en la cuenta ${dep.number} mientras revisamos el caso ${d.id}. Esto es el ${c.day}.`,
           `Debemos terminar antes del ${d.long_due}. Si no encontramos ningún error, le avisaremos antes de volver a sacar el dinero.`,
           "Puede usar el dinero mientras revisamos el caso.",
@@ -351,7 +351,7 @@ export default area({
           `We put ${usd(credit)} back in account ${dep.number} while we look into case ${d.id}. This is on ${c.day}.`,
           `We must finish by ${d.long_due}. If we find no error, we will tell you before we take the money back.`,
           "You can use the money while we look into the case.",
-        ] }, lang);
+        ] }), lang);
         return { credit, entry, due: d.long_due };
       },
     }),
@@ -382,8 +382,8 @@ export default area({
           // A fee that the case gave back is marked given back, so that "Give a fee back" cannot give it a second time.
           await c.q.query("update fee_taken set back = $2 where back is null and entry in (select a.fee_entry from card_dispute_item i join card_auth a on a.id = i.auth where i.dispute = $1 and i.amount > a.final)", [d.id, c.day]);
           await c.q.query("update card_dispute set state = 'closed', result = 'right', closed = $2, credited = $3, entry = $4, written_off = written_off + $5, cb_entry = coalesce(cb_entry, $6) where id = $1", [d.id, c.day, d.amount, entry, loss, lossEntry]);
-          const lang = await langOf(c.q, d.customer), es = lang === "es";
-          await write(c, { customer: d.customer, about: d.id, kind: "card-dispute", title: es ? "Corregimos el problema con su pago con tarjeta" : "We fixed the problem with your card payment", body: es ? [
+          const lang = await langOf(c.q, d.customer);
+          await write(c, ({ es }) => ({ customer: d.customer, about: d.id, kind: "card-dispute", title: es ? "Corregimos el problema con su pago con tarjeta" : "We fixed the problem with your card payment", body: es ? [
             `Revisamos el caso ${d.id} y encontramos que usted tenía razón. La cantidad es ${usd(d.amount)}.`,
             `El dinero está en su cuenta. Si pusimos dinero de vuelta por ahora, ese dinero ahora se queda.`,
             "Puede pedirnos los documentos que usamos.",
@@ -391,7 +391,7 @@ export default area({
             `We looked into case ${d.id} and found that you were right. The amount is ${usd(d.amount)}.`,
             `The money is in your account. If we put money back for now, that money now stays.`,
             "You can ask us for the papers we used.",
-          ] }, lang);
+          ] }), lang);
         } else {
           if (d.chargeback === "won") throw new RuleError("The network already said the customer was right. Close this case as right.");
           if (d.chargeback === "sent") throw new RuleError("The chargeback waits for the network's answer. Record the answer first.");
@@ -399,8 +399,8 @@ export default area({
             const blocked = await blockOn(c, d.deposit, "out");
             if (blocked) {
               await addTask(c, { area: "cards", text: `Card dispute ${d.id}: take back ${usd(d.credited)} when account ${d.deposit} is no longer blocked`, who: "operations", page: "card-disputes", about: d.id, due: addBusinessDays(c.day, 1) });
-              const lang = await langOf(c.q, d.customer), es = lang === "es";
-              await write(c, { customer: d.customer, about: d.id, kind: "card-dispute", title: es ? "No encontramos error. El dinero devuelto por ahora se queda un tiempo" : "We found no error. The money back for now stays for a time", body: es ? [
+              const lang = await langOf(c.q, d.customer);
+              await write(c, ({ es }) => ({ customer: d.customer, about: d.id, kind: "card-dispute", title: es ? "No encontramos error. El dinero devuelto por ahora se queda un tiempo" : "We found no error. The money back for now stays for a time", body: es ? [
                 `Revisamos el caso ${d.id} y no encontramos ningún error.`,
                 `Pusimos ${usd(d.credited)} en la cuenta ${d.deposit} por ahora. La cuenta está bloqueada, así que todavía no podemos sacarlo. Le escribiremos otra vez cuando lo saquemos.`,
                 "Puede pedirnos los documentos que usamos.",
@@ -408,12 +408,12 @@ export default area({
                 `We looked into case ${d.id} and found no error.`,
                 `We put ${usd(d.credited)} in account ${d.deposit} for now. The account is blocked, so we cannot take it back yet. We will write again when we take it back.`,
                 "You can ask us for the papers we used.",
-              ] }, lang);
+              ] }), lang);
               return { case: d.id, result: "waiting", credited: d.credited };
             }
             // 12 CFR 1005.11(d)(2)(i): the notice of the date and amount of the debit is written before the debit.
-            const lang = await langOf(c.q, d.customer), es = lang === "es";
-            await write(c, { customer: d.customer, about: d.id, kind: "card-dispute", title: es ? "No encontramos error en su pago con tarjeta" : "We found no error on your card payment", body: es ? [
+            const lang = await langOf(c.q, d.customer);
+            await write(c, ({ es }) => ({ customer: d.customer, about: d.id, kind: "card-dispute", title: es ? "No encontramos error en su pago con tarjeta" : "We found no error on your card payment", body: es ? [
               `Revisamos el caso ${d.id} y no encontramos ningún error.`,
               `Sacamos ${usd(d.credited)} de la cuenta ${d.deposit} el ${c.day}.`,
               "Puede pedirnos los documentos que usamos.",
@@ -421,14 +421,14 @@ export default area({
               `We looked into case ${d.id} and found no error.`,
               `We took back ${usd(d.credited)} from account ${d.deposit} on ${c.day}.`,
               "You can ask us for the papers we used.",
-            ] }, lang);
+            ] }), lang);
             const dep = await getDeposit(c, d.deposit), back = d.credited;
             const lines: [string, Cents][] = d.written_off > 0 ? [[dep.id, back], [GL.coFraud, -d.written_off], [GL.owedToUs, -(back - d.written_off)]] : [[dep.id, back], [GL.owedToUs, -back]];
             await post(c, { kind: "card-dispute-takeback", memo: `Card dispute ${d.id}: money taken back`, customer: d.customer }, lines);
             await c.q.query("update card_dispute set state = 'closed', result = 'wrong', closed = $2, credited = 0, written_off = 0 where id = $1", [d.id, c.day]);
           } else {
-            const lang = await langOf(c.q, d.customer), es = lang === "es";
-            await write(c, { customer: d.customer, about: d.id, kind: "card-dispute", title: es ? "No encontramos error en su pago con tarjeta" : "We found no error on your card payment", body: es ? [
+            const lang = await langOf(c.q, d.customer);
+            await write(c, ({ es }) => ({ customer: d.customer, about: d.id, kind: "card-dispute", title: es ? "No encontramos error en su pago con tarjeta" : "We found no error on your card payment", body: es ? [
               `Revisamos el caso ${d.id} y no encontramos ningún error.`,
               "No se puso dinero en su cuenta por este caso.",
               "Puede pedirnos los documentos que usamos.",
@@ -436,7 +436,7 @@ export default area({
               `We looked into case ${d.id} and found no error.`,
               "No money was put in your account for this case.",
               "You can ask us for the papers we used.",
-            ] }, lang);
+            ] }), lang);
             await c.q.query("update card_dispute set state = 'closed', result = 'wrong', closed = $2, credited = 0, written_off = 0 where id = $1", [d.id, c.day]);
           }
         }
@@ -479,14 +479,14 @@ export default area({
         if (await one(c.q, "select 1 from card_credit_app where customer = $1 and status in ('sent','approved')", [x.customer])) throw new RuleError("This customer has a credit card application or card with the partner already.");
         const n = (await one<{ n: number }>(c.q, "select nextval('card_credit_no') n"))!.n, appId = `P-${String(n).padStart(4, "0")}`;
         await c.q.query("insert into card_credit_app (id, customer, partner, status, asked) values ($1,$2,$3,'sent',$4)", [appId, x.customer, "Prairie Card Services (pretend)", c.day]);
-        const lang = await langOf(c.q, x.customer), es = lang === "es";
-        await write(c, { customer: x.customer, about: appId, kind: "card-credit", title: es ? "Enviamos su solicitud de tarjeta de crédito a nuestro socio" : "We sent your credit card application to our partner", body: es ? [
+        const lang = await langOf(c.q, x.customer);
+        await write(c, ({ es }) => ({ customer: x.customer, about: appId, kind: "card-credit", title: es ? "Enviamos su solicitud de tarjeta de crédito a nuestro socio" : "We sent your credit card application to our partner", body: es ? [
           `${c.bank.cfg.name} envió su solicitud de tarjeta de crédito ${appId} a Prairie Card Services. Esta empresa es un socio ficticio en este programa.`,
           "El socio emite la tarjeta de crédito. No está en nuestros libros. Le diremos lo que diga el socio.",
         ] : [
           `${c.bank.cfg.name} sent your credit card application ${appId} to Prairie Card Services. This company is a pretend partner in this program.`,
           "The partner makes the credit card. It is not on our books. We will tell you what the partner says.",
-        ] }, lang);
+        ] }), lang);
         return { app: appId };
       },
     }),

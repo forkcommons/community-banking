@@ -165,13 +165,13 @@ async function recordMonth(c: Ctx, e: EscrowRow, month: string, amount: Cents, d
 async function recordMiss(c: Ctx, e: EscrowRow & { loan: string; borrower: string }, month: string, need: Cents): Promise<void> {
   const miss = await one<{ tries: number }>(c.q, "select tries from escrow_miss where escrow = $1 and month = $2", [e.id, month]);
   if (miss) { await c.q.query("update escrow_miss set tries = tries + 1, last_try = $3 where escrow = $1 and month = $2", [e.id, month, c.day]); return; }
-  const lang = await langOf(c.q, e.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
-  const letter = await write(c, { customer: e.customer, about: e.loan, kind: "escrow-late", title: T(`Escrow payment not collected for loan ${e.loan}, ${month}`, `No cobramos el pago de depósito en garantía (escrow) del préstamo ${e.loan}, ${month}`), body: [
+  const lang = await langOf(c.q, e.customer);
+  const letter = await write(c, ({ T }) => ({ customer: e.customer, about: e.loan, kind: "escrow-late", title: T(`Escrow payment not collected for loan ${e.loan}, ${month}`, `No cobramos el pago de depósito en garantía (escrow) del préstamo ${e.loan}, ${month}`), body: [
     `${c.bank.cfg.name}`,
     T(`Escrow account ${e.id} for loan ${e.loan}, ${e.borrower}.`, `Cuenta de depósito en garantía (escrow) ${e.id} del préstamo ${e.loan}, ${e.borrower}.`),
     T(`We could not collect the escrow payment of ${usd(need)} for ${month} on ${c.day}. It is still owed.`, `No pudimos cobrar el pago de escrow de ${usd(need)} para ${month} el ${c.day}. Todavía se debe.`),
     T(`We will try again each business day. You can pay it at the window, from cash or from your account, or call ${PHONE}.`, `Volveremos a intentarlo cada día hábil. Puede pagarlo en la ventanilla, en efectivo o desde su cuenta, o llamar al ${PHONE}.`),
-  ] }, lang);
+  ] }), lang);
   await c.q.query("insert into escrow_miss (escrow, month, first_day, last_try, tries, letter) values ($1,$2,$3,$3,1,$4)", [e.id, month, c.day, letter]);
   await addTask(c, { area: "escrow", text: `Escrow payment for loan ${e.loan}, ${month}, was not collected. ${usd(need)} is still owed.`, due: addDays(c.day, 1), who: "lender", page: "loans", about: `${e.id}:${month}` });
 }
@@ -247,8 +247,8 @@ export async function escrowRefundNight(c: Ctx): Promise<number> {
     await c.q.query("insert into escrow_move (escrow, day, kind, amount, entry, memo) values ($1,$2,'refund',$3,$4,$5)", [e.id, c.day, e.amount, entry, place.kind === "account" ? `Refund to ${place.dest}` : `Refund by check to ${e.borrower}`]);
     await c.q.query("update escrow_check set refund = refund + $3, refund_pending = 0 where escrow = $1 and year = $2", [e.id, e.year, e.amount]);
     await finishTask(c, "escrow", `refund:${e.id}`);
-    const lang = await langOf(c.q, e.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
-    await write(c, { customer: e.customer, about: e.loan, kind: "escrow-surplus", title: T(`Escrow surplus refund for loan ${e.loan}`, `Devolución del excedente de escrow del préstamo ${e.loan}`), body: [`${c.bank.cfg.name}`, T(`Your escrow account ${e.id} had a surplus of ${usd(e.amount)}. We sent it back on ${c.day}, within 30 days of the yearly check (12 CFR 1024.17(f)(2)).`, `Su cuenta de escrow ${e.id} tuvo un excedente de ${usd(e.amount)}. Se lo devolvimos el ${c.day}, dentro de 30 días de la revisión anual (12 CFR 1024.17(f)(2)).`), place.kind === "account" ? T(`We put it in your account ${place.dest}.`, `Lo pusimos en su cuenta ${place.dest}.`) : T("We are sending it to you by check.", "Se lo enviamos por cheque.")] }, lang);
+    const lang = await langOf(c.q, e.customer);
+    await write(c, ({ T }) => ({ customer: e.customer, about: e.loan, kind: "escrow-surplus", title: T(`Escrow surplus refund for loan ${e.loan}`, `Devolución del excedente de escrow del préstamo ${e.loan}`), body: [`${c.bank.cfg.name}`, T(`Your escrow account ${e.id} had a surplus of ${usd(e.amount)}. We sent it back on ${c.day}, within 30 days of the yearly check (12 CFR 1024.17(f)(2)).`, `Su cuenta de escrow ${e.id} tuvo un excedente de ${usd(e.amount)}. Se lo devolvimos el ${c.day}, dentro de 30 días de la revisión anual (12 CFR 1024.17(f)(2)).`), place.kind === "account" ? T(`We put it in your account ${place.dest}.`, `Lo pusimos en su cuenta ${place.dest}.`) : T("We are sending it to you by check.", "Se lo enviamos por cheque.")] }), lang);
     n++;
   }
   return n;
@@ -272,12 +272,12 @@ export async function escrowCheckNight(c: Ctx, next: Day): Promise<number> {
     const refund = res.surplus >= 5000 && current ? res.surplus : 0;
     let newMonthly = res.newMonthly;
     if (res.surplus >= 5000 && !current) newMonthly = Math.ceil(Math.max(0, res.annual - res.surplus) / 12);
-    let refundDone = 0, pending = 0, refundTo = "";
+    let refundDone = 0, pending = 0, refundTo = { en: "", es: "" };
     if (refund > 0) {
       const place = await refundPlace(c, e.autopay);
       if (place.kind === "blocked") {
         pending = refund;
-        refundTo = (await langOf(c.q, e.customer)) === "es" ? `La cuenta ${e.autopay} está bloqueada, así que la devolución espera en la cuenta de escrow. La enviaremos dentro de ${refundDays} días después de quitar el bloqueo.` : `Account ${e.autopay} is blocked, so the refund waits in the escrow account. We will send it within ${refundDays} days after the block is lifted.`;
+        refundTo = { es: `La cuenta ${e.autopay} está bloqueada, así que la devolución espera en la cuenta de escrow. La enviaremos dentro de ${refundDays} días después de quitar el bloqueo.`, en: `Account ${e.autopay} is blocked, so the refund waits in the escrow account. We will send it within ${refundDays} days after the block is lifted.` };
         await addTask(c, { area: "escrow", text: `Refund escrow surplus of ${usd(refund)} for loan ${e.loan}: account ${e.autopay} is blocked`, due: addDays(c.day, refundDays), who: "lender", page: "loans", about: `refund:${e.id}` });
       } else {
         if (place.kind === "check") await guard(c, { what: "payee", name: e.borrower, amount: refund, kind: "escrow-refund", customer: e.customer });
@@ -285,14 +285,14 @@ export async function escrowCheckNight(c: Ctx, next: Day): Promise<number> {
         if (place.kind === "check") await writeBankCheck(c, { amount: refund, payee: e.borrower, entry, about: "escrow refund", customer: e.customer });
         await c.q.query("insert into escrow_move (escrow, day, kind, amount, entry, memo) values ($1,$2,'refund',$3,$4,$5)", [e.id, c.day, refund, entry, place.kind === "account" ? `Refund to ${place.dest}` : `Refund by check to ${e.borrower}`]);
         refundDone = refund;
-        const esRefund = (await langOf(c.q, e.customer)) === "es";
-        refundTo = place.kind === "account" ? (esRefund ? `Lo pusimos en su cuenta ${place.dest}.` : `We put it in your account ${place.dest}.`) : esRefund ? "Se lo enviamos por cheque." : "We are sending it to you by check.";
+        refundTo = place.kind === "account" ? { es: `Lo pusimos en su cuenta ${place.dest}.`, en: `We put it in your account ${place.dest}.` } : { es: "Se lo enviamos por cheque.", en: "We are sending it to you by check." };
       }
     }
     const paidIn = (await one<{ n: Cents }>(c.q, "select coalesce(sum(amount), 0)::bigint n from escrow_month where escrow = $1 and month like $2", [e.id, `${year}-%`]))!.n;
     const paidOut = await many<{ what: string; total: Cents }>(c.q, `select i.what, sum(p.amount)::bigint total from escrow_paid p join escrow_item i on i.id = p.item where p.escrow = $1 and extract(year from p.paid) = $2 group by i.what order by i.what`, [e.id, year]);
     const pastMonthly = e.monthly;
-    const lang = await langOf(c.q, e.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
+    const lang = await langOf(c.q, e.customer);
+    const letter = await write(c, ({ T }) => {
     const body = [
       T(`${c.bank.cfg.name} — yearly escrow account statement`, `${c.bank.cfg.name} — estado anual de la cuenta de escrow`),
       T(`Loan ${e.loan} for ${e.borrower}, escrow account ${e.id}, year ${year}.`, `Préstamo ${e.loan} de ${e.borrower}, cuenta de escrow ${e.id}, año ${year}.`),
@@ -301,7 +301,7 @@ export async function escrowCheckNight(c: Ctx, next: Day): Promise<number> {
       T(`Paid out of the escrow account in ${year}: ${paidOut.length ? paidOut.map((p) => `${p.what} ${usd(p.total)}`).join("; ") : "nothing"}.`, `Pagado desde la cuenta de escrow en ${year}: ${paidOut.length ? paidOut.map((p) => `${p.what} ${usd(p.total)}`).join("; ") : "nada"}.`),
       T(`Balance at the end of ${year}: ${usd(funds)}.`, `Saldo al final de ${year}: ${usd(funds)}.`),
       res.surplus >= 5000
-        ? (refundDone > 0 ? T(`Surplus: ${usd(res.surplus)}. We sent it back on ${c.day}, within 30 days (12 CFR 1024.17(f)(2)). ${refundTo}`, `Excedente: ${usd(res.surplus)}. Se lo devolvimos el ${c.day}, dentro de 30 días (12 CFR 1024.17(f)(2)). ${refundTo}`) : pending > 0 ? T(`Surplus: ${usd(res.surplus)}. ${refundTo}`, `Excedente: ${usd(res.surplus)}. ${refundTo}`) : T(`Surplus: ${usd(res.surplus)}. Your loan is more than 30 days late, so we kept it in the escrow account for now.`, `Excedente: ${usd(res.surplus)}. Su préstamo tiene más de 30 días de atraso, así que por ahora lo dejamos en la cuenta de escrow.`))
+        ? (refundDone > 0 ? T(`Surplus: ${usd(res.surplus)}. We sent it back on ${c.day}, within 30 days (12 CFR 1024.17(f)(2)). ${T(refundTo.en, refundTo.es)}`, `Excedente: ${usd(res.surplus)}. Se lo devolvimos el ${c.day}, dentro de 30 días (12 CFR 1024.17(f)(2)). ${T(refundTo.en, refundTo.es)}`) : pending > 0 ? T(`Surplus: ${usd(res.surplus)}. ${T(refundTo.en, refundTo.es)}`, `Excedente: ${usd(res.surplus)}. ${T(refundTo.en, refundTo.es)}`) : T(`Surplus: ${usd(res.surplus)}. Your loan is more than 30 days late, so we kept it in the escrow account for now.`, `Excedente: ${usd(res.surplus)}. Su préstamo tiene más de 30 días de atraso, así que por ahora lo dejamos en la cuenta de escrow.`))
         : res.surplus > 0 ? T(`Small surplus of ${usd(res.surplus)} stays in the account and lowers next year's payments.`, `Un excedente pequeño de ${usd(res.surplus)} se queda en la cuenta y baja los pagos del próximo año.`) : T("Surplus: none.", "Excedente: ninguno."),
       res.shortage > 0
         ? T(`Shortage: ${usd(res.shortage)}. We spread it over 12 monthly payments. Your new monthly escrow part is ${usd(newMonthly)}.`, `Faltante: ${usd(res.shortage)}. Lo repartimos en 12 pagos mensuales. Su nueva parte mensual de escrow es ${usd(newMonthly)}.`)
@@ -309,9 +309,10 @@ export async function escrowCheckNight(c: Ctx, next: Day): Promise<number> {
       ...(res.deficiency > 0 ? [T(`The account was below zero by ${usd(res.deficiency)}.`, `La cuenta estuvo por debajo de cero por ${usd(res.deficiency)}.`)] : []),
       T(`The cushion is at most two months of the bills. This account uses ${e.cushion_months} month(s). Questions? Call ${PHONE}.`, `El colchón es como máximo dos meses de cuentas. Esta cuenta usa ${e.cushion_months} mes(es). ¿Preguntas? Llame al ${PHONE}.`),
     ];
-    const letter = await write(c, { customer: e.customer, about: e.loan, kind: "escrow-check", title: T(`Yearly escrow statement ${year} for loan ${e.loan}`, `Estado anual de escrow ${year} del préstamo ${e.loan}`), body }, lang);
-    if (refundDone > 0) await write(c, { customer: e.customer, about: e.loan, kind: "escrow-surplus", title: T(`Escrow surplus refund for loan ${e.loan}`, `Devolución del excedente de escrow del préstamo ${e.loan}`), body: [`${c.bank.cfg.name}`, T(`Your escrow account ${e.id} had a surplus of ${usd(refundDone)} at the yearly check on ${c.day}.`, `Su cuenta de escrow ${e.id} tuvo un excedente de ${usd(refundDone)} en la revisión anual del ${c.day}.`), T(`We sent it back within ${refundDays} days, as 12 CFR 1024.17(f)(2) requires for $50 or more. ${refundTo}`, `Se lo devolvimos dentro de ${refundDays} días, como exige 12 CFR 1024.17(f)(2) para $50 o más. ${refundTo}`)] }, lang);
-    if (res.shortage > 0) await write(c, { customer: e.customer, about: e.loan, kind: "escrow-shortage", title: T(`Escrow shortage for loan ${e.loan}`, `Faltante de escrow del préstamo ${e.loan}`), body: [`${c.bank.cfg.name}`, T(`Your escrow account ${e.id} is short ${usd(res.shortage)} at the yearly check on ${c.day}.`, `Su cuenta de escrow ${e.id} está corta ${usd(res.shortage)} en la revisión anual del ${c.day}.`), T(`We will collect it over 12 monthly payments. Your monthly escrow part goes from ${usd(e.monthly)} to ${usd(newMonthly)}. 12 CFR 1024.17(f)(3).`, `Lo cobraremos en 12 pagos mensuales. Su parte mensual de escrow sube de ${usd(e.monthly)} a ${usd(newMonthly)}. 12 CFR 1024.17(f)(3).`)] }, lang);
+    return { customer: e.customer, about: e.loan, kind: "escrow-check", title: T(`Yearly escrow statement ${year} for loan ${e.loan}`, `Estado anual de escrow ${year} del préstamo ${e.loan}`), body };
+    }, lang);
+    if (refundDone > 0) await write(c, ({ T }) => ({ customer: e.customer, about: e.loan, kind: "escrow-surplus", title: T(`Escrow surplus refund for loan ${e.loan}`, `Devolución del excedente de escrow del préstamo ${e.loan}`), body: [`${c.bank.cfg.name}`, T(`Your escrow account ${e.id} had a surplus of ${usd(refundDone)} at the yearly check on ${c.day}.`, `Su cuenta de escrow ${e.id} tuvo un excedente de ${usd(refundDone)} en la revisión anual del ${c.day}.`), T(`We sent it back within ${refundDays} days, as 12 CFR 1024.17(f)(2) requires for $50 or more. ${T(refundTo.en, refundTo.es)}`, `Se lo devolvimos dentro de ${refundDays} días, como exige 12 CFR 1024.17(f)(2) para $50 o más. ${T(refundTo.en, refundTo.es)}`)] }), lang);
+    if (res.shortage > 0) await write(c, ({ T }) => ({ customer: e.customer, about: e.loan, kind: "escrow-shortage", title: T(`Escrow shortage for loan ${e.loan}`, `Faltante de escrow del préstamo ${e.loan}`), body: [`${c.bank.cfg.name}`, T(`Your escrow account ${e.id} is short ${usd(res.shortage)} at the yearly check on ${c.day}.`, `Su cuenta de escrow ${e.id} está corta ${usd(res.shortage)} en la revisión anual del ${c.day}.`), T(`We will collect it over 12 monthly payments. Your monthly escrow part goes from ${usd(e.monthly)} to ${usd(newMonthly)}. 12 CFR 1024.17(f)(3).`, `Lo cobraremos en 12 pagos mensuales. Su parte mensual de escrow sube de ${usd(e.monthly)} a ${usd(newMonthly)}. 12 CFR 1024.17(f)(3).`)] }), lang);
     await c.q.query("insert into escrow_check (escrow, day, year, start_balance, target, surplus, shortage, refund, new_monthly, letter, deficiency, refund_pending) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)", [e.id, c.day, year, funds, res.target, res.surplus, res.shortage, refundDone, newMonthly, letter, res.deficiency, pending]);
     await c.q.query("update escrow set monthly = $2, repay = $3 where id = $1", [e.id, newMonthly, newMonthly - escrowMonthly(res.annual)]);
     n++;
@@ -344,12 +345,14 @@ export async function escrowEndNight(c: Ctx): Promise<number> {
     await c.q.query("update escrow set status = 'closed', closed = $2, monthly = 0, repay = 0 where id = $1", [e.id, c.day]);
     await c.q.query("update escrow_check set refund = refund + refund_pending, refund_pending = 0 where escrow = $1 and refund_pending > 0", [e.id]);
     await c.q.query("update task set done = $2, done_by = null where area = 'escrow' and done is null and (about like $1 || ':%' or about = 'refund:' || $1)", [e.id, c.day]);
-    const lang = await langOf(c.q, e.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
-    const sentT = lang === "es" ? (sentEsText || "No quedó dinero en ella.") : (sent || "No money was left in it.");
+    const lang = await langOf(c.q, e.customer);
+    await write(c, ({ T }) => {
+    const sentT = T(sent || "No money was left in it.", sentEsText || "No quedó dinero en ella.");
     const body = e.status === "paid"
       ? [`${c.bank.cfg.name}`, T(`Loan ${e.loan} was paid in full. We closed escrow account ${e.id}. ${sentT}`, `El préstamo ${e.loan} se pagó por completo. Cerramos la cuenta de escrow ${e.id}. ${sentT}`), T(`12 CFR 1024.34(b) requires the rest of an escrow account back within ${payoffDays} business days after payoff.`, `12 CFR 1024.34(b) exige devolver el resto de una cuenta de escrow dentro de ${payoffDays} días hábiles después del pago total.`)]
       : [`${c.bank.cfg.name}`, T(`Loan ${e.loan} was written off or its property was taken back. We closed escrow account ${e.id}. ${sentT}`, `El préstamo ${e.loan} se dio de baja como pérdida o se le quitó la propiedad. Cerramos la cuenta de escrow ${e.id}. ${sentT}`), T("We will not pay tax or insurance bills from this account again.", "No volveremos a pagar cuentas de impuestos o seguros desde esta cuenta.")];
-    await write(c, { customer: e.customer, about: e.loan, kind: "escrow-close", title: T(`Escrow account ${e.id} closed for loan ${e.loan}`, `Cuenta de escrow ${e.id} cerrada del préstamo ${e.loan}`), body }, lang);
+    return { customer: e.customer, about: e.loan, kind: "escrow-close", title: T(`Escrow account ${e.id} closed for loan ${e.loan}`, `Cuenta de escrow ${e.id} cerrada del préstamo ${e.loan}`), body };
+    }, lang);
     n++;
   }
   return n;

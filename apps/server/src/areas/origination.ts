@@ -15,7 +15,8 @@ import { AREA, aprMoved, asked, atNo, atWithdraw, beforeFunding, beforeYes, borr
 import { protectLine } from "./plans/lines.ts";
 import type { Collateral } from "./origination/core.ts";
 import { BREACH, isHome, PAPERS, PAPERS_ES, REASONS, REASONS_ES, specificDays, USES } from "./origination/math.ts";
-import { langOf, write } from "./letters/core.ts";
+import { langOf, wordsOf, write } from "./letters/core.ts";
+import type { Lang, Words } from "./letters/core.ts";
 import { counterLetter, disclosure, truthPaper } from "./origination/papers.ts";
 import { fairReads, hmdaReport } from "./origination/views.ts";
 import { hmdaFileSetup, saveHmdaData } from "./origination/hmda.ts";
@@ -36,8 +37,8 @@ async function setHold(c: Ctx, deposit: string, amount: Cents, what: string, old
 }
 /** A flood zone building needs a notice before the money goes out. */
 async function floodNotice(c: Ctx, idNo: number, customer: string, what: string): Promise<void> {
-  const lang = await langOf(c.q, customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
-  await write(c, { customer, about: `col-${idNo}`, kind: "flood-notice", title: T("Your building is in a flood zone", "Su edificio está en una zona de inundación"), body: [T(`PRACTICE DRAFT. The flood map (pretend) puts this building in a high-risk flood area: ${what}.`, `BORRADOR DE PRÁCTICA. El mapa de inundaciones (ficticio) pone este edificio en una zona de alto riesgo de inundación: ${what}.`), T("The law says that you must have flood insurance for as long as the loan lasts, at least for what you owe, up to the value of the building and the most that the federal program sells.", "La ley dice que usted debe tener seguro contra inundaciones mientras dure el préstamo, por lo menos por lo que debe, hasta el valor del edificio y el máximo que vende el programa federal."), T("You can buy it from the National Flood Insurance Program or from a private insurer. Federal disaster help may be limited without it.", "Puede comprarlo al Programa Nacional de Seguro contra Inundaciones o a una aseguradora privada. La ayuda federal por desastres puede ser limitada sin él."), `${c.bank.cfg.name} (made up)`] }, lang);
+  const lang = await langOf(c.q, customer);
+  await write(c, ({ T }) => ({ customer, about: `col-${idNo}`, kind: "flood-notice", title: T("Your building is in a flood zone", "Su edificio está en una zona de inundación"), body: [T(`PRACTICE DRAFT. The flood map (pretend) puts this building in a high-risk flood area: ${what}.`, `BORRADOR DE PRÁCTICA. El mapa de inundaciones (ficticio) pone este edificio en una zona de alto riesgo de inundación: ${what}.`), T("The law says that you must have flood insurance for as long as the loan lasts, at least for what you owe, up to the value of the building and the most that the federal program sells.", "La ley dice que usted debe tener seguro contra inundaciones mientras dure el préstamo, por lo menos por lo que debe, hasta el valor del edificio y el máximo que vende el programa federal."), T("You can buy it from the National Flood Insurance Program or from a private insurer. Federal disaster help may be limited without it.", "Puede comprarlo al Programa Nacional de Seguro contra Inundaciones o a una aseguradora privada. La ayuda federal por desastres puede ser limitada sin él."), T(`${c.bank.cfg.name} (made up)`, `${c.bank.cfg.name} (ficticio)`)] }), lang);
   await addTask(c, { area: AREA, text: "Give the flood notice and see the flood insurance", who: "lender", page: "collateral", about: `flood-${idNo}` });
 }
 
@@ -130,11 +131,11 @@ export default area({
       title: "Ask the borrower for what is missing", who: LENDERS, input: z.strictObject({ loan: id, need: z.array(z.enum(Object.keys(PAPERS) as [string, ...string[]])).min(1).max(8), days: z.number().int().min(10).max(60) }),
       run: async (c, x) => {
         const l = await stillAsked(c, x.loan), b = await borrower(c, l.customer), by = addDays(c.day, x.days);
-        const lang = await langOf(c.q, l.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
-        const needT = lang === "es" ? x.need.map((p) => PAPERS_ES[p] ?? PAPERS[p]).join(", ") : x.need.map((p) => PAPERS[p]).join(", ");
-        const body = [T(`To ${b.name}. From ${c.bank.cfg.name} (made up).`, `Para ${b.name}. De ${c.bank.cfg.name} (ficticio).`), T(`Your application ${l.id} is not complete. We need: ${needT}.`, `Su solicitud ${l.id} está incompleta. Necesitamos: ${needT}.`), T(`Please send it by ${by}. If you do not, we will not look at your application further.`, `Por favor, envíelo antes del ${by}. Si no lo envía, no seguiremos revisando su solicitud.`)];
-        await write(c, { customer: l.customer, about: l.id, kind: "incomplete", title: T("Your application is not complete", "Su solicitud está incompleta"), body }, lang);
-        await keepCopy(c, l, b, "Not complete", body);
+        const lang = await langOf(c.q, l.customer);
+        const need = x.need.map((p) => PAPERS[p]).join(", "), needEs = x.need.map((p) => PAPERS_ES[p] ?? PAPERS[p]).join(", ");
+        const bodyIn = ({ T }: Words): string[] => [T(`To ${b.name}. From ${c.bank.cfg.name} (made up).`, `Para ${b.name}. De ${c.bank.cfg.name} (ficticio).`), T(`Your application ${l.id} is not complete. We need: ${T(need, needEs)}.`, `Su solicitud ${l.id} está incompleta. Necesitamos: ${T(need, needEs)}.`), T(`Please send it by ${by}. If you do not, we will not look at your application further.`, `Por favor, envíelo a más tardar el ${by}. Si no lo envía, no seguiremos revisando su solicitud.`)];
+        await write(c, ({ T, lang }) => ({ customer: l.customer, about: l.id, kind: "incomplete", title: T("Your application is not complete", "Su solicitud está incompleta"), body: bodyIn(wordsOf(lang)) }), lang);
+        await keepCopy(c, l, b, "Not complete", bodyIn(wordsOf(lang)), lang === "es" ? bodyIn(wordsOf("en")) : null);
         await c.q.query("insert into app_file (loan, asked) values ($1, $2) on conflict do nothing", [l.id, l.asked]);
         await c.q.query("update app_file set outcome = 'incomplete', decided = $2 where loan = $1", [l.id, c.day]);
         await addTask(c, { area: AREA, text: "Give the notice that the application is not complete", due: addDays(l.asked, await rule(c, "answer-days")), who: "lender", page: "loans", about: `send-${l.id}` });
@@ -157,9 +158,9 @@ export default area({
         await c.q.query("insert into app_file (loan, asked) values ($1, $2) on conflict do nothing", [l.id, l.asked]);
         await c.q.query("update app_file set outcome = 'counter', decided = $2, reasons = $3, asked_amount = coalesce(asked_amount, $4) where loan = $1", [l.id, c.day, JSON.stringify(x.reasons), original.terms.principal]);
         const b = await borrower(c, l.customer), f = (await fileOf(c.q, l.id))!, lang = await langOf(c.q, l.customer);
-        const body = counterLetter(c, original, b, f, x, x.reasons.map((r) => (r === "other" ? (lang === "es" ? `Otra: ${x.why}` : `Other: ${x.why}`) : (lang === "es" ? REASONS_ES[r]! : REASONS[r]!))), lang);
-        await write(c, { customer: l.customer, about: l.id, kind: "counteroffer", title: lang === "es" ? "Otras condiciones que podemos ofrecerle" : "Other terms that we can offer", body }, lang);
-        await keepCopy(c, l, b, "Counteroffer", body);
+        const bodyIn = (lang: Lang): string[] => counterLetter(c, original, b, f, x, x.reasons.map((r) => (r === "other" ? (lang === "es" ? `Otra: ${x.why}` : `Other: ${x.why}`) : (lang === "es" ? REASONS_ES[r]! : REASONS[r]!))), lang);
+        await write(c, ({ lang }) => ({ customer: l.customer, about: l.id, kind: "counteroffer", title: lang === "es" ? "Otras condiciones que podemos ofrecerle" : "Other terms that we can offer", body: bodyIn(lang) }), lang);
+        await keepCopy(c, l, b, "Counteroffer", bodyIn(lang), lang === "es" ? bodyIn("en") : null);
         await refreshMilitary(c, l, f);
         await addTask(c, { area: AREA, text: "Give the counteroffer", due: addDays(f.complete ?? f.asked, await rule(c, "answer-days")), who: "lender", page: "loans", about: `send-${l.id}` });
         await finishTask(c, AREA, `wait-${l.id}`);
@@ -213,13 +214,13 @@ export default area({
           const latest = await one<{ sent: Day | null }>(c.q, "select sent from letter where about = $1 and kind = 'closing-disclosure' order by id desc limit 1", [l.id]);
           if (latest && !latest.sent) throw new RuleError("Give the Closing Disclosure that was made before.");
           const lang = await langOf(c.q, l.customer);
-          await write(c, { customer: l.customer, about: l.id, kind: "closing-disclosure", title: lang === "es" ? "Declaración de cierre (Closing Disclosure)" : "Closing Disclosure", body: disclosure(c, real, b, f, lang) }, lang);
+          await write(c, ({ lang }) => ({ customer: l.customer, about: l.id, kind: "closing-disclosure", title: lang === "es" ? "Declaración de cierre (Closing Disclosure)" : "Closing Disclosure", body: disclosure(c, real, b, f, lang) }), lang);
           await addTask(c, { area: AREA, text: "Give the Closing Disclosure before signing", who: "lender", page: "loans", about: `cd-${l.id}` });
         } else {
           const latest = await one<{ sent: Day | null }>(c.q, "select sent from letter where about = $1 and kind = 'truth-in-lending' order by id desc limit 1", [l.id]);
           if (latest && !latest.sent) throw new RuleError("Give the paper that says what the loan costs that was made before.");
           const lang = await langOf(c.q, l.customer);
-          await write(c, { customer: l.customer, about: l.id, kind: "truth-in-lending", title: lang === "es" ? "Lo que cuesta este préstamo" : "What this loan costs", body: truthPaper(c, real, b, lang) }, lang);
+          await write(c, ({ lang }) => ({ customer: l.customer, about: l.id, kind: "truth-in-lending", title: lang === "es" ? "Lo que cuesta este préstamo" : "What this loan costs", body: truthPaper(c, real, b, lang) }), lang);
           await addTask(c, { area: AREA, text: "Give the paper that says what the loan costs", who: "lender", page: "loans", about: `til-${l.id}` });
         }
         await c.q.query("update app_file set disclosed_apr = $2, disclosed_product = $3, disclosed_first_due = $4, disclosed_day = $5 where loan = $1", [l.id, aprNow, product, terms.firstDue, c.day]);
@@ -314,8 +315,8 @@ export default area({
         if (await one(c.q, "select 1 from pledge p join loan l on l.id = p.loan where p.collateral = $1 and l.status in ('asked','approved','active','lost')", [t.id])) throw new RuleError("A loan that it protects is not paid off.");
         if (t.hold) await c.q.query("update hold set until = $2 where id = $1", [t.hold, c.day]);
         await c.q.query("update collateral set released = $2 where id = $1", [t.id, c.day]);
-        const lang = await langOf(c.q, t.owner), T = (en: string, es: string): string => (lang === "es" ? es : en);
-        await write(c, { customer: t.owner, about: `col-${t.id}`, kind: "release", title: T("Our claim is released", "Liberamos nuestro reclamo"), body: [T(`We released our claim on: ${t.what}.${t.claim_no ? ` Filing number ${t.claim_no}.` : ""}`, `Liberamos nuestro reclamo sobre: ${t.what}.${t.claim_no ? ` Número de registro ${t.claim_no}.` : ""}`), t.kind === "house" || t.kind === "land" ? T("We will record the release with the county clerk and recorder (C.R.S. 38-35-124).", "Registraremos la liberación con el secretario y registrador del condado (C.R.S. 38-35-124).") : T("We will file the end of our claim.", "Presentaremos el fin de nuestro reclamo."), `${c.bank.cfg.name} (made up)`] }, lang);
+        const lang = await langOf(c.q, t.owner);
+        await write(c, ({ T }) => ({ customer: t.owner, about: `col-${t.id}`, kind: "release", title: T("Our claim is released", "Liberamos nuestro reclamo"), body: [T(`We released our claim on: ${t.what}.${t.claim_no ? ` Filing number ${t.claim_no}.` : ""}`, `Liberamos nuestro reclamo sobre: ${t.what}.${t.claim_no ? ` Número de registro ${t.claim_no}.` : ""}`), t.kind === "house" || t.kind === "land" ? T("We will record the release with the county clerk and recorder (C.R.S. 38-35-124).", "Registraremos la liberación con el secretario y registrador del condado (C.R.S. 38-35-124).") : T("We will file the end of our claim.", "Presentaremos el fin de nuestro reclamo."), T(`${c.bank.cfg.name} (made up)`, `${c.bank.cfg.name} (ficticio)`)] }), lang);
         for (const about of [`rel-${t.id}`, `ins-${t.id}`, `claim-${t.id}`, `flood-${t.id}`]) await finishTask(c, AREA, about);
         return { collateral: t.id };
       },

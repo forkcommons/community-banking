@@ -4,7 +4,8 @@ create table letter_pref (customer text primary key references customer, languag
 create table letter_setting (key text primary key, value text not null);
 -- Opening and closing lines that a manager can change. A change is a new version.
 create table letter_template (kind text not null, lang text not null check (lang in ('en','es')), version int not null, opening text not null, closing text not null, made_by text references staff, day date not null, primary key (kind, lang, version));
-create table letter_info (letter bigint primary key references letter, lang text not null);
+-- `en_title` and `en_body`: the English words of a letter in another language, made at the same moment.
+create table letter_info (letter bigint primary key references letter, lang text not null, en_title text, en_body text);
 -- What went out: the whole page as it was, and a fingerprint of all of it.
 create table letter_proof (letter bigint primary key references letter, facts jsonb not null, sha256 text not null);
 create function letter_sent() returns trigger language plpgsql as $$

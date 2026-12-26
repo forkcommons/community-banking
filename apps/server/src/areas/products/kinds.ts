@@ -58,9 +58,9 @@ async function noticeFirst(c: Ctx, id: string, from: Day, what: { en: string; es
   const days = await ruleNumber(c.q, c.bank.cfg.kind, "change-notice", c.day), first = addDays(c.day, days);
   if (from < first) throw new RuleError(`This change costs customers more or gives them less. They must get a letter ${days} days before. It can start on ${first} or later.`);
   for (const h of all) {
-    const lang = await langOf(c.q, h.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
-    await write(c, { customer: h.customer, about: h.deposit, kind: "change-in-terms", title: T("A change to your account", "Un cambio en su cuenta"),
-      body: [T(`Dear ${h.name},`, `Estimado/a ${h.name}:`), T(`On ${from} a term of your account ${h.deposit} changes.`, `El ${from} cambia una condición de su cuenta ${h.deposit}.`), lang === "es" ? what.es : what.en, T("If you do not want the new term, you can close the account before that day.", "Si no quiere la nueva condición, puede cerrar la cuenta antes de ese día.")] }, lang);
+    const lang = await langOf(c.q, h.customer);
+    await write(c, ({ T, lang }) => ({ customer: h.customer, about: h.deposit, kind: "change-in-terms", title: T("A change to your account", "Un cambio en su cuenta"),
+      body: [T(`Dear ${h.name},`, `Estimado/a ${h.name}:`), T(`On ${from} a term of your account ${h.deposit} changes.`, `El ${from} cambia una condición de su cuenta ${h.deposit}.`), lang === "es" ? what.es : what.en, T("If you do not want the new term, you can close the account before that day.", "Si no quiere la nueva condición, puede cerrar la cuenta antes de ese día.")] }), lang);
   }
   return all.length;
 }

@@ -31,8 +31,8 @@ export async function billsNight(c: Ctx): Promise<number> {
   const rules = await loadRules(c.q, c.bank.cfg.kind);
   let made = 0;
   for (const r of rows) {
-    const lang = await langOf(c.q, r.customer), body = await billBody(c, r, rules, lang);
-    const letter = await write(c, { customer: r.customer, about: r.id, kind: BILL_KIND, title: lang === "es" ? `Cobro del préstamo ${r.id}, vence el ${r.due}` : `Bill for loan ${r.id}, due ${r.due}`, body }, lang);
+    const lang = await langOf(c.q, r.customer);
+    const letter = await write(c, async ({ lang }) => ({ customer: r.customer, about: r.id, kind: BILL_KIND, title: lang === "es" ? `Cobro del préstamo ${r.id}, vence el ${r.due}` : `Bill for loan ${r.id}, due ${r.due}`, body: await billBody(c, r, rules, lang) }), lang);
     await c.q.query("insert into loan_bill (loan, due, day, amount, letter) values ($1,$2,$3,$4,$5) on conflict (loan, due) do nothing", [r.id, r.due, c.day, r.amount, letter]);
     made++;
   }
@@ -144,7 +144,8 @@ export async function yearlyNight(c: Ctx): Promise<number> {
     const capitalized = (await one<{ n: Cents }>(c.q, `select coalesce(sum((e.data->>'capitalized')::bigint), 0)::bigint n from loan_event e
       where e.loan = $1 and e.type = 'new-terms' and extract(year from e.day) = $2 and not exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n)`, [r.loan, year]))!.n;
     const interest = Math.max(0, s.interestPaid - r.paid_start - capitalized), principal = Math.max(0, s.principalPaid - r.principal_start);
-    const lang = await langOf(c.q, r.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
+    const lang = await langOf(c.q, r.customer);
+    const letter = await write(c, ({ T }) => {
     const body = [
       `${c.bank.cfg.name}`,
       T(`Yearly statement for loan ${r.loan} for ${r.borrower}, year ${year}.`, `Estado anual del préstamo ${r.loan} de ${r.borrower}, año ${year}.`),
@@ -153,7 +154,8 @@ export async function yearlyNight(c: Ctx): Promise<number> {
       T(`Rate: ${Number(s.rate).toFixed(2)}% for one year. Purpose: ${r.purpose}.`, `Tasa: ${Number(s.rate).toFixed(2)}% por un año. Destino: ${r.purpose}.`),
       T(`Questions? Call ${PHONE} or write to ${ADDRESS}.`, `¿Preguntas? Llame al ${PHONE} o escriba a ${ADDRESS}.`),
     ];
-    const letter = await write(c, { customer: r.customer, about: r.loan, kind: "yearly", title: T(`Yearly statement ${year} for loan ${r.loan}`, `Estado anual ${year} del préstamo ${r.loan}`), body }, lang);
+    return { customer: r.customer, about: r.loan, kind: "yearly", title: T(`Yearly statement ${year} for loan ${r.loan}`, `Estado anual ${year} del préstamo ${r.loan}`), body };
+    }, lang);
     await c.q.query("update loan_year set statement_letter = $3 where loan = $1 and year = $2", [r.loan, year, letter]);
     n++;
   }
@@ -168,12 +170,14 @@ export async function changesNight(c: Ctx): Promise<number> {
       and not exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n) order by e.loan, e.n`, [c.day]);
   let made = 0;
   for (const r of rows) {
-    const lang = await langOf(c.q, r.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
+    const lang = await langOf(c.q, r.customer);
+    const letter = await write(c, ({ T }) => {
     const what = r.type === "rate" ? T(`The interest rate changed to ${String(r.data["rate"])}% .`, `La tasa de interés cambió a ${String(r.data["rate"])}%.`)
       : r.type === "waive" ? T(`We took ${usd(Number(r.data["amount"] ?? 0))} off your late fees.`, `Quitamos ${usd(Number(r.data["amount"] ?? 0))} de sus cargos por pago tardío.`)
         : r.type === "lose" ? T("We wrote off this loan. You still owe the unpaid balance, and we may still collect it.", "Dimos de baja este préstamo como pérdida. Usted todavía debe el saldo sin pagar, y podemos seguir cobrándolo.")
           : T("We started counting interest on this loan as income again.", "Volvimos a contar el interés de este préstamo como ingreso.");
-    const letter = await write(c, { customer: r.customer, about: r.loan, kind: "change", title: T(`Change to loan ${r.loan} on ${r.day}`, `Cambio en el préstamo ${r.loan} el ${r.day}`), body: [`${c.bank.cfg.name}`, T(`Loan ${r.loan}. On ${r.day}: ${what}`, `Préstamo ${r.loan}. El ${r.day}: ${what}`), T(`Questions? Call ${PHONE} or write to ${ADDRESS}.`, `¿Preguntas? Llame al ${PHONE} o escriba a ${ADDRESS}.`)] }, lang);
+    return { customer: r.customer, about: r.loan, kind: "change", title: T(`Change to loan ${r.loan} on ${r.day}`, `Cambio en el préstamo ${r.loan} el ${r.day}`), body: [`${c.bank.cfg.name}`, T(`Loan ${r.loan}. On ${r.day}: ${what}`, `Préstamo ${r.loan}. El ${r.day}: ${what}`), T(`Questions? Call ${PHONE} or write to ${ADDRESS}.`, `¿Preguntas? Llame al ${PHONE} o escriba a ${ADDRESS}.`)] };
+    }, lang);
     await c.q.query("insert into loan_change_letter (loan, n, letter) values ($1,$2,$3) on conflict do nothing", [r.loan, r.n, letter]);
     made++;
   }
@@ -204,7 +208,8 @@ export const billCommands = {
       }
       const step = daily.length > 1 ? daily[1]!.total - daily[0]!.total : 0;
       const add = step !== 0 ? Math.round(step) : 0;
-      const lang = await langOf(c.q, l.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
+      const lang = await langOf(c.q, l.customer);
+      const letter = await write(c, ({ T }) => {
       const body = [
         `${c.bank.cfg.name}`,
         T(`Payoff letter for loan ${l.id} for ${l.borrower}.`, `Carta de pago total del préstamo ${l.id} de ${l.borrower}.`),
@@ -213,7 +218,8 @@ export const billCommands = {
         `${T("Payoff on each day", "Pago total cada día")}:\n${daily.map((d) => `${d.day}: ${usd(d.total)}`).join("\n")}`,
         T(`This letter is good through ${x.on}. After that day, interest keeps growing and late fees may be added. Questions? Call ${PHONE}.`, `Esta carta sirve hasta el ${x.on}. Después de ese día, el interés sigue creciendo y pueden añadirse cargos por pago tardío. ¿Preguntas? Llame al ${PHONE}.`),
       ];
-      const letter = await write(c, { customer: l.customer, about: l.id, kind: "payoff", title: T(`Payoff letter for loan ${l.id} on ${x.on}`, `Carta de pago total del préstamo ${l.id} al ${x.on}`), body }, lang);
+      return { customer: l.customer, about: l.id, kind: "payoff", title: T(`Payoff letter for loan ${l.id} on ${x.on}`, `Carta de pago total del préstamo ${l.id} al ${x.on}`), body };
+      }, lang);
       return { letter, today, chosen: daily[daily.length - 1]!.total, perDay: Math.max(0, add) };
     },
   }),

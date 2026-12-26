@@ -49,8 +49,8 @@ export async function openCase(c: Ctx, x: Case): Promise<string> {
   const sent = await firstStatement(c.q, d.id, x.day), window = await num(c, "error-notice"), late = !!sent && c.day > addDays(sent, window);
   await insert("open", [young, late, decideBy, longBy, await maxLoss(c, d, x, window), null]);
   await addTask(c, { area: "letters", text: "“This is wrong” case: decide it, or give the money back for now", due: decideBy, who: "operations", page: "disputes", about: cid });
-  const lang = await langOf(c.q, d.customer), es = lang === "es";
-  await writeBy(c, { customer: d.customer, kind: "dispute-received", about: cid, title: es ? "Recibimos su aviso" : "We got your report", body: es ? [
+  const lang = await langOf(c.q, d.customer);
+  await writeBy(c, ({ es }) => ({ customer: d.customer, kind: "dispute-received", about: cid, title: es ? "Recibimos su aviso" : "We got your report", body: es ? [
     `Nos dijo el ${c.day} que un pago de ${usd(x.amount)} de la cuenta ${d.number}, del ${x.day}, está mal. Es el caso ${cid}.`,
     `Lo revisaremos y decidiremos a más tardar el ${decideBy}. Si necesitamos más tiempo, le devolveremos el dinero por ahora ese día y decidiremos a más tardar el ${longBy}.`,
     how === "phone" ? "Por favor también escríbanos sobre esto dentro de 10 días hábiles. Sin su carta no tenemos que devolverle dinero por ahora." : "Guarde esta carta.",
@@ -58,7 +58,7 @@ export async function openCase(c: Ctx, x: Case): Promise<string> {
     `You told us on ${c.day} that a payment of ${usd(x.amount)} from account ${d.number}, on ${x.day}, is wrong. This is case ${cid}.`,
     `We will look into it and decide by ${decideBy}. If we need more time, we will give you the money back for now by that day, and decide by ${longBy}.`,
     how === "phone" ? "Please also write to us about it within 10 business days. Without your letter we do not have to give money back for now." : "Keep this letter.",
-  ] }, addBusinessDays(c.day, 3), "Send the “we got your report” letter", lang);
+  ] }), addBusinessDays(c.day, 3), "Send the “we got your report” letter", lang);
   return cid;
 }
 /** The most that the customer can lose, by the day of the report. One lost card has one cap for all its payments. */
@@ -105,8 +105,8 @@ async function credit(c: Ctx, x: { case: string; withhold: number }): Promise<ob
   await finishTask(c, "letters", d.id);
   await addTask(c, { area: "letters", text: "“This is wrong” case: decide it", due: d.long_by, who: "operations", page: "disputes", about: d.id });
   const due = addBusinessDays(c.day, await num(c, "error-tell"));
-  const lang = await langOf(c.q, d.customer), es = lang === "es";
-  await writeBy(c, { customer: d.customer, kind: "dispute-credit", about: d.id, title: es ? "Le devolvimos el dinero por ahora" : "We gave you the money back for now", body: es ? [
+  const lang = await langOf(c.q, d.customer);
+  await writeBy(c, ({ es }) => ({ customer: d.customer, kind: "dispute-credit", about: d.id, title: es ? "Le devolvimos el dinero por ahora" : "We gave you the money back for now", body: es ? [
     `El ${c.day} pusimos ${usd(amount)} de nuevo en la cuenta ${a.number} para el caso ${d.id}. Puede usar este dinero mientras revisamos el caso.`,
     ...(x.withhold ? [`Retuvimos ${usd(x.withhold)}, lo máximo que la ley nos permite retener por un pago que no fue autorizado.`] : []),
     `Decidiremos a más tardar el ${d.long_by}. Si no encontramos un error, tomaremos el dinero de vuelta y se lo diremos primero.`,
@@ -114,7 +114,7 @@ async function credit(c: Ctx, x: { case: string; withhold: number }): Promise<ob
     `On ${c.day} we put ${usd(amount)} back into account ${a.number} for case ${d.id}. You can use this money while we look into the case.`,
     ...(x.withhold ? [`We held back ${usd(x.withhold)}, the most that the law lets us hold back for a payment that was not allowed.`] : []),
     `We will decide by ${d.long_by}. If we find no error, we will take the money back and tell you first.`,
-  ] }, due, "Tell the customer about the money given back for now", lang);
+  ] }), due, "Tell the customer about the money given back for now", lang);
   return { case: d.id, credited: amount, entry };
 }
 
@@ -153,7 +153,8 @@ async function decideCase(c: Ctx, x: { case: string; result: "right" | "wrong"; 
   // Tell the customer first: the five business days start on the day that the result letter goes out.
   // No letter sent means no take-back. Keeping the money until then is kinder than the rule, so we keep it that way.
   await c.q.query("update dispute set status = $2, decided = $3, why = $4, settle_entry = $5, take_on = null where id = $1", [d.id, x.result, c.day, x.why, entry]);
-  const lang = await langOf(c.q, d.customer), es = lang === "es";
+  const lang = await langOf(c.q, d.customer);
+  await writeBy(c, ({ es }) => {
   const takeText = es ? "cinco días hábiles después de que enviemos esta carta" : "five business days after we send this letter";
   const right = x.result === "right";
   const bodyEs = right ? [
@@ -179,7 +180,8 @@ async function decideCase(c: Ctx, x: { case: string; result: "right" | "wrong"; 
     ...(d.credited > 0 ? [`We will take ${usd(d.credited)} back from account ${a.number} ${takeText}. Until then, your checks and automatic payments are paid as before, with no overdraft fee.`] : []),
   ];
   const body = es ? bodyEs : bodyEn;
-  await writeBy(c, { customer: d.customer, kind: "dispute-result", about: d.id, title: es ? "Lo que encontramos" : "What we found", body }, answerBy, "Send the result of a “this is wrong” case", lang);
+  return { customer: d.customer, kind: "dispute-result", about: d.id, title: es ? "Lo que encontramos" : "What we found", body };
+  }, answerBy, "Send the result of a “this is wrong” case", lang);
   return { case: d.id, result: x.result, takeOn: null, interest, tax, entry };
 }
 /** Takes back money given for now, five business days after the notice went out. If the money is gone, the rest is a loss. */
@@ -240,8 +242,8 @@ export const disputeCommands = {
       const cid = `E-${String(await next(c.q, "dispute_no")).padStart(4, "0")}`, ack = addBusinessDays(c.day, await num(c, "loan-error-ack")), answer = addBusinessDays(c.day, await num(c, "loan-error-answer"));
       await c.q.query("insert into dispute (id, kind, customer, loan, happened, reported, how, what, status, decide_by, made_by) values ($1,'home-loan',$2,$3,$4,$4,'writing',$5,'open',$6,$7)", [cid, l.customer, x.loan, c.day, x.what, answer, by(c)]);
       await addTask(c, { area: "letters", text: "Home loan error notice: answer it", due: answer, who: "operations", page: "disputes", about: cid });
-      const lang = await langOf(c.q, l.customer), es = lang === "es";
-      await writeBy(c, { customer: l.customer, kind: "loan-error-received", about: cid, title: es ? "Recibimos su aviso sobre su préstamo hipotecario" : "We got your notice about your home loan", body: es ? [`Recibimos su aviso el ${c.day} sobre el préstamo ${x.loan}. Es el caso ${cid}.`, `Responderemos a más tardar el ${answer}.`] : [`We got your notice on ${c.day} about loan ${x.loan}. This is case ${cid}.`, `We will answer by ${answer}.`] }, ack, "Say that we got a home loan error notice", lang);
+      const lang = await langOf(c.q, l.customer);
+      await writeBy(c, ({ es }) => ({ customer: l.customer, kind: "loan-error-received", about: cid, title: es ? "Recibimos su aviso sobre su préstamo hipotecario" : "We got your notice about your home loan", body: es ? [`Recibimos su aviso el ${c.day} sobre el préstamo ${x.loan}. Es el caso ${cid}.`, `Responderemos a más tardar el ${answer}.`] : [`We got your notice on ${c.day} about loan ${x.loan}. This is case ${cid}.`, `We will answer by ${answer}.`] }), ack, "Say that we got a home loan error notice", lang);
       return { case: cid, answerBy: answer };
     },
   }),
@@ -252,8 +254,8 @@ export const disputeCommands = {
       if (d.kind !== "home-loan" || d.status !== "open") throw new RuleError("This is not an open home loan case.");
       await c.q.query("update dispute set status = 'answered', decided = $2, why = $3 where id = $1", [d.id, c.day, x.answer]);
       await finishTask(c, "letters", d.id);
-      const lang = await langOf(c.q, d.customer), es = lang === "es";
-      await writeBy(c, { customer: d.customer, kind: "loan-error-answer", about: d.id, title: es ? "Nuestra respuesta sobre su préstamo hipotecario" : "Our answer about your home loan", body: es ? [`Sobre el caso ${d.id}, préstamo ${d.loan}: ${x.fixed ? "encontramos un error y lo corregimos." : "no encontramos un error."}`, x.answer, "Puede pedirnos copias de los documentos que usamos. Se las enviamos sin costo dentro de 15 días hábiles."] : [`About case ${d.id}, loan ${d.loan}: ${x.fixed ? "we found an error and corrected it." : "we did not find an error."}`, x.answer, "You can ask us for copies of the papers that we used. We send them at no cost within 15 business days."] }, d.decide_by ?? c.day, "Send the answer to a home loan error notice", lang);
+      const lang = await langOf(c.q, d.customer);
+      await writeBy(c, ({ es }) => ({ customer: d.customer, kind: "loan-error-answer", about: d.id, title: es ? "Nuestra respuesta sobre su préstamo hipotecario" : "Our answer about your home loan", body: es ? [`Sobre el caso ${d.id}, préstamo ${d.loan}: ${x.fixed ? "encontramos un error y lo corregimos." : "no encontramos un error."}`, x.answer, "Puede pedirnos copias de los documentos que usamos. Se las enviamos sin costo dentro de 15 días hábiles."] : [`About case ${d.id}, loan ${d.loan}: ${x.fixed ? "we found an error and corrected it." : "we did not find an error."}`, x.answer, "You can ask us for copies of the papers that we used. We send them at no cost within 15 business days."] }), d.decide_by ?? c.day, "Send the answer to a home loan error notice", lang);
       return { case: d.id };
     },
   }),

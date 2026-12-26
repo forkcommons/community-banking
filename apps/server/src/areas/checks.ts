@@ -190,10 +190,11 @@ async function planHolds(c: Ctx, d: DepositRow, amount: Cents, kind: CheckKind, 
 }
 
 async function holdLetter(c: Ctx, d: DepositRow, item: { id: number; amount: Cents; day: Day; number: string }, ex: { reasons: string[]; amount: Cents; until: Day }): Promise<void> {
-  const code = d.number.slice(-4), lang = await langOf(c.q, d.customer), es = lang === "es";
+  const code = d.number.slice(-4), lang = await langOf(c.q, d.customer);
   // The fixed reasons in Spanish. A word that staff typed stays as typed.
   const REASON_ES: Record<string, string> = { "Returned check deposited again": "Cheque devuelto y depositado de nuevo", "New account": "Cuenta nueva", "Large deposit": "Depósito grande", "Repeated overdrafts": "Sobregiros repetidos" };
   const reasonsEs = ex.reasons.map((r) => REASON_ES[r] ?? r.replace(/^Doubtful collection/, "Cobro dudoso")).join("; ");
+  await write(c, ({ es }) => {
   const body = es ? [
     `El ${item.day} usted depositó un cheque de ${usd(item.amount)} en la cuenta ${d.id}, que termina en ${code}.`,
     `${usd(ex.amount)} de ese dinero todavía no está disponible para que lo use. La razón es: ${reasonsEs}.`,
@@ -206,7 +207,8 @@ async function holdLetter(c: Ctx, d: DepositRow, item: { id: number; amount: Cen
     "If you have a question, please ask us. This is the written notice that the law asks us to give you (12 CFR 229.13(g)).",
   ];
   if (ex.reasons.some((r) => r.startsWith("Doubtful"))) body.push(es ? "Si este cheque se paga y esta demora causó un cargo por sobregiro o por cheque devuelto, avísenos. La ley dice que debemos devolver ese cargo cuando usted lo pida (12 CFR 229.13(e)(2))." : "If this check is paid and this delay caused an overdraft fee or a returned check fee, please tell us. The law says we must refund that fee when you ask (12 CFR 229.13(e)(2)).");
-  await write(c, { customer: d.customer, kind: "hold", title: es ? "Parte de su depósito de cheque todavía no está disponible" : "Some of your check deposit is not ready yet", about: `check-${item.id}`, body }, lang);
+  return { customer: d.customer, kind: "hold", title: es ? "Parte de su depósito de cheque todavía no está disponible" : "Some of your check deposit is not ready yet", about: `check-${item.id}`, body };
+  }, lang);
 }
 
 export interface PictureImage { data: string; type: string; name?: string }
@@ -333,7 +335,8 @@ async function returnCheck(c: Ctx, item: CheckRow, reason: string, fee: Cents): 
   }
   await c.q.query("update check_item set state = 'returned', returned = $2, return_reason = $3, return_entry = $4, fee = $5, hold_until = null where id = $1", [item.id, c.day, reason, entry, charged]);
   const owed = Math.max(0, -(await one<{ balance: Cents }>(c.q, "select -balance balance from acct where id = $1", [item.deposit]))!.balance);
-  const lang = await langOf(c.q, item.customer), es = lang === "es";
+  const lang = await langOf(c.q, item.customer);
+  await write(c, ({ es }) => {
   const body = es ? [
     `Un cheque de ${usd(item.amount)} (número ${item.number}) que se depositó en su cuenta ${item.deposit} volvió sin pagar el ${c.day}.`,
     `El banco que tiene la cuenta de la persona que lo escribió dio esta razón: ${reason}.`,
@@ -345,7 +348,8 @@ async function returnCheck(c: Ctx, item: CheckRow, reason: string, fee: Cents): 
   ];
   if (owed > 0) body.push(es ? `Su cuenta está ahora ${usd(owed)} por debajo de cero. Por favor devuelva ese dinero. Le escribiremos otra vez sobre esto.` : `Your account is now below zero by ${usd(owed)}. Please pay that money back. We will write to you again about it.`);
   body.push(es ? "Si cree que esto es un error, avísenos." : "If you think this is wrong, please tell us.");
-  await write(c, { customer: item.customer, kind: "return", title: es ? "Un cheque que usted depositó volvió sin pagar" : "A check you put in came back unpaid", about: `check-${item.id}`, body }, lang);
+  return { customer: item.customer, kind: "return", title: es ? "Un cheque que usted depositó volvió sin pagar" : "A check you put in came back unpaid", about: `check-${item.id}`, body };
+  }, lang);
   await addTask(c, { area: "checks", text: `Collect the money for returned check ${item.number} (${usd(item.amount + charged)}) from account ${item.deposit}`, due: addDays(c.day, 10), who: "operations", page: "checks-back", about: `return-${item.id}` });
   return { entry, feeEntry, fee: charged };
 }
@@ -358,8 +362,8 @@ async function returnDeposited(c: Ctx, checkId: number, why: string, fee: Cents)
 
 async function returnOutLetter(c: Ctx, o: OnUsRow, d: DepositRow | undefined, reason: string, fee: Cents): Promise<void> {
   if (!d) return;
-  const lang = await langOf(c.q, d.customer), es = lang === "es";
-  await write(c, { customer: d.customer, kind: "return-out", title: es ? "Un cheque que usted escribió volvió sin pagar" : "A check you wrote came back unpaid", about: `on_us-${o.id}`, body: es ? [
+  const lang = await langOf(c.q, d.customer);
+  await write(c, ({ es }) => ({ customer: d.customer, kind: "return-out", title: es ? "Un cheque que usted escribió volvió sin pagar" : "A check you wrote came back unpaid", about: `on_us-${o.id}`, body: es ? [
     `Un cheque de ${usd(o.amount)} (número ${o.check_no}) escrito contra su cuenta ${d.id} volvió sin pagar el ${c.day}.`,
     `La razón es: ${reason}.${fee > 0 ? ` Cobramos a su cuenta un cargo por cheque devuelto de ${usd(fee)}.` : ""}`,
     "Si cree que esto es un error, avísenos.",
@@ -367,7 +371,7 @@ async function returnOutLetter(c: Ctx, o: OnUsRow, d: DepositRow | undefined, re
     `A check for ${usd(o.amount)} (number ${o.check_no}) that was written on your account ${d.id} came back unpaid on ${c.day}.`,
     `The reason is: ${reason}.${fee > 0 ? ` We charged your account a returned item fee of ${usd(fee)}.` : ""}`,
     "If you think this is wrong, please tell us.",
-  ] }, lang);
+  ] }), lang);
 }
 
 function parseFile(content: string, today: Day): FileCheck[] {
@@ -632,11 +636,11 @@ export default area({
         const charged = s.stop_fee > 0 ? await takeFeeEntry(c, d.id, "stop", `${about} (stop ${row!.id})`, s.stop_fee) : { amount: 0, entry: null };
         await c.q.query("update check_stop set fee = $2, entry = $3 where id = $1", [row!.id, charged.amount, charged.entry]);
         if (confirmBy) {
-          const lang = await langOf(c.q, d.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
-          await write(c, { customer: d.customer, kind: "stop", title: T("Please confirm your stop in writing", "Por favor, confirme su orden de no pagar por escrito"), about: `stop-${row!.id}`, body: [
+          const lang = await langOf(c.q, d.customer);
+          await write(c, ({ T }) => ({ customer: d.customer, kind: "stop", title: T("Please confirm your stop in writing", "Por favor, confirme su orden de no pagar por escrito"), about: `stop-${row!.id}`, body: [
             T(`On ${c.day} you told us by voice to stop payments of ${company} from account ${d.id}. The stop counts now.`, `El ${c.day} usted nos dijo de viva voz que no pagáramos los cargos de ${company} de la cuenta ${d.id}. La orden ya cuenta.`),
-            T(`Please confirm it in writing by ${confirmBy}. Bring it or mail it to us at ${ADDRESS}. Without the writing the stop ends on that day.`, `Por favor, confírmela por escrito antes del ${confirmBy}. Tráigala o envíela por correo a ${ADDRESS}. Sin el escrito, la orden termina ese día.`),
-          ] }, lang);
+            T(`Please confirm it in writing by ${confirmBy}. Bring it or mail it to us at ${ADDRESS}. Without the writing the stop ends on that day.`, `Por favor, confírmela por escrito a más tardar el ${confirmBy}. Tráigala o envíela por correo a ${ADDRESS}. Sin el escrito, la orden termina ese día.`),
+          ] }), lang);
         }
         // The customer can count on a stop given at least three business days before the payment (12 CFR 1005.10(c)(1)).
         return { stop: row!.id, end, fee: charged.amount, ...(x.kind === "ach" ? { sureFrom: addBusinessDays(c.day, ruleNum(rules, "stop-days", c)) } : {}) };
@@ -701,12 +705,12 @@ export default area({
         // A pretend printer. No real printer is called.
         const printer = "Pretend Check Printer Co.", reference = `PRETEND-${String(x.first).padStart(6, "0")}-${String(x.last).padStart(6, "0")}`;
         const row = await one<{ id: number }>(c.q, "insert into checkbook (deposit, customer, first_no, last_no, fee, day, printer, reference, entry, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id", [d.id, d.customer, x.first, x.last, charged.amount, c.day, printer, reference, charged.entry, c.staff]);
-        const lang = await langOf(c.q, d.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
-        await write(c, { customer: d.customer, kind: "checkbook", title: T("Your new checkbooks are ordered", "Sus nuevas chequeras están pedidas"), about: `checkbook-${row!.id}`, body: [
+        const lang = await langOf(c.q, d.customer);
+        await write(c, ({ T }) => ({ customer: d.customer, kind: "checkbook", title: T("Your new checkbooks are ordered", "Sus nuevas chequeras están pedidas"), about: `checkbook-${row!.id}`, body: [
           T(`We ordered checkbooks for your account ${d.id} on ${c.day}. The checks run from number ${x.first} to number ${x.last}.`, `Pedimos chequeras para su cuenta ${d.id} el ${c.day}. Los cheques van del número ${x.first} al número ${x.last}.`),
           charged.amount > 0 ? T(`We charged ${usd(charged.amount)} to your account for them.`, `Les cargamos ${usd(charged.amount)} a su cuenta.`) : T("There is no fee for them.", "No hay cargo por ellas."),
           T(`The order went to a pretend printer (${printer}), reference ${reference}. No real printer was called.`, `El pedido fue a una imprenta ficticia (${printer}), referencia ${reference}. No se llamó a ninguna imprenta real.`),
-        ] }, lang);
+        ] }), lang);
         return { checkbook: row!.id, first: x.first, last: x.last, fee: charged.amount };
       },
     }),

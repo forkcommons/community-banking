@@ -209,8 +209,8 @@ export const applyCommands = {
       await c.q.query("update online_apply set state = 'declined', note = $2, decided_by = $3, decided = $4 where id = $1", [r.id, x.why, c.staff, c.day]);
       await finishTask(c, "online", `apply-${r.id}`);
       if (r.customer) {
-        const lang = await langOf(c.q, r.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
-        await write(c, { customer: r.customer, kind: "apply-no", title: T("About your application for an account", "Sobre su solicitud de cuenta"), about: `apply-${r.id}`, body: [T("We could not open the account that you asked for. If you have a question, please call us.", "No pudimos abrir la cuenta que usted pidió. Si tiene una pregunta, por favor llámenos.")] }, lang);
+        const lang = await langOf(c.q, r.customer);
+        await write(c, ({ T }) => ({ customer: r.customer, kind: "apply-no", title: T("About your application for an account", "Sobre su solicitud de cuenta"), about: `apply-${r.id}`, body: [T("We could not open the account that you asked for. If you have a question, please call us.", "No pudimos abrir la cuenta que usted pidió. Si tiene una pregunta, por favor llámenos.")] }), lang);
       }
       await tell(c, r, "We could not say yes. Please call us.");
       return { application: r.id };

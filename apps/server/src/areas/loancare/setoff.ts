@@ -48,13 +48,13 @@ export const setoffCommands = {
       if (amount > limit) throw new RuleError(protectedAmt > 0 ? `Only ${usd(limit)} can be taken. ${usd(protectedAmt)} is protected money.` : `Only ${usd(limit)} can leave this account today.`);
       if (amount > owed) throw new RuleError(`That is more than the borrower owes on this loan. The payoff is ${usd(owed)}.`);
       const entry = await payLoan(c, l.id, amount, d.id, false, "Setoff from the borrower's account");
-      const lang = await langOf(c.q, l.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
-      const letter = await write(c, { customer: l.customer, about: l.id, kind: "setoff", title: T(`Money taken from account ${d.id} for loan ${l.id}`, `Dinero tomado de la cuenta ${d.id} para el préstamo ${l.id}`), body: [
+      const lang = await langOf(c.q, l.customer);
+      const letter = await write(c, ({ T, es }) => ({ customer: l.customer, about: l.id, kind: "setoff", title: T(`Money taken from account ${d.id} for loan ${l.id}`, `Dinero tomado de la cuenta ${d.id} para el préstamo ${l.id}`), body: [
         `${c.bank.cfg.name}, ${ADDRESS}. Phone ${PHONE}.`,
         T(`On ${c.day} we took ${usd(amount)} from your account ${d.id} to pay loan ${l.id}. The loan was ${late} days late, and ${usd(owed)} was owed before this payment.`, `El ${c.day} tomamos ${usd(amount)} de su cuenta ${d.id} para pagar el préstamo ${l.id}. El préstamo tenía ${late} días de atraso, y se debían ${usd(owed)} antes de este pago.`),
         T("The payment went to interest, principal and late fees in the order the loan sets. We tell you about this payment as soon as we take it.", "El pago se aplicó a intereses, capital y cargos por pago tardío, en el orden que fija el préstamo. Le avisamos de este pago en cuanto lo tomamos."),
         T("If you think some of this money is protected (for example Social Security benefits), or you think this is wrong, call us at once.", "Si cree que parte de este dinero está protegido (por ejemplo, beneficios del Seguro Social), o cree que esto es un error, llámenos de inmediato."),
-      ] }, lang);
+      ] }), lang);
       const row = await one<{ id: number }>(c.q, "insert into setoff (loan, deposit, day, amount, protected_amount, by, letter) values ($1,$2,$3,$4,$5,$6,$7) returning id", [l.id, d.id, c.day, amount, protectedAmt, c.staff, letter]);
       return { loan: l.id, deposit: d.id, setoff: row!.id, amount, protected: protectedAmt, entry, letter };
     },

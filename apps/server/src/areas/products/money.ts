@@ -107,10 +107,10 @@ export const commands = {
       await c.q.query("insert into od_consent (deposit, day, way, yes) values ($1,$2,$3,$4)", [d.id, c.day, x.way, x.yes]);
       await touch(c, d.customer, "Answered yes or no for card overdrafts");
       // The customer gets the choice back in writing, with the right to change it (12 CFR 1005.17(b)(1)(iv)).
-      const lang = await langOf(c.q, d.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
-      await write(c, { customer: d.customer, about: d.id, kind: "overdraft-choice", title: T("Your choice about card overdrafts", "Su decisión sobre los sobregiros con tarjeta"), body: [T(`Dear ${d.holder},`, `Estimado/a ${d.holder}:`),
+      const lang = await langOf(c.q, d.customer);
+      await write(c, ({ T }) => ({ customer: d.customer, about: d.id, kind: "overdraft-choice", title: T("Your choice about card overdrafts", "Su decisión sobre los sobregiros con tarjeta"), body: [T(`Dear ${d.holder},`, `Estimado/a ${d.holder}:`),
         x.yes ? T(`On ${c.day} you said yes. When account ${d.id} does not have enough money, we may pay a card or cash machine payment and charge an overdraft fee.`, `El ${c.day} usted dijo que sí. Cuando la cuenta ${d.id} no tiene suficiente dinero, podemos pagar un pago con tarjeta o en cajero automático y cobrar un cargo por sobregiro.`) : T(`On ${c.day} you said no. We charge no overdraft fee for card or cash machine payments on account ${d.id}.`, `El ${c.day} usted dijo que no. No cobramos cargo por sobregiro por pagos con tarjeta o en cajero automático en la cuenta ${d.id}.`),
-        T("You can change your choice at any time. Ask at the window, or call or write to us.", "Puede cambiar su decisión en cualquier momento. Pregunte en la ventanilla, o llámenos o escríbanos.")] }, lang);
+        T("You can change your choice at any time. Ask at the window, or call or write to us.", "Puede cambiar su decisión en cualquier momento. Pregunte en la ventanilla, o llámenos o escríbanos.")] }), lang);
       return { deposit: d.id };
     },
   }),
@@ -223,8 +223,8 @@ export async function overdrawnNight(c: Ctx, next: Day, limitDays: number): Prom
     await c.q.query("insert into od_loss (deposit, day, amount) values ($1,$2,$3)", [r.id, c.day, r.owed]);
     await c.q.query("update deposit set od_limit = 0 where id = $1", [r.id]);
     await c.q.query("delete from overdrawn where deposit = $1", [r.id]);
-    const lang = await langOf(c.q, r.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
-    await write(c, { customer: r.customer, about: r.id, kind: "overdraft-written-off", title: T("Your account was below zero too long", "Su cuenta estuvo bajo cero demasiado tiempo"), body: [T(`Dear ${r.holder},`, `Estimado/a ${r.holder}:`), T(`Account ${r.id} was below zero for ${limitDays} days. You still owe us ${usd(r.owed)}.`, `La cuenta ${r.id} estuvo bajo cero por ${limitDays} días. Todavía nos debe ${usd(r.owed)}.`), T("Please pay at the window, or talk with us about how to pay.", "Por favor, pague en la ventanilla, o hable con nosotros sobre cómo pagar.")] }, lang);
+    const lang = await langOf(c.q, r.customer);
+    await write(c, ({ T }) => ({ customer: r.customer, about: r.id, kind: "overdraft-written-off", title: T("Your account was below zero too long", "Su cuenta estuvo bajo cero demasiado tiempo"), body: [T(`Dear ${r.holder},`, `Estimado/a ${r.holder}:`), T(`Account ${r.id} was below zero for ${limitDays} days. You still owe us ${usd(r.owed)}.`, `La cuenta ${r.id} estuvo bajo cero por ${limitDays} días. Todavía nos debe ${usd(r.owed)}.`), T("Please pay at the window, or talk with us about how to pay.", "Por favor, pague en la ventanilla, o hable con nosotros sobre cómo pagar.")] }), lang);
   }
   return old.reduce((t, r) => t + r.owed, 0);
 }

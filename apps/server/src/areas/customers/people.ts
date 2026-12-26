@@ -152,10 +152,10 @@ export const peopleCommands = {
         else { papers.add("Court letter that names who handles the estate"); papers.add("Tax number of the estate"); lines.push(`Account ${a.id} belongs to the estate. The estate is all that the person leaves behind.`); linesEs.push(`La cuenta ${a.id} pertenece a la sucesión. La sucesión es todo lo que deja la persona.`); }
       }
       for (const p of papers) await c.q.query("insert into cust_need (customer, text) values ($1,$2)", [x.customer, p]);
-      const lang = await langOf(c.q, x.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
-      const paperList = lang === "es" ? [...papers].map((p) => PAPER_ES[p] ?? p).join("; ") : [...papers].join("; ");
-      await write(c, { customer: x.customer, about: x.customer, kind: "death", title: T("To the family: what we need now", "A la familia: lo que necesitamos ahora"), body: [
-        T(`We are sorry about the death of ${who.name}.`, `Lamentamos el fallecimiento de ${who.name}.`), ...(lang === "es" ? linesEs : lines), T(`Please bring these papers: ${paperList}.`, `Por favor, traiga estos documentos: ${paperList}.`), T("Until we have them, money cannot leave the accounts that are frozen.", "Hasta que los tengamos, no puede salir dinero de las cuentas congeladas.")] }, lang);
+      const lang = await langOf(c.q, x.customer);
+      const paperList = [...papers].join("; "), paperListEs = [...papers].map((p) => PAPER_ES[p] ?? p).join("; ");
+      await write(c, ({ T, lang }) => ({ customer: x.customer, about: x.customer, kind: "death", title: T("To the family: what we need now", "A la familia: lo que necesitamos ahora"), body: [
+        T(`We are sorry about the death of ${who.name}.`, `Lamentamos el fallecimiento de ${who.name}.`), ...(lang === "es" ? linesEs : lines), T(`Please bring these papers: ${T(paperList, paperListEs)}.`, `Por favor, traiga estos documentos: ${T(paperList, paperListEs)}.`), T("Until we have them, money cannot leave the accounts that are frozen.", "Hasta que los tengamos, no puede salir dinero de las cuentas congeladas.")] }), lang);
       await addTask(c, { area: "customers", text: "Settle the accounts after a death", due: addBusinessDays(c.day, 30), who: "operations", page: "blocks", about: `death-${x.customer}` });
       await done(c, x.customer);
       return { customer: x.customer };
@@ -216,8 +216,8 @@ export const peopleCommands = {
       for (const [i, p] of to.entries()) {
         const check = parts[i]! > 0 ? await writeBankCheck(c, { amount: parts[i]!, payee: p.name, entry, about: `death-${d.customer}`, customer: d.customer }) : null;
         await c.q.query("insert into cust_payout values ($1,$2,$3,$4)", [x.deposit, p.id, parts[i], c.day]);
-        const lang = await langOf(c.q, p.id), T = (en: string, es: string): string => (lang === "es" ? es : en);
-        await write(c, { customer: p.id, about: x.deposit, kind: "beneficiary", title: T("Your part of an account", "Su parte de una cuenta"), body: [T(`Dear ${p.name},`, `Estimado/a ${p.name}:`), T(`You were named to get money from account ${x.deposit} after its owner died. Your part is ${usd(parts[i]!)}.${check ? ` Bank check ${check} for this amount is enclosed. The check is pretend.` : " There is no check for an amount of zero."}`, `Usted fue nombrado/a para recibir dinero de la cuenta ${x.deposit} después del fallecimiento de su dueño. Su parte es ${usd(parts[i]!)}.${check ? ` Se adjunta el cheque de banco ${check} por esta cantidad. El cheque es ficticio.` : " No hay cheque por una cantidad de cero."}`)] }, lang);
+        const lang = await langOf(c.q, p.id);
+        await write(c, ({ T, es }) => ({ customer: p.id, about: x.deposit, kind: "beneficiary", title: T("Your part of an account", "Su parte de una cuenta"), body: [T(`Dear ${p.name},`, `Estimado/a ${p.name}:`), T(`You were named to get money from account ${x.deposit} after its owner died. Your part is ${usd(parts[i]!)}.${check ? ` Bank check ${check} for this amount is enclosed. The check is pretend.` : " There is no check for an amount of zero."}`, `Usted fue nombrado/a para recibir dinero de la cuenta ${x.deposit} después del fallecimiento de su dueño. Su parte es ${usd(parts[i]!)}.${check ? ` Se adjunta el cheque de banco ${check} por esta cantidad. El cheque es ficticio.` : " No hay cheque por una cantidad de cero."}`)] }), lang);
       }
       await done(c, d.customer);
       return { entry, paid: total };

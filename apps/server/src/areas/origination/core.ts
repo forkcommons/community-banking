@@ -194,9 +194,10 @@ export async function beforeYes(c: Ctx, l: LoanRow): Promise<void> {
 }
 
 /** Keeps a copy of an answer for as long as the law says, and writes down the reasons. */
-export async function keepCopy(c: Ctx, l: LoanRow, b: Borrower, title: string, body: string[]): Promise<void> {
+export async function keepCopy(c: Ctx, l: LoanRow, b: Borrower, title: string, body: string[], english: string[] | null = null): Promise<void> {
+  // A paper in Spanish keeps its English words in the same copy.
   const months = await rule(c, b.kind === "person" ? "keep-person" : "keep-business");
-  await addDocument(c, { customer: l.customer, about: l.id, name: `${title} ${l.id}.txt`, type: "text/plain", data: Buffer.from(body.join("\n\n")).toString("base64"), keepUntil: addMonths(c.day, months) });
+  await addDocument(c, { customer: l.customer, about: l.id, name: `${title} ${l.id}.txt`, type: "text/plain", data: Buffer.from((english ? [...body, "--- In English ---", ...english] : body).join("\n\n")).toString("base64"), keepUntil: addMonths(c.day, months) });
 }
 export async function atNo(c: Ctx, l: LoanRow, why: string | undefined, chosen: string[] | undefined): Promise<void> {
   const b = await borrower(c, l.customer), codes = chosen?.length ? [...new Set(chosen)] : ["other"];
@@ -207,10 +208,10 @@ export async function atNo(c: Ctx, l: LoanRow, why: string | undefined, chosen: 
   // A file that waited for papers and got none is "closed for incompleteness", not a denial (comment 4(a)(8)(i)).
   await c.q.query("update app_file set closed_incomplete = coalesce(outcome = 'incomplete', false) and $4, outcome = 'no', decided = $2, reasons = $3, cltv_debt = $5 where loan = $1", [l.id, c.day, JSON.stringify(codes), codes.length === 1 && codes[0] === "incomplete", await otherHouseDebt(c.q, l.id)]);
   const lang = await langOf(c.q, l.customer);
-  const text = codes.map((x) => (x === "other" ? (lang === "es" ? `Otra: ${why}` : `Other: ${why}`) : (lang === "es" ? REASONS_ES[x]! : REASONS[x]!))), f = (await fileOf(c.q, l.id))!;
-  const body = noLetter(c, l, b, f, text, lang);
-  await write(c, { customer: l.customer, about: l.id, kind: "no-letter", title: lang === "es" ? "Nuestra respuesta a su solicitud de préstamo" : "Our answer to your loan application", body }, lang);
-  await keepCopy(c, l, b, "No letter", body);
+  const f = (await fileOf(c.q, l.id))!;
+  const bodyIn = (lang: Lang): string[] => noLetter(c, l, b, f, codes.map((x) => (x === "other" ? (lang === "es" ? `Otra: ${why}` : `Other: ${why}`) : (lang === "es" ? REASONS_ES[x]! : REASONS[x]!))), lang);
+  await write(c, ({ lang }) => ({ customer: l.customer, about: l.id, kind: "no-letter", title: lang === "es" ? "Nuestra respuesta a su solicitud de préstamo" : "Our answer to your loan application", body: bodyIn(lang) }), lang);
+  await keepCopy(c, l, b, "No letter", bodyIn(lang), lang === "es" ? bodyIn("en") : null);
   await addTask(c, { area: AREA, text: "Give the no letter", due: await answerDue(c, l, f), who: "lender", page: "loans", about: `send-${l.id}` });
   for (const about of [`le-${l.id}`, `counter-${l.id}`, `wait-${l.id}`]) await finishTask(c, AREA, about);
   await releaseDeposits(c, l.id);
@@ -233,7 +234,7 @@ export async function atWithdraw(c: Ctx, l: LoanRow, why: string | undefined, si
   await releaseDeposits(c, l.id);
 }
 export const scoreBlock = (f: AppFile, lang: Lang = "en"): string[] => (f.score === null ? [] : lang === "es" ? [
-  `Usamos un informe de crédito de ${BUREAU}. La agencia no tomó esta decisión y no puede decir por qué la tomamos.`,
+  `Usamos un informe de crédito de ${BUREAU.replace("(made up)", "(ficticio)")}. La agencia no tomó esta decisión y no puede decir por qué la tomamos.`,
   `Su puntaje de crédito: ${f.score}, el ${f.numbers_day ?? f.asked}. Los puntajes van de 300 a 850. Las cosas principales que lo bajaron: ${factorsForEs(f.score).join("; ")}.`,
   "Puede pedir una copia gratis de su informe a la agencia si lo pide dentro de 60 días. Puede disputar cualquier cosa del informe que esté mal o incompleta.",
 ] : [
@@ -289,7 +290,7 @@ export async function ensureEstimate(c: Ctx, l: LoanRow): Promise<void> {
   const dates = [l.asked, f.numbers_day, home.made].filter((x): x is Day => !!x).sort();
   const appDay = dates[dates.length - 1]!;
   const lang = await langOf(c.q, l.customer);
-  await write(c, { customer: l.customer, about: l.id, kind: "loan-estimate", title: lang === "es" ? "Estimación del préstamo" : "Loan Estimate", body: estimate(c, l, b, f, lang) }, lang);
+  await write(c, ({ lang }) => ({ customer: l.customer, about: l.id, kind: "loan-estimate", title: lang === "es" ? "Estimación del préstamo" : "Loan Estimate", body: estimate(c, l, b, f, lang) }), lang);
   await addTask(c, { area: AREA, text: "Give the Loan Estimate", due: addBusinessDays(appDay, await rule(c, "estimate-days")), who: "lender", page: "loans", about: `le-${l.id}` });
 }
 export { addBusinessDays };
@@ -347,5 +348,5 @@ export async function beforeFunding(c: Ctx, loanId: string): Promise<Cents> {
 /** Sends a letter at once. Night work uses it for a notice that must not wait for a person. */
 export async function tellNow(c: Ctx, customer: string, about: string, kind: string, title: { en: string; es: string }, body: { en: string[]; es: string[] }): Promise<void> {
   const lang = await langOf(c.q, customer);
-  await sendLetter(c, await write(c, { customer, about, kind, title: lang === "es" ? title.es : title.en, body: lang === "es" ? body.es : body.en }, lang), "mail");
+  await sendLetter(c, await write(c, ({ lang }) => ({ customer, about, kind, title: lang === "es" ? title.es : title.en, body: lang === "es" ? body.es : body.en }), lang), "mail");
 }
