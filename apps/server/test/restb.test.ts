@@ -194,7 +194,9 @@ test("R7: each paper gets its keep-until day from the keep-time table by itself"
   const check = (await one<{ day: string; keep_until: string }>(b.pool, "select day, keep_until from document where about like 'check-paid-%' limit 1"))!;
   assert.equal(check.keep_until, `${Number(check.day.slice(0, 4)) + 7}${check.day.slice(4)}`);
   assert.equal(await count("letter where keep_until is null and kind in ('card','truth-in-lending')"), 0);
-  const perm = (await one<{ id: number }>(b.pool, "select id from ach_auth where status = 'active' order by id desc limit 1"))!.id;
+  // A permission of its own: one that came with a new account is closed when its money arrives.
+  const holder = await customer(b, "Paper Holder"), held = await open(b, holder, "checking", 1_000);
+  const perm = (await ok<{ permission: number }>(b, "teller", "pull.add", { deposit: held, name: "Holder", routing: routing("99000099"), account: "555001", type: "checking", purpose: "deposit", dayLimit: 1_000, consentWay: "paper", consent: "Signed form" })).permission;
   const paper = (): Promise<{ keep_until: string | null } | undefined> => one(b.pool, "select keep_until from document where about = $1", [`pull-${perm}`]);
   assert.equal((await paper())!.keep_until, null, "no day while the yes still stands");
   await ok(b, "teller", "pull.stop", { permission: perm });
@@ -359,9 +361,10 @@ test("review 10: a credit line gets the military cap, and a complaint is linked 
   await ok(b, "teller", "note.add", { customer: quin, kind: "complaint", text: "A wrong fee." });
   await ok(b, "teller", "complaint.add", { customer: quin, how: "person", about: "fee", what: "A wrong fee." });
   assert.equal((await packetNumbers(b.pool, b, day, m))["complaints"], base + 2);
-  const note = (await one<{ id: number }>(b.pool, "select id from cust_note where customer = $1 order by id limit 1", [quin]))!.id;
+  const rita = await customer(b, "Rita Later");
+  await ok(b, "teller", "note.add", { customer: rita, kind: "complaint", text: "Slow service." });
+  const note = (await one<{ id: number }>(b.pool, "select id from cust_note where customer = $1", [rita]))!.id;
   await next();
-  await ok(b, "teller", "complaint.add", { customer: quin, how: "person", about: "other", what: "Slow service, written down late.", note });
-  const day2 = await dayOf(b);
-  assert.equal((await packetNumbers(b.pool, b, day2, m))["complaints"], base + 2);
+  await ok(b, "teller", "complaint.add", { customer: rita, how: "person", about: "other", what: "Slow service, written down the next day.", note });
+  assert.equal((await packetNumbers(b.pool, b, await dayOf(b), m))["complaints"], base + 3);
 });

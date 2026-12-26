@@ -46,6 +46,14 @@ async function addPermission(c: Ctx, x: Permission): Promise<number> {
   return a!.id;
 }
 
+/** What is on its way, or still held, or asked for today, or waiting as a first deposit, for one customer. */
+async function pullsOpen(c: Ctx, customer: string, except = 0): Promise<Cents> {
+  return (await one<{ n: Cents }>(c.q, `select (coalesce((select sum(p.amount) from ach_pull p join deposit d on d.id = p.deposit
+      where d.customer = $1 and (p.status in ('waiting','sent') or (p.status = 'settled' and (p.free_on > $2 or p.made = $2)))), 0)
+    + coalesce((select sum(f.amount) from first_pull f join ach_auth a on a.id = f.auth join deposit d on d.id = a.deposit
+      where d.customer = $1 and f.pull is null and f.ended is null and a.status = 'active' and f.auth <> $3), 0))::bigint n`, [customer, c.day, except]))!.n;
+}
+
 interface Repeat { id: number; deposit: string; name: string; every: Every; first_day: Day; end_day: Day | null; done: number; status: string }
 /** Stops one date, or all payments. The person must say it at least three business days before (12 CFR 1005.10(c)). */
 async function stopRepeat(c: Ctx, x: { repeat: number; date?: Day | undefined }): Promise<object> {
@@ -251,14 +259,17 @@ const commands = {
     input: z.strictObject({ customer: id, product: text, ...far, amount, consentWay: z.enum(["paper", "online"]), consent: z.string().trim().min(5, "Write what the person signed.").max(1000),
       document: z.string().max(5_600_000).optional(), docName: z.string().trim().min(1).max(100).optional(), docType: z.enum(["application/pdf", "image/png", "image/jpeg", "text/plain"]).optional() }),
     hide: (x) => ({ ...x, account: last4(x.account), ...(x.document ? { document: `(attached ${x.docName ?? "paper"})` } : {}) }),
-    second: async (c, x) => { const top = await limitOf(c, "transfer"); return x.amount > top ? `A first deposit above ${usd(top)} from another bank needs a second person.` : null; },
+    second: async (c, x) => {
+      const top = await limitOf(c, "transfer"), total = (await pullsOpen(c, x.customer)) + x.amount;
+      return total > top ? `Pulls for this customer come to ${usd(total)} with this one. Above ${usd(top)} needs a second person.` : null;
+    },
     run: async (c, x) => {
       const p = await one<{ type: string; min_balance: Cents; min_open: Cents | null }>(c.q, "select type, min_balance, min_open from product where id = $1", [x.product]);
       if (p?.type === "certificate") throw new RuleError("A certificate needs its money on the day it is opened.");
       if (c.bank.cfg.kind === "cu" && x.product === "share") throw new RuleError("The share makes a person a member. It must be paid at the counter.");
       if (p && x.amount < (p.min_open ?? p.min_balance)) throw new RuleError(`This account needs at least ${usd(p.min_open ?? p.min_balance)}.`);
       // The account opens empty. The money is taken when the test entry is back, and then waits on hold like any pull.
-      const deposit = await openDeposit(c, { customer: x.customer, product: x.product, amount: 0, from: "cash", moved: true });
+      const deposit = await openDeposit(c, { customer: x.customer, product: x.product, amount: 0, from: "fed", moved: true });
       const { customer: _customer, product: _product, amount: first, ...yes } = x;
       const permission = await addPermission(c, { ...yes, deposit, purpose: "deposit", dayLimit: first });
       await c.q.query("insert into first_pull (auth, amount) values ($1,$2)", [permission, first]);
@@ -268,11 +279,9 @@ const commands = {
   "pull.take": def({
     title: "Take money from another bank", who: TELLERS, input: z.strictObject({ permission: ref, amount }),
     second: async (c, x) => {
-      const a = await one<{ deposit: string }>(c.q, "select deposit from ach_auth where id = $1", [x.permission]);
+      const a = await one<{ customer: string }>(c.q, "select d.customer from ach_auth a join deposit d on d.id = a.deposit where a.id = $1", [x.permission]);
       if (!a) return null;
-      const open = await one<{ n: Cents }>(c.q, `select coalesce(sum(p.amount), 0)::bigint n from ach_pull p join deposit d on d.id = p.deposit
-        where d.customer = (select customer from deposit where id = $1) and (p.status in ('waiting','sent') or (p.status = 'settled' and p.free_on > $2))`, [a.deposit, c.day]);
-      const top = await limitOf(c, "transfer"), total = (open?.n ?? 0) + x.amount;
+      const top = await limitOf(c, "transfer"), total = (await pullsOpen(c, a.customer, x.permission)) + x.amount;
       return total > top ? `Open pulls for this customer come to ${usd(total)} with this one. Above ${usd(top)} needs a second person.` : null;
     },
     run: async (c, x) => {
@@ -281,9 +290,13 @@ const commands = {
       if (!a.ready_on || a.ready_on > c.day) throw new RuleError(a.ready_on ? `The test entry is still out. You can take money from ${a.ready_on}.` : "The test entry goes out when the day closes. Wait for it.");
       const d = await getDeposit(c, a.deposit);
       const used = await one<{ n: Cents }>(c.q, "select coalesce(sum(amount), 0)::bigint n from ach_pull where auth = $1 and made = $2 and status in ('waiting','sent','settled')", [x.permission, c.day]);
+      // A permission that came with a new account is for one pull. The night work takes the same lock and reads the same mark.
+      const first = await one<{ gone: boolean }>(c.q, "select exists (select 1 from ach_pull p where p.auth = f.auth and p.status not in ('returned','cancelled')) gone from first_pull f where f.auth = $1", [x.permission]);
+      if (first?.gone) throw new RuleError("This permission was for one first deposit, and it was taken. Ask for a new yes.");
       if ((used?.n ?? 0) + x.amount > a.day_limit) throw new RuleError(`This permission allows at most ${usd(a.day_limit)} each day.`);
       await guard(c, { what: "payee", name: a.name, amount: x.amount, kind: "transfer-pull", customer: d.customer, routing: a.routing, account: a.account });
       const p = await one<{ id: number }>(c.q, "insert into ach_pull (auth, deposit, name, routing, account, code, amount, made) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id", [x.permission, d.id, a.name, a.routing, a.account, a.code, x.amount, c.day]);
+      if (first) await c.q.query("update first_pull set pull = $2, ended = null where auth = $1", [x.permission, p!.id]);
       return { pull: p!.id };
     },
   }),

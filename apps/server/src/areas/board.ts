@@ -104,8 +104,8 @@ export async function packetNumbers(q: Q, bank: Bank, day: Day, month: string): 
   // Counts only. The board sees how many reports went out, and never who they are about.
   const count = async (sql: string): Promise<number> => (await one<{ n: number }>(q, sql, [month]))!.n;
   const crime = await count("select count(*)::int n from sar where status = 'filed' and to_char(filed_day, 'YYYY-MM') = $1");
-  // The complaint log, and complaint notes on a customer that have no complaint in the log from that day. Each counts once.
-  const complaints = await count("select ((select count(*) from complaint where to_char(day, 'YYYY-MM') = $1) + (select count(*) from cust_note n where n.kind = 'complaint' and to_char(n.day, 'YYYY-MM') = $1 and not exists (select 1 from complaint q where q.customer = n.customer and q.day = n.day)))::int n");
+  // The complaint log, and complaint notes that are not in it. A note linked to an entry is that entry; an entry with no link covers the notes of its person and day.
+  const complaints = await count("select ((select count(*) from complaint where to_char(day, 'YYYY-MM') = $1) + (select count(*) from cust_note n where n.kind = 'complaint' and to_char(n.day, 'YYYY-MM') = $1 and not exists (select 1 from complaint q where q.note = n.id or (q.note is null and q.customer = n.customer and q.day = n.day))))::int n");
   const attacks = await count("select count(*)::int n from house_incident where to_char(found_at, 'YYYY-MM') = $1");
   const audits = (await one<{ n: number }>(q, "select count(*)::int n from audit_packet where to_char(made, 'YYYY-MM') = $1", [month]))!.n;
   const openFindings = (await one<{ n: number }>(q, "select count(*)::int n from finding where made <= $1 and (closed is null or closed > $1)", [asOf]))!.n;

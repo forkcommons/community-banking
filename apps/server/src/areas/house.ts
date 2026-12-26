@@ -70,6 +70,10 @@ function parts(): Part[] {
 
 export function incidentHours(kind: Kind): number { return kind === "cu" ? 72 : 36; }
 
+/** Three digits or more, however they are spaced, can be a code. Such text is refused and is never written down. */
+const hasCode = (s: string): boolean => (s.match(/\p{Nd}/gu)?.length ?? 0) >= 3;
+const notStored = (s: string): string => (hasCode(s) ? "(not kept: it had numbers in it)" : s);
+
 /** Strong signs of an attack on the safety page become a task, once a day for each sign. */
 async function watchSignals(c: Ctx): Promise<void> {
   const set = async (key: string, d: number): Promise<number> => Number((await one<{ value: string }>(c.q, "select value from house_set where key = $1", [key]))?.value ?? d);
@@ -190,8 +194,9 @@ export default area({
     "key.give": def({
       title: "Give out a key or a code", who: OFFICE,
       input: z.strictObject({ kind: z.enum(["key", "code"]), name: text, holder: text }),
+      hide: (x) => ({ ...x, name: notStored(x.name) }),
       run: async (c, x) => {
-        if (/\d{3,}/.test(x.name)) throw new RuleError("Do not write the code itself. Say what it opens.");
+        if (hasCode(x.name)) throw new RuleError("Do not write the code itself. Say what it opens.");
         const s = await checkStaff(c, x.holder, true);
         const id = (await one<{ id: number }>(c.q, "insert into house_key (kind, name, holder, given, made_by) values ($1,$2,$3,$4,$5) returning id", [x.kind, x.name, x.holder, c.day, c.staff]))!.id;
         return { key: id };
@@ -211,8 +216,9 @@ export default area({
       title: "Write down a changed code or combination", who: OFFICE,
       input: z.strictObject({ kind: z.enum(["door", "alarm", "safe"]), name: text, why: text }),
       second: () => "A change of a code or combination needs a second person who saw it done.",
+      hide: (x) => ({ ...x, name: notStored(x.name), why: notStored(x.why) }),
       run: async (c, x) => {
-        if (/\d{3,}/.test(x.name + " " + x.why)) throw new RuleError("Do not write the code itself. Say what it opens and why it changed.");
+        if (hasCode(x.name) || hasCode(x.why)) throw new RuleError("Do not write the code itself. Say what it opens and why it changed.");
         const second = (await one<{ decided_by: string | null }>(c.q, "select decided_by from command where key = $1", [c.command]))?.decided_by ?? null;
         const id = (await one<{ id: number }>(c.q, "insert into house_code (day, kind, name, why, by_staff, second) values ($1,$2,$3,$4,$5,$6) returning id", [c.day, x.kind, x.name, x.why, c.staff, second]))!.id;
         for (const s of await many<{ id: string }>(c.q, "select id from staff where off is not null")) await finishTask(c, "house", `code:${s.id}:${x.name.toLowerCase()}`);
@@ -431,7 +437,8 @@ export default area({
       run: async (c) => {
         const hold = await one<{ id: number; why: string }>(c.q, "select id, why from house_hold where released is null order by id limit 1");
         if (hold) throw new RuleError(`A legal hold stops deletion: ${hold.why}. Lift the hold first.`);
-        const papers = await many<{ id: number; day: Day }>(c.q, "select id, day from document where keep_until is not null and keep_until < $1 and name <> 'deleted' order by id for update", [c.day]);
+        // An identity paper of a person who is still a customer stays, whatever day it carries.
+        const papers = await many<{ id: number; day: Day }>(c.q, "select id, day from document where keep_until is not null and keep_until < $1 and name <> 'deleted' and not (identity_paper(about, customer) and still_customer(customer)) order by id for update", [c.day]);
         if (papers.length) await c.q.query("update document set name = 'deleted', data = '\\x00'::bytea, size = 1 where id = any($1::bigint[])", [papers.map((p) => p.id)]);
         const paperDays = papers.map((p) => p.day).sort();
         // A missing or empty keep rule deletes nothing. The log time is the real clock, and only look lines go.
@@ -666,7 +673,9 @@ export default area({
       order by s.id, k.name`)) await addTask(c, { area: "house", text: `Change the code for ${k.name}: ${k.who} knew it and no longer works here`, due: c.day, who: "manager", page: "building", about: `code:${k.holder}:${k.name.toLowerCase()}` });
     await watchSignals(c);
     // Papers and letters whose keep time starts at an event get their day after the event.
-    await c.q.query("update document set keep_until = keep_date(about, customer, null, day) where keep_until is null and keep_date(about, customer, null, day) is not null");
+    // A person who came back: the day that was set when they left no longer counts.
+    await c.q.query("update document set keep_until = null, keep_auto = false where keep_auto and identity_paper(about, customer) and still_customer(customer)");
+    await c.q.query("update document set keep_auto = true, keep_until = keep_date(about, customer, null, day) where keep_until is null and keep_date(about, customer, null, day) is not null");
     await c.q.query("update letter set keep_until = keep_date(about, customer, kind, day) where keep_until is null and keep_date(about, customer, kind, day) is not null");
     for (const v of await many<{ id: number; name: string }>(c.q, "select id, name from house_visit where out_time is null and day <= $1", [c.day])) await addTask(c, { area: "house", text: `Visitor ${v.name} has no out time`, due: c.day, who: "manager", page: "building", about: `visit:${v.id}` });
     const desk = await one<{ day: Day }>(c.q, "select day from house_desk where ok order by day desc limit 1");

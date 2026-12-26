@@ -707,7 +707,9 @@ export default area({
     });
     // The picture files that we made for other banks.
     const FILES: Role[] = ["manager", "operations", "auditor"];
-    t.read("checks-files", FILES, async (b) => ({ files: await many(b.pool, "select id, day, items, amount, content from check_file where way = 'out' order by id desc limit 60") }));
+    // The list shows only the last four digits of each account. The download is the whole file, and it goes in the look log.
+    const masked = (content: string): string => content.split("\n").map((line) => { const x = line.split("|"); if (x.length > 3) x[3] = `...${x[3]!.slice(-4)}`; return x.join("|"); }).join("\n");
+    t.read("checks-files", FILES, async (b) => ({ files: (await many<{ content: string }>(b.pool, "select id, day, items, amount, content from check_file where way = 'out' order by id desc limit 60")).map((f) => ({ ...f, content: masked(f.content) })) }));
     t.read("checks-files/:id", FILES, async (b, w, { params }, reply) => {
       const f = t.need(await one<{ content: string }>(b.pool, "select content from check_file where id = $1 and way = 'out'", [t.skip(params["id"])]), "file");
       await t.log(b, w.id, "took a check picture file", params["id"]!);

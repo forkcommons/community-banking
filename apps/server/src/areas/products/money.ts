@@ -17,6 +17,14 @@ import { depositRow, plainAccount, touch } from "./common.ts";
 /** What one person may give back in one day without a second person. It starts at 0: every fee given back needs a second person. */
 export const giveBackAlone = async (q: Q): Promise<Cents> => Number((await one<{ value: number }>(q, "select value from setting where key = 'fee-back-alone'"))?.value ?? 0);
 
+/** Says why a second person is needed to give a fee back, or to take off a late fee, when today's total of this person goes above the free amount. */
+export async function giveBackSecond(c: Ctx, amount: Cents): Promise<string | null> {
+  const n = await one<{ n: Cents }>(c.q, `select (coalesce((select sum(f.amount) from fee_taken f join entry e on e.id = f.back_entry join command k on k.key = e.command where f.back = $1 and k.made_by = $2 and k.decided_by is null), 0)
+    + coalesce((select sum((k.input->>'amount')::bigint) from command k where k.type in ('loan.waive','line.waive') and k.day = $1 and k.made_by = $2 and k.status = 'done' and k.decided_by is null and k.key is distinct from $3), 0))::bigint n`, [c.day, c.staff, c.command]);
+  const alone = await giveBackAlone(c.q);
+  return n!.n + amount <= alone ? null : alone === 0 ? "Giving a fee back needs a second person." : `Giving back more than ${usd(alone)} in one day needs a second person.`;
+}
+
 export const commands = {
   "fee.charge": def({
     title: "Charge a fee for copies or a paper statement", who: TELLERS, input: z.strictObject({ deposit: id, kind: z.enum(["copy", "statement"]), about: text }),
@@ -29,11 +37,7 @@ export const commands = {
   }),
   "fee.back": def({
     title: "Give a fee back", who: TELLERS, input: z.strictObject({ fee: z.number().int().positive(), why: text }),
-    second: async (c, x) => {
-      const n = await one<{ n: Cents }>(c.q, "select (coalesce((select amount from fee_taken where id = $1), 0) + coalesce((select sum(f.amount) from fee_taken f join entry e on e.id = f.back_entry join command k on k.key = e.command where f.back = $2 and k.made_by = $3 and k.decided_by is null), 0))::bigint n", [x.fee, c.day, c.staff]);
-      const alone = await giveBackAlone(c.q);
-      return n!.n <= alone ? null : alone === 0 ? "Giving a fee back needs a second person." : `Giving back more than ${usd(alone)} in one day needs a second person.`;
-    },
+    second: async (c, x) => giveBackSecond(c, (await one<{ amount: Cents }>(c.q, "select amount from fee_taken where id = $1", [x.fee]))?.amount ?? 0),
     run: async (c, x) => {
       const f = await one<{ deposit: string; amount: Cents; day: Day; entry: number; back: Day | null }>(c.q, "select deposit, amount, day, entry, back from fee_taken where id = $1 for update", [x.fee]);
       if (!f) throw new RuleError("There is no such fee.");

@@ -136,6 +136,21 @@ create table house_code (
 
 -- Every paper and letter gets its keep-until day from the keep-time table. A paper whose time starts
 -- at an event that has not happened yet (a loan still runs) has no day yet; the work of the night fills it in.
+-- Has this person any open role with us? Signers of an account are kept by name only, so they are not in this list.
+create function still_customer(p text) returns boolean language plpgsql stable as $$ begin
+  return exists (select 1 from deposit where customer = p and status = 'open')
+    or exists (select 1 from deposit_owner o join deposit d on d.id = o.deposit where o.customer = p and d.status = 'open')
+    or exists (select 1 from loan where customer = p and status in ('asked','approved','active'))
+    or exists (select 1 from app_party a join loan l on l.id = a.loan where a.customer = p and l.status in ('asked','approved','active'))
+    or exists (select 1 from credit_line where customer = p and status in ('asked','open'))
+    or exists (select 1 from cust_actor where (agent = p or customer = p) and ended is null and (until is null or until >= (select day from bank_day)))
+    or exists (select 1 from box where renter = p and status = 'rented')
+    or exists (select 1 from box_renter r join box x on x.id = r.box where r.customer = p and x.status = 'rented');
+end $$;
+-- A paper about a person, not about a check, a payment, a loan file, the board or a supplier.
+create function identity_paper(p_about text, p_customer text) returns boolean language sql immutable as $$
+  select p_customer is not null and coalesce(p_about, '') !~ '^(check-|dispute-|pull-|L-|supplier:|board$)' $$;
+
 create function keep_date(p_about text, p_customer text, p_letter text, p_day date) returns date language plpgsql stable as $$
 declare v_kind text; v_start date := p_day; v_today date; v_status text; k house_keep;
 begin
@@ -162,10 +177,12 @@ begin
     v_start := case when v_status in ('declined','paid','lost') then coalesce((select max(day) from loan_event where loan = p_about), v_today) end;
   elsif p_customer is not null then
     v_kind := 'Customer identification records';
-    v_start := case when exists (select 1 from deposit where customer = p_customer and status = 'open')
-        or exists (select 1 from loan where customer = p_customer and status in ('asked','approved','active')) then null
-      when exists (select 1 from deposit where customer = p_customer) or exists (select 1 from loan where customer = p_customer) then
-        greatest((select max(closed) from deposit where customer = p_customer), (select max(e.day) from loan_event e join loan l on l.id = e.loan where l.customer = p_customer), p_day)
+    -- A person who had a role and has none now: the time starts when the night work first sees it.
+    v_start := case when still_customer(p_customer) then null
+      when exists (select 1 from deposit where customer = p_customer) or exists (select 1 from loan where customer = p_customer)
+        or exists (select 1 from deposit_owner where customer = p_customer) or exists (select 1 from app_party where customer = p_customer)
+        or exists (select 1 from credit_line where customer = p_customer) or exists (select 1 from cust_actor where agent = p_customer or customer = p_customer)
+        or exists (select 1 from box_renter where customer = p_customer) then v_today
       else p_day end;
   else v_kind := 'Other letters and papers';
   end if;
@@ -174,7 +191,7 @@ begin
   return (v_start + make_interval(years => coalesce(k.years, 0), months => coalesce(k.months, 0)))::date;
 end $$;
 create function keep_paper() returns trigger language plpgsql as $$ begin
-  if new.keep_until is null then new.keep_until := keep_date(new.about, new.customer, null, new.day); end if;
+  if new.keep_until is null then new.keep_until := keep_date(new.about, new.customer, null, new.day); new.keep_auto := new.keep_until is not null; end if;
   return new;
 end $$;
 create trigger paper_keep before insert on document for each row execute function keep_paper();

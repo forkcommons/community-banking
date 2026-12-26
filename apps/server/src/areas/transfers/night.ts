@@ -117,7 +117,7 @@ export async function early(c: Ctx, businessDay: boolean): Promise<void> {
 /** Takes the first deposit of a new account, once the test entry to the other bank is back. */
 async function takeFirstDeposits(c: Ctx): Promise<void> {
   for (const f of await many<{ auth: number; amount: Cents; deposit: string; name: string; routing: string; account: string; code: number; status: string; open: boolean; customer: string }>(c.q, `select f.auth, f.amount, a.deposit, a.name, a.routing, a.account, a.code, a.status, d.status = 'open' open, d.customer
-    from first_pull f join ach_auth a on a.id = f.auth join deposit d on d.id = a.deposit where f.pull is null and f.ended is null and (a.status <> 'active' or d.status <> 'open' or a.ready_on <= $1) order by f.auth`, [c.day])) {
+    from first_pull f join ach_auth a on a.id = f.auth join deposit d on d.id = a.deposit where f.pull is null and f.ended is null and (a.status <> 'active' or d.status <> 'open' or a.ready_on <= $1) order by f.auth for update of a, f`, [c.day])) {
     const about = `first-pull-${f.auth}`;
     if (f.status !== "active" || !f.open) {
       await c.q.query("update first_pull set ended = $2 where auth = $1", [f.auth, c.day]);
@@ -144,6 +144,8 @@ async function settlePulls(c: Ctx): Promise<void> {
       const free = addBusinessDays(p.effective, days + 1);
       const hold = await one<{ id: number }>(c.q, "insert into hold (deposit, amount, until, why, entry) values ($1,$2,$3,$4,$5) returning id", [d.id, p.amount, free, "The other bank can still send this back", entry]);
       await c.q.query("update ach_pull set status = 'settled', hold = $2, free_on = $3 where id = $1", [p.id, hold!.id, free]);
+      // The money of a first deposit arrived. Its permission is used up.
+      await c.q.query("update ach_auth set status = 'stopped', why = 'It was for the first deposit, which arrived' where id = (select auth from first_pull where pull = $1)", [p.id]);
     });
     if (!done.ok) await addTask(c, { area: "transfers", text: `Money from another bank (${p.id}) did not settle at night: ${done.why}`, who: "operations", page: "transfer-returns", about: `pull-${p.id}` });
   }

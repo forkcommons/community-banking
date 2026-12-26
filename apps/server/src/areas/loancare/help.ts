@@ -6,7 +6,7 @@ import { addDays, addMonths, advance, apply, dayOfMonth, daysBetween, GL, intere
 import type { Cents, Day, LoanEvent, LoanTerms } from "@cb/engine";
 import { z } from "zod";
 import { def, id, LENDERS, money, rate as rateSchema, text } from "../../define.ts";
-import { addLetter } from "../../shared.ts";
+import { addLetter, addTask } from "../../shared.ts";
 import { many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
 import type { Ctx } from "../../ledger.ts";
@@ -75,6 +75,15 @@ export async function newTerms(c: Ctx, loan: string, change: TermChange): Promis
   await c.q.query("insert into app_file select (jsonb_populate_record(null::app_file, to_jsonb(f) || jsonb_build_object('loan', $2::text))).* from app_file f where f.loan = $1", [l.id, newId]);
   await c.q.query("insert into app_fair select $2, ethnicity, race, sex, marital, age, day from app_fair where loan = $1", [l.id, newId]);
   await c.q.query("update document set about = $2 where about = $1", [l.id, newId]);
+  await c.q.query("update loan_paper set loan = $2 where loan = $1", [l.id, newId]);
+  // The yes to take loan payments from another bank goes with the loan. Its limit for a day stays what the customer allowed.
+  await c.q.query("update ach_auth set loan = $2 where loan = $1", [l.id, newId]);
+  // A moving rate keeps moving. A lower rate that was agreed now comes off the margin, so the next change does not take it back.
+  await c.q.query("update loan_float set loan = $2, pending = null, told_first = false, margin = margin - $3::numeric, start_rate = case when $4 then $5::numeric else start_rate end where loan = $1",
+    [l.id, newId, change.rate === undefined ? 0 : String(Number(s.rate) - Number(rate)), change.rate !== undefined, rate]);
+  // A government guarantee needs the agency's yes. It is not moved by itself.
+  if (await one(c.q, "select 1 from gov_loan where loan = $1", [l.id]))
+    await addTask(c, { area: "plans", text: `Loan ${l.id} has a government guarantee and got new terms as loan ${newId}. Get the agency's yes, then record the guarantee on loan ${newId}.`, who: "lender", page: "plans", about: `${newId}-guarantee` });
   // An open escrow account follows the loan to its new number.
   await c.q.query("update escrow set loan = $2 where loan = $1 and status = 'open'", [l.id, newId]);
   // The Fed account now holds exactly the forgiven part. Move it to losses, so the Fed account is even again.

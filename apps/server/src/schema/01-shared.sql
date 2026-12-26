@@ -15,7 +15,9 @@ create index on letter (customer);
 create index on letter (kind, about);
 create table document (
   id bigint generated always as identity primary key, customer text references customer, about text, name text not null, type text not null, size int not null check (size > 0),
-  sha256 text not null, data bytea not null, day date not null, keep_until date, made_by text references staff
+  sha256 text not null, data bytea not null, day date not null, keep_until date, made_by text references staff,
+  -- True when the program chose the keep-until day, not a person.
+  keep_auto boolean not null default false
 );
 create index on document (customer);
 create index on document (about);

@@ -87,7 +87,7 @@ export async function boughtTotal(q: Q, b: { id: string; borrower: string; amoun
 /** What this person did alone today: cash that left, transfers or fees given back. A second command of the same person waits its turn. */
 export async function doneToday(c: Ctx, what: "cash" | "transfer" | "waive"): Promise<Cents> {
   await c.q.query("select pg_advisory_xact_lock(2, hashtext($1))", [c.staff]);
-  const types = { cash: ["cash.out", "loan.fund", "visit.do"], transfer: ["transfer.send"], waive: ["loan.waive"] }[what];
+  const types = { cash: ["cash.out", "loan.fund", "visit.do"], transfer: ["transfer.send"], waive: ["loan.waive", "line.waive"] }[what];
   return (await one<{ n: Cents }>(c.q, `select coalesce(sum(case when x.type = 'loan.fund' then (select (l.terms->>'principal')::bigint from loan l where l.id = x.input->>'loan') when x.type = 'visit.do' then (select coalesce(sum(case s->>'type' when 'cash.out' then (s->>'amount')::bigint when 'cashback' then (s->>'back')::bigint else 0 end), 0) from jsonb_array_elements(x.input->'steps') s) else (x.input->>'amount')::bigint end), 0)::bigint n
     from command x where x.made_by = $1 and x.day = $2 and x.type = any($3) and x.status = 'done' and x.decided_by is null and x.key is distinct from $4 and (x.type <> 'loan.fund' or x.input->>'to' = 'cash')`, [c.staff, c.day, types, c.command]))!.n;
 }
