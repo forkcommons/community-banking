@@ -68,13 +68,14 @@ export const practice = {
     if (k.b.cfg.kind === "city") return;
     const q = k.b.pool;
     // Home loans that are approved move on when the law allows it.
-    for (const l of await many<{ id: string; customer: string; signed: string | null }>(q, "select l.id, l.customer, f.signed from loan l join app_file f on f.loan = l.id where l.status = 'approved' and f.use in ('buy-home','refinance-home','home-equity') and f.asked < $1 order by l.id limit 2", [k.day])) {
+    for (const l of await many<{ id: string; customer: string; signed: string | null }>(q, "select l.id, l.customer, f.signed from loan l join app_file f on f.loan = l.id where l.status = 'approved' and f.use in ('buy-home','refinance-home','home-equity') and f.asked <= $1 order by l.id limit 2", [addDays(k.day, -10)])) {
       await give(k, l.id);
       // The home purchase waits, so that a visitor can sign and pay it out.
       if ((await one(q, "select 1 from app_file where loan = $1 and use = 'buy-home' and asked = (select min(asked) from app_file)", [l.id]))) continue;
       if (!l.signed) await k.act("demo-lender", "papers.sign", { loan: l.id }, false);
       const d = await one<{ id: string }>(q, "select id from deposit where customer = $1 and status = 'open' order by id limit 1", [l.customer]);
-      if (d) await k.act("demo-lender", "loan.fund", { loan: l.id, to: d.id }, false);
+      // Money goes out some days after the signing, when the time to cancel is over.
+      if (d && l.signed && l.signed <= addDays(k.day, -5)) await k.act("demo-lender", "loan.fund", { loan: l.id, to: d.id }, false);
     }
     // Now and then a new home application, so that the fair-treatment figures have something in them.
     if (k.dice.next() < 0.2) {
