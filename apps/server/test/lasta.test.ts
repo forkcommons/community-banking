@@ -266,7 +266,7 @@ test("R7: the words of a letter leave the action record, never reach the outside
 test("R7: a letter about a loan or line stays while it runs, and then for its keep time", async () => {
   const b = await bank("lasta_open", "bank", "2026-10-05");
   try {
-    await b.pool.query("update house_keep set years = 0, months = 1 where kind = 'Other letters and papers'");
+    await b.pool.query("update house_keep set years = null, months = 1 where kind = 'Other letters and papers'");
     const who = await customer(b, "Loan Lou");
     const ask = async (): Promise<string> => (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: who, purpose: "Shop", amount: 100_000, rate: "6", count: 12, dueDay: 5 })).loan;
     const runs = await ask(), ended = await ask();
