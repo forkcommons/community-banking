@@ -1,4 +1,5 @@
 // The four made-up institutions, and what their staff do on a made-up day. Same start, same numbers, every time.
+import { practiceSector } from "./naics.ts";
 import { NORMAL } from "./shared.ts";
 import { addDays, addMonths, isBusinessDay, isMonthEnd, routing, split, writeAch } from "@cb/engine";
 import type { AchEntry, Cents, Day, Kind } from "@cb/engine";
@@ -66,7 +67,7 @@ export async function makeBank(kind: Kind): Promise<Bank> {
     // Deposits that are already there. Money comes in first, then it buys bonds and pays for loans.
     const add = async (name: string, what: string, more: { owner?: boolean; root?: string } = {}): Promise<string> => {
       const id = `C-${String((await one<{ n: number }>(q, "select nextval('customer_no') n"))!.n).padStart(5, "0")}`, tax = `9${String(d.int(0, 99_999_999)).padStart(8, "0")}`;
-      await q.query("insert into customer (id, name, kind, tax_secret, tax_last4, address, phone, is_owner, linked_to, since) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [id, name, what, hide(tax), tax.slice(-4), `${d.int(100, 990)} ${d.pick(["Aspen", "Main", "Mesa", "River", "School", "Third"])} Street, ${CITY}`, `303-555-01${String(d.int(0, 99)).padStart(2, "0")}`, more.owner ?? false, more.root ?? null, addDays(START, -d.int(60, 7000))]);
+      await q.query("insert into customer (id, name, kind, tax_secret, tax_last4, address, phone, is_owner, linked_to, since, naics) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)", [id, name, what, hide(tax), tax.slice(-4), `${d.int(100, 990)} ${d.pick(["Aspen", "Main", "Mesa", "River", "School", "Third"])} Street, ${CITY}`, `303-555-01${String(d.int(0, 99)).padStart(2, "0")}`, more.owner ?? false, more.root ?? null, addDays(START, -d.int(60, 7000)), what === "business" ? practiceSector(name) : null]);
       return id;
     };
     const spread = split(usd(p.deposits), Array.from({ length: p.accounts }, (_, i) => Math.round(1e6 * (kind === "city" ? FUNDS[i]![1] : Math.exp((d.next() + d.next() + d.next()) * 2.2)))));
@@ -203,7 +204,7 @@ export class Practice {
   async share(deliver: () => Promise<number>): Promise<void> {
     for (const s of SHARED) {
       const lead = this.banks.get(s.lead)!, parts = ORDER.filter((k) => k !== s.lead && s[k] > 0), cu = s.lead === "cu";
-      const customer = (await this.act(lead, "demo-lender", "customer.add", { name: s.borrower, kind: "business" }))!["customer"];
+      const customer = (await this.act(lead, "demo-lender", "customer.add", { name: s.borrower, kind: "business", naics: practiceSector(s.borrower) }))!["customer"];
       const deposit = (await this.act(lead, "demo-lender", "deposit.open", { customer, product: cu ? "share" : "checking", amount: 20_000_000 }))!["deposit"];
       const loan = (await this.act(lead, "demo-lender", "loan.ask", { customer, purpose: s.purpose, amount: ORDER.reduce((t, k) => t + s[k], 0) * 100, rate: s.rate, count: s.count, dueDay: 15, parts: parts.map((k) => ({ lender: k, amount: s[k] * 100 })) }))!["loan"];
       if (s[s.lead] > 2_000_000) await this.act(lead, "demo-board", "board.yes", { about: loan }); // above the amount where the board votes too

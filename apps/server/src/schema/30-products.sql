@@ -43,7 +43,7 @@ create table unclaimed_report (id bigint generated always as identity primary ke
 create table unclaimed_item (report bigint not null references unclaimed_report, deposit text not null references deposit, amount bigint not null, last_day date not null, moved date, paid date, primary key (report, deposit));
 
 create table ira (deposit text primary key references deposit, kind text not null check (kind in ('traditional','roth')), withhold int not null default 10 check (withhold between 0 and 100), payout_to text references deposit, prior_year int, prior_value bigint);
-create table ira_move (id bigint generated always as identity primary key, deposit text not null references deposit, day date not null, way text not null check (way in ('in','out')), tax_year int not null, amount bigint not null check (amount > 0), code text, withheld bigint not null default 0, entry bigint not null references entry);
+create table ira_move (id bigint generated always as identity primary key, deposit text not null references deposit, day date not null, way text not null check (way in ('in','out')), tax_year int not null, amount bigint not null check (amount > 0), code text, withheld bigint not null default 0, entry bigint not null references entry, payee text references customer);
 create index on ira_move (deposit, tax_year);
 -- The forced payout that each year asks for, kept open until it is paid.
 create table ira_due (deposit text not null references deposit, year int not null, must bigint not null check (must > 0), paid bigint not null default 0 check (paid >= 0), due date not null, primary key (deposit, year));

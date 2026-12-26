@@ -25,8 +25,16 @@ export async function bNotice(c: Ctx, customer: string, noticeDay: string): Prom
   const starts = addBusinessDays(noticeDay, await num(c, "b-notice-start")), percent = await num(c, "backup-withholding");
   // IRS Publication 1281, question 17: a second notice in the same calendar year as the first may be disregarded.
   if (before.some((r) => r.notice_day.slice(0, 4) === noticeDay.slice(0, 4))) return { notice: "ignored", starts, letter: null };
-  const second = before.length > 0;
-  const letter = await writeBy(c, { customer, kind: second ? "b-notice-second" : "b-notice-first", title: "Important tax information enclosed", body: second ? [
+  const second = before.length > 0, lang = await langOf(c.q, customer), es = lang === "es";
+  const letter = await writeBy(c, { customer, kind: second ? "b-notice-second" : "b-notice-first", title: es ? "Información fiscal importante" : "Important tax information enclosed", body: es ? (second ? [
+    "Segundo aviso de retención de respaldo. El IRS nos dijo dos veces en tres años que su nombre y su número de contribuyente no coinciden con sus registros.",
+    "Tráiganos una copia de su tarjeta de Seguro Social con el nombre y el número correctos, o para un número de negocio la carta 147C del IRS. Un formulario W-9 ya no basta.",
+    `Si no lo tenemos antes del ${starts}, debemos retener el ${percent}% de cada pago de intereses y enviarlo al IRS.`,
+  ] : [
+    "Primer aviso de retención de respaldo. El IRS nos dijo que su nombre y su número de contribuyente no coinciden con sus registros.",
+    "Revise su nombre y su número. Luego firme un nuevo formulario W-9 y tráiganoslo o envíenoslo.",
+    `Si no lo tenemos antes del ${starts}, debemos retener el ${percent}% de cada pago de intereses y enviarlo al IRS. El IRS también puede cobrarle una multa de $50.`,
+  ]) : (second ? [
     "Second backup withholding warning. The IRS told us twice in three years that your name and tax number do not match its records.",
     "Bring us a copy of your Social Security card with the right name and number, or for a business number the IRS letter 147C. A W-9 alone is not enough now.",
     `If we do not have it by ${starts}, we must hold back ${percent}% of each interest payment and send it to the IRS.`,
@@ -34,7 +42,7 @@ export async function bNotice(c: Ctx, customer: string, noticeDay: string): Prom
     "First backup withholding warning. The IRS told us that your name and tax number do not match its records.",
     "Check your name and number. Then sign a new Form W-9 and bring or send it to us.",
     `If we do not have it by ${starts}, we must hold back ${percent}% of each interest payment and send it to the IRS. The IRS may also charge you a $50 penalty.`,
-  ] }, addBusinessDays(c.day, await num(c, "b-notice-send")), second ? "Send the second B notice to the customer" : "Send the first B notice to the customer");
+  ]) }, addBusinessDays(c.day, await num(c, "b-notice-send")), second ? "Send the second B notice to the customer" : "Send the first B notice to the customer", lang);
   await c.q.query("insert into withholding (id, customer, reason, notice_day, starts, letter) values ($1,$2,$3,$4,$5,$6)", [await next(c.q, "withhold_no"), customer, second ? "b-second" : "b-first", noticeDay, starts, letter]);
   return { notice: second ? "second" : "first", starts, letter };
 }

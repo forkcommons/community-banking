@@ -7,7 +7,9 @@ create table app_file (
   outcome text check (outcome in ('yes','no','counter','incomplete')), decided date, reasons jsonb, signed date, service_from date,
   service_refunds jsonb not null default '[]',
   disclosed_apr numeric, disclosed_product text, disclosed_first_due date, disclosed_day date,
-  cancel_by text, cancel_signed boolean, cancel_note text
+  cancel_by text, cancel_signed boolean, cancel_note text,
+  -- For the home loan data file: what was asked for before a counteroffer, the day of a cancel, a file closed because papers never came, and other debt on the house at the decision.
+  asked_amount bigint, canceled date, closed_incomplete boolean not null default false, cltv_debt bigint
 );
 create table app_party (
   loan text not null references loan, customer text not null references customer, role text not null check (role in ('co','guarantor')),
@@ -16,7 +18,7 @@ create table app_party (
 );
 create index on app_party (customer);
 -- Answers for fair treatment. They are apart from the application, so that the person who decides does not see them.
-create table app_fair (loan text primary key references loan, ethnicity text not null, race text not null, sex text not null, marital text not null, age int, day date not null);
+create table app_fair (loan text primary key references loan, ethnicity text not null, race text not null, sex text not null, marital text not null, age int, day date not null, races text);
 create table collateral (
   id bigint generated always as identity primary key, owner text not null references customer,
   kind text not null check (kind in ('house','land','car','machine','stock','deposit')), what text not null,
@@ -27,3 +29,10 @@ create table collateral (
 );
 create table pledge (collateral bigint not null references collateral, loan text not null references loan, made date not null, primary key (collateral, loan));
 create index on pledge (loan);
+-- Home loan data that staff type for the HMDA loan/application register (12 CFR 1003.4).
+create table hmda_data (
+  loan text primary key references acct,
+  values jsonb not null default '{}',
+  day date not null,
+  made_by text references staff
+);

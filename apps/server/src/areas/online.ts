@@ -18,12 +18,27 @@ import { plain } from "./online/core.ts";
 import type { User } from "./online/core.ts";
 import * as practice from "./online/practice.ts";
 import * as show from "./online/read.ts";
-import { listWords, pictureTasks, staffCommands } from "./online/staff.ts";
+import { listWords, personWords, pictureTasks, staffCommands } from "./online/staff.ts";
 import { sha256 } from "../secrets.ts";
 
 const SEE: Role[] = ["teller", "lender", "manager", "operations", "compliance", "auditor"];
 const DEMO: Record<string, string> = { person: "demo-person", owner: "demo-owner", clerk: "demo-clerk" };
 const bytes = z.string().max(2_800_000);
+
+/** Orders with one key run one after another, and each gets the first answer. */
+const busy = new Map<string, Promise<unknown>>();
+async function once(b: Bank, u: User, key: string, hash: string, work: () => Promise<unknown>): Promise<unknown> {
+  const name = `${b.id}|${u.id}|${key}`, before = busy.get(name) ?? Promise.resolve();
+  const mine = before.catch(() => undefined).then(async () => {
+    const old = await one<{ hash: string; result: unknown }>(b.pool, 'select hash, result from online_key where "user" = $1 and key = $2', [u.id, key]);
+    if (old) { if (old.hash !== hash) throw new BadRequest("That key was used for something else.", 409); return old.result; }
+    const result = await work();
+    await b.pool.query('insert into online_key ("user", key, hash, result) values ($1,$2,$3,$4) on conflict do nothing', [u.id, key, hash, JSON.stringify(result)]);
+    return result;
+  });
+  busy.set(name, mine);
+  try { return await mine; } finally { if (busy.get(name) === mine) busy.delete(name); }
+}
 
 function routes(app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools): void {
   const bankOf = (r: FastifyRequest): Bank => { const b = banks.get((r.params as { bank: string }).bank); if (!b) throw new BadRequest("There is no such bank.", 404); return b; };
@@ -118,8 +133,10 @@ function routes(app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools
     if (!a) throw new BadRequest("There is no such thing to do.", 404);
     const x = parse(z.strictObject({ key: z.string().uuid(), input: z.unknown(), code: z.string().max(10).optional() }), r.body);
     const input = parse(a.input, x.input), env = { b, u, key: x.key };
-    if (await a.risky?.(env, input)) await stepUp(b, u, x.code);
-    return a.run(env, input);
+    return once(b, u, x.key, sha256(JSON.stringify([name, input])), async () => {
+      if (await a.risky?.(env, input)) await stepUp(b, u, x.code);
+      return a.run(env, input);
+    });
   });
 
   // ----- staff pages -----
@@ -154,9 +171,9 @@ function routes(app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools
 export default area({
   id: "online",
   commands: staffCommands,
-  tables: [["online_user", "id"], ["online_session", "token_hash"], ["online_device", "\"user\", hash"], ["online_right", "\"user\", account"], ["online_business", "customer"], ["online_request", "id"], ["online_spent", "id"], ["online_deposit", "check_item"],
+  tables: [["online_person", "id"], ["online_user", "id"], ["online_key", "\"user\", key"], ["online_session", "token_hash"], ["online_device", "\"user\", hash"], ["online_right", "\"user\", account"], ["online_business", "customer"], ["online_request", "id"], ["online_spent", "id"], ["online_deposit", "check_item"],
     ["online_msg", "id"], ["online_alert", "\"user\""], ["online_told", "key"], ["online_consent", "id"], ["online_apply", "id"], ["online_apply_paper", "id"], ["online_try", "key"]],
-  sequences: ["online_user_no", "online_request_id_seq", "online_spent_id_seq", "online_msg_id_seq", "online_consent_id_seq", "online_apply_id_seq", "online_apply_paper_id_seq"],
+  sequences: ["online_person_id_seq", "online_user_no", "online_request_id_seq", "online_spent_id_seq", "online_msg_id_seq", "online_consent_id_seq", "online_apply_id_seq", "online_apply_paper_id_seq"],
   secrets: { online_apply: { tax_secret: "applicant_tax_number" } },
   // Nobody can sign in as this name: it has no password, and the sign-in of staff does not take its role.
   seed: async (q) => { await q.query("insert into staff (id, name, role) values ('online', 'Online banking', 'system') on conflict (id) do nothing"); },
@@ -166,6 +183,7 @@ export default area({
     if (typeof user !== "string") return null;
     const u = await one<{ name: string }>(q, "select name from online_user where id = $1", [user]);
     let words = `Asked in online banking by ${u?.name ?? "a customer"} (${user}).`;
+    if (type === "my.approver") words = `${await personWords(q, String(input["user"]))} ${words}`;
     if (type === "my.batch") words = `${await listWords(q, Number(input["request"]), String(input["sha"]))} ${words}`;
     return words;
   },
@@ -174,6 +192,7 @@ export default area({
     await scan(c.q, n.next);
     await c.q.query("delete from online_session where expires < now()");
     await c.q.query("delete from online_try where until < now()");
+    await c.q.query("delete from online_key where at < now() - interval '7 days'");
     await pictureTasks(c, n.next);
     return { onlinePapers: papers };
   },

@@ -1,7 +1,8 @@
 // Tax forms: 1099-INT, 1098 and 1099-C, copies for customers, a draft file for the IRS (IRIS CSV), and held-back tax.
-import { add, GL, nextBusinessDay, RuleError, usd, yearOf } from "@cb/engine";
-import type { Cents, LoanState, LoanTerms } from "@cb/engine";
+import { ageAtEnd, GL, nextBusinessDay, RuleError, usd, yearOf } from "@cb/engine";
+import type { Cents, Day, LoanState, LoanTerms } from "@cb/engine";
 import { z } from "zod";
+import { csvRow } from "../../cells.ts";
 import { date, def, id, money, OFFICE, text, LENDERS } from "../../define.ts";
 import { many, one } from "../../db.ts";
 import type { Bank, Q } from "../../db.ts";
@@ -11,10 +12,10 @@ import { interestFor } from "../../reports.ts";
 import { hide, show } from "../../secrets.ts";
 import { addTask, finishTask } from "../../shared.ts";
 import { bNotice } from "./backup.ts";
-import { by, next, num, settings, write } from "./core.ts";
+import { by, langOf, next, num, settings, write } from "./core.ts";
 import type { Settings } from "./core.ts";
 
-export const TYPES = ["1099-INT", "1098", "1099-C"] as const;
+export const TYPES = ["1099-INT", "1098", "1099-C", "1099-DIV", "1099-R", "5498"] as const;
 export type Type = (typeof TYPES)[number];
 export interface Form { type: Type; customer: string; name: string; about: string; boxes: Record<string, string | number> }
 
@@ -37,6 +38,27 @@ export async function amounts(q: Q, bank: Bank, year: number): Promise<Form[]> {
   for (const f of await many<{ loan: string; customer: string; name: string; day: string; amount: Cents; code: string; what: string }>(q, "select f.loan, f.customer, c.name, max(f.day) \"day\", sum(f.amount)::bigint amount, min(f.code) code, min(f.what) what from forgiven_debt f join customer c on c.id = f.customer where f.day between $1 and $2 group by f.loan, f.customer, c.name order by f.loan", [`${year}-01-01`, `${year}-12-31`])) {
     if (f.amount >= min1099c) out.push({ type: "1099-C", customer: f.customer, name: f.name, about: f.loan, boxes: { "1": f.day, "2": f.amount, "4": f.what, "6": f.code } });
   }
+  // Form 1099-DIV: dividends that owners were paid in the year. A credit union pays its members on Form 1099-INT, not here.
+  const minDiv = await limit("dividend-form");
+  for (const d of await many<{ customer: string; name: string; amount: Cents }>(q, "select c.id customer, c.name, sum(p.amount)::bigint amount from dividend_payee p join dividend d on d.id = p.dividend join customer c on c.id = p.customer where extract(year from d.paid) = $1 and c.kind = 'person' group by c.id, c.name having sum(p.amount) >= $2 order by c.id", [year, minDiv])) {
+    out.push({ type: "1099-DIV", customer: d.customer, name: d.name, about: "", boxes: { "1a": d.amount, "1b": d.amount } });
+  }
+  // Form 1099-R: each retirement account, person who got the money and distribution code. After a death the beneficiary is reported, not the owner who died.
+  // IRS instructions: a traditional IRA payout goes in boxes 1 and 2a with 2b checked; for a Roth IRA box 2a is blank and "IRA/SEP/SIMPLE" is not checked.
+  const minR = await limit("form-1099r");
+  for (const r of await many<{ deposit: string; customer: string; name: string; code: string; gross: Cents; tax: Cents }>(q, "select m.deposit, c.id customer, c.name, m.code, sum(m.amount)::bigint gross, sum(m.withheld)::bigint tax from ira_move m join deposit d on d.id = m.deposit join customer c on c.id = coalesce(m.payee, d.customer) where m.way = 'out' and m.tax_year = $1 and m.code is not null group by m.deposit, c.id, c.name, m.code having sum(m.amount) >= $2 order by m.deposit, m.code", [year, minR])) {
+    out.push({ type: "1099-R", customer: r.customer, name: r.name, about: `${r.deposit}:${r.code}`, boxes: { "1": r.gross, "4": r.tax, "7": r.code, ...(["J", "T", "Q"].includes(r.code) ? (r.code === "Q" ? {} : { "2b": "Y" }) : { "2a": r.gross, "2b": "Y", "7b": "Y" }) } });
+  }
+  // Form 5498: each retirement account that was open in the year, or had money for it: what went in for the year, the value at the end, and if a forced payout comes next.
+  for (const r of await many<{ deposit: string; customer: string; name: string; kind: string; born: Day | null; put: Cents; rothPut: Cents; value: Cents }>(q, `select i.deposit, d.customer, c.name, i.kind, c.born,
+    coalesce((select sum(m.amount) from ira_move m where m.deposit = i.deposit and m.way = 'in' and m.tax_year = $1 and i.kind = 'traditional'), 0)::bigint put,
+    coalesce((select sum(m.amount) from ira_move m where m.deposit = i.deposit and m.way = 'in' and m.tax_year = $1 and i.kind = 'roth'), 0)::bigint "rothPut",
+    greatest(0, -coalesce((select sum(l.amount) from line l join entry e on e.id = l.entry where l.acct = d.id and e.day <= $2), 0))::bigint value
+    from ira i join deposit d on d.id = i.deposit join customer c on c.id = d.customer
+    where (d.opened <= $2 and (d.closed is null or d.closed >= $3)) or exists (select 1 from ira_move m where m.deposit = i.deposit and m.tax_year = $1) order by i.deposit`, [year, `${year}-12-31`, `${year}-01-01`])) {
+    const rmd = r.kind === "traditional" && r.born !== null && ageAtEnd(r.born, year + 1) >= (yearOf(r.born) <= 1950 ? 72 : yearOf(r.born) <= 1959 ? 73 : 75);
+    out.push({ type: "5498", customer: r.customer, name: r.name, about: r.deposit, boxes: { "1": r.put, "5": r.value, "7": r.kind === "roth" ? "Roth IRA" : "IRA", "10": r.rothPut, "11": rmd ? "Y" : "N" } });
+  }
   return out;
 }
 
@@ -44,9 +66,20 @@ const BOXES: Record<Type, Record<string, string>> = {
   "1099-INT": { "1": "Interest income", "2": "Early withdrawal penalty", "4": "Federal income tax withheld" },
   "1098": { "1": "Mortgage interest received", "2": "Principal still owed", "3": "Day the loan was made", "8": "Address of the property" },
   "1099-C": { "1": "Day of the event", "2": "Amount of debt cancelled", "4": "What the debt was", "6": "Event code" },
+  "1099-DIV": { "1a": "Total ordinary dividends", "1b": "Qualified dividends" },
+  "1099-R": { "1": "Gross distribution", "2a": "Taxable amount", "2b": "Taxable amount not determined", "4": "Federal income tax withheld", "7": "Distribution code", "7b": "IRA/SEP/SIMPLE" },
+  "5498": { "1": "IRA contribution", "5": "Fair market value at year end", "7": "IRA type", "10": "ROTH IRA contributions", "11": "Forced payout (RMD) required next year" },
 };
-const MONEY = new Set(["1099-INT:1", "1099-INT:2", "1099-INT:4", "1098:1", "1098:2", "1099-C:2"]);
-export const boxText = (type: Type, boxes: Record<string, string | number>): [string, string, string][] => Object.entries(boxes).map(([b, v]) => [b, BOXES[type][b] ?? b, MONEY.has(`${type}:${b}`) ? usd(Number(v)) : String(v)]);
+const BOXES_ES: Record<Type, Record<string, string>> = {
+  "1099-INT": { "1": "Ingresos por intereses", "2": "Penalidad por retiro anticipado", "4": "Impuesto federal retenido" },
+  "1098": { "1": "Intereses hipotecarios recibidos", "2": "Capital que aún se debe", "3": "Día en que se hizo el préstamo", "8": "Dirección de la propiedad" },
+  "1099-C": { "1": "Día del evento", "2": "Monto de la deuda cancelada", "4": "Qué era la deuda", "6": "Código del evento" },
+  "1099-DIV": { "1a": "Dividendos ordinarios totales", "1b": "Dividendos calificados" },
+  "1099-R": { "1": "Distribución bruta", "2a": "Monto gravable", "2b": "Monto gravable no determinado", "4": "Impuesto federal retenido", "7": "Código de distribución", "7b": "IRA/SEP/SIMPLE" },
+  "5498": { "1": "Contribución a IRA", "5": "Valor razonable de mercado al fin del año", "7": "Tipo de IRA", "10": "Contribuciones a ROTH IRA", "11": "Pago forzado (RMD) requerido el próximo año" },
+};
+const MONEY = new Set(["1099-INT:1", "1099-INT:2", "1099-INT:4", "1098:1", "1098:2", "1099-C:2", "1099-DIV:1a", "1099-DIV:1b", "1099-R:1", "1099-R:2a", "1099-R:4", "5498:1", "5498:5", "5498:10"]);
+export const boxText = (type: Type, boxes: Record<string, string | number>, es = false): [string, string, string][] => Object.entries(boxes).map(([b, v]) => [b, (es ? BOXES_ES[type][b] : BOXES[type][b]) ?? b, MONEY.has(`${type}:${b}`) ? usd(Number(v)) : String(v)]);
 
 interface Kept { id: number; type: Type; customer: string; about: string; version: number; boxes: Record<string, string | number> }
 const latest = (q: Q, year: number): Promise<Kept[]> => many<Kept>(q, "select distinct on (type, customer, about) * from tax_form where year = $1 order by type, customer, about, version desc", [year]);
@@ -69,18 +102,31 @@ async function make(c: Ctx, year: number): Promise<{ made: number; corrected: nu
   }
   const s = await settings(c.q);
   for (const f of todo) {
-    const letter = await write(c, { customer: f.customer, kind: "tax-form", about: `${f.type}:${year}`, title: `${f.version > 1 ? "CORRECTED " : ""}Form ${f.type} for ${year} (copy for you)`, body: [
-      `From ${c.bank.cfg.name}, ${s.address}. Tax number of the payer: ${s.tin} (made up).${f.about ? ` Loan ${f.about}.` : ""}`,
+    // A retirement form is about an account: the code after ":" is only for the program.
+    const account = f.type === "1099-R" || f.type === "5498", about = f.about.split(":")[0];
+    const lang = await langOf(c.q, f.customer), es = lang === "es";
+    const title = es ? `${f.version > 1 ? "CORREGIDO " : ""}Formulario ${f.type} de ${year} (copia para usted)` : `${f.version > 1 ? "CORRECTED " : ""}Form ${f.type} for ${year} (copy for you)`;
+    const body = es ? [
+      `De ${c.bank.cfg.name}, ${s.address}. Número de contribuyente del pagador: ${s.tin} (inventado).${about ? ` ${account ? "Cuenta" : "Préstamo"} ${about}.` : ""}`,
+      "| Recuadro | Qué es | Cantidad |",
+      ...boxText(f.type, f.boxes, true).map((r) => `| ${r.join(" | ")} |`),
+      "Esta es información fiscal importante. Se envía al IRS. Esta copia es un borrador de un programa de práctica, no es un formulario oficial.",
+    ] : [
+      `From ${c.bank.cfg.name}, ${s.address}. Tax number of the payer: ${s.tin} (made up).${about ? ` ${account ? "Account" : "Loan"} ${about}.` : ""}`,
       "| Box | What it is | Amount |",
       ...boxText(f.type, f.boxes).map((r) => `| ${r.join(" | ")} |`),
       "This is important tax information. It goes to the IRS. This copy is a draft of a practice program, not an official form.",
-    ] });
+    ];
+    const letter = await write(c, { customer: f.customer, kind: "tax-form", about: `${f.type}:${year}`, title, body }, lang);
     await c.q.query("insert into tax_form (id, year, type, customer, about, version, boxes, letter, made, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [await next(c.q, "tax_form_no"), year, f.type, f.customer, f.about, f.version, f.boxes, letter, c.day, by(c)]);
   }
   if (todo.length) {
     // IRS Publication 1220, section 6: copies to people by January 31, the file to the IRS by March 31 (electronic).
+    // Form 5498 goes to the IRS by May 31. Its yearly value statement to the participant goes by February 1.
+    const kinds = new Set(todo.map((f) => f.type));
     await addTask(c, { area: "letters", text: `Send the ${year} tax form copies to customers`, due: nextBusinessDay(`${year + 1}-01-31`), who: "operations", page: "tax-forms", about: `tax-copies-${year}` });
-    await addTask(c, { area: "letters", text: `Send the ${year} tax forms to the IRS`, due: nextBusinessDay(`${year + 1}-03-31`), who: "operations", page: "tax-forms", about: `tax-file-${year}` });
+    if ([...kinds].some((t) => t !== "5498")) await addTask(c, { area: "letters", text: `Send the ${year} tax forms to the IRS`, due: nextBusinessDay(`${year + 1}-03-31`), who: "operations", page: "tax-forms", about: `tax-file-${year}` });
+    if (kinds.has("5498")) await addTask(c, { area: "letters", text: `Send the ${year} Form 5498 to the IRS`, due: nextBusinessDay(`${year + 1}-05-31`), who: "operations", page: "tax-forms", about: `tax-file-5498-${year}` });
   }
   return { made: todo.filter((f) => f.version === 1).length, corrected: todo.filter((f) => f.version > 1).length };
 }
@@ -88,37 +134,46 @@ async function make(c: Ctx, year: number): Promise<{ made: number; corrected: nu
 // The columns of the IRS's CSV templates for tax year 2025, in order. See docs in the report: this file was not sent to the IRS.
 const HEAD = ["Form Type", "Tax Year", "Payer TIN Type", "Payer Taxpayer ID Number", "Payer Name Type", "Payer Business or Entity Name Line 1", "Payer Business or Entity Name Line 2", "Payer First Name", "Payer Middle Name", "Payer Last Name", "Payer Suffix", "Payer Country", "Payer Address Line 1", "Payer Address Line 2", "Payer City/Town", "Payer State/Province/Territory", "Payer ZIP/Postal Code", "Payer Phone Type", "Payer Phone",
   "Recipient TIN Type", "Recipient Taxpayer ID Number", "Recipient Name Type", "Recipient Business or Entity Name Line 1", "Recipient Business or Entity Name Line 2", "Recipient First Name", "Recipient Middle Name", "Recipient Last Name", "Recipient Suffix", "Recipient Country", "Recipient Address Line 1", "Recipient Address Line 2", "Recipient City/Town", "Recipient State/Province/Territory", "Recipient ZIP/Postal Code", "Office Code", "Form Account Number"];
+const HEAD_5498 = ["Form Type", "Tax Year", "Issuer TIN Type", "Issuer Taxpayer ID Number", "Issuer Name Type", "Issuer Business or Entity Name Line 1", "Issuer Business or Entity Name Line 2", "Issuer First Name", "Issuer Middle Name", "Issuer Last Name (Surname)", "Issuer Suffix", "Issuer Country", "Issuer Address Line 1", "Issuer Address Line 2", "Issuer City/Town", "Issuer State/Province/Territory", "Issuer ZIP/Postal Code", "Issuer Phone Type", "Issuer Phone",
+  "Participant TIN Type", "Participant Taxpayer ID Number", "Participant Name Type", "Participant Business or Entity Name Line 1", "Participant Business or Entity Name Line 2", "Participant First Name", "Participant Middle Name", "Participant Last Name (Surname)", "Participant Suffix", "Participant Country", "Participant Address Line 1", "Participant Address Line 2", "Participant City/Town", "Participant State/Province/Territory", "Participant ZIP/Postal Code", "Office Code", "Form Account Number"];
 const TAIL: Record<Type, string[]> = {
   "1099-INT": ["FATCA Filing Requirements", "2nd TIN Notice", "Payer's RTN", "Box 1 - Interest Income", "Box 2 - Early withdrawal penalty", "Box 3 - Interest on U.S. Savings Bonds and Treasury obligations", "Box 4 - Federal income tax withheld", "Box 5 - Investment expenses", "Box 6 - Foreign tax paid", "Box 7 - Foreign country or U.S. territory", "Box 8 - Tax-exempt interest", "Box 9 - Specified private activity bond interest", "Box 10 - Market discount", "Box 11 - Bond premium", "Box 12 - Bond premium on Treasury obligations", "Box 13 - Bond premium on tax-exempt bond", "Box 14 - Tax-exempt and tax credit bond CUSIP no.",
     "Combined Federal/State Filing", "State 1", "State 1 - State Tax Withheld", "State 1 - State/Payer state number", "State 1 - State income", "State 1 - Local income tax withheld", "State 1 - Special Data Entries", "State 2", "State 2 - State Tax Withheld", "State 2 - State/Payer state number", "State 2 - State income", "State 2 - Local income tax withheld", "State 2 - Special Data Entries"],
   "1098": ["Box 1 - Mortgage interest received", "Box 2 - Outstanding mortgage principal", "Box 3 - Mortgage Origination Date", "Box 4 - Refund of Overpaid Interest", "Box 5 - Mortgage Insurance Premiums", "Box 6 - Points paid on purchase of principal residence", "Box 7 - Same Payer Address as Property", "Box 8 - Address or description of property", "Country", "Address Line 1", "Address Line 2", "City/Town", "State/Province/Territory", "ZIP/Postal Code", "Provide a Legal Description", "Box 9 - Number of Properties", "Box 10 - Other", "Box 11 - Mortgage Acquisition Date"],
   "1099-C": ["Box 1 - Date of identifiable event", "Box 2 - Amount of debt discharged", "Box 3 - Interest if included in box 2", "Box 4 - Debt description", "Box 5 - If checked, the debtor was personally liable", "Box 6 - Identifiable event code", "Box 7 - Fair market value of property"],
+  "1099-DIV": ["FATCA Filing Requirements", "2nd TIN Notice", "Box 1a - Total ordinary dividends", "Box 1b - Qualified dividends", "Box 2a - Total capital gain distribution", "Box 2b - Unrecap. Sec. 1250 gain", "Box 2c - Section 1202 gain", "Box 2d - Collectibles (28%) gain", "Box 2e - Section 897 ordinary dividends", "Box 2f - Section 897 capital gain", "Box 3 - Nondividend distributions", "Box 4 - Federal income tax withheld", "Box 5 - Section 199A dividends", "Box 6 - Investment expenses", "Box 7 - Foreign tax paid", "Box 8 - Foreign country or U.S. possession", "Box 9 - Cash liquidation distributions", "Box 10 - Noncash liquidation distributions", "Box 12 - Exempt-interest dividends", "Box 13 - Specified private activity bond interest dividends",
+    "Combined Federal/State Filing", "State 1", "State 1 - State Tax Withheld", "State 1 - State/Payer state number", "State 1 - State income", "State 1 - Local income tax withheld", "State 1 - Special Data Entries", "State 2", "State 2 - State Tax Withheld", "State 2 - State/Payer state number", "State 2 - State income", "State 2 - Local income tax withheld", "State 2 - Special Data Entries"],
+  "1099-R": ["FATCA Filing Requirements", "Box 1 - Gross distribution", "Box 2a - Taxable amount", "Box 2b - Taxable amount not determined", "Box 2b - Total distribution", "Box 3 - Capital gain (included in box 2a)", "Box 4 - Federal income tax withheld", "Box 5 - Employee contributions/Desginated Roth contributions or insurance premiums", "Box 6 - Net unrealized appreciation in employer's securities", "Box 7 - Distribution code(s)", "IRA/SEP/SIMPLE", "Box 8 - Other/Amount", "Box 8 - Other/Percentage", "Box 9a - Your percentage of total distribution", "Box 9b - Total employee contributions", "Box 10 - Amount allocable to IRR within 5 years", "Box 11 - 1st year of designated Roth contributions", "Box 13 - Date of Payment",
+    "Combined Federal/State Filing", "State 1", "State 1 - State Tax Withheld", "State 1 - State/Payer state number", "State 1 - State income", "State 1 - Local income tax withheld", "State 1 - Special Data Entries", "State 2", "State 2 - State Tax Withheld", "State 2 - State/Payer state number", "State 2 - State income", "State 2 - Local income tax withheld", "State 2 - Special Data Entries"],
+  "5498": ["Box 1 - IRA Contribution", "Box 2 - Rollover Contributions", "Box 3 - Roth IRA Conversion Amount", "Box 4 - Recharacterized Contributions", "Box 5 - FMV of Account", "Box 6 - Life Insurance Cost", "Box 7 - Distribution Code(s)", "Box 8 - SEP Contributions", "Box 9 - SIMPLE Contributions", "Box 10 - ROTH IRA Contributions", "Box 11 - Check if RMD for 2026", "Box 12a - RMD Date", "Box 12b - RMD Amount", "Box 13a - Postponed/Late Contribution", "Box 13b - Year", "Box 13c - Code", "Box 13c - Postponed or Late Contribution Reason", "Box 14a - Repayments", "Box 14b - Code", "Box 15a - FMV of Certain Specified Assets", "Box 15b - Code(s)",
+    "Combined Federal/State Filing", "State 1", "State tax withheld", "State/Payer's state number", "State income", "Local income tax withheld", "Special Data Entries"],
 };
 const dollars = (c: unknown): string => (Number(c) / 100).toFixed(2);
 const usDate = (d: unknown): string => { const [y, m, day] = String(d).split("-"); return `${m}/${day}/${y}`; };
 const utf8 = (s: unknown): string => { const t = String(s ?? ""); return /Ã[\u0080-\u00bf]|â€/.test(t) ? Buffer.from(t, "latin1").toString("utf8") : t; };
 const clean = (s: unknown, max = 40): string => utf8(s).normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9 #()&'/-]/g, "").trim().slice(0, max);
-const csv = (row: (string | number)[]): string => row.map((v) => { const s = String(v); return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; }).join(",");
 
-/** The draft file for one kind of form. It holds full tax numbers. */
-export async function irisFile(q: Q, bank: Bank, year: number, type: Type, corrected: boolean): Promise<string> {
-  const s: Settings = await settings(q);
-  const rows = corrected
-    ? await many<Kept>(q, "select distinct on (customer, about) * from tax_form where year = $1 and type = $2 and version > 1 order by customer, about, version desc", [year, type])
-    : await many<Kept>(q, "select * from tax_form where year = $1 and type = $2 and version = 1 order by id", [year, type]);
-  const people = new Map((await many<{ id: string; name: string; tax_secret: string | null; address: string | null }>(q, "select id, name, tax_secret, address from customer where id = any($1)", [rows.map((r) => r.customer)])).map((p) => [p.id, p]));
+/** The draft file for one kind of form. It holds full tax numbers. `batch` is the request that filed it; without one, what has not been filed yet. */
+export async function irisFile(q: Q, bank: Bank, year: number, type: Type, corrected: boolean, batch?: string): Promise<string> {
+  const s: Settings = await settings(q), version = corrected ? "version > 1" : "version = 1";
+  const rows = await many<Kept>(q, `select * from (select distinct on (customer, about) * from tax_form where year = $1 and type = $2 and ${version} and batch is not distinct from $3 order by customer, about, version desc) x order by id`, [year, type, batch ?? null]);
+  const people = new Map((await many<{ id: string; kind: string; name: string; tax_secret: string | null; address: string | null }>(q, "select id, kind, name, tax_secret, address from customer where id = any($1)", [rows.map((r) => r.customer)])).map((p) => [p.id, p]));
   const lines = rows.map((f) => {
     const p = people.get(f.customer)!, tax = p.tax_secret ? show(p.tax_secret) : "", parts = clean(p.name, 80).split(" "), last = parts.length > 1 ? parts.pop()! : parts[0]!, street = (p.address ?? "").split(",")[0]!;
     const who = [type, year, "EIN", s.tin, "B", clean(bank.cfg.name), "", "", "", "", "", "US", clean(s.street, 35), "", clean(s.city), s.state, s.zip, "D", s.phone,
-      tax ? "SSN" : "", tax ? `${tax.slice(0, 3)}-${tax.slice(3, 5)}-${tax.slice(5)}` : "", "I", "", "", clean(parts.join(" "), 20), "", clean(last, 20), "", "US", clean(street, 35), "", clean(s.city), s.state, s.zip, "", f.about || f.customer];
+      // A trust, an estate or a business has an employer number and one name.
+      ...(p.kind === "person" ? [tax ? "SSN" : "", tax ? `${tax.slice(0, 3)}-${tax.slice(3, 5)}-${tax.slice(5)}` : "", "I", "", "", clean(parts.join(" "), 20), "", clean(last, 20), ""] : [tax ? "EIN" : "", tax ? `${tax.slice(0, 2)}-${tax.slice(2)}` : "", "B", clean(p.name), "", "", "", "", ""]), "US", clean(street, 35), "", clean(s.city), s.state, s.zip, "", f.about || f.customer];
     const b = f.boxes, tail: (string | number)[] = TAIL[type].map(() => "");
-    const put = (name: string, v: string | number): void => { tail[TAIL[type].findIndex((h) => h.startsWith(name))] = v; };
+    const put = (name: string, v: string | number): void => { const at = TAIL[type].findIndex((h) => h.startsWith(name)); if (at >= 0) tail[at] = v; };
     if (type === "1099-INT") { put("Box 1 ", dollars(b["1"])); put("Box 2 ", dollars(b["2"])); put("Box 4 ", dollars(b["4"])); }
     else if (type === "1098") { put("Box 1 ", dollars(b["1"])); put("Box 2 ", dollars(b["2"])); put("Box 3 ", usDate(b["3"])); put("Box 7 ", "Y"); }
-    else { put("Box 1 ", usDate(b["1"])); put("Box 2 ", dollars(b["2"])); put("Box 4 ", clean(b["4"], 100)); put("Box 5 ", "Y"); put("Box 6 ", String(b["6"])); }
-    return csv([...who, ...tail]);
+    else if (type === "1099-C") { put("Box 1 ", usDate(b["1"])); put("Box 2 ", dollars(b["2"])); put("Box 4 ", clean(b["4"], 100)); put("Box 5 ", "Y"); put("Box 6 ", String(b["6"])); }
+    else if (type === "1099-DIV") { put("Box 1a ", dollars(b["1a"])); put("Box 1b ", dollars(b["1b"])); }
+    else if (type === "1099-R") { put("Box 1 - Gross", dollars(b["1"])); if (b["2a"] !== undefined) put("Box 2a ", dollars(b["2a"])); if (b["2b"] !== undefined) put("Box 2b - Taxable amount not determined", "Y"); put("Box 4 ", dollars(b["4"])); put("Box 7 ", String(b["7"])); put("IRA/SEP/SIMPLE", String(b["7b"] ?? "N")); }
+    else { put("Box 1 ", dollars(b["1"])); put("Box 5 ", dollars(b["5"])); put("Box 7 ", String(b["7"])); put("Box 10 ", dollars(b["10"])); put("Box 11 ", String(b["11"])); }
+    return csvRow([...who, ...tail]);
   });
-  return [csv([...HEAD, ...TAIL[type]]), ...lines].join("\r\n") + "\r\n";
+  return [csvRow([...(type === "5498" ? HEAD_5498 : HEAD), ...TAIL[type]]), ...lines].join("\r\n") + "\r\n";
 }
 
 async function forgive(c: Ctx, x: { loan: string; amount: Cents; code: string; what: string }): Promise<object> {
@@ -127,7 +182,8 @@ async function forgive(c: Ctx, x: { loan: string; amount: Cents; code: string; w
   const before = (await one<{ n: Cents }>(c.q, "select coalesce(sum(amount), 0)::bigint n from forgiven_debt where loan = $1", [x.loan]))!.n, most = l.state.lost - l.state.recovered - before;
   if (x.amount > most) throw new RuleError(`At most ${usd(most)} is still owed on this loan.`);
   await c.q.query("insert into forgiven_debt (id, loan, customer, day, amount, code, what, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8)", [await next(c.q, "forgiven_no"), x.loan, l.customer, c.day, x.amount, x.code, x.what, by(c)]);
-  await write(c, { customer: l.customer, kind: "debt-forgiven", about: x.loan, title: "We forgave a debt", body: [`On ${c.day} we forgave ${usd(x.amount)} of loan ${x.loan}. You no longer owe this part.`, `If it is ${usd(await num(c, "form-1099c"))} or more, we report it to the IRS on form 1099-C. A forgiven debt can count as income on your taxes.`] });
+  const lang = await langOf(c.q, l.customer), es = lang === "es";
+  await write(c, { customer: l.customer, kind: "debt-forgiven", about: x.loan, title: es ? "Perdonamos una deuda" : "We forgave a debt", body: es ? [`El ${c.day} perdonamos ${usd(x.amount)} del préstamo ${x.loan}. Ya no debe esta parte.`, `Si es ${usd(await num(c, "form-1099c"))} o más, lo informamos al IRS en el formulario 1099-C. Una deuda perdonada puede contar como ingreso en sus impuestos.`] : [`On ${c.day} we forgave ${usd(x.amount)} of loan ${x.loan}. You no longer owe this part.`, `If it is ${usd(await num(c, "form-1099c"))} or more, we report it to the IRS on form 1099-C. A forgiven debt can count as income on your taxes.`] }, lang);
   return { loan: x.loan, forgiven: x.amount };
 }
 
@@ -171,9 +227,10 @@ export const taxCommands = {
     title: "Make the file of tax forms for the IRS", who: OFFICE, input: z.strictObject({ year: z.number().int().min(2000).max(2100), type: z.enum(TYPES), corrected: z.boolean().default(false) }),
     second: () => "The file holds full tax numbers. It needs a second person.",
     run: async (c, x) => {
-      const ready = await one(c.q, `select 1 from tax_form where year = $1 and type = $2 and ${x.corrected ? "version > 1" : "version = 1"} limit 1`, [x.year, x.type]);
-      if (!ready) throw new RuleError("There is no such form to put in a file. Make the forms first.");
-      await finishTask(c, "letters", `tax-file-${x.year}`);
+      // Each form and each correction goes in one file only.
+      const taken = await c.q.query(`update tax_form set batch = $3 where year = $1 and type = $2 and batch is null and ${x.corrected ? "version > 1" : "version = 1"}`, [x.year, x.type, c.command]);
+      if (!taken.rowCount) throw new RuleError("There is no new form to put in a file. Make the forms first.");
+      await finishTask(c, "letters", x.type === "5498" ? `tax-file-5498-${x.year}` : `tax-file-${x.year}`);
       return { ready: c.command };
     },
   }),

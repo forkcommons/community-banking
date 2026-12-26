@@ -73,6 +73,16 @@ create table parent_event (
   made_by text references staff
 );
 
+-- Values that staff typed for the owner company's Federal Reserve forms (FR Y-6, FR Y-9SP, FR Y-10).
+create table parent_form (
+  form text not null check (form in ('Y-6', 'Y-9SP', 'Y-10')),
+  period text not null,
+  values jsonb not null default '{}',
+  day date not null,
+  made_by text references staff,
+  primary key (form, period)
+);
+
 -- A column map for an old system: the old system's column name to a name that we use.
 create table moving_map (
   file text not null,

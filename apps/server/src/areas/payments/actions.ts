@@ -370,6 +370,9 @@ async function sendBillNow(c: Ctx, customer: string, d: DepositRow, p: PayeeRow,
 
 export interface BillPayInput { deposit: string; payee: string; amount: Cents; way: "transfer" | "instant" | "check"; afterCutoff?: boolean; fraudOk?: boolean }
 
+/** A payee of any full owner of the account can be paid from it. */
+export const payeeOfOwner = async (q: Q, deposit: { id: string; customer: string }, payeeCustomer: string): Promise<boolean> =>
+  payeeCustomer === deposit.customer || !!(await one(q, "select 1 from deposit_owner where deposit = $1 and customer = $2 and role = 'joint'", [deposit.id, payeeCustomer]));
 export async function payBillFor(c: Ctx, customer: string, x: BillPayInput): Promise<Record<string, unknown>> {
   const afterCutoff = x.afterCutoff ?? false, fraudOk = x.fraudOk ?? false;
   const d = await getDeposit(c, x.deposit);
@@ -377,7 +380,7 @@ export async function payBillFor(c: Ctx, customer: string, x: BillPayInput): Pro
   if (d.type === "certificate") throw new RuleError("Money in a certificate must stay until it ends.");
   const p = await one<PayeeRow>(c.q, "select * from pay_payee where id = $1", [x.payee]);
   if (!p) throw new RuleError(`There is no payee ${x.payee}.`);
-  if (p.customer !== d.customer) throw new RuleError("That payee is not this customer's.");
+  if (!(await payeeOfOwner(c.q, d, p.customer))) throw new RuleError("That payee is not this customer's.");
   if (p.status !== "active") throw new RuleError("That payee is stopped.");
   if (x.amount > PAY_MAX) throw new RuleError(`One bill payment can be at most ${usd(PAY_MAX)}.`);
   if (x.way === "instant" && !fraudOk) throw new RuleError("Read the fraud warning to the customer first. Only send to people they know. Money sent cannot be taken back.");
@@ -425,7 +428,7 @@ export async function addPlanFor(c: Ctx, customer: string, x: PlanAdd): Promise<
   if (d.type === "certificate") throw new RuleError("Money in a certificate must stay until it ends.");
   const p = await one<PayeeRow>(c.q, "select * from pay_payee where id = $1", [x.payee]);
   if (!p) throw new RuleError(`There is no payee ${x.payee}.`);
-  if (p.customer !== d.customer) throw new RuleError("That payee is not this customer's.");
+  if (!(await payeeOfOwner(c.q, d, p.customer))) throw new RuleError("That payee is not this customer's.");
   if (p.status !== "active") throw new RuleError("That payee is stopped.");
   if (x.amount > PAY_MAX) throw new RuleError(`One bill payment can be at most ${usd(PAY_MAX)}.`);
   if (x.way === "instant" && !x.fraudOk) throw new RuleError("Read the fraud warning to the customer first. Only send to people they know. Money sent cannot be taken back.");

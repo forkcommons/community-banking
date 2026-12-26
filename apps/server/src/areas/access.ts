@@ -1,4 +1,5 @@
 // Staff rights: who works here and what each one may do, what changed, who looked, and loans to insiders.
+import { langOf, write } from "./letters/core.ts";
 import { addDays, addMonths, RuleError, ruleOn, usd, yearOf } from "@cb/engine";
 import type { Cents, Day, Finding } from "@cb/engine";
 import { z } from "zod";
@@ -363,6 +364,19 @@ export default area({ id: "access",
       and not exists (select 1 from letter l where l.kind = 'certificate-end' and l.about = d.id and l.day >= d.matures - 90) order by d.id`, [n.next, addDays(n.next, days)]);
     for (const d of due) {
       const until = addMonths(d.matures, d.months);
+      const lang = await langOf(c.q, d.customer), es = lang === "es";
+      const thenEs = d.at_end === "move" ? [
+        `Usted eligió que termine. Termina el ${d.matures}. Entonces pasamos el dinero y el interés a su cuenta ${d.end_to}.`,
+        "Si esa cuenta no puede recibir el dinero ese día, el dinero espera, sin penalidad y sin interés.",
+      ] : d.at_end === "wait" ? [
+        `Usted eligió que termine. Termina el ${d.matures}. Entonces el dinero espera por usted, sin penalidad. No se paga interés mientras espera.`,
+      ] : [
+        `Si usted no hace nada, empieza otra vez el ${d.matures} por ${d.months} meses. El nuevo termina entonces el ${until}.`,
+        `La tasa de interés y el rendimiento anual del nuevo certificado no se han decidido. Se fijan el ${d.matures}. La tasa de hoy para uno nuevo es ${d.rate}%. Para saber la tasa nueva, llame al 303-555-0100.`,
+        `Las otras condiciones siguen iguales: una penalidad por retiro anticipado de ${d.penalty_days} días de interés, y al menos ${usd(d.min_balance)} para abrirlo.`,
+        "Usted puede elegir que termine. Entonces pasamos el dinero a su cuenta de cheques o de ahorros, o espera sin penalidad y sin interés.",
+        "Si empieza otra vez, tiene 10 días para cerrarlo y sacar el dinero sin penalidad.",
+      ];
       const then = d.at_end === "move" ? [
         `You chose that it stops. It stops on ${d.matures}. Then we move the money and the interest to your account ${d.end_to}.`,
         "If that account cannot take the money on that day, the money waits, with no penalty and no interest.",
@@ -375,7 +389,7 @@ export default area({ id: "access",
         "You can choose that it stops. Then we move the money to your checking or savings account, or it waits with no penalty and no interest.",
         "If it starts again, you have 10 days to close it and take the money without a penalty.",
       ];
-      await addLetter(c, { customer: d.customer, about: d.id, kind: "certificate-end", title: `Your certificate ${d.id} ends on ${d.matures}`, body: [`Your ${d.name.toLowerCase()}, number ${d.id}, ends on ${d.matures}.`, ...then] });
+      await write(c, { customer: d.customer, about: d.id, kind: "certificate-end", title: es ? `Su certificado ${d.id} termina el ${d.matures}` : `Your certificate ${d.id} ends on ${d.matures}`, body: es ? [`Su certificado (${d.name}), número ${d.id}, termina el ${d.matures}.`, ...thenEs] : [`Your ${d.name.toLowerCase()}, number ${d.id}, ends on ${d.matures}.`, ...then] }, lang);
     }
     return { certificateLetters: due.length };
   },

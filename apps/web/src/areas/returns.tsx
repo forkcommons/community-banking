@@ -93,6 +93,8 @@ interface ParentData {
   forms: { id: string; name: string; who: string; frequency: string; clock: string; next: { asOf: string; due: string; daysLeft: number } | null; items: string[]; have: string[] }[];
   numbers: { form: string; item: string; value: number; cents: boolean; note: string }[];
   notHeld: string[];
+  papers: Record<"Y-6" | "Y-9SP" | "Y-10", { title: string; period: string; draft: string; rows: { label: string; value: string; source: string }[] }>;
+  parentFields: Record<"Y-6" | "Y-9SP" | "Y-10", { name: string; label: string }[]>;
   events: { id: number; kind: string; label: string; name: string; day: string; due: string; note: string | null; filed: string | null; filed_by: string | null; daysLeft: number; state: string }[];
   eventKinds: [string, string][];
 }
@@ -113,6 +115,19 @@ function Parent(): ReactNode {
     <p className="note">A top-tier holding company files FR Y-10 within 30 calendar days after one of these events. The list is from the FR Y-10 instructions.</p>
     <Table heads={["Event", "What happened", "Day", "Due", "Days left", "State", ""]} rows={d.events.map((e) => [e.label, e.name + (e.note ? ` (${e.note})` : ""), date(e.day), date(e.due), e.filed ? "" : e.daysLeft, EV_STATE[e.state] ?? e.state, e.filed ? `${e.filed_by ?? "someone"} sent it ${date(e.filed)}` : <Act key={e.id} type="parent.filed" title={`Mark event ${e.id} as sent`} fixed={{ event: e.id }} fields={[]} button="Mark as sent" />])} />
     <Act type="parent.event" title="Record a change in the owner company" fields={[{ name: "kind", label: "Kind of change", kind: "choice", options: d.eventKinds }, { name: "name", label: "What happened" }, { name: "day", label: "Day", kind: "date", value: d.day }, { name: "note", label: "Note", optional: true }]} />
+    <h2>A paper of each form to print (draft)</h2>
+    <p className="note">Each paper is marked DRAFT and is not filed. The program fills what it knows; staff type the rest.</p>
+    {(["Y-6", "Y-9SP", "Y-10"] as const).map((f) => { const p = d.papers[f]; return <details key={f} open={f === "Y-6"}>
+      <summary>{p.title} ({p.period})</summary>
+      <article className="paper">
+        <p className="say wait">{p.draft}</p>
+        <h2>{p.title}</h2><p>Period: {p.period}.</p>
+        <Table heads={["Item", "What it says", "Where it came from"]} rows={p.rows.map((r) => [r.label, r.value, r.source])} />
+        <p className="noprint"><button className="go" onClick={() => window.print()}>Print this draft</button></p>
+      </article>
+      <Act type="parent.fill" title={`Fill what the program does not know (${f})`} fixed={{ form: f, period: p.period }} shape={({ form, period, ...values }) => ({ form, period, values: { ...Object.fromEntries(d.parentFields[f].map((x) => [x.name, ""])), ...values } })}
+        fields={d.parentFields[f].map((x) => ({ name: x.name, label: x.label, optional: true, value: (() => { const r = p.rows.find((y) => y.label === x.label); return r?.source === "typed by staff" ? r.value : ""; })() }))} />
+    </details>; })}
   </>;
 }
 
@@ -175,6 +190,6 @@ export default webArea({
   actions: {
     "quarter.make": "Make the quarterly report draft", "quarter.sign": "Sign the quarterly report", "community.income": "Set a borrower's income level",
     "community.service": "Add a community service", "community.comment": "Add a public comment", "community.answer": "Answer a public comment",
-    "parent.event": "Record a change in the owner company", "parent.filed": "Mark the FR Y-10 as sent", "moving.map": "Set an old-system column name"
+    "parent.event": "Record a change in the owner company", "parent.filed": "Mark the FR Y-10 as sent", "parent.fill": "Fill the owner company form", "moving.map": "Set an old-system column name"
   }
 });

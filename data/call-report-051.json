@@ -123,7 +123,8 @@
           "line": "RC-1 8",
           "name": "Investments in other companies",
           "how": null,
-          "why": "we do not have this",
+          "report": "zero",
+          "why": "we do not do this",
           "unit": "cents"
         },
         {
@@ -597,8 +598,7 @@
           "code": "RIAD 4638",
           "line": "RI-5 4",
           "name": "Bad business loans written off",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:badBusinessLoans",
           "unit": "cents"
         },
         {
@@ -670,8 +670,7 @@
           "code": "RCON 0213",
           "line": "RC-3 1 column B",
           "name": "US Treasury bonds held to maturity, fair value",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:usBondFair",
           "unit": "cents"
         },
         {
@@ -721,8 +720,7 @@
           "code": "RCON 8497",
           "line": "RC-3 3 column B",
           "name": "Local government bonds held to maturity, fair value",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:localBondFair",
           "unit": "cents"
         },
         {
@@ -736,8 +734,7 @@
           "code": "RCON 1771",
           "line": "RC-4 8 column B",
           "name": "Total bonds held to maturity, fair value",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:bondsFairTotal",
           "unit": "cents"
         },
         {
@@ -916,8 +913,7 @@
           "code": "RCON 2210",
           "line": "RC-13 7 column B",
           "name": "Demand deposits inside total checking",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:demandDeposits",
           "unit": "cents"
         },
         {
@@ -931,16 +927,14 @@
           "code": "RCON 6810",
           "line": "RC-13 M.2.a",
           "name": "Money market deposit accounts (MMDAs)",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:depositMMDA",
           "unit": "cents"
         },
         {
           "code": "RCON 0352",
           "line": "RC-13 M.2.a",
           "name": "Other savings deposits",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:depositOtherSavings",
           "unit": "cents"
         },
         {
@@ -1075,9 +1069,7 @@
           "code": "RCON 3814",
           "line": "RC-17 1.a",
           "name": "Unused home equity lines",
-          "how": null,
-          "report": "zero",
-          "why": "we do not do this",
+          "how": "fn:unusedHomeEquity",
           "unit": "cents"
         },
         {
@@ -1087,6 +1079,34 @@
           "how": null,
           "report": "zero",
           "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON J457",
+          "line": "RC-17 1.e.(1)",
+          "name": "Commercial and industrial loan commitments",
+          "how": "fn:unusedBusinessLines",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON PV10",
+          "line": "RC-17 1.e.(2)",
+          "name": "Loans to depository financial institutions",
+          "how": "fn:unusedDepositoryLines",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON PV11",
+          "line": "RC-17 1.e.(3)",
+          "name": "Loans to nondepository financial institutions",
+          "how": "fn:unusedNonDepositoryLines",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON J459",
+          "line": "RC-17 1.e.(4)",
+          "name": "All other unused commitments",
+          "how": "fn:unusedOverdraftLines",
           "unit": "cents"
         },
         {
@@ -1169,8 +1189,7 @@
           "code": "RCON 6165",
           "line": "RC-18 1.b",
           "name": "Number of insiders with large loans",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:insidersLarge",
           "unit": "count"
         },
         {
@@ -1201,6 +1220,76 @@
           "unit": "cents"
         },
         {
+          "code": "RCON F055",
+          "line": "RC-18 5.a.(1)(a)",
+          "name": "FHLB advances, one year or less",
+          "how": "fn:fhlbShort",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON F056",
+          "line": "RC-18 5.a.(1)(b)",
+          "name": "FHLB advances, over one year to three years",
+          "how": "fn:fhlb1to3",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON F057",
+          "line": "RC-18 5.a.(1)(c)",
+          "name": "FHLB advances, over three years to five years",
+          "how": "fn:fhlb3to5",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON F058",
+          "line": "RC-18 5.a.(1)(d)",
+          "name": "FHLB advances, over five years",
+          "how": "fn:fhlbLong",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2651",
+          "line": "RC-18 5.a.(2)",
+          "name": "FHLB advances with remaining maturity of one year or less",
+          "how": "fn:fhlbDueShort",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON F060",
+          "line": "RC-18 5.b.(1)(a)",
+          "name": "Other borrowings, one year or less",
+          "how": "fn:otherBorrowShort",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON F061",
+          "line": "RC-18 5.b.(1)(b)",
+          "name": "Other borrowings, over one year to three years",
+          "how": "fn:otherBorrow1to3",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON F062",
+          "line": "RC-18 5.b.(1)(c)",
+          "name": "Other borrowings, over three years to five years",
+          "how": "fn:otherBorrow3to5",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON F063",
+          "line": "RC-18 5.b.(1)(d)",
+          "name": "Other borrowings, over five years",
+          "how": "fn:otherBorrowLong",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON B571",
+          "line": "RC-18 5.b.(2)",
+          "name": "Other borrowings with remaining maturity of one year or less",
+          "how": "fn:otherBorrowDueShort",
+          "unit": "cents"
+        },
+        {
           "code": "RCON LG27",
           "line": "RC-20 17.b",
           "name": "Paycheck Protection Program loans outstanding",
@@ -1215,6 +1304,132 @@
       "id": "RC-N",
       "name": "Past Due and Nonaccrual Loans",
       "lines": [
+        {
+          "code": "RCON 3493",
+          "line": "RC-21 1.b column A",
+          "name": "Farmland 30 to 89 days late",
+          "how": "fn:late30Farm",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3494",
+          "line": "RC-21 1.b column B",
+          "name": "Farmland 90 days late or more, still counting interest",
+          "how": "fn:late90Farm",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3495",
+          "line": "RC-21 1.b column C",
+          "name": "Farmland not counting interest (nonaccrual)",
+          "how": "fn:nonaccrualFarm",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON C236",
+          "line": "RC-21 1.c.(2)(a) column A",
+          "name": "Closed-end home loans secured by first liens 30 to 89 days late",
+          "how": "fn:late30HomeFirst",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON C237",
+          "line": "RC-21 1.c.(2)(a) column B",
+          "name": "Closed-end home loans secured by first liens 90 days late or more, still counting interest",
+          "how": "fn:late90HomeFirst",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON C229",
+          "line": "RC-21 1.c.(2)(a) column C",
+          "name": "Closed-end home loans secured by first liens not counting interest (nonaccrual)",
+          "how": "fn:nonaccrualHomeFirst",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 1606",
+          "line": "RC-21 4 column A",
+          "name": "Commercial and industrial loans 30 to 89 days late",
+          "how": "fn:late30Commercial",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 1607",
+          "line": "RC-21 4 column B",
+          "name": "Commercial and industrial loans 90 days late or more, still counting interest",
+          "how": "fn:late90Commercial",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 1608",
+          "line": "RC-21 4 column C",
+          "name": "Commercial and industrial loans not counting interest (nonaccrual)",
+          "how": "fn:nonaccrualCommercial",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON K213",
+          "line": "RC-21 5.b column A",
+          "name": "Automobile loans 30 to 89 days late",
+          "how": "fn:late30Vehicle",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON K214",
+          "line": "RC-21 5.b column B",
+          "name": "Automobile loans 90 days late or more, still counting interest",
+          "how": "fn:late90Vehicle",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON K215",
+          "line": "RC-21 5.b column C",
+          "name": "Automobile loans not counting interest (nonaccrual)",
+          "how": "fn:nonaccrualVehicle",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON K216",
+          "line": "RC-21 5.c column A",
+          "name": "Other consumer loans 30 to 89 days late",
+          "how": "fn:late30Consumer",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON K217",
+          "line": "RC-21 5.c column B",
+          "name": "Other consumer loans 90 days late or more, still counting interest",
+          "how": "fn:late90Consumer",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON K218",
+          "line": "RC-21 5.c column C",
+          "name": "Other consumer loans not counting interest (nonaccrual)",
+          "how": "fn:nonaccrualConsumer",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 5459",
+          "line": "RC-21 7 column A",
+          "name": "All other loans 30 to 89 days late",
+          "how": "fn:late30Other",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 5460",
+          "line": "RC-21 7 column B",
+          "name": "All other loans 90 days late or more, still counting interest",
+          "how": "fn:late90Other",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 5461",
+          "line": "RC-21 7 column C",
+          "name": "All other loans not counting interest (nonaccrual)",
+          "how": "fn:nonaccrualOther",
+          "unit": "cents"
+        },
         {
           "code": "RCON 1406",
           "line": "RC-21 9 column A",
@@ -1333,8 +1548,7 @@
           "code": "RCON 5597",
           "line": "RC-26 M.2",
           "name": "Estimated uninsured deposits",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:uninsuredDeposits",
           "unit": "cents"
         }
       ]
@@ -1441,32 +1655,28 @@
           "code": "RCOA A223",
           "line": "RC-30 48",
           "name": "Total risk-weighted assets",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:totalRwa",
           "unit": "cents"
         },
         {
           "code": "RCOA P793",
           "line": "RC-30 49",
           "name": "Common equity tier 1 capital ratio",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:cet1Ratio",
           "unit": "percent"
         },
         {
           "code": "RCOA 7206",
           "line": "RC-30 50",
           "name": "Tier 1 capital ratio",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:tier1Ratio",
           "unit": "percent"
         },
         {
           "code": "RCOA 7205",
           "line": "RC-30 51",
           "name": "Total capital ratio",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:totalCapitalRatio",
           "unit": "percent"
         }
       ]

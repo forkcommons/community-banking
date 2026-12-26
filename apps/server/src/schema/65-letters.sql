@@ -84,7 +84,7 @@ create table complaint (
 create index on complaint (day);
 
 create sequence tax_form_no;
-create table tax_form (id bigint primary key, year int not null, type text not null check (type in ('1099-INT','1098','1099-C')), customer text not null references customer, about text not null default '', version int not null, boxes jsonb not null, letter bigint references letter, made date not null, made_by text references staff, unique (year, type, customer, about, version));
+create table tax_form (id bigint primary key, year int not null, type text not null check (type in ('1099-INT','1098','1099-C','1099-DIV','1099-R','5498')), customer text not null references customer, about text not null default '', version int not null, boxes jsonb not null, letter bigint references letter, made date not null, made_by text references staff, batch text, unique (year, type, customer, about, version));
 create sequence forgiven_no;
 create table forgiven_debt (id bigint primary key, loan text not null references loan, customer text not null references customer, day date not null, amount bigint not null check (amount > 0), code text not null check (code in ('A','B','C','D','E','F','G','H')), what text not null, made_by text references staff);
 -- Who must have tax held back, and why.

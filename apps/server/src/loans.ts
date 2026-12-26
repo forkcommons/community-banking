@@ -213,6 +213,7 @@ export async function receive(c: Ctx, partner: string, seq: number, n: Notice): 
   if (over !== 0) for (const [a, v] of [[GL.fed, over], [GL.fromPartners, -over]] as const) { const x = (p.get(a) ?? 0) + v; if (x === 0) p.delete(a); else p.set(a, x); }
   if (p.size) await post(c, { kind: "part", memo: `${b.part ? "News" : "We paid for our part"} from ${c.bank.cfg.partners.find((x) => x.id === partner)?.name ?? partner}: ${b.borrower}` }, p);
   await c.q.query("update bought set part = $2, seq = $3, paid_over = $4, status = $5, days_late = $6, amount = $7 where id = $1", [b.id, n.part, seq, n.paidOver, n.status, n.daysLate, bought]);
+  await c.q.query("insert into bought_history (bought, day, part, status, days_late) values ($1,$2,$3,$4,$5)", [b.id, c.day, n.part, n.status, n.daysLate]);
 }
 /** One owner answers our wish for a new rate. When every owner said yes, the rate changes. One no ends it. */
 export async function rateAnswer(c: Ctx, loan: string, lender: string, rate: string, yes: boolean): Promise<void> {
