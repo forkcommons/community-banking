@@ -59,7 +59,7 @@ export async function signReport(c: Ctx, id: number, fingerprint: string): Promi
 }
 
 export async function quarterRead(q: Q, bank: Bank, day: Day, want?: Day): Promise<{
-  period: Day; form: FormId; title: string; preview: boolean; lastEnded: Day; due: Day; unit: string; officialChecks: number;
+  period: Day; form: FormId; title: string; preview: boolean; lastEnded: Day; due: Day; unit: string; officialChecks: number; sendFormat: { accepted: string; public: string; missing: string } | null;
   periods: { period: Day; ended: boolean; saved: boolean; signed: boolean; version: number | null }[];
   versions: Omit<QuarterRow, "lines" | "checks">[]; view: QuarterView | null; report: ReportData;
   saved: boolean; id: number | null; signed_by: string | null; signed_day: Day | null; second_by: string | null; amends: number | null; fingerprint: string;
@@ -90,7 +90,7 @@ export async function quarterRead(q: Q, bank: Bank, day: Day, want?: Day): Promi
   }
   const view: QuarterView | null = latest && !preview ? { ...latest, report, saved: true } : null;
   const fingerprint = latest && !preview ? fingerprintOf(period, form, latest.lines, latest.checks) : fingerprintOf(period, form, report.lines, report.checks);
-  return { period, form, title: def.title, preview, lastEnded, due, unit, officialChecks: (def.validityChecks ?? []).length, periods, versions, view, report, saved, id: view?.id ?? null, signed_by: view?.signed_by ?? null, signed_day: view?.signed_day ?? null, second_by: view?.second_by ?? null, amends: view?.amends ?? null, fingerprint };
+  return { period, form, title: def.title, preview, lastEnded, due, unit, officialChecks: (def.validityChecks ?? []).length, sendFormat: def.sendFormat ?? null, periods, versions, view, report, saved, id: view?.id ?? null, signed_by: view?.signed_by ?? null, signed_day: view?.signed_day ?? null, second_by: view?.second_by ?? null, amends: view?.amends ?? null, fingerprint };
 }
 
 export async function draftOf(q: Q, id: number): Promise<string | null> {

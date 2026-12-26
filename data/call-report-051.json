@@ -10029,7 +10029,7 @@
    "kind": "formula",
    "schedule": "RI",
    "total": "RIAD 4301",
-   "expression": "RIAD 4340 - RIAD JJ33 + RIAD 4079 + RIAD 3521 - RIAD 4093",
+   "expression": "RIAD 4074 - RIAD JJ33 + RIAD 4079 + RIAD 3521 - RIAD 4093",
    "text": "RI-2 item 8.c: Pre-tax income from net income, provisions, noninterest income, gains and noninterest expense",
    "source": "FFIEC 051 December 2026 form caption and Instructions (September 2026)"
   },

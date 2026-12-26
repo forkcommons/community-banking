@@ -9,6 +9,20 @@
    "name": "Statement of Financial Condition: Assets",
    "lines": [
     {
+     "code": "AS0010",
+     "line": "Assets 1",
+     "name": "(CECL) Indicator for adoption of CECL",
+     "how": "typed",
+     "unit": "count"
+    },
+    {
+     "code": "AS0007",
+     "line": "Assets 2",
+     "name": "Time deposits in commercial banks, S&Ls, savings banks, natural person credit unions, or corporate credit unions",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
      "code": "AS0004",
      "line": "page 1 1.a",
      "name": "Coin and currency on hand",
@@ -30,6 +44,13 @@
      "unit": "cents"
     },
     {
+     "code": "730B1",
+     "line": "Assets 6",
+     "name": "Cash on Deposit in Corporate Credit Unions",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
      "code": "AS0003",
      "line": "page 1 2.b",
      "name": "Money at the Federal Reserve Bank",
@@ -48,6 +69,13 @@
      "line": "page 1 2.d",
      "name": "Total cash on deposit",
      "how": "fn:cuCashOnDeposit",
+     "unit": "cents"
+    },
+    {
+     "code": "AS0008",
+     "line": "Assets 10",
+     "name": "All other deposits",
+     "how": "typed",
      "unit": "cents"
     },
     {
@@ -95,10 +123,45 @@
      "unit": "cents"
     },
     {
+     "code": "AS0042",
+     "line": "Assets 16",
+     "name": "(CECL) Allowance for Credit Losses on Available-for-Sale Debt Securities",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "AS0041",
+     "line": "Assets 17",
+     "name": "(CECL) Allowance for Credit Losses on Held-To-Maturity Debt Securities",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
      "code": "AS0013",
      "line": "page 1 12",
      "name": "Total investment securities",
      "how": "fn:heldToMaturity",
+     "unit": "cents"
+    },
+    {
+     "code": "769A",
+     "line": "Assets 19",
+     "name": "Nonperpetual Capital Account",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "769B",
+     "line": "Assets 20",
+     "name": "Perpetual Contributed Capital",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "AS0016",
+     "line": "Assets 21",
+     "name": "All other investments",
+     "how": "typed",
      "unit": "cents"
     },
     {
@@ -153,6 +216,34 @@
      "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
     },
     {
+     "code": "AS0022",
+     "line": "Assets 28",
+     "name": "Commercial Foreclosed and Repossessed Assets",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "AS0023",
+     "line": "Assets 29",
+     "name": "Consumer Real Estate Foreclosed and Repossessed Assets",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "AS0024",
+     "line": "Assets 30",
+     "name": "Consumer Vehicle Foreclosed and Repossessed Assets",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "AS0025",
+     "line": "Assets 31",
+     "name": "Consumer Other Foreclosed and Repossessed Assets",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
      "code": "798A",
      "line": "page 2 19.e",
      "name": "Total foreclosed and repossessed assets",
@@ -197,6 +288,20 @@
      "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
     },
     {
+     "code": "779",
+     "line": "Assets 37",
+     "name": "Mortgage Servicing Assets",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "AS0032",
+     "line": "Assets 38",
+     "name": "Other intangible assets",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
      "code": "009A",
      "line": "page 2 23.d",
      "name": "Accrued interest on loans and leases",
@@ -230,111 +335,6 @@
      "name": "Total assets",
      "how": "fn:totalAssets",
      "unit": "cents"
-    },
-    {
-     "code": "AS0010",
-     "line": "Assets 1",
-     "name": "(CECL) Indicator for adoption of CECL",
-     "how": "typed",
-     "unit": "count"
-    },
-    {
-     "code": "AS0007",
-     "line": "Assets 2",
-     "name": "Time deposits in commercial banks, S&Ls, savings banks, natural person credit unions, or corporate credit unions",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "730B1",
-     "line": "Assets 6",
-     "name": "Cash on Deposit in Corporate Credit Unions",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "AS0008",
-     "line": "Assets 10",
-     "name": "All other deposits",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "AS0042",
-     "line": "Assets 16",
-     "name": "(CECL) Allowance for Credit Losses on Available-for-Sale Debt Securities",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "AS0041",
-     "line": "Assets 17",
-     "name": "(CECL) Allowance for Credit Losses on Held-To-Maturity Debt Securities",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "769A",
-     "line": "Assets 19",
-     "name": "Nonperpetual Capital Account",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "769B",
-     "line": "Assets 20",
-     "name": "Perpetual Contributed Capital",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "AS0016",
-     "line": "Assets 21",
-     "name": "All other investments",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "AS0022",
-     "line": "Assets 28",
-     "name": "Commercial Foreclosed and Repossessed Assets",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "AS0023",
-     "line": "Assets 29",
-     "name": "Consumer Real Estate Foreclosed and Repossessed Assets",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "AS0024",
-     "line": "Assets 30",
-     "name": "Consumer Vehicle Foreclosed and Repossessed Assets",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "AS0025",
-     "line": "Assets 31",
-     "name": "Consumer Other Foreclosed and Repossessed Assets",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "779",
-     "line": "Assets 37",
-     "name": "Mortgage Servicing Assets",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "AS0032",
-     "line": "Assets 38",
-     "name": "Other intangible assets",
-     "how": "typed",
-     "unit": "cents"
     }
    ]
   },
@@ -342,13 +342,6 @@
    "id": "Liabilities",
    "name": "Statement of Financial Condition: Liabilities and Equity",
    "lines": [
-    {
-     "code": "014",
-     "line": "page 3 19",
-     "name": "Total liabilities, shares and equity",
-     "how": "fn:totalLiabilitiesAndEquity",
-     "unit": "cents"
-    },
     {
      "code": "825",
      "line": "page 3 1",
@@ -412,30 +405,6 @@
      "unit": "cents"
     },
     {
-     "code": "940",
-     "line": "page 3 9",
-     "name": "Undivided earnings",
-     "how": "fn:cuUndivided",
-     "unit": "cents"
-    },
-    {
-     "code": "658",
-     "line": "page 3 10",
-     "name": "Other reserves",
-     "how": "fn:cuOtherReserves",
-     "unit": "cents"
-    },
-    {
-     "code": "668",
-     "line": "page 3 11",
-     "name": "Appropriation for non-conforming investments",
-     "how": null,
-     "report": "zero",
-     "why": "we do not do this",
-     "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
-    },
-    {
      "code": "996",
      "line": "page 3 13",
      "name": "Noncontrolling interest in subsidiaries",
@@ -484,6 +453,37 @@
      "why": "we do not do this",
      "unit": "cents",
      "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+    },
+    {
+     "code": "014",
+     "line": "page 3 19",
+     "name": "Total liabilities, shares and equity",
+     "how": "fn:totalLiabilitiesAndEquity",
+     "unit": "cents"
+    },
+    {
+     "code": "940",
+     "line": "page 3 9",
+     "name": "Undivided earnings",
+     "how": "fn:cuUndivided",
+     "unit": "cents"
+    },
+    {
+     "code": "668",
+     "line": "page 3 11",
+     "name": "Appropriation for non-conforming investments",
+     "how": null,
+     "report": "zero",
+     "why": "we do not do this",
+     "unit": "cents",
+     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+    },
+    {
+     "code": "658",
+     "line": "page 3 10",
+     "name": "Other reserves",
+     "how": "fn:cuOtherReserves",
+     "unit": "cents"
     },
     {
      "code": "602",
@@ -578,97 +578,17 @@
      "unit": "cents"
     },
     {
-     "code": "300",
-     "line": "page 4 11",
-     "name": "Provision for loan and lease losses",
-     "how": "fn:provisions",
-     "unit": "cents"
-    },
-    {
-     "code": "131",
-     "line": "page 5 13",
-     "name": "Fee income",
-     "how": "fn:cuFeeIncome",
-     "unit": "cents"
-    },
-    {
-     "code": "IS0020",
-     "line": "page 5 14",
-     "name": "Other income",
-     "how": null,
-     "report": "zero",
-     "why": "we do not do this",
-     "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
-    },
-    {
-     "code": "IS0047",
-     "line": "page 5 16",
-     "name": "Gain or loss on other investments",
-     "how": "fn:realizedGains",
-     "unit": "cents"
-    },
-    {
-     "code": "440",
-     "line": "page 5 22",
-     "name": "Other non-interest income",
-     "how": "fn:cuOtherIncome",
-     "unit": "cents"
-    },
-    {
-     "code": "117",
-     "line": "page 5 23",
-     "name": "Total non-interest income",
-     "how": "fn:cuTotalNoninterestIncome",
-     "unit": "cents"
-    },
-    {
-     "code": "210",
-     "line": "page 5 24",
-     "name": "Employee compensation and benefits",
-     "how": "fn:salaries",
-     "unit": "cents"
-    },
-    {
-     "code": "250",
-     "line": "page 5 26",
-     "name": "Office occupancy expense",
-     "how": "fn:premisesExpense",
-     "unit": "cents"
-    },
-    {
-     "code": "260",
-     "line": "page 5 27",
-     "name": "Office operations expense",
-     "how": "fn:cuOperations",
-     "unit": "cents"
-    },
-    {
-     "code": "360",
-     "line": "page 5 33",
-     "name": "Miscellaneous non-interest expense",
-     "how": "fn:cuMiscExpense",
-     "unit": "cents"
-    },
-    {
-     "code": "671",
-     "line": "page 5 34",
-     "name": "Total non-interest expense",
-     "how": "fn:cuTotalNoninterestExpense",
-     "unit": "cents"
-    },
-    {
-     "code": "661A",
-     "line": "page 5 35",
-     "name": "Net income (loss)",
-     "how": "fn:cuNetIncome",
-     "unit": "cents"
-    },
-    {
      "code": "IS0010",
      "line": "Income 10",
      "name": "Net Interest Income",
      "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "300",
+     "line": "page 4 11",
+     "name": "Provision for loan and lease losses",
+     "how": "fn:provisions",
      "unit": "cents"
     },
     {
@@ -707,10 +627,34 @@
      "unit": "cents"
     },
     {
+     "code": "131",
+     "line": "page 5 13",
+     "name": "Fee income",
+     "how": "fn:cuFeeIncome",
+     "unit": "cents"
+    },
+    {
+     "code": "IS0020",
+     "line": "page 5 14",
+     "name": "Other income",
+     "how": null,
+     "report": "zero",
+     "why": "we do not do this",
+     "unit": "cents",
+     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+    },
+    {
      "code": "IS0046",
      "line": "Income 19",
      "name": "Gain (Loss) on Equity and Trading Debt Securities (includes changes in fair value and realized gains/losses from Equity and Trading Debt securities)",
      "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "IS0047",
+     "line": "page 5 16",
+     "name": "Gain or loss on other investments",
+     "how": "fn:realizedGains",
      "unit": "cents"
     },
     {
@@ -749,10 +693,45 @@
      "unit": "cents"
     },
     {
+     "code": "440",
+     "line": "page 5 22",
+     "name": "Other non-interest income",
+     "how": "fn:cuOtherIncome",
+     "unit": "cents"
+    },
+    {
+     "code": "117",
+     "line": "page 5 23",
+     "name": "Total non-interest income",
+     "how": "fn:cuTotalNoninterestIncome",
+     "unit": "cents"
+    },
+    {
+     "code": "210",
+     "line": "page 5 24",
+     "name": "Employee compensation and benefits",
+     "how": "fn:salaries",
+     "unit": "cents"
+    },
+    {
      "code": "230",
      "line": "Income 29",
      "name": "Travel and Conference Expense",
      "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "250",
+     "line": "page 5 26",
+     "name": "Office occupancy expense",
+     "how": "fn:premisesExpense",
+     "unit": "cents"
+    },
+    {
+     "code": "260",
+     "line": "page 5 27",
+     "name": "Office operations expense",
+     "how": "fn:cuOperations",
      "unit": "cents"
     },
     {
@@ -791,6 +770,27 @@
      "unit": "cents"
     },
     {
+     "code": "360",
+     "line": "page 5 33",
+     "name": "Miscellaneous non-interest expense",
+     "how": "fn:cuMiscExpense",
+     "unit": "cents"
+    },
+    {
+     "code": "671",
+     "line": "page 5 34",
+     "name": "Total non-interest expense",
+     "how": "fn:cuTotalNoninterestExpense",
+     "unit": "cents"
+    },
+    {
+     "code": "661A",
+     "line": "page 5 35",
+     "name": "Net income (loss)",
+     "how": "fn:cuNetIncome",
+     "unit": "cents"
+    },
+    {
      "code": "116",
      "line": "page 4 10",
      "name": "Net interest income",
@@ -818,106 +818,6 @@
      "unit": "cents"
     },
     {
-     "code": "396",
-     "line": "A-1 1",
-     "name": "Unsecured credit card loans",
-     "how": null,
-     "report": "zero",
-     "why": "we do not do this",
-     "unit": "cents",
-     "zeroRule": "The program does not make this kind of loan; the loans area has no such product."
-    },
-    {
-     "code": "397A",
-     "line": "A-1 2",
-     "name": "Payday alternative loans",
-     "how": null,
-     "report": "zero",
-     "why": "we do not do this",
-     "unit": "cents",
-     "zeroRule": "The program does not make this kind of loan; the loans area has no such product."
-    },
-    {
-     "code": "698A",
-     "line": "A-1 3",
-     "name": "Student loans not guaranteed by the government",
-     "how": null,
-     "report": "zero",
-     "why": "we do not do this",
-     "unit": "cents",
-     "zeroRule": "The program does not make this kind of loan; the loans area has no such product."
-    },
-    {
-     "code": "397",
-     "line": "A-1 4",
-     "name": "All other unsecured loans and lines",
-     "how": "fn:cuLoansPersonal",
-     "unit": "cents"
-    },
-    {
-     "code": "385",
-     "line": "A-1 5",
-     "name": "New vehicle loans",
-     "how": "fn:cuLoansNewVehicle",
-     "why": "the split is not known",
-     "unit": "cents"
-    },
-    {
-     "code": "370",
-     "line": "A-1 6",
-     "name": "Used vehicle loans",
-     "how": "fn:cuLoansUsedVehicle",
-     "unit": "cents",
-     "why": "the split is not known"
-    },
-    {
-     "code": "002",
-     "line": "A-1 8",
-     "name": "All other secured non-real-estate loans",
-     "how": "fn:cuLoansOtherSecured",
-     "why": "the split is not known",
-     "unit": "cents"
-    },
-    {
-     "code": "703A",
-     "line": "A-1 9",
-     "name": "First lien loans on 1-4 family homes",
-     "how": "fn:cuLoansHomeFirst",
-     "unit": "cents",
-     "note": "Our loan record keeps the purpose only, not what secures the loan.",
-     "why": "the split is not known"
-    },
-    {
-     "code": "386A",
-     "line": "A-1 10",
-     "name": "Junior lien loans on 1-4 family homes",
-     "how": "fn:cuLoansHomeJunior",
-     "why": "the split is not known",
-     "unit": "cents"
-    },
-    {
-     "code": "386B",
-     "line": "A-1 11",
-     "name": "All other non-commercial real estate loans",
-     "how": "fn:cuLoansOtherRealEstate",
-     "unit": "cents"
-    },
-    {
-     "code": "718A5",
-     "line": "A-1 12",
-     "name": "Commercial loans secured by real estate",
-     "how": "fn:cuLoansCommercialRealEstate",
-     "unit": "cents",
-     "why": "the split is not known"
-    },
-    {
-     "code": "400P",
-     "line": "A-1 13",
-     "name": "Commercial loans not secured by real estate",
-     "how": "fn:cuLoansCommercial",
-     "unit": "cents"
-    },
-    {
      "code": "521",
      "line": "A-1 3",
      "name": "Interest rate of Unsecured Credit Card Loans",
@@ -930,6 +830,16 @@
      "name": "Number of Unsecured Credit Card Loans",
      "how": "typed",
      "unit": "count"
+    },
+    {
+     "code": "396",
+     "line": "A-1 1",
+     "name": "Unsecured credit card loans",
+     "how": null,
+     "report": "zero",
+     "why": "we do not do this",
+     "unit": "cents",
+     "zeroRule": "The program does not make this kind of loan; the loans area has no such product."
     },
     {
      "code": "522A",
@@ -946,6 +856,16 @@
      "unit": "count"
     },
     {
+     "code": "397A",
+     "line": "A-1 2",
+     "name": "Payday alternative loans",
+     "how": null,
+     "report": "zero",
+     "why": "we do not do this",
+     "unit": "cents",
+     "zeroRule": "The program does not make this kind of loan; the loans area has no such product."
+    },
+    {
      "code": "595A",
      "line": "A-1 9",
      "name": "Interest Rate of Non-Federally Guaranteed Student Loans",
@@ -958,6 +878,16 @@
      "name": "Number of Non-Federally Guaranteed Student Loans",
      "how": "typed",
      "unit": "count"
+    },
+    {
+     "code": "698A",
+     "line": "A-1 3",
+     "name": "Student loans not guaranteed by the government",
+     "how": null,
+     "report": "zero",
+     "why": "we do not do this",
+     "unit": "cents",
+     "zeroRule": "The program does not make this kind of loan; the loans area has no such product."
     },
     {
      "code": "522",
@@ -974,6 +904,13 @@
      "unit": "count"
     },
     {
+     "code": "397",
+     "line": "A-1 4",
+     "name": "All other unsecured loans and lines",
+     "how": "fn:cuLoansPersonal",
+     "unit": "cents"
+    },
+    {
      "code": "523",
      "line": "A-1 15",
      "name": "Interest rate of New Vehicle Loans",
@@ -986,6 +923,14 @@
      "name": "Number of New Vehicle Loans",
      "how": "typed",
      "unit": "count"
+    },
+    {
+     "code": "385",
+     "line": "A-1 5",
+     "name": "New vehicle loans",
+     "how": "fn:cuLoansNewVehicle",
+     "why": "the split is not known",
+     "unit": "cents"
     },
     {
      "code": "524",
@@ -1002,6 +947,14 @@
      "unit": "count"
     },
     {
+     "code": "370",
+     "line": "A-1 6",
+     "name": "Used vehicle loans",
+     "how": "fn:cuLoansUsedVehicle",
+     "unit": "cents",
+     "why": "the split is not known"
+    },
+    {
      "code": "565",
      "line": "A-1 21",
      "name": "Interest rate of Leases Receivable",
@@ -1014,6 +967,14 @@
      "name": "Number of Leases Receivable",
      "how": "typed",
      "unit": "count"
+    },
+    {
+     "code": "002",
+     "line": "A-1 8",
+     "name": "All other secured non-real-estate loans",
+     "how": "fn:cuLoansOtherSecured",
+     "why": "the split is not known",
+     "unit": "cents"
     },
     {
      "code": "595B",
@@ -1079,6 +1040,13 @@
      "unit": "count"
     },
     {
+     "code": "386B",
+     "line": "A-1 11",
+     "name": "All other non-commercial real estate loans",
+     "how": "fn:cuLoansOtherRealEstate",
+     "unit": "cents"
+    },
+    {
      "code": "525",
      "line": "A-1 36",
      "name": "Interest Rate of Commercial Loans/Lines of Credit Real Estate Secured",
@@ -1091,6 +1059,21 @@
      "name": "Number of Commercial Loans/Lines of Credit Real Estate Secured",
      "how": "typed",
      "unit": "count"
+    },
+    {
+     "code": "718A5",
+     "line": "A-1 12",
+     "name": "Commercial loans secured by real estate",
+     "how": "fn:cuLoansCommercialRealEstate",
+     "unit": "cents",
+     "why": "the split is not known"
+    },
+    {
+     "code": "400P",
+     "line": "A-1 13",
+     "name": "Commercial loans not secured by real estate",
+     "how": "fn:cuLoansCommercial",
+     "unit": "cents"
     },
     {
      "code": "526",
@@ -1231,6 +1214,23 @@
      "name": "Outstanding Balance of Commercial Other Government Guaranteed Loans",
      "how": "typed",
      "unit": "cents"
+    },
+    {
+     "code": "703A",
+     "line": "A-1 9",
+     "name": "First lien loans on 1-4 family homes",
+     "how": "fn:cuLoansHomeFirst",
+     "unit": "cents",
+     "note": "Our loan record keeps the purpose only, not what secures the loan.",
+     "why": "the split is not known"
+    },
+    {
+     "code": "386A",
+     "line": "A-1 10",
+     "name": "Junior lien loans on 1-4 family homes",
+     "how": "fn:cuLoansHomeJunior",
+     "why": "the split is not known",
+     "unit": "cents"
     }
    ]
   },
@@ -1238,20 +1238,6 @@
    "id": "A-2",
    "name": "Schedule A, Section 2: Delinquent Loans",
    "lines": [
-    {
-     "code": "041B",
-     "line": "A-2 21",
-     "name": "Total delinquent loans and leases, 30 days or more, amount",
-     "how": "fn:lateTotalAmount",
-     "unit": "cents"
-    },
-    {
-     "code": "041A",
-     "line": "A-2 21",
-     "name": "Total delinquent loans and leases, 30 days or more, number",
-     "how": "fn:lateTotalCount",
-     "unit": "count"
-    },
     {
      "code": "024B",
      "line": "A-2 1",
@@ -2268,30 +2254,23 @@
      "unit": "cents"
     },
     {
-     "code": "701",
-     "line": "A-2 148",
-     "name": "Net Worth Classification if credit union is a new credit union. New means credit union is less than $10 million in assets and was chartered in the last 10 years (Based upon Call Report data only. See instructions)",
-     "how": "typed",
-     "unit": "count"
+     "code": "041B",
+     "line": "A-2 21",
+     "name": "Total delinquent loans and leases, 30 days or more, amount",
+     "how": "fn:lateTotalAmount",
+     "unit": "cents"
     },
     {
-     "code": "691L",
-     "line": "A-2 149",
-     "name": "Total Outstanding Amount of Participation Loans Purchased By Type",
-     "how": "typed",
-     "unit": "cents"
+     "code": "041A",
+     "line": "A-2 21",
+     "name": "Total delinquent loans and leases, 30 days or more, number",
+     "how": "fn:lateTotalCount",
+     "unit": "count"
     },
     {
      "code": "DL0142",
      "line": "A-2 150",
      "name": "Amount of reportable delinquency included in Total Delinquent Loans and Leases (Account 041B), that relates to: Participation Loans Purchased under 701.22",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "618A",
-     "line": "A-2 151",
-     "name": "Total amount of outstanding Indirect Loans",
      "how": "typed",
      "unit": "cents"
     },
@@ -2357,6 +2336,27 @@
      "name": "Borrower Experiencing Financial Difficulty Not in Compliance with Modified Loan Terms - Amount of Modified Loans",
      "how": "typed",
      "unit": "cents"
+    },
+    {
+     "code": "618A",
+     "line": "A-2 151",
+     "name": "Total amount of outstanding Indirect Loans",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "691L",
+     "line": "A-2 149",
+     "name": "Total Outstanding Amount of Participation Loans Purchased By Type",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "701",
+     "line": "A-2 148",
+     "name": "Net Worth Classification if credit union is a new credit union. New means credit union is less than $10 million in assets and was chartered in the last 10 years (Based upon Call Report data only. See instructions)",
+     "how": "typed",
+     "unit": "count"
     }
    ]
   },
@@ -6062,60 +6062,18 @@
      "unit": "count"
     },
     {
-     "code": "902",
-     "line": "D-2 1",
-     "name": "Share drafts, total amount",
-     "how": "fn:depositTypeChecking",
-     "unit": "cents"
-    },
-    {
-     "code": "657",
-     "line": "D-2 2",
-     "name": "Regular shares, total amount",
-     "how": "fn:depositTypeSavings",
-     "unit": "cents"
-    },
-    {
-     "code": "911",
-     "line": "D-2 3",
-     "name": "Money market shares, total amount",
-     "how": "fn:cuMoneyMarketShares",
-     "unit": "cents"
-    },
-    {
-     "code": "908C",
-     "line": "D-2 4",
-     "name": "Share certificates, total amount",
-     "how": "fn:depositTypeCertificate",
-     "unit": "cents"
-    },
-    {
-     "code": "630",
-     "line": "D-2 6",
-     "name": "All other shares, total amount",
-     "how": "fn:cuOtherShares",
-     "unit": "cents"
-    },
-    {
-     "code": "SH0013",
-     "line": "D-2 7",
-     "name": "Total shares",
-     "how": "fn:deposits",
-     "unit": "cents"
-    },
-    {
-     "code": "SH0018",
-     "line": "D-2 9",
-     "name": "Total shares and deposits",
-     "how": "fn:deposits",
-     "unit": "cents"
-    },
-    {
      "code": "084",
      "line": "D 2",
      "name": "Number of potential members",
      "how": "typed",
      "unit": "count"
+    },
+    {
+     "code": "902",
+     "line": "D-2 1",
+     "name": "Share drafts, total amount",
+     "how": "fn:depositTypeChecking",
+     "unit": "cents"
     },
     {
      "code": "452",
@@ -6146,6 +6104,13 @@
      "unit": "cents"
     },
     {
+     "code": "657",
+     "line": "D-2 2",
+     "name": "Regular shares, total amount",
+     "how": "fn:depositTypeSavings",
+     "unit": "cents"
+    },
+    {
      "code": "906B1",
      "line": "D 9",
      "name": "IRA/KEOGH Accounts 1 - 3 Years",
@@ -6157,6 +6122,13 @@
      "line": "D 10",
      "name": "IRA/KEOGH Accounts > 3 Years",
      "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "911",
+     "line": "D-2 3",
+     "name": "Money market shares, total amount",
+     "how": "fn:cuMoneyMarketShares",
      "unit": "cents"
     },
     {
@@ -6185,6 +6157,13 @@
      "line": "D 15",
      "name": "All Other Shares > 3 Years",
      "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "908C",
+     "line": "D-2 4",
+     "name": "Share certificates, total amount",
+     "how": "fn:depositTypeCertificate",
      "unit": "cents"
     },
     {
@@ -6237,6 +6216,13 @@
      "unit": "cents"
     },
     {
+     "code": "630",
+     "line": "D-2 6",
+     "name": "All other shares, total amount",
+     "how": "fn:cuOtherShares",
+     "unit": "cents"
+    },
+    {
      "code": "018B1",
      "line": "D 25",
      "name": "Total Shares and Deposits 1 - 3 Years",
@@ -6255,6 +6241,13 @@
      "line": "D 27",
      "name": "Share Certificates < 1 Year",
      "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "SH0013",
+     "line": "D-2 7",
+     "name": "Total shares",
+     "how": "fn:deposits",
      "unit": "cents"
     },
     {
@@ -6339,6 +6332,13 @@
      "line": "D 40",
      "name": "Total Shares and Deposits > 3 Years",
      "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "SH0018",
+     "line": "D-2 9",
+     "name": "Total shares and deposits",
+     "how": "fn:deposits",
      "unit": "cents"
     },
     {
@@ -6778,20 +6778,6 @@
      "unit": "cents"
     },
     {
-     "code": "997",
-     "line": "G-2 8",
-     "name": "Total net worth",
-     "how": "fn:totalEquity",
-     "unit": "cents"
-    },
-    {
-     "code": "998",
-     "line": "G-4 1",
-     "name": "Net worth ratio",
-     "how": "fn:netWorthRatio",
-     "unit": "percent"
-    },
-    {
      "code": "010B",
      "line": "G 2",
      "name": "Average of the three month-end balances over the calendar quarter",
@@ -6862,6 +6848,13 @@
      "unit": "cents"
     },
     {
+     "code": "997",
+     "line": "G-2 8",
+     "name": "Total net worth",
+     "how": "fn:totalEquity",
+     "unit": "cents"
+    },
+    {
      "code": "NW0010",
      "line": "G 13",
      "name": "Total Assets excluding SBA PPP loans pledged as collateral to the FRB PPP Lending Facility and including the CECL transitional adjustment amount",
@@ -6869,10 +6862,10 @@
      "unit": "cents"
     },
     {
-     "code": "RB0172",
-     "line": "G 15",
-     "name": "RBC Total Risk Based Capital Ratio",
-     "how": "typed",
+     "code": "998",
+     "line": "G-4 1",
+     "name": "Net worth ratio",
+     "how": "fn:netWorthRatio",
      "unit": "percent"
     },
     {
@@ -6881,6 +6874,13 @@
      "name": "Net Worth Classification if credit union is not new (Based upon Call Report data only. See instructions)",
      "how": "typed",
      "unit": "count"
+    },
+    {
+     "code": "RB0172",
+     "line": "G 15",
+     "name": "RBC Total Risk Based Capital Ratio",
+     "how": "typed",
+     "unit": "percent"
     }
    ]
   },
@@ -6967,14 +6967,14 @@
     {
      "code": "RB0003",
      "line": "I 3",
-     "name": "RBC Subordinated Debt in accordance with \u00a7702.407",
+     "name": "RBC Subordinated Debt in accordance with \u00c2\u00a7702.407",
      "how": "typed",
      "unit": "cents"
     },
     {
      "code": "RB0004",
      "line": "I 4",
-     "name": "RBC Section 208 Assistance included in net worth as defined in \u00a7702.2",
+     "name": "RBC Section 208 Assistance included in net worth as defined in \u00c2\u00a7702.2",
      "how": "typed",
      "unit": "cents"
     },
@@ -7553,48 +7553,6 @@
      "unit": "cents"
     },
     {
-     "code": "RB0117",
-     "line": "I 87",
-     "name": "RBC Total Risk Weighted Assets On-Balance Sheet 150% Weight",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "RB0118",
-     "line": "I 88",
-     "name": "RBC Total Risk Weighted Assets On-Balance Sheet 250% Weight",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "RB0119",
-     "line": "I 89",
-     "name": "RBC Total Risk Weighted Assets On-Balance Sheet 300% Weight",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "RB0120",
-     "line": "I 90",
-     "name": "RBC Total Risk Weighted Assets On-Balance Sheet 400% Weight",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "RB0121",
-     "line": "I 91",
-     "name": "RBC Total Risk Weighted Assets On-Balance Sheet 1250% Weight",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "RB0122",
-     "line": "I 92",
-     "name": "RBC  Total Risk Weighted Assets On-Balance Sheet Alternative Risk Asset Amount",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
      "code": "RB0024",
      "line": "I 93",
      "name": "RBC Securities 300% Weight",
@@ -7791,6 +7749,41 @@
      "unit": "cents"
     },
     {
+     "code": "RB0118",
+     "line": "I 88",
+     "name": "RBC Total Risk Weighted Assets On-Balance Sheet 250% Weight",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "RB0119",
+     "line": "I 89",
+     "name": "RBC Total Risk Weighted Assets On-Balance Sheet 300% Weight",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "RB0120",
+     "line": "I 90",
+     "name": "RBC Total Risk Weighted Assets On-Balance Sheet 400% Weight",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "RB0121",
+     "line": "I 91",
+     "name": "RBC Total Risk Weighted Assets On-Balance Sheet 1250% Weight",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "RB0122",
+     "line": "I 92",
+     "name": "RBC  Total Risk Weighted Assets On-Balance Sheet Alternative Risk Asset Amount",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
      "code": "RB0087",
      "line": "I 121",
      "name": "RBC Total Loans 150% Weight",
@@ -7808,6 +7801,13 @@
      "code": "RB0106",
      "line": "I 123",
      "name": "RBC Total Risk Weighted On-Balance Sheet Assets 150% Weight",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "RB0117",
+     "line": "I 87",
+     "name": "RBC Total Risk Weighted Assets On-Balance Sheet 150% Weight",
      "how": "typed",
      "unit": "cents"
     },
@@ -7857,20 +7857,6 @@
      "code": "RB0131",
      "line": "I 130",
      "name": "RBC Federal Home Loan Bank MPF Program Credit Equivalent Amount",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "RB0127",
-     "line": "I 131",
-     "name": "RBC Unfunded Commitment Secured Consumer Loans 75% Weight",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "RB0128",
-     "line": "I 132",
-     "name": "RBC Unfunded Commitment Secured Consumer Loans 100% Weight",
      "how": "typed",
      "unit": "cents"
     },
@@ -8043,30 +8029,23 @@
      "unit": "cents"
     },
     {
-     "code": "RB0167",
-     "line": "I 157",
-     "name": "RBC Total Risk-Weighted Assets Off-Balance-Sheet and Derivative 75% Weight",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "RB0168",
-     "line": "I 158",
-     "name": "RBC Total Risk-Weighted Assets Off-Balance-Sheet and Derivative 100% Weight",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
-     "code": "RB0169",
-     "line": "I 159",
-     "name": "RBC Total Risk-Weighted Assets Off-Balance-Sheet and Derivative Alternative Exposure Amount",
-     "how": "typed",
-     "unit": "cents"
-    },
-    {
      "code": "RB0124",
      "line": "I 160",
      "name": "RBC Unfunded Commitment Commercial Loans 100% Weight",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "RB0127",
+     "line": "I 131",
+     "name": "RBC Unfunded Commitment Secured Consumer Loans 75% Weight",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "RB0128",
+     "line": "I 132",
+     "name": "RBC Unfunded Commitment Secured Consumer Loans 100% Weight",
      "how": "typed",
      "unit": "cents"
     },
@@ -8137,6 +8116,27 @@
      "code": "RB0161",
      "line": "I 170",
      "name": "RBC Total Off-Balance Sheet and Derivative Alternative Exposure Amount",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "RB0167",
+     "line": "I 157",
+     "name": "RBC Total Risk-Weighted Assets Off-Balance-Sheet and Derivative 75% Weight",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "RB0168",
+     "line": "I 158",
+     "name": "RBC Total Risk-Weighted Assets Off-Balance-Sheet and Derivative 100% Weight",
+     "how": "typed",
+     "unit": "cents"
+    },
+    {
+     "code": "RB0169",
+     "line": "I 159",
+     "name": "RBC Total Risk-Weighted Assets Off-Balance-Sheet and Derivative Alternative Exposure Amount",
      "how": "typed",
      "unit": "cents"
     },
@@ -8317,7 +8317,7 @@
   },
   {
    "id": "V-5300-13",
-   "kind": "equal",
+   "kind": "lte",
    "schedule": "A-2",
    "left": "041B",
    "right": "025B",

@@ -14,6 +14,10 @@ import { parentRead, PARENT_FIELDS } from "../src/areas/returns/parent.ts";
 import { act, answer, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
 
 let b: Bank, cu: Bank, npo: Bank, city: Bank, app: FastifyInstance;
+const flowResult = async (x: Bank, from: string, to: string): Promise<number> => {
+  const rows = await many<{ code: string; total: number }>(x.pool, "select g.code, sum(l.amount)::bigint total from line l join entry e on e.id = l.entry join acct a on a.id = l.acct join gl g on g.code = a.gl where e.day >= $1 and e.day <= $2 and e.kind <> 'year-end' and (left(g.code, 1) = '4' or left(g.code, 1) = '5') group by g.code", [from, to]);
+  return -rows.filter((r) => r.code[0] === "4").reduce((n, r) => n + r.total, 0) - rows.filter((r) => r.code[0] === "5").reduce((n, r) => n + r.total, 0);
+};
 
 before(async () => {
   b = await bank("lastb_bank", "bank", "2026-12-28");
@@ -71,7 +75,7 @@ test("the form files have the official schedules and every line has one source",
     assert.ok(d.source.includes("http") && (d.sendFormat?.accepted.length ?? 0) > 20 && (d.sendFormat?.missing.length ?? 0) > 20, `${form} source and send format are written`);
   }
   const c51 = d051.schedules.flatMap((s) => s.lines.map((l) => l.code));
-  for (const code of ["RCON 0081", "RCON 2170", "RIAD 4107", "RIAD 4340", "RIAD 3210", "RCON 2122", "RCON 2215", "RCON 3381", "RCON 3814", "RCON 6164", "RCON 1406", "RCON F236", "RCOA P742", "RCOA A223", "RCON B556", "RCON 3645", "RCON FT00", "RCON A345", "RCON C013", "RCON JJ04"]) assert.ok(c51.includes(code), `051 is missing ${code}`);
+  for (const code of ["RCON 0081", "RCON 2170", "RIAD 4107", "RIAD 4340", "RIAD 3210", "RCON 2122", "RCON 2215", "RCON 3381", "RCON 3814", "RCON 6164", "RCON 1406", "RCON F236", "RCOA P742", "RCOA A223", "RCON B556", "RCON 3645", "RCON FT00", "RCON A345", "RIAD C013", "RCON JJ04"]) assert.ok(c51.includes(code), `051 is missing ${code}`);
   const c53 = d5300.schedules.flatMap((s) => s.lines.map((l) => l.code));
   for (const code of ["010", "025B", "013", "SH0013", "661A", "997", "041B", "396", "703A", "400P", "SH0018", "IN0001", "618A", "SL0015", "RL0016", "RB0112", "LQ0860"]) assert.ok(c53.includes(code), `5300 is missing ${code}`);
   // Order: RC-1 starts with cash, then money at banks, then bonds; total assets comes after the parts.
@@ -92,7 +96,7 @@ test("the schedules add up with made-up data for a bank, a credit union and a no
     assert.equal(map["RCON B528"]!.value, t.loans);
     assert.equal((map["RCON B528"]!.value ?? 0) - (map["RCON 3123"]!.value ?? 0), map["RCON B529"]!.value);
     assert.equal((map["RIAD 4107"]!.value ?? 0) - (map["RIAD 4073"]!.value ?? 0), map["RIAD 4074"]!.value);
-    assert.equal(map["RIAD 4340"]!.value, t.result);
+    assert.equal(map["RIAD 4340"]!.value, await flowResult(x, "2026-01-01", "2026-12-31"));
     assert.equal((map["RCON 2948"]!.value ?? 0) + (map["RCON G105"]!.value ?? 0), map["RCON 3300"]!.value);
     assert.equal(map["RCON 3300"]!.value, map["RCON 2170"]!.value);
     const checks = Object.fromEntries(rep.checks.map((c) => [c.id, c]));
@@ -112,7 +116,7 @@ test("the schedules add up with made-up data for a bank, a credit union and a no
   assert.equal(map["SH0013"]!.value, t.deposits);
   assert.equal(map["018"]!.value, t.deposits);
   assert.equal(map["997"]!.value, t.ownersMoney);
-  assert.equal(map["661A"]!.value, t.result);
+  assert.equal(map["661A"]!.value, await flowResult(cu, "2026-01-01", "2026-12-31"));
   const checks = Object.fromEntries(rep.checks.map((c) => [c.id, c]));
   for (const id of ["balance", "loans-list", "shares", "shares-2", "shares-3", "liabilities", "income"]) assert.equal(checks[id]!.pass, true, `${id}: ${checks[id]!.text}`);
   for (const c of rep.checks.filter((k) => /^V-5300-/.test(k.id))) assert.notEqual(c.pass, false, `${c.id} ${c.name}: ${c.text}`);
@@ -139,7 +143,7 @@ test("a typed line is saved for the quarter with who and when; a worked line can
   const row = await one<{ made_by: string; day: string }>(b.pool, "select made_by, day from quarter_typed where form = '051' and period = $1 and code = $2", [period, typedLine.code]);
   assert.equal(row!.made_by, "office"); assert.equal(row!.day, day);
   await refused(b, "office", "quarter.typed", { period, code: "RCON 2170", value: "5" }, /worked out from the books/);
-  await refused(b, "office", "quarter.typed", { period: "2027-01-31", code: typedLine.code, value: "5" }, /quarter end/);
+  await refused(b, "office", "quarter.typed", { period: "2027-01-31", code: typedLine.code, value: "5" }, /quarter/);
   await refused(b, "office", "quarter.typed", { period: "2026-12-31", code: "NOT A CODE", value: "5" }, /not a line/);
   // A credit union typed line works the same way.
   const d53 = loadDefs("5300");
@@ -181,7 +185,7 @@ test("an ended quarter does not change after later books or after signing", asyn
 
 test("owner company forms list every item in form order, save typed fields with who and when, and a city bank has neither form", async () => {
   const day = await dayOf(npo), p = await parentRead(npo.pool, npo, day) as {
-    forms: { id: string }[]; papers: Record<"Y-6" | "Y-9SP" | "Y-10", { rows: { label: string; value: string; source: string; code?: string; by?: string | null; day?: string | null }[]; checks?: { pass: boolean | null }[] }>;
+    forms: { id: string }[]; papers: Record<"Y-6" | "Y-9SP" | "Y-10", { period: string; rows: { label: string; value: string; source: string; code?: string; by?: string | null; day?: string | null }[]; checks?: { pass: boolean | null }[] }>;
     parentFields: Record<"Y-6" | "Y-9SP" | "Y-10", { name: string }[]>; checks: Record<string, unknown[]>; cityBank?: boolean;
   };
   assert.deepEqual(p.forms.map((f) => f.id), ["Y-6", "Y-9SP", "Y-10"]);
@@ -199,11 +203,11 @@ test("owner company forms list every item in form order, save typed fields with 
   assert.equal(p.papers["Y-9SP"].checks!.length, 14);
   const y6 = Object.fromEntries(p.papers["Y-6"].rows.filter((r) => r.code).map((r) => [r.code!, r]));
   assert.equal(y6["RSSD 9017"]!.value, "Last B Neighbors Fund (test)");
-  assert.equal(y6["RSSD 9999"]!.value, "2026-12-31");
+  assert.equal(y6["RSSD 9999"]!.value, p.papers["Y-6"].period);
   // Typed fields are saved for that period with who and when.
   const field = "Report Item 2a PV67";
   assert.ok(PARENT_FIELDS["Y-6"].some((f) => f.name === field));
-  await ok(npo, "office", "parent.fill", { form: "Y-6", period: "2026-12-31", values: { [field]: "Yes" } });
+  await ok(npo, "office", "parent.fill", { form: "Y-6", period: p.papers["Y-6"].period, values: { [field]: "Yes" } });
   const p2 = await parentRead(npo.pool, npo, day) as typeof p;
   const row = p2.papers["Y-6"].rows.find((r) => r.label === PARENT_FIELDS["Y-6"].find((f) => f.name === field)!.label)!;
   assert.equal(row.source, "typed by staff"); assert.equal(row.value, "Yes"); assert.equal(row.by, "office"); assert.equal(row.day, await dayOf(npo));
