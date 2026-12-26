@@ -267,8 +267,9 @@ test("moving: the sample load shows every mistake, a fixed load works, and the m
   assert.ok(cmp.lines.every((l) => l.match));
   assert.equal(cmp.lines.find((l) => l.account === "A-90002" && l.day === "2026-10-31")!.ourBalance, 1_003_100);
 
-  // A wrong number from the old system is reported, day by day.
-  const good3 = await loadOld(mb3, fixed, { day: "2026-10-01" }); assert.equal(good3.ok, true);
+  // A column map from the screen lets the old file use another name for a column.
+  const renamed = { ...fixed, customers: fixed["customers"]!.replace("id,name", "cust_num,name") };
+  const good3 = await loadOld(mb3, renamed, { day: "2026-10-01", map: new Map([["customers:cust_num", "id"]]) }); assert.equal(good3.ok, true);
   const wrong = "account_id,day,balance,accrued_interest\nA-90001,2026-10-01,2500.00,0.00\nA-90002,2026-10-01,10000.00,2.00\nL-90001,2026-10-01,5000.00,0.82\n";
   const diff = await compareOld(mb3, wrong);
   assert.equal(diff.ok, false); assert.equal(diff.mismatches, 1); assert.equal(diff.days, 1);
@@ -299,4 +300,11 @@ test("the four pages open to the right jobs and the draft file downloads as CSV"
   assert.equal((await get("returns/moving", office)).statusCode, 200);
   assert.equal((await get("returns/moving", board)).statusCode, 403);
   assert.ok(!q.body.includes("Ann Arbor") && !q.body.includes("900112222"));
+  // A bank with no saved report gets a live draft that is not saved.
+  const tok = randomUUID();
+  await npo.pool.query("insert into session (token_hash, staff, expires) values ($1, 'office', now() + interval '5 minutes')", [sha256(tok)]);
+  const preview = await app.inject({ url: "/api/returns_npo/returns/quarter", headers: { cookie: `cb_returns_npo=${tok}` } });
+  assert.equal(preview.statusCode, 200, preview.body);
+  const pj = preview.json() as { saved: boolean; id: number | null; report: { lines: unknown[] } };
+  assert.equal(pj.saved, false); assert.equal(pj.id, null); assert.ok(pj.report.lines.length > 100);
 });
