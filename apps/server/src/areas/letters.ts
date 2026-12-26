@@ -167,7 +167,7 @@ export default area({
       return reply.type("text/csv").header("content-disposition", `attachment; filename="${type}-${year}${corrected ? "-corrected" : ""}-draft.csv"`).send(await irisFile(b.pool, b, year, type, !!corrected));
     });
   },
-  practice: { start: practiceStart, day: practiceDay },
+  practice: { start: practiceStart, day: practiceDay, end: practiceEnd },
 });
 
 /** Three made-up people of our own: one reads Spanish, one likes large print, one did not give a tax number. */
@@ -179,9 +179,21 @@ async function practiceStart(k: PracticeKit): Promise<void> {
     const who = (await k.act("demo-teller", "customer.add", { name, kind: "person", address: "12 Aspen Street, Vista Verde, CO 80000", ...(taxId ? { taxId } : {}) }, false))?.["customer"] as string | undefined;
     if (!who) continue;
     await k.act("demo-teller", "letter.prefs", { customer: who, language, large }, false);
-    await k.act("demo-teller", "deposit.open", { customer: who, product, amount: 150_000 }, false);
+    const account = (await k.act("demo-teller", "deposit.open", { customer: who, product, amount: 150_000 }, false))?.["deposit"] as string | undefined;
+    // One small loan of our own that fails, so that there is a forgiven debt for the tax forms.
+    if (account && large) await forgivenLoan(k, who, account);
   }
   await k.act("demo-teller", "complaint.add", { name: "A visitor at the window", how: "person", about: "fee", what: "Says that a fee was not explained before it was taken." }, false);
+}
+async function forgivenLoan(k: PracticeKit, customer: string, account: string): Promise<void> {
+  const loan = (await k.act("demo-lender", "loan.ask", { customer, purpose: "Personal", amount: 90_000, rate: "9", count: 12, dueDay: 5 }, false))?.["loan"] as string | undefined;
+  if (!loan || !(await k.act("demo-manager", "loan.decide", { loan, yes: true }, false)) || !(await k.act("demo-lender", "loan.fund", { loan, to: account }, false))) return;
+  if (await k.act("demo-lender", "loan.lose", { loan, why: "The borrower cannot pay" }, false)) await k.act("demo-lender", "tax.forgive", { loan, amount: 70_000, code: "F", what: "Personal loan" }, false);
+}
+/** Leaves one letter that waits, for a visitor to send. */
+async function practiceEnd(k: PracticeKit): Promise<void> {
+  const who = await one<{ id: string }>(k.b.pool, "select id from customer where name like 'Marisol Quintero (letters%'");
+  if (who) await k.act("demo-teller", "letter.write", { customer: who.id, title: "Our hours in the holidays", text: "We are closed on the bank holidays. On all other weekdays we are open." }, false);
 }
 async function practiceDay(k: PracticeKit): Promise<void> {
   if (k.b.cfg.kind === "city") return;

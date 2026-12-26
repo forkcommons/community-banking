@@ -1,20 +1,24 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
-import { addBusinessDays, addDays, GL } from "@cb/engine";
+import { addBusinessDays, addDays, GL, routing } from "@cb/engine";
 import { many, one, tx } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import { post } from "../src/ledger.ts";
+import { sha256 } from "../src/secrets.ts";
+import { buildServer } from "../src/server.ts";
 import { page } from "../src/areas/letters/core.ts";
 import { openCase } from "../src/areas/letters.ts";
 import { makeStatements } from "../src/areas/letters/statements.ts";
 import type { Facts } from "../src/areas/letters/statements.ts";
 import { yearlyPrivacy } from "../src/areas/letters/papers.ts";
-import { irisFile } from "../src/areas/letters/tax.ts";
+import { complaintReport } from "../src/areas/letters/complaints.ts";
+import { amounts, irisFile } from "../src/areas/letters/tax.ts";
 import { act, bal, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
 
 let b: Bank, ann = "", chk = "", sav = "", es = "", essav = "", none = "", nosav = "", home = "", bad = "";
 const FAR = "990000990";
-const transfer = async (from: string, amount: number): Promise<void> => { const { routing } = await import("@cb/engine"); await ok(b, "teller", "transfer.send", { deposit: from, name: "Shop", routing: routing(FAR.slice(0, 8)), account: "123456", type: "checking", amount }); };
+const transfer = async (from: string, amount: number): Promise<void> => { await ok(b, "teller", "transfer.send", { deposit: from, name: "Shop", routing: routing(FAR.slice(0, 8)), account: "123456", type: "checking", amount }); };
 const count = async (sql: string, args: unknown[] = []): Promise<number> => (await one<{ n: number }>(b.pool, sql, args))!.n;
 const statements = (deposit: string): Promise<{ id: number; facts: Facts }[]> => many(b.pool, "select s.id, s.facts from statement s join statement_account a on a.statement = s.id where a.deposit = $1 order by s.id", [deposit]);
 const letterOf = async (customerId: string, kind: string): Promise<{ id: number; title: string; body: string }> => (await one(b.pool, "select id, title, body from letter where customer = $1 and kind = $2 order by id desc limit 1", [customerId, kind]))!;
@@ -188,8 +192,7 @@ test("complaints: an owner, an answer day, more time, the letter, and patterns w
   await ok(b, "watch", "complaint.close", { complaint, outcome: "partly", answer: "We gave half back." });
   await refused(b, "watch", "complaint.close", { complaint, outcome: "partly", answer: "Again" }, /closed already/);
   assert.match((await letterOf(ann, "complaint-answer")).body, /half back/);
-  const { REPORT } = { REPORT: (await import("../src/areas/letters/complaints.ts")).complaintReport };
-  const r = await REPORT(b.pool, day);
+  const r = await complaintReport(b.pool, day);
   assert.deepEqual(r.rows[0], [day.slice(0, 7), "fee", 1, 1, 0, 0, 1]); assert.ok(!JSON.stringify(r).includes("Ann"));
 });
 
@@ -218,7 +221,7 @@ test("tax forms: the boxes, a corrected form, the forgiven debt and the draft fi
 
 test("a home loan with $600 of interest gets a 1098, and a forgiven debt of $600 a 1099-C", async () => {
   await ok(b, "teller", "loan.pay", { loan: home, amount: 200_000, from: "cash" });
-  const { amounts } = await import("../src/areas/letters/tax.ts"), now = await amounts(b.pool, b, Number((await dayOf(b)).slice(0, 4)));
+  const now = await amounts(b.pool, b, Number((await dayOf(b)).slice(0, 4)));
   const h = now.find((f) => f.type === "1098")!, c = now.find((f) => f.type === "1099-C")!;
   assert.ok(Number(h.boxes["1"]) >= 60_000); assert.equal(h.about, home);
   assert.deepEqual([c.boxes["2"], c.boxes["6"], c.customer], [150_000, "F", es]);
@@ -229,7 +232,7 @@ test("closing a certificate early: the penalty is in box 2 of the tax form", asy
   const cd = await open(b, ann, "cd12", 1_000_000);
   await until(b, addDays(await dayOf(b), 10));
   const r = await ok<{ penalty: number }>(b, "teller", "deposit.close", { deposit: cd });
-  const { amounts } = await import("../src/areas/letters/tax.ts"), f = (await amounts(b.pool, b, Number((await dayOf(b)).slice(0, 4)))).find((x) => x.type === "1099-INT" && x.customer === ann);
+  const f = (await amounts(b.pool, b, Number((await dayOf(b)).slice(0, 4)))).find((x) => x.type === "1099-INT" && x.customer === ann);
   assert.ok(r.penalty > 0); if (f) assert.equal(f.boxes["2"], r.penalty);
 });
 
@@ -257,4 +260,29 @@ test("month end with 1,500 accounts makes their statements in a few seconds", as
   assert.equal(made.length, 1500); assert.ok(took < 5_000, `${took} ms`);
   assert.equal((await one<{ n: number }>(big.pool, "select (facts->'accounts'->0->>'closing')::int n from statement limit 1"))!.n, 4_000);
   await big.pool.end();
+});
+
+test("closing an account without a tax number holds the tax from the interest paid at closing", async () => {
+  const who = await customer(b, "No Number Two", "person"), acct = await open(b, who, "savings", 1_000_000);
+  await until(b, addDays(await dayOf(b), 10));
+  const held = -(await bal(b, GL.taxHeld)), r = await ok<{ paid: number; interest: number }>(b, "teller", "deposit.close", { deposit: acct });
+  const tax = Math.round(r.interest * 0.24);
+  assert.ok(tax > 0); assert.equal(r.paid, 1_000_000 + r.interest - tax); assert.equal(-(await bal(b, GL.taxHeld)), held + tax);
+});
+
+test("every page of this area opens for the staff, and not for the board", async () => {
+  const app = buildServer(new Map([["letters", b]]), { web: "/nowhere" });
+  const cookie = async (staff: string): Promise<string> => { const t = randomUUID(); await b.pool.query("insert into session (token_hash, staff, expires) values ($1, $2, now() + interval '5 minutes')", [sha256(t), staff]); return `cb_letters=${t}`; };
+  const auditor = await cookie("auditor"), board = await cookie("board"), office = await cookie("office");
+  const get = (path: string, who: string): Promise<{ statusCode: number; body: string }> => app.inject({ url: `/api/letters/${path}`, headers: { cookie: who } }) as never;
+  const letter = (await one<{ id: number }>(b.pool, "select min(id) id from letter"))!.id, st = (await one<{ id: number }>(b.pool, "select min(id) id from statement"))!.id;
+  const pages = ["letters", "letters?show=waiting&find=ann", `letters/${letter}`, "letter-setup", `letter-prefs/${es}`, "statements", "statements?find=ann", `statements/${st}`, "disputes", "complaints", "tax-forms", "tax-forms?year=2026"];
+  for (const p of pages) { assert.equal((await get(p, auditor)).statusCode, 200, p); assert.equal((await get(p, board)).statusCode, 403, `board ${p}`); }
+  assert.equal((await get("reports/complaints", board)).statusCode, 200);
+  assert.equal((await get("letters/999999", auditor)).statusCode, 404);
+  const file = await ok<{ ready: string }>(b, "office", "tax.file", { year: 2026, type: "1099-INT" });
+  // Ann has a corrected form, so she is in the file of corrected forms and not in this one.
+  const body = (await get(`tax-files/${file.ready}`, office)).body; assert.match(body, /900-44-5555/); assert.doesNotMatch(body, /900-11-2222/);
+  assert.equal((await get(`tax-files/${file.ready}`, auditor)).statusCode, 403);
+  await app.close();
 });

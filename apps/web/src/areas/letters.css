@@ -2,7 +2,7 @@
 .paper h2{margin-top:18px}.paper address{font-style:normal;white-space:pre-line;margin:14px 0}.paper .sign{margin-top:36px;border-top:1px solid var(--ink);width:280px;padding-top:4px}
 .paper.large{font-size:21px;line-height:1.65}.paper.large small,.paper.large .note,.paper.large th{font-size:18px}
 .paper table{margin:8px 0 12px}.paper th,.paper td{padding-left:0}
-.pick{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.pick{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.pick button[aria-pressed=true]{background:var(--accent);color:var(--on);font-weight:600}.pick .check{align-items:center;margin:0}
 @media print{
   .fake,header,nav,.explain,.act,.back,.noprint,main>.act,main>h1,main>.lead,main>p{display:none!important}
   .shell{display:block!important}main{padding:0!important}body{background:#fff;color:#000}
