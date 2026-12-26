@@ -37,11 +37,13 @@ export function Act({ type, title, fields, fixed, open, shape, button }: { type:
   const app = useApp(), id = useId(), start = (): Record<string, string> => Object.fromEntries(fields.map((f) => [f.name, f.value ?? (f.kind === "choice" ? f.options?.[0]?.[0] ?? "" : "")]));
   const [v, set] = useState(start), [key, setKey] = useState(() => newKey()), [busy, setBusy] = useState(false), [say, setSay] = useState<{ cls: string; text: string } | null>(null);
   if (!app.me.can.includes(type)) return null;
+  // A choice list that was empty at first shows its first option when options arrive, so send that same value.
+  const chosen = (f: Field): string => { const x = v[f.name] ?? ""; return x !== "" || f.kind !== "choice" ? x : f.options?.[0]?.[0] ?? ""; };
   const change = (name: string, value: string): void => { set({ ...v, [name]: value }); setKey(newKey()); setSay(null); };
   const send = async (): Promise<void> => {
     const input: Record<string, unknown> = {};
     for (const f of fields) {
-      const x = (v[f.name] ?? "").trim();
+      const x = chosen(f).trim();
       if (f.kind === "check") { input[f.name] = x === "yes"; continue; }
       if (x === "") { if (f.optional) continue; setSay({ cls: "fail", text: `Fill in “${f.label}”.` }); return; }
       if (f.kind === "money") { const c = toCents(x); if (c === null) { setSay({ cls: "fail", text: `“${f.label}” is not an amount. Write it like 125.50.` }); return; } input[f.name] = c; }
@@ -58,7 +60,7 @@ export function Act({ type, title, fields, fixed, open, shape, button }: { type:
   };
   return <details className="act" open={open}><summary>{title}</summary><form onSubmit={(e) => { e.preventDefault(); if (!busy) void send(); }}>
     {fields.map((f) => f.kind === "check" ? <label key={f.name} className="check"><input type="checkbox" checked={v[f.name] === "yes"} onChange={(e) => change(f.name, e.target.checked ? "yes" : "")} />{f.label}</label>
-      : <label key={f.name} htmlFor={id + f.name}>{f.label}{f.optional ? " (you can skip this)" : ""}{f.kind === "choice" ? <select id={id + f.name} value={v[f.name]} onChange={(e) => change(f.name, e.target.value)}>{f.options!.map(([a, b]) => <option key={a} value={a}>{b}</option>)}</select>
+      : <label key={f.name} htmlFor={id + f.name}>{f.label}{f.optional ? " (you can skip this)" : ""}{f.kind === "choice" ? <select id={id + f.name} value={chosen(f)} onChange={(e) => change(f.name, e.target.value)}>{f.options!.map(([a, b]) => <option key={a} value={a}>{b}</option>)}</select>
         : <input id={id + f.name} type={f.kind === "date" || f.kind === "password" ? f.kind : "text"} inputMode={f.kind === "money" || f.kind === "number" ? "decimal" : undefined} placeholder={f.kind === "money" ? "0.00" : undefined} value={v[f.name]} onChange={(e) => change(f.name, e.target.value)} autoComplete={f.kind === "password" ? "new-password" : "off"} />}</label>)}
     <button className="go" disabled={busy}>{busy ? "Working…" : button ?? title}</button>
     {say && <p className={`say ${say.cls}`} role={say.cls === "fail" ? "alert" : "status"}>{say.text}</p>}

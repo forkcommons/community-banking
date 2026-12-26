@@ -9,7 +9,7 @@ export type Kind = "bank" | "cu" | "npo" | "city";
 export const KINDS: readonly Kind[] = ["bank", "cu", "npo", "city"];
 export const KIND_NAME: Record<Kind, string> = { bank: "Community bank", cu: "Credit union", npo: "Nonprofit-owned bank", city: "City bank (extra)" };
 
-export interface Rule { id: string; kinds: Kind[]; name: string; plain: string; unit: "percent" | "cents" | "days" | "yes" | "years" | "calendar-days"; value: string; from: Day; to: Day | null; cite: string; url: string }
+export interface Rule { id: string; kinds: Kind[]; name: string; plain: string; unit: "percent" | "cents" | "days" | "yes" | "calendar-days" | "months" | "years" | "number"; value: string; from: Day; to: Day | null; cite: string; url: string }
 const cfr = (s: string): string => `https://www.ecfr.gov/current/title-12/section-${s}`;
 const CRS38 = "https://leg.colorado.gov/sites/default/files/images/olls/crs2024-title-38.pdf", IRA_URL = "https://www.irs.gov/retirement-plans/plan-participant-employee/retirement-topics-ira-contribution-limits";
 const START = "2026-01-01", BANKS: Kind[] = ["bank", "npo", "city"], ALL: Kind[] = [...KINDS];
@@ -47,6 +47,20 @@ export const RULES: readonly Rule[] = [
   r("ira-catch-up", ALL, "More from age 50", "A person who is 50 or older at the end of the year can put in this much more.", "cents", "110000", "IRS: IRA contribution limits", IRA_URL, "2026-01-01"),
   r("ira-payout-age", ALL, "Age when payouts are forced", "For people born from 1951 to 1959. People born in 1960 or later start at 75.", "years", "73", "26 U.S.C. 401(a)(9)(C)", "https://www.law.cornell.edu/uscode/text/26/401"),
   r("ira-tax-held", ALL, "Tax held back from a payout", "Held back from a traditional retirement payout, unless the owner chooses another rate.", "percent", "10", "IRS Form W-4R", "https://www.irs.gov/pub/irs-pdf/fw4r.pdf"),
+  // Customers. Read on December 26, 2026.
+  r("id-keep", ALL, "Keep the proof of identity", "The bank keeps what it wrote down about who a customer is for this long after the last account closes.", "years", "5", "31 CFR 1020.220(a)(3)(ii)", "https://www.ecfr.gov/current/title-31/section-1020.220"),
+  r("owner-share", ALL, "Owners of a company", "A company must name each person who owns this part of it or more, and one person who runs it.", "percent", "25", "31 CFR 1010.230(d), with relief order FIN-2026-R001", "https://www.ecfr.gov/current/title-31/section-1010.230"),
+  r("insured-amount", BANKS, "Deposit insurance", "Insured for each owner and each kind of ownership.", "cents", "25000000", "12 CFR 330.1(o)", cfr("330.1")),
+  r("insured-amount", ["cu"], "Share insurance", "Insured for each owner and each kind of ownership.", "cents", "25000000", "12 CFR 745.1", cfr("745.1")),
+  r("insured-trust-people", BANKS, "Beneficiaries that count", "Money that passes to other people at death is insured once for each of them, up to this many.", "number", "5", "12 CFR 330.10(b)", cfr("330.10")),
+  r("insured-trust-people", ["cu"], "Beneficiaries that count", "Money that passes to other people at death is insured once for each of them, up to this many.", "number", "5", "12 CFR 745.4(b)", cfr("745.4")),
+  r("insured-after-death", BANKS, "Insurance after an owner dies", "The insurance stays as it was for this long.", "months", "6", "12 CFR 330.3(j)", cfr("330.3")),
+  r("insured-after-death", ["cu"], "Insurance after a member dies", "The insurance stays as it was for this long.", "months", "6", "12 CFR 745.2", cfr("745.2")),
+  r("levy-tax-wait", ALL, "Tax levy: wait before paying", "A bank holds the money this long after the IRS levy arrives, and only then sends it.", "calendar-days", "21", "26 USC 6332(c)", "https://www.law.cornell.edu/uscode/text/26/6332"),
+  r("benefit-look", ALL, "Court order: look back for benefits", "Federal benefits that came in during this time stay free to the customer.", "months", "2", "31 CFR 212.3", "https://www.ecfr.gov/current/title-31/section-212.3"),
+  r("garnish-review", ALL, "Court order: look at the account", "The bank must look for benefits this soon.", "days", "2", "31 CFR 212.5", "https://www.ecfr.gov/current/title-31/section-212.5"),
+  r("garnish-notice", ALL, "Court order: tell the customer", "The letter about protected money must go out this soon.", "days", "3", "31 CFR 212.7(f)", "https://www.ecfr.gov/current/title-31/section-212.7"),
+  r("adverse-free-report", ALL, "Free report after a refusal", "A person who is refused because of a report can ask the reporting company for a free copy during this time.", "calendar-days", "60", "15 USC 1681m(a)", "https://www.law.cornell.edu/uscode/text/15/1681m"),
 ];
 export const ruleOn = (rules: readonly Rule[], id: string, kind: Kind, day: Day): Rule | undefined =>
   rules.filter((x) => x.id === id && x.kinds.includes(kind) && x.from <= day && (x.to === null || day <= x.to)).sort((a, b) => (a.from < b.from ? 1 : -1))[0];

@@ -1,10 +1,13 @@
 // All areas, in the order in which they work at night. A new area gets one line here and one in the list.
+// `customers` stays last: the end of its practice data turns the identity rule on. `books` comes after all areas that move money.
 import { register } from "../registry.ts";
 import accounts from "./accounts.ts";
+import customers from "./customers.ts";
+import house from "./house.ts";
 import lending from "./lending.ts";
 import office from "./office.ts";
 import products from "./products.ts";
 import shared from "./shared.ts";
 import transfers from "./transfers.ts";
 
-register(shared, accounts, lending, transfers, office, products);
+register(shared, accounts, lending, transfers, office, house, products, customers);
