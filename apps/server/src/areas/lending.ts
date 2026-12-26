@@ -9,7 +9,7 @@ import { activeLoan, firstDueFor, getLoan, moveLoan, mustPass, owes, send, testL
 import type { BoughtRow } from "../loans.ts";
 import type { Ctx } from "../ledger.ts";
 import { loadRules, many, one } from "../db.ts";
-import { area, guard } from "../registry.ts";
+import { area, AREAS, guard } from "../registry.ts";
 import { boardAmount, boardSaidYes, boughtTotal, committee, isInsider, needsBoard, noteChange, otherOwner, overToday } from "../limits.ts";
 import { usd } from "../work.ts";
 import { windowReceipt } from "./cash/helpers.ts";
@@ -46,31 +46,34 @@ export default area({ id: "lending", commands: {
       await c.q.query("insert into acct (id, gl) values ($1, $2)", [lid, GL.loans]);
       await c.q.query("insert into loan (id, customer, purpose, status, terms, apr, fee, asked_by, asked, own_part, weights, checks) values ($1,$2,$3,'asked',$4,$5,$6,$7,$8,$9,$10,$11)", [lid, x.customer, x.purpose, terms, aprOf(terms, x.fee), x.fee, c.staff, c.day, own, JSON.stringify([own, ...x.parts.map((p) => p.amount)]), JSON.stringify(checks)]);
       for (const [i, p] of x.parts.entries()) await c.q.query("insert into loan_part (loan, n, lender, amount) values ($1,$2,$3,$4)", [lid, i + 1, p.lender, p.amount]);
+      for (const a of AREAS) await a.loanAsked?.(c, lid);
       return { loan: lid, checks };
     },
   }),
   "loan.decide": def({
-    title: "Say yes or no to a loan", who: BOSSES, input: z.strictObject({ loan: id, yes: z.boolean(), why: text.optional() }),
+    title: "Say yes or no to a loan", who: BOSSES, input: z.strictObject({ loan: id, yes: z.boolean(), why: text.optional(), reasons: z.array(z.string().max(40)).min(1).max(4).optional() }),
     run: async (c, x) => {
       const l = await getLoan(c, x.loan);
       if (l.status !== "asked") throw new RuleError("This loan was decided before.");
       if (l.asked_by === c.staff) throw new RuleError("A second person must decide. You wrote this application.");
-      if (!x.yes) { if (!x.why) throw new RuleError("Write down why. The borrower has a right to know."); await c.q.query("update loan set status = 'declined' where id = $1", [l.id]); return { loan: l.id, status: "declined" }; }
+      if (!x.yes) { if (!x.why) throw new RuleError("Write down why. The borrower has a right to know."); await c.q.query("update loan set status = 'declined' where id = $1", [l.id]); for (const a of AREAS) await a.loanDecided?.(c, l.id, { yes: false, why: x.why, reasons: x.reasons }); return { loan: l.id, status: "declined" }; }
       const checks = await testLoan(c, { customer: l.customer, ownPart: l.own_part, rate: l.terms.rate, id: l.id });
       mustPass(checks);
       await mayApprove(c, l);
       if (noPeer(checks)) await reasonAndBoard(c, l.id, l.id, x.why);
+      for (const a of AREAS) await a.loanDecided?.(c, l.id, { yes: true });
       await c.q.query("update loan set status = 'approved', checks = $2 where id = $1", [l.id, JSON.stringify(checks)]);
       for (const p of await many<{ lender: string; amount: Cents }>(c.q, "select lender, amount from loan_part where loan = $1", [l.id])) await send(c, p.lender, { type: "offer", loan: l.id, borrower: l.borrower, purpose: l.purpose, rate: l.terms.rate, matures: maturity(l.terms), whole: l.terms.principal, amount: p.amount });
       return { loan: l.id, status: "approved" };
     },
   }),
   "loan.cancel": def({
-    title: "Cancel a loan before it is paid out", who: LENDERS, input: z.strictObject({ loan: id, why: text }),
+    title: "Cancel a loan before it is paid out", who: LENDERS, input: z.strictObject({ loan: id, why: text, by: z.enum(["bank", "customer"]).default("bank"), signed: z.boolean().default(false) }),
     run: async (c, x) => {
       const l = await getLoan(c, x.loan);
       if (!["asked", "approved"].includes(l.status)) throw new RuleError("Only a loan that is not paid out yet can be canceled.");
       await c.q.query("update loan set status = 'declined' where id = $1", [l.id]);
+      for (const a of AREAS) await a.loanDecided?.(c, l.id, { yes: false, why: x.why, cancel: { by: x.by, signed: x.signed } });
       if (l.status === "approved") for (const p of await many<{ lender: string }>(c.q, "select lender from loan_part where loan = $1", [l.id])) await send(c, p.lender, { type: "cancel", loan: l.id });
       return { loan: l.id };
     },
@@ -83,6 +86,8 @@ export default area({ id: "lending", commands: {
       if (l.status !== "approved") throw new RuleError("This loan is not approved.");
       if (await one(c.q, "select 1 from loan_part where loan = $1 and status <> 'accepted'", [l.id])) throw new RuleError("Not every partner lender said yes yet.");
       mustPass(await testLoan(c, { customer: l.customer, ownPart: l.own_part, rate: l.terms.rate, id: l.id }));
+      let extras: Cents = 0;
+      for (const a of AREAS) { const r = await a.loanFunding?.(c, l.id); if (typeof r === "number") extras += r; }
       const terms: LoanTerms = { ...l.terms, start: c.day, firstDue: firstDueFor(c.day, l.terms.dueDay!) };
       await c.q.query("update loan set terms = $2, apr = $3 where id = $1", [l.id, terms, aprOf(terms, l.fee)]);
       l.terms = terms;
@@ -91,6 +96,7 @@ export default area({ id: "lending", commands: {
       // The money goes through our Fed account, because partner lenders pay for their parts there.
       await post(c, { kind: x.to === "cash" ? "loan-out-cash" : "loan-out", memo: `Money from loan ${l.id}`, customer: l.customer }, [[GL.fed, terms.principal], [dest, -terms.principal]]);
       if (l.fee > 0) await post(c, { kind: "fee", memo: `Fee for loan ${l.id}`, customer: l.customer }, [[dest, l.fee], [GL.inFees, -l.fee]]);
+      if (extras > 0) await post(c, { kind: "fee", memo: `Extra charges for loan ${l.id}`, customer: l.customer }, [[dest, extras], [GL.inOther, -extras]]);
       return { loan: l.id, entry };
     },
   }),

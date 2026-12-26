@@ -101,8 +101,11 @@ export async function packetNumbers(q: Q, bank: Bank, day: Day, month: string): 
   const { s, late } = await standingAt(q, asOf, t);
   const findings = checkAll(rules, bank.cfg.kind, asOf, s);
   const result = await months(q, asOf), last = addDays(`${month}-01`, -1).slice(0, 7);
-  const hasSar = await one<{ ok: boolean }>(q, "select to_regclass('public.sar') is not null ok");
-  const crime = hasSar?.ok ? { count: (await one<{ n: number }>(q, "select count(*)::int n from sar"))!.n, note: "All rows in the sar table up to this day" } : "not built yet";
+  // Counts only. The board sees how many reports went out, and never who they are about.
+  const count = async (sql: string): Promise<number> => (await one<{ n: number }>(q, sql, [month]))!.n;
+  const crime = await count("select count(*)::int n from sar where status = 'filed' and to_char(filed_day, 'YYYY-MM') = $1");
+  const complaints = await count("select count(*)::int n from cust_note where kind = 'complaint' and to_char(day, 'YYYY-MM') = $1");
+  const attacks = await count("select count(*)::int n from house_incident where to_char(found_at, 'YYYY-MM') = $1");
   const audits = (await one<{ n: number }>(q, "select count(*)::int n from audit_packet where to_char(made, 'YYYY-MM') = $1", [month]))!.n;
   const openFindings = (await one<{ n: number }>(q, "select count(*)::int n from finding where made <= $1 and (closed is null or closed > $1)", [asOf]))!.n;
   const openMotions = (await one<{ n: number }>(q, "select count(*)::int n from motion m join meeting mt on mt.id = m.meeting where mt.day <= $1 and (m.closed is null or m.closed > $1)", [asOf]))!.n;
@@ -112,8 +115,8 @@ export async function packetNumbers(q: Q, bank: Bank, day: Day, month: string): 
     lateLoans: late,
     limits: findings.map((f) => ({ name: f.name, now: f.now, limit: f.limit, status: f.status })),
     crimeReports: crime,
-    complaints: "not built yet",
-    attacks: "not built yet",
+    complaints,
+    attacks,
     audits: { packetsMade: audits, openFindings },
     votesWaiting: { motionsOpen: openMotions },
   };

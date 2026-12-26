@@ -38,8 +38,7 @@ test("the packet is frozen when it is sent, and it has no customer names", async
   await assert.rejects(b.pool.query("update packet set numbers = '{}' where month = '2026-10'"), /cannot be changed/);
   await assert.rejects(b.pool.query("delete from packet where month = '2026-10'"), /cannot be changed/);
   const p = (await one<{ numbers: Record<string, unknown> }>(b.pool, "select numbers from packet where month = '2026-10'"))!.numbers;
-  assert.equal(p["crimeReports"], "not built yet", "no sar table, so the count says not built yet");
-  assert.equal(p["complaints"], "not built yet");
+  assert.equal(p["crimeReports"], 0); assert.equal(p["complaints"], 0); assert.equal(p["attacks"], 0);
   assert.equal(p["lateLoans"], 0, "one loan is active and not late, and the late count ran on it");
   assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from loan where status = 'active'"))!.n, 1, "the packet had an active loan to count");
   assert.ok(!JSON.stringify(p).includes("Ann Packet") && !JSON.stringify(p).includes("Ben Packet"), "no customer name in the packet");
