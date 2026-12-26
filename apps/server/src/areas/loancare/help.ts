@@ -1,8 +1,9 @@
-// I9: help for a borrower in trouble. The engine cannot change the terms of a loan, so a new loan
-// with the new terms pays off the old one. Interest and fees move between the loans, and any part
-// forgiven goes to losses. The old loan is paid in full and the new loan takes its place.
-import { addDays, addMonths, dayOfMonth, daysBetween, GL, openLoan, pay, payoff, RuleError, schedule, usd } from "@cb/engine";
-import type { Cents, Day, LoanTerms } from "@cb/engine";
+// I9: help for a borrower in trouble. The engine cannot change the terms of a loan in place, so a new loan
+// with the new terms pays off the old one. The payoff is a `new-terms` event (not a cash payment), so it
+// cannot be undone by half, it is not reported as interest paid, and it does not count as income on a
+// stopped loan. The new loan keeps the stopped mark until the bank calls loan.resume.
+import { addDays, addMonths, advance, apply, dayOfMonth, daysBetween, GL, interestDue, openLoan, payoff, RuleError, schedule, usd } from "@cb/engine";
+import type { Cents, Day, LoanEvent, LoanTerms } from "@cb/engine";
 import { z } from "zod";
 import { def, id, LENDERS, money, rate as rateSchema, text } from "../../define.ts";
 import { addLetter } from "../../shared.ts";
@@ -14,6 +15,7 @@ import { activeLoan, addEvent, firstDueFor, LOAN, moveLoan } from "../../loans.t
 import type { LoanRow } from "../../loans.ts";
 import { aprOf, nextNo, no } from "../../work.ts";
 import type { Report } from "../../reports.ts";
+import { loanEvents } from "./bills.ts";
 
 export interface TermChange { rate?: string; extendMonths?: number; skipPayments?: number; forgive?: Cents; note?: string }
 export interface TermResult { loan: string; newLoan: string; principal: Cents; forgiven: Cents; rate: string; firstDue: Day; count: number; monthly: Cents }
@@ -28,14 +30,14 @@ const helpText = (before: string, after: string, extend: number, skip: number, f
 };
 
 /**
- * The one step for new terms. If the engine later gets its own `terms` event, this function
- * is the only place that changes.
+ * The one step for new terms. The area `plans` has no event that re-spreads a term loan in place, so the
+ * old loan is paid off by a new loan with one `new-terms` event. This is the only place that changes terms.
  */
 export async function newTerms(c: Ctx, loan: string, change: TermChange): Promise<TermResult> {
   const l = await activeLoan(c, loan);
   if (l.status !== "active") throw new RuleError("Only an active loan can get new terms.");
   if (l.weights.length > 1) throw new RuleError("This loan has partner lenders. A change of terms needs each partner to agree first.");
-  const s = l.state, oldPayoff = payoff(s);
+  const s = l.state, oldPayoff = payoff(s), accrued = interestDue(s), wasStopped = s.stopped;
   const rate = change.rate ?? s.rate, extend = change.extendMonths ?? 0, skip = change.skipPayments ?? 0, forgive = change.forgive ?? 0;
   if (change.rate !== undefined && Number(change.rate) >= Number(s.rate)) throw new RuleError("A lower rate must be less than the current rate.");
   if (change.rate !== undefined && !(Number(change.rate) >= 0 && Number(change.rate) < 100)) throw new RuleError("The rate must be from 0 to 100 percent.");
@@ -57,16 +59,24 @@ export async function newTerms(c: Ctx, loan: string, change: TermChange): Promis
     [newId, l.customer, l.purpose, terms, apr, l.autopay, c.staff, c.day, terms.principal, JSON.stringify([terms.principal]), l.checks ? JSON.stringify(l.checks) : null]);
   const newRow: LoanRow = { id: newId, customer: l.customer, purpose: l.purpose, status: "approved", terms, state: null, apr, fee: 0, autopay: l.autopay, asked_by: c.staff, asked: c.day, own_part: terms.principal, weights: [terms.principal], checks: l.checks, borrower: l.borrower };
   // The new loan opens with our Fed account as the cash side; then the old loan is paid off from it.
-  await moveLoan(c, newRow, openLoan(terms), GL.fed, { kind: "loan-help", memo: `New loan ${newId} with new terms pays off loan ${l.id}` });
-  const paidState = pay(s, l.terms, oldPayoff);
+  // A stopped loan keeps its stopped mark, so its interest is not income until loan.resume.
+  const openState = { ...openLoan(terms), stopped: wasStopped };
+  await moveLoan(c, newRow, openState, GL.fed, { kind: "loan-help", memo: `New loan ${newId} with new terms pays off loan ${l.id}` });
+  const ev: LoanEvent & { type: "new-terms" } = { type: "new-terms", day: c.day, amount: oldPayoff, capitalized: wasStopped ? 0 : accrued };
+  const paidState = apply(s, l.terms, ev);
   const entryOld = await moveLoan(c, l, paidState, GL.fed, { kind: "loan-help", memo: `Loan ${l.id} paid off by loan ${newId} with new terms` });
-  await addEvent(c, l.id, { type: "pay", day: c.day, amount: oldPayoff }, GL.fed, entryOld);
+  await addEvent(c, l.id, ev, GL.fed, entryOld);
   // An open escrow account follows the loan to its new number.
   await c.q.query("update escrow set loan = $2 where loan = $1 and status = 'open'", [l.id, newId]);
   // The Fed account now holds exactly the forgiven part. Move it to losses, so the Fed account is even again.
   if (forgive > 0) await post(c, { kind: "loan-help", memo: `Part forgiven on loan ${l.id} (new loan ${newId})`, customer: l.customer }, [[GL.coLoss, forgive], [GL.fed, -forgive]]);
   await c.q.query("insert into loan_help (old_loan, new_loan, customer, day, rate_before, rate_after, extend_months, skip_payments, forgiven, note, by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
     [l.id, newId, l.customer, c.day, s.rate, rate, extend, skip, forgive, change.note ?? null, c.staff]);
+  // Grade history, the collection case, cure notices and contact history follow the borrower to the new loan.
+  await c.q.query("insert into loan_grade (loan, day, grade, reason, by) select $2, day, grade, reason, by from loan_grade where loan = $1 order by id", [l.id, newId]);
+  await c.q.query("insert into loan_opt (loan, bill_days, bill_on) select $2, bill_days, bill_on from loan_opt where loan = $1 on conflict (loan) do nothing", [l.id, newId]);
+  for (const table of ["collect_case", "cure_notice", "collect_note", "collect_letter", "repo_step", "legal_step"]) await c.q.query(`update ${table} set loan = $2 where loan = $1`, [l.id, newId]);
+  await c.q.query("update promise set loan = $2, paid_start = case when status = 'open' then 0 else paid_start end where loan = $1", [l.id, newId]);
   const monthly = schedule(terms).payment;
   const what = helpText(s.rate, rate, extend, skip, forgive);
   await addLetter(c, { customer: l.customer, about: newId, kind: "help", title: `New terms for loan ${l.id}, now loan ${newId}`, body: [
@@ -75,6 +85,7 @@ export async function newTerms(c: Ctx, loan: string, change: TermChange): Promis
     `Changes: ${what}.`,
     `New balance: ${usd(terms.principal)}. New rate: ${Number(rate).toFixed(2)}% a year. First payment of ${usd(monthly)} is due on ${firstDue}. There are ${terms.count} monthly payments.`,
     forgive > 0 ? `We forgave ${usd(forgive)} of what you owed.` : "No part of what you owed was forgiven.",
+    ...(wasStopped ? ["This loan was 90 days or more late, so we did not count its interest as income. The new loan keeps that mark until you catch up and we count interest again."] : []),
     "If you have questions, call us or write to us.",
   ] });
   return { loan: l.id, newLoan: newId, principal: terms.principal, forgiven: forgive, rate, firstDue, count: terms.count, monthly };
@@ -98,19 +109,39 @@ export async function helpWatch(q: Q, _bank: unknown, from: Day, to: Day): Promi
   const out: Report["rows"] = [];
   for (const h of rows) {
     const l = await one<LoanRow>(q, `${LOAN} where l.id = $1`, [h.new_loan]);
+    if (!l?.terms) { out.push([h.old_loan, h.new_loan, h.borrower, h.day, helpText(h.rate_before, h.rate_after, h.extend_months, h.skip_payments, h.forgiven), h.forgiven, ...Array<string>(12).fill("-")]); continue; }
+    const start0 = openLoan(l.terms), bills = start0.owed.map((o) => ({ n: o.n, due: o.due, amount: o.amount }));
+    const paidDay = new Map<number, Day>();
+    let state = start0, lostDay: Day | null = null, modDay: Day | null = null;
+    for (const e of await loanEvents(q, h.new_loan, day)) {
+      if (e.type === "new-terms") { modDay = modDay ?? e.day; break; }
+      state = apply(advance(l.terms, state, e.day), l.terms, e);
+      if (e.type === "pay") state.owed.forEach((o) => { if (!paidDay.has(o.n) && o.paid >= o.amount) paidDay.set(o.n, e.day); });
+      if (e.type === "lose") lostDay = e.day;
+    }
     const statuses: string[] = [];
     for (let m = 0; m < 12; m++) {
       const start = addMonths(h.day, m), end = addDays(addMonths(h.day, m + 1), -1);
-      const bills = l?.state ? l.state.owed.filter((o) => o.due >= start && o.due <= end) : [];
-      if (!bills.length) { statuses.push("-"); continue; }
-      if (l!.status === "lost") { statuses.push("Written off"); continue; }
-      if (bills.every((o) => o.paid >= o.amount)) { statuses.push("Paid"); continue; }
-      const first = bills.filter((o) => o.paid < o.amount).sort((a, b) => a.due.localeCompare(b.due))[0]!;
-      statuses.push(day <= first.due ? "Due" : `Late ${daysBetween(first.due, day)}d`);
+      const monthBills = bills.filter((o) => o.due >= start && o.due <= end);
+      if (!monthBills.length) { statuses.push("-"); continue; }
+      const parts = monthBills.map((o) => {
+        const paid = paidDay.get(o.n);
+        if (paid) { const late = Math.max(0, daysBetween(o.due, paid)); return late > 0 ? `Paid ${late}d late` : "Paid"; }
+        const ref = modDay && modDay < day ? modDay : day;
+        if (modDay && modDay < o.due) return "Changed";
+        if (lostDay && lostDay <= ref && daysBetween(o.due, lostDay) > 0) return "Written off";
+        return ref <= o.due ? "Due" : `Late ${daysBetween(o.due, ref)}d`;
+      });
+      if (parts.every((x) => x === "Paid")) statuses.push("Paid");
+      else if (parts.every((x) => x.startsWith("Paid"))) {
+        const worst = Math.max(...monthBills.map((o) => { const p = paidDay.get(o.n); return p ? Math.max(0, daysBetween(o.due, p)) : 0; }));
+        statuses.push(`Paid ${worst}d late`);
+      } else if (parts.every((x) => x === "Changed")) statuses.push("Changed");
+      else statuses.push(parts.find((x) => x !== "Paid" && !x.startsWith("Paid")) ?? parts[0]!);
     }
     out.push([h.old_loan, h.new_loan, h.borrower, h.day, helpText(h.rate_before, h.rate_after, h.extend_months, h.skip_payments, h.forgiven), h.forgiven, ...statuses]);
   }
-  return { title: "Modifications to borrowers in financial trouble", note: "ASU 2022-02 (since 2023): a loan changed for a borrower in financial trouble keeps this mark. M1 is the month of the change. Each month shows Paid, Due, Late with days, or Written off. The full terms are in the change letter.", heads, rows: out };
+  return { title: "Modifications to borrowers in financial trouble", note: "ASU 2022-02 (since 2023): a loan changed for a borrower in financial trouble keeps this mark. M1 is the month of the change. Each month shows Paid, Paid with days late, Due, Late with days, Written off, or Changed when the loan got new terms again.", heads, rows: out };
 }
 
 export { helpText };

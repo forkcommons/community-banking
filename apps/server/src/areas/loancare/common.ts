@@ -1,5 +1,5 @@
 // Pieces that more than one part of the loan-care area uses.
-import { GL, RuleError, ruleOn, usd } from "@cb/engine";
+import { daysBetween, GL, RuleError, ruleOn, usd } from "@cb/engine";
 import type { Cents, Day, LoanState, LoanTerms, Rule } from "@cb/engine";
 import { one } from "../../db.ts";
 import type { Bank, Q } from "../../db.ts";
@@ -47,5 +47,15 @@ export const lateLoan = async (c: Ctx, id: string): Promise<LoanRow & { state: L
 };
 
 export const borrowerKind = async (q: Q, customer: string): Promise<string> => (await one<{ kind: string }>(q, "select kind from customer where id = $1", [customer]))?.kind ?? "person";
+
+/** Days since the first bill that is not paid in full, also after a write-off. Zero if every bill is paid. */
+export const daysFromFirstUnpaid = (s: Pick<LoanState, "owed">, day: Day): number => {
+  const first = s.owed.find((o) => o.paid < o.amount)?.due;
+  return first ? Math.max(0, daysBetween(first, day)) : 0;
+};
+
+/** A consumer loan: a person, for something that is not a business. */
+export const consumerLoan = async (q: Q, l: { customer: string; purpose: string }): Promise<boolean> =>
+  (await borrowerKind(q, l.customer)) === "person" && !/business|commercial|farm/i.test(l.purpose);
 
 export { GL, RuleError, ruleOn, usd };

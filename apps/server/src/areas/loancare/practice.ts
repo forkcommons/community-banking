@@ -71,7 +71,7 @@ async function dayWork(k: PracticeKit): Promise<void> {
   if (held && !held.rented) {
     // Rent comes in once the property has been held for a day.
     const first = await one<{ started: string }>(k.b.pool, "select taken as started from taken where id = $1", [held.id]);
-    if (first && addDays(first.started, 1) <= k.day) await k.act("demo-lender", "taken.rent", { property: held.id, amount: 45_000 }, false);
+    if (first && addDays(first.started, 1) <= k.day) await k.act("demo-lender", "taken.rent", { property: held.id, payee: "Tenant of the property", amount: 45_000 }, false);
   }
 }
 

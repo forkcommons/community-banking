@@ -221,7 +221,7 @@ test("right to cure, repossession steps, legal steps and the lawyer", async () =
   assert.ok(nLetter!.body.includes("4-9-610") && nLetter!.body.includes("4-9-611") && nLetter!.body.includes("2026-11-30"));
   await refused(bl, "lender", "repo.step", { loan: l, step: "sale", proceeds: 10_000 }, /Wait until 2026-11-30/);
   await closeDays(bl, "2026-11-30");
-  const before = await stateOf(bl, l), sale = await ok<{ entry: number | null }>(bl, "lender", "repo.step", { loan: l, step: "sale", proceeds: 20_000 });
+  const before = await stateOf(bl, l), sale = await ok<{ entry: number | null }>(bl, "lender", "repo.step", { loan: l, step: "sale", payee: "Buyer Bob", proceeds: 20_000 });
   assert.ok(sale.entry);
   const after = await stateOf(bl, l);
   assert.equal(payoff(before) - payoff(after), 20_000, "sale money paid on the loan");
@@ -285,8 +285,8 @@ test("help: new terms pay off the old loan through GL-neutral steps; rate, more 
   assert.deepEqual([h?.old_loan, h?.new_loan, h?.rate_before, h?.rate_after, h?.extend_months, h?.skip_payments, h?.forgiven, h?.note], [bhOld, res.newLoan, "8", "5", 6, 2, 50_000, "Lost work"]);
   const letter = await one<{ kind: string; body: string }>(bh.pool, "select kind, body from letter where kind = 'help' and about = $1", [res.newLoan]);
   assert.match(letter?.body ?? "", /500\.00/);
-  const ev = await one(bh.pool, "select 1 from loan_event where loan = $1 and type = 'pay'", [bhOld]);
-  assert.ok(ev, "the payoff is an event on the old loan");
+  const ev = await one(bh.pool, "select 1 from loan_event where loan = $1 and type = 'new-terms'", [bhOld]);
+  assert.ok(ev, "the payoff is a new-terms event on the old loan");
   await clean(bh);
 });
 
@@ -298,7 +298,7 @@ test("credit bureaus: pretend monthly file, correction, dispute with 30 days, ne
   assert.ok(fix.fix);
   const disp = await ok<{ dispute: number; due: Day }>(bc, "office", "bureau.dispute", { loan: late, what: "The late payment is not right." });
   assert.equal(disp.due, "2026-11-30");
-  const task = await one<{ due: Day; text: string }>(bc.pool, "select due, text from task where area = 'bureau' and about = $1 and done is null", [late]);
+  const task = await one<{ due: Day; text: string }>(bc.pool, "select due, text from task where area = 'bureau' and about = $1 and done is null", [`dispute:${disp.dispute}`]);
   assert.equal(task?.due, "2026-11-30");
   assert.match(task?.text ?? "", /30 days|1681s-2/);
   await refused(bc, "office", "bureau.send", { file: 99 }, /no such/);
@@ -313,7 +313,7 @@ test("credit bureaus: pretend monthly file, correction, dispute with 30 days, ne
   assert.equal(lines.length, 1);
   assert.equal(lines[0]!.split("|")[2], "I");
   assert.equal(lines[0]!.split("|")[3], "80");
-  assert.equal(lines[0]!.split("|")[4], "4");
+  assert.equal(lines[0]!.split("|")[4], "3", "90-119 days late is status 80, payment rating 3");
   const cur = file.content.split("\n").find((x) => x.includes(`|${current}|`))!.split("|");
   assert.equal(cur[8], "123.45", "the correction is in the file");
   assert.equal((await one<{ file: number | null }>(bc.pool, "select file from bureau_fix where id = $1", [fix.fix]))?.file, file.id);
@@ -355,10 +355,10 @@ test("property taken back: its own account, value less cost to sell, reserve, lo
   assert.equal(await bal(bt, t1.property), 600_000);
   await refused(bt, "lender", "taken.value", { property: t1.property, value: 650_000, why: "Higher" }, /lower value/);
   const fedCost = await bal(bt, "1005");
-  await ok(bt, "lender", "taken.cost", { property: t1.property, amount: 50_000, what: "Roof repair" });
+  await ok(bt, "lender", "taken.cost", { property: t1.property, payee: "Roof Fix Co", amount: 50_000, what: "Roof repair" });
   assert.equal(await bal(bt, t1.property), 650_000);
   assert.equal(await bal(bt, "1005"), fedCost - 50_000);
-  await ok(bt, "lender", "taken.rent", { property: t1.property, amount: 30_000 });
+  await ok(bt, "lender", "taken.rent", { property: t1.property, payee: "Tenant Tess", amount: 30_000 });
   assert.equal(await bal(bt, "4210"), otherBefore - 30_000);
   assert.equal(await bal(bt, "1005"), fedCost - 20_000);
   const task = await one<{ due: Day; text: string }>(bt.pool, "select due, text from task where area = 'taken' and about = $1 and done is null", [t1.property]);
@@ -368,8 +368,8 @@ test("property taken back: its own account, value less cost to sell, reserve, lo
   assert.match(t2.property, /^P-\d{5}$/);
   assert.notEqual(t2.property, t1.property);
   assert.equal(t2.limit, "2028-10-15");
-  await ok(bt, "lender", "taken.cost", { property: t2.property, amount: 20_000, what: "Tires" });
-  const sold2 = await ok<{ gain: Cents }>(bt, "lender", "taken.sell", { property: t2.property, price: 500_000 });
+  await ok(bt, "lender", "taken.cost", { property: t2.property, payee: "Tire Shop", amount: 20_000, what: "Tires" });
+  const sold2 = await ok<{ gain: Cents }>(bt, "lender", "taken.sell", { property: t2.property, payee: "Truck Buyer", price: 500_000 });
   assert.equal(sold2.gain, 130_000);
   assert.equal(await bal(bt, "4200"), gainBefore - 130_000);
   assert.equal(await bal(bt, t2.property), 0);
@@ -379,7 +379,7 @@ test("property taken back: its own account, value less cost to sell, reserve, lo
   // Loss on sale.
   const t3 = await ok<{ property: string }>(bt, "lender", "taken.take", { loan: d, kind: "other", what: "Van", value: 400_000, costToSell: 50_000 });
   const lossNow = await bal(bt, "5210");
-  const sold3 = await ok<{ gain: Cents }>(bt, "lender", "taken.sell", { property: t3.property, price: 300_000 });
+  const sold3 = await ok<{ gain: Cents }>(bt, "lender", "taken.sell", { property: t3.property, payee: "Van Buyer", price: 300_000 });
   assert.equal(sold3.gain, -50_000);
   assert.equal(await bal(bt, "5210"), lossNow + 50_000);
   // Proof catches a wrong account balance, and a rollback leaves the data as it was.
@@ -400,7 +400,7 @@ test("escrow: monthly part on top of the loan payment from the same account, own
   await ok(be, "lender", "escrow.item", { escrow: opened.escrow, what: "City tax", payee: "Alder County Treasurer", amount: 60_000, due: "2026-11-15" });
   const i3 = await ok<{ item: number; monthly: Cents; annual: Cents }>(be, "lender", "escrow.item", { escrow: opened.escrow, what: "Home insurance", payee: "Prairie Mutual", amount: 30_000, due: "2026-12-01" });
   assert.equal(i3.annual, 102_000);
-  assert.equal(i3.monthly, 9_917, "one-twelfth of the year plus a two-month cushion, spread over the year");
+  assert.equal(i3.monthly, 8_500, "one-twelfth of the year's bills; the cushion is a balance, not a monthly charge");
   assert.ok(i1.monthly > 0);
   await refused(be, "lender", "escrow.item", { escrow: opened.escrow, what: "Late bill", payee: "X", amount: 100, due: "2026-10-01" }, /after today/);
   await closeDays(be, "2026-11-01");
@@ -409,15 +409,15 @@ test("escrow: monthly part on top of the loan payment from the same account, own
   const firstPay = schedule(terms).rows[0]!;
   await closeDays(be, "2026-11-02");
   const depAfter = await bal(be, acct);
-  assert.equal(depAfter, depBefore + firstPay.principal + firstPay.interest + 9_917, "loan payment and escrow part both leave the same account");
+  assert.equal(depAfter, depBefore + firstPay.principal + firstPay.interest + 8_500, "loan payment and escrow part both leave the same account");
   const month = await one<{ amount: Cents; entry: number; deposit: string }>(be.pool, "select amount, entry, deposit from escrow_month where escrow = $1 and month = '2026-11'", [opened.escrow]);
-  assert.equal(month?.amount, 9_917);
+  assert.equal(month?.amount, 8_500);
   assert.equal(month?.deposit, acct);
   const kinds = await many<{ kind: string }>(be.pool, "select kind from entry where id = $1", [month!.entry]);
   assert.equal(kinds[0]?.kind, "escrow-collect");
-  assert.equal(await bal(be, opened.escrow), -9_917, "the escrow account holds the money");
+  assert.equal(await bal(be, opened.escrow), -8_500, "the escrow account holds the money");
   await closeDays(be, "2026-11-06");
-  assert.equal(await bal(be, opened.escrow), -9_917 + 12_000, "the water bill is paid out");
+  assert.equal(await bal(be, opened.escrow), -8_500 + 12_000, "the water bill is paid out");
   const paid = await one<{ amount: Cents; paid: Day }>(be.pool, "select amount, paid from escrow_paid where item = $1", [i1.item]);
   assert.deepEqual([paid?.amount, paid?.paid], [12_000, "2026-11-05"]);
   assert.equal((await one<{ due: Day }>(be.pool, "select due from escrow_item where id = $1", [i1.item]))?.due, "2027-11-05");
@@ -438,15 +438,15 @@ test("escrow yearly check: surplus of $50 or more goes back within 30 days", asy
   await closeDays(bs, "2027-01-01");
   const check = await one<{ start_balance: Cents; target: Cents; surplus: Cents; shortage: Cents; refund: Cents; new_monthly: Cents }>(bs.pool, "select * from escrow_check where escrow = $1 and year = 2026", [opened.escrow]);
   assert.equal(check?.start_balance, 100_000);
-  assert.equal(check?.target, 20_000, "two-month cushion");
-  assert.equal(check?.surplus, 80_000);
+  assert.equal(check?.target, 80_000, "needed start: two-month cushion $200 plus the $600 the trial dips to in June");
+  assert.equal(check?.surplus, 20_000, "only $200 is above the $800 the account needs, not $800");
   assert.equal(check?.shortage, 0);
-  assert.equal(check?.refund, 80_000);
+  assert.equal(check?.refund, 20_000);
   assert.equal(check?.new_monthly, 10_000);
-  assert.equal(await bal(bs, opened.escrow), -20_000);
-  assert.equal(await bal(bs, acct), -50_000_000 + 100_000 - 80_000, "the surplus went back to the borrower's account");
+  assert.equal(await bal(bs, opened.escrow), -80_000);
+  assert.equal(await bal(bs, acct), -50_000_000 + 100_000 - 20_000, "the surplus went back to the borrower's account");
   const letters = await many<{ kind: string; body: string }>(bs.pool, "select kind, body from letter where about = $1 and kind like 'escrow-%' order by id", [l]);
-  assert.ok(letters.some((x) => x.kind === "escrow-check" && x.body.includes("Surplus: $800.00")));
+  assert.ok(letters.some((x) => x.kind === "escrow-check" && x.body.includes("Surplus: $200.00")));
   const sur = letters.find((x) => x.kind === "escrow-surplus");
   assert.ok(sur?.body.includes("30 days") && sur.body.includes("1024.17(f)(2)"));
   assert.ok(!letters.some((x) => x.kind === "escrow-shortage"));
@@ -465,12 +465,12 @@ test("escrow yearly check: a shortage is spread over 12 monthly payments with a 
   await closeDays(bs2, "2027-01-01");
   const check = await one<{ surplus: Cents; shortage: Cents; refund: Cents; new_monthly: Cents }>(bs2.pool, "select * from escrow_check where escrow = $1 and year = 2026", [opened.escrow]);
   assert.equal(check?.surplus, 0);
-  assert.equal(check?.shortage, 104_999);
+  assert.equal(check?.shortage, 110_000, "needed start $1,100: $200 cushion plus the $900 the trial dips to in March");
   assert.equal(check?.refund, 0);
-  assert.equal(check?.new_monthly, 18_750);
+  assert.equal(check?.new_monthly, 19_167, "one-twelfth of $1,200 + $1,100");
   const sh = await one<{ body: string }>(bs2.pool, "select body from letter where kind = 'escrow-shortage' and about = $1", [l]);
   assert.ok(sh?.body.includes("12 monthly payments") && sh.body.includes("1024.17(f)(3)"));
-  assert.equal((await one<{ monthly: Cents }>(bs2.pool, "select monthly from escrow where id = $1", [opened.escrow]))?.monthly, 18_750);
+  assert.equal((await one<{ monthly: Cents }>(bs2.pool, "select monthly from escrow where id = $1", [opened.escrow]))?.monthly, 19_167);
   await clean(bs2);
 });
 
@@ -568,7 +568,7 @@ test("the screens' data reads open for staff, keep board and admin out, and ever
 
 test("the full copy holds every loan care table and its sequences", async () => {
   const lines = (await Array.fromAsync((await import("../src/portable.ts")).exportAll(bf.pool))).join("").trimEnd().split("\n"), end = JSON.parse(lines.at(-1)!) as { counts: Record<string, number>; next: Record<string, number> };
-  for (const t of ["loan_opt", "loan_bill", "loan_year", "loan_change_letter", "collect_case", "collect_note", "promise", "collect_letter", "cure_notice", "repo_step", "legal_step", "loan_help", "loan_grade", "loan_paper", "bureau_file", "bureau_fix", "bureau_dispute", "taken", "taken_move", "escrow", "escrow_item", "escrow_paid", "escrow_month", "escrow_move", "escrow_check", "setoff"]) assert.ok(Object.hasOwn(end.counts, t), t);
+  for (const t of ["loan_opt", "loan_bill", "loan_year", "loan_change_letter", "collect_case", "collect_note", "promise", "collect_letter", "cure_notice", "repo_step", "legal_step", "loan_help", "loan_grade", "loan_paper", "bureau_file", "bureau_fix", "bureau_dispute", "taken", "taken_move", "escrow", "escrow_item", "escrow_paid", "escrow_month", "escrow_move", "escrow_check", "escrow_miss", "setoff"]) assert.ok(Object.hasOwn(end.counts, t), t);
   for (const s of ["property_no", "escrow_no", "loan_grade_id_seq", "setoff_id_seq"]) assert.ok(Object.hasOwn(end.next, s), s);
   await clean(bf);
 });

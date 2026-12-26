@@ -28,15 +28,19 @@ create table promise (
   status text not null default 'open' check (status in ('open','kept','broken')), checked date
 );
 create index on promise (loan, status);
--- One letter of each kind for each loan (10, 30, 60, early-call, early-notice, credit-neg).
-create table collect_letter (loan text not null references loan, kind text not null, day date not null, letter bigint references letter, primary key (loan, kind));
+-- Letters for each time late: 10, 30, 60, early-call, early-notice, credit-neg. A new time late gets its own letters.
+create table collect_letter (
+  id bigint generated always as identity primary key, loan text not null references loan, kind text not null, day date not null,
+  episode date not null, letter bigint references letter
+);
+create index on collect_letter (loan, kind, episode);
 create table cure_notice (
   id bigint generated always as identity primary key, loan text not null references loan, day date not null, deadline date not null,
   amount bigint not null check (amount > 0), letter bigint not null references letter, by text
 );
 create table repo_step (
   id bigint generated always as identity primary key, loan text not null references loan, day date not null,
-  step text not null check (step in ('order','taken','notice','sale')), earliest_sale date, proceeds bigint, note text, by text
+  step text not null check (step in ('order','taken','notice','sale')), earliest_sale date, proceeds bigint, surplus bigint not null default 0, surplus_paid bigint not null default 0, note text, by text
 );
 create table legal_step (
   id bigint generated always as identity primary key, loan text not null references loan, day date not null,
@@ -67,8 +71,9 @@ create index on loan_paper (loan);
 
 -- I11: report to the credit bureaus
 create table bureau_file (
-  id bigint generated always as identity primary key, day date not null, month text not null unique, content text not null,
-  items int not null, status text not null default 'made' check (status in ('made','sent')), ack text, sent date
+  id bigint generated always as identity primary key, day date not null, month text not null, content text not null,
+  items int not null, month_end boolean not null default false,
+  status text not null default 'made' check (status in ('made','sent')), ack text, sent date
 );
 create table bureau_fix (
   id bigint generated always as identity primary key, loan text not null references loan, day date not null, field text not null,
@@ -85,11 +90,11 @@ create table taken (
   kind text not null check (kind in ('real_estate','other')), what text not null, taken date not null,
   value_start bigint not null check (value_start > 0), book bigint not null check (book >= 0),
   status text not null default 'held' check (status in ('held','sold')), sold date, sold_price bigint, gain bigint,
-  limit_date date not null, by text not null
+  surplus bigint not null default 0, surplus_paid bigint not null default 0, limit_date date not null, by text not null
 );
 create table taken_move (
   id bigint generated always as identity primary key, property text not null references taken, day date not null,
-  kind text not null check (kind in ('start','cost','writedown','sale','rent')), acct bigint not null, amount bigint not null,
+  kind text not null check (kind in ('start','cost','writedown','sale','rent','surplus','surplus-paid')), acct bigint not null, amount bigint not null,
   entry bigint not null references entry, memo text not null
 );
 create index on taken_move (property);
@@ -97,7 +102,8 @@ create index on taken_move (property);
 -- I6: escrow for taxes and insurance
 create table escrow (
   id text primary key references acct, loan text not null unique references loan, customer text not null references customer,
-  monthly bigint not null default 0, cushion_months int not null default 2 check (cushion_months between 0 and 2),
+  monthly bigint not null default 0, repay bigint not null default 0,
+  cushion_months int not null default 2 check (cushion_months between 0 and 2),
   opened date not null, closed date, status text not null default 'open' check (status in ('open','closed'))
 );
 create table escrow_item (
@@ -114,12 +120,18 @@ create table escrow_month (
 );
 create table escrow_move (
   id bigint generated always as identity primary key, escrow text not null references escrow, day date not null,
-  kind text not null check (kind in ('first','collect','bill','refund')), amount bigint not null, entry bigint not null references entry, memo text not null
+  kind text not null check (kind in ('first','collect','bill','refund','close')), amount bigint not null, entry bigint not null references entry, memo text not null
 );
 create table escrow_check (
   id bigint generated always as identity primary key, escrow text not null references escrow, day date not null, year int not null,
   start_balance bigint not null, target bigint not null, surplus bigint not null, shortage bigint not null, refund bigint not null,
+  deficiency bigint not null default 0, refund_pending bigint not null default 0,
   new_monthly bigint not null, letter bigint not null references letter, unique (escrow, year)
+);
+-- A month of the escrow part that was not collected. It stays owed and is tried again each business day.
+create table escrow_miss (
+  escrow text not null references escrow, month text not null, first_day date not null, last_try date not null,
+  tries int not null default 1, letter bigint not null references letter, primary key (escrow, month)
 );
 
 -- I14: setoff against the borrower's own account

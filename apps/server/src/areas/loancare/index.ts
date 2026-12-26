@@ -36,7 +36,7 @@ function reads(t: Tools): void {
       cases: await many(b.pool, "select k.loan, c.name borrower, k.owner, k.lawyer, k.legal_stage, k.opened from collect_case k join loan l on l.id = k.loan join customer c on c.id = l.customer order by k.loan limit 200"),
       letters: await many(b.pool, "select l.id, l.about, c.name borrower, l.kind, l.title, l.body, l.day, l.sent from letter l left join customer c on c.id = l.customer where l.kind in ('collect','cure','repo-notice','credit-neg','setoff') order by l.id desc limit 30"),
       staff: await many(b.pool, "select id, name from staff where active and role in ('teller','lender','manager','operations') and id <> 'system' order by id"),
-      rules: { cureDefault: ruleNum(rules, "cure-default-days", b.cfg.kind, d, 10), cureDays: ruleNum(rules, "cure-days", b.cfg.kind, d, 20), callFrom: ruleNum(rules, "call-from", b.cfg.kind, d, 8), callTo: ruleNum(rules, "call-to", b.cfg.kind, d, 21), callWeek: ruleNum(rules, "call-week", b.cfg.kind, d, 7), repoNotice: ruleNum(rules, "repo-notice-days", b.cfg.kind, d, 10), smallServicer: ruleNum(rules, "small-servicer-loans", b.cfg.kind, d, 5000) },
+      rules: { cureDefault: ruleNum(rules, "cure-default-days", b.cfg.kind, d, 10), cureDays: ruleNum(rules, "cure-days", b.cfg.kind, d, 20), callFrom: ruleNum(rules, "call-from", b.cfg.kind, d, 8), callTo: ruleNum(rules, "call-to", b.cfg.kind, d, 21), callWeek: ruleNum(rules, "call-week", b.cfg.kind, d, 7), repoNotice: ruleNum(rules, "repo-notice-days", b.cfg.kind, d, 10), smallServicer: ruleNum(rules, "small-servicer-loans", b.cfg.kind, d, 5000), forecloseWait: ruleNum(rules, "foreclose-wait-days", b.cfg.kind, d, 120) },
     };
   });
   t.read("loancare/grades", SEE, async (b) => {
@@ -52,7 +52,7 @@ function reads(t: Tools): void {
     const d = await t.today(b), rules = await loadRules(b.pool, b.cfg.kind);
     return {
       day: d,
-      rows: await many(b.pool, "select t.id, t.loan, t.customer, c.name borrower, t.kind, t.what, t.taken, t.value_start, t.book, a.balance, t.status, t.sold, t.sold_price, t.gain, t.limit_date, t.by from taken t join customer c on c.id = t.customer join acct a on a.id = t.id order by t.status, t.id"),
+      rows: await many(b.pool, "select t.id, t.loan, t.customer, c.name borrower, t.kind, t.what, t.taken, t.value_start, t.book, t.surplus, t.surplus_paid, a.balance, t.status, t.sold, t.sold_price, t.gain, t.limit_date, t.by from taken t join customer c on c.id = t.customer join acct a on a.id = t.id order by t.status, t.id"),
       moves: await many(b.pool, "select m.id, m.property, m.day, m.kind, m.acct, m.amount, m.entry, m.memo from taken_move m order by m.id desc limit 60"),
       rules: { realYears: ruleNum(rules, "taken-real-years", b.cfg.kind, d, 10), otherYears: ruleNum(rules, "taken-other-years", b.cfg.kind, d, 2) },
     };
@@ -82,7 +82,7 @@ function reads(t: Tools): void {
       },
       escrow: await escrowPanel(b.pool, id),
       setoffs: await many(b.pool, "select day, deposit, amount, protected_amount, letter from setoff where loan = $1 order by id desc", [id]),
-      rules: { cureDefault: ruleNum(rules, "cure-default-days", b.cfg.kind, d, 10), cureDays: ruleNum(rules, "cure-days", b.cfg.kind, d, 20), repoNotice: ruleNum(rules, "repo-notice-days", b.cfg.kind, d, 10) },
+      rules: { cureDefault: ruleNum(rules, "cure-default-days", b.cfg.kind, d, 10), cureDays: ruleNum(rules, "cure-days", b.cfg.kind, d, 20), repoNotice: ruleNum(rules, "repo-notice-days", b.cfg.kind, d, 10), forecloseWait: ruleNum(rules, "foreclose-wait-days", b.cfg.kind, d, 120) },
     };
   });
   t.read("loancare/bureau-files/:id", ["manager", "operations", "auditor", "lender", "compliance"], async (b, w, { params }, reply) => {
@@ -96,14 +96,14 @@ const commands = { ...billCommands, ...collectCommands, ...gradeCommands, ...hel
 
 const TABLES: [string, string][] = [
   ["loan_opt", "loan"], ["loan_bill", "loan, due"], ["loan_year", "loan, year"], ["loan_change_letter", "loan, n"],
-  ["collect_case", "loan"], ["collect_note", "id"], ["promise", "id"], ["collect_letter", "loan, kind"], ["cure_notice", "id"], ["repo_step", "id"], ["legal_step", "id"],
+  ["collect_case", "loan"], ["collect_note", "id"], ["promise", "id"], ["collect_letter", "id"], ["cure_notice", "id"], ["repo_step", "id"], ["legal_step", "id"],
   ["loan_help", "id"], ["loan_grade", "id"], ["loan_paper", "id"],
   ["bureau_file", "id"], ["bureau_fix", "id"], ["bureau_dispute", "id"],
   ["taken", "id"], ["taken_move", "id"],
-  ["escrow", "id"], ["escrow_item", "id"], ["escrow_paid", "id"], ["escrow_month", "escrow, month"], ["escrow_move", "id"], ["escrow_check", "id"],
+  ["escrow", "id"], ["escrow_item", "id"], ["escrow_paid", "id"], ["escrow_month", "escrow, month"], ["escrow_move", "id"], ["escrow_check", "id"], ["escrow_miss", "escrow, month"],
   ["setoff", "id"],
 ];
-const SEQUENCES = ["collect_note_id_seq", "promise_id_seq", "cure_notice_id_seq", "repo_step_id_seq", "legal_step_id_seq", "loan_help_id_seq", "loan_grade_id_seq", "loan_paper_id_seq", "bureau_file_id_seq", "bureau_fix_id_seq", "bureau_dispute_id_seq", "taken_move_id_seq", "escrow_item_id_seq", "escrow_paid_id_seq", "escrow_move_id_seq", "escrow_check_id_seq", "setoff_id_seq", "property_no", "escrow_no"];
+const SEQUENCES = ["collect_note_id_seq", "promise_id_seq", "collect_letter_id_seq", "cure_notice_id_seq", "repo_step_id_seq", "legal_step_id_seq", "loan_help_id_seq", "loan_grade_id_seq", "loan_paper_id_seq", "bureau_file_id_seq", "bureau_fix_id_seq", "bureau_dispute_id_seq", "taken_move_id_seq", "escrow_item_id_seq", "escrow_paid_id_seq", "escrow_move_id_seq", "escrow_check_id_seq", "setoff_id_seq", "property_no", "escrow_no"];
 
 export default area({
   id: "loancare",

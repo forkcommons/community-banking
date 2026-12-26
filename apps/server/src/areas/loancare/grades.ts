@@ -33,7 +33,9 @@ export async function gradeRows(q: Q, day: Day): Promise<GradeRow[]> {
   const out: GradeRow[] = [];
   for (const l of loans) {
     const g = grades.get(l.id), mine = papers.filter((p) => p.loan === l.id);
-    const old = mine.filter((p) => !p.missing && p.kind === "financial" && p.as_of && addDays(p.as_of, 365) <= day).map((p) => p.as_of!).sort().at(-1) ?? null;
+    // Only the newest financial statement counts. An older one is cleared by a newer one.
+    const latest = mine.filter((p) => !p.missing && p.kind === "financial" && p.as_of).map((p) => p.as_of!).sort().at(-1) ?? null;
+    const old = latest && addDays(latest, 365) <= day ? latest : null;
     out.push({
       loan: l.id, customer: l.customer, borrower: l.borrower, purpose: l.purpose, principal: l.state!.principal, status: l.status, daysLate: l.status === "active" ? daysLate(l.state!) : 0,
       grade: g?.grade ?? null, gradeDay: g?.day ?? null, reason: g?.reason ?? null, by: g?.by ?? null, missing: mine.filter((p) => p.missing).length, oldFinancial: old,
@@ -70,7 +72,8 @@ export async function gradesNight(c: Ctx): Promise<{ autoGrades: number; reviewT
            else 'New financial statement for loan ' || p.loan || ': the last one is dated ' || p.as_of end,
       case when p.missing then $1::date + 30 else p.as_of + 365 end, 'lender', 'grades', p.loan, $1::date
     from loan_paper p join loan l on l.id = p.loan
-    where l.status = 'active' and l.state is not null and (p.missing or (p.kind = 'financial' and p.as_of is not null and p.as_of + 365 <= $1::date))
+    join lateral (select max(q.as_of) as_of from loan_paper q where q.loan = p.loan and q.kind = 'financial' and not q.missing and q.as_of is not null) f on true
+    where l.status = 'active' and l.state is not null and (p.missing or (p.kind = 'financial' and not p.missing and p.as_of = f.as_of and f.as_of + 365 <= $1::date))
       and not exists (select 1 from task t where t.area = 'paper' and t.about = p.loan and t.done is null and t.text = case when p.missing then 'Missing paper for loan ' || p.loan || ': ' || p.name else 'New financial statement for loan ' || p.loan || ': the last one is dated ' || p.as_of end)
     on conflict do nothing`, [c.day]);
   return { autoGrades, reviewTasks: review.rowCount ?? 0, paperTasks: papers.rowCount ?? 0 };
@@ -108,10 +111,12 @@ export const gradeCommands = {
     title: "Record a paper we received", who: LENDERS,
     input: z.strictObject({ paper: z.number().int().positive(), asOf: date.optional() }),
     run: async (c, x) => {
-      const p = await one<{ id: number; loan: string; missing: boolean }>(c.q, "select id, loan, missing from loan_paper where id = $1 for update", [x.paper]);
+      const p = await one<{ id: number; loan: string; missing: boolean; kind: string }>(c.q, "select id, loan, missing, kind from loan_paper where id = $1 for update", [x.paper]);
       if (!p) throw new RuleError("There is no such paper.");
-      if (!p.missing) throw new RuleError("That paper is not on the missing list.");
-      await c.q.query("update loan_paper set missing = false, got = $2, as_of = coalesce($3::date, as_of) where id = $1", [p.id, c.day, x.asOf ?? null]);
+      if (!p.missing && p.kind !== "financial") throw new RuleError("That paper is not on the missing list.");
+      // A newer financial statement replaces the old one and clears its task.
+      const asOf = x.asOf ?? (p.missing ? null : c.day);
+      await c.q.query("update loan_paper set missing = false, got = $2, as_of = coalesce($3::date, as_of) where id = $1", [p.id, c.day, asOf]);
       await finishTask(c, "paper", p.loan);
       return { paper: p.id };
     },
