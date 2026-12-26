@@ -90,6 +90,8 @@ export const RULES: readonly Rule[] = [
   r("dividend-recent", BANKS, "Payments to owners and recent profit", "In one year a bank pays no more than this year's profit and the profit kept in the two years before, without the regulator's yes.", "yes", "1", "12 USC 60(b)", "https://www.law.cornell.edu/uscode/text/12/60"),
   r("dividend-state", BANKS, "Payments to owners, Colorado", "A Colorado state bank pays its owners from retained earnings, under the rules of the state's banking board.", "yes", "1", "Colorado law 11-103-406", "https://content.leg.colorado.gov/sites/default/files/images/olls/crs2024-title-11.pdf"),
   r("dividend-form", BANKS, "Dividend tax form", "Send a form 1099-DIV for this much or more in a year.", "cents", "1000", "IRS instructions for Form 1099-DIV", "https://www.irs.gov/instructions/i1099div"),
+  r("affiliate-all", ["npo"], "Dealings with the owner and its companies together", "All covered dealings with the owner and its companies, added together, may not be more than this part of the owners' money.", "percent", "20", "12 USC 371c(a)(1)", "https://www.law.cornell.edu/uscode/text/12/371c"),
+  r("member-check-days", ["cu"], "How often to check members' accounts", "The supervisory committee must check members' passbooks and accounts against the books at least this often.", "calendar-days", "730", "12 CFR 715.8(a)", cfr("715.8")),
 ];
 export const ruleOn = (rules: readonly Rule[], id: string, kind: Kind, day: Day): Rule | undefined =>
   rules.filter((x) => x.id === id && x.kinds.includes(kind) && x.from <= day && (x.to === null || day <= x.to)).sort((a, b) => (a.from < b.from ? 1 : -1))[0];
