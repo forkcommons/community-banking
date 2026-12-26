@@ -130,6 +130,8 @@ test("matching a statement: automatic, by hand, a fee from their side, proof and
   assert.equal(reopen.status, "waiting"); assert.match(reopen.why ?? "", /second person/);
   assert.equal((await answer(b, "boss2", reopen.key)).status, "done");
   await ok(b, "office", "match.book", { statement: s2320.statement, line: 1, to: "5120", memo: "their fee" });
+  // The card line must hold only card payments, so this made-up fee goes back.
+  await tx(b.pool, async (q) => { const x = { q, bank: b, day: await dayOf(b), staff: "system", command: null }; await post(x, { kind: "test", memo: "Take the made-up fee back" }, [["2320", 100], ["5120", -100]]); });
   await refused(b, "office", "stmt.remove", { statement: r.statement }, /has a match/);
   for (const p of ["lines", "unclear", "match", "match?account=2320", "bills", "month", "month?month=2026-09", "past", "past?day=2026-09-29&other=2026-10-29", "past?day=2000-01-01", "reports/books-on-day", "reports/budget", "reports/departments", "reports/dividend-forms"]) {
     const x = await get(p); assert.equal(x.code, 200, `${p}: ${x.body}`);
