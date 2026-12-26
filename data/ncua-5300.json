@@ -1,0 +1,774 @@
+{
+  "form": "5300",
+  "title": "NCUA Form 5300 Call Report",
+  "source": "NCUA Form 5300 Call Report, Version 2025.1, effective March 31, 2025, from https://ncua.gov/files/publications/regulations/call-report-form-march-2025.pdf, and the NCUA 5300 Call Report Instructions, September 2025, from https://ncua.gov/files/publications/regulations/call-report-instructions-september-2025.pdf. Both were opened and read on December 26, 2026.",
+  "note": "An account code is printed on the form. A 'how' that starts with gl: is a line of our books. A 'how' that starts with fn: is a sum worked out in areas/returns/form.ts. A line with how null and report zero is a thing we do not do. A line with how null and no report is something we do not have.",
+  "schedules": [
+    {
+      "id": "Assets",
+      "name": "Statement of Financial Condition: Assets",
+      "lines": [
+        {
+          "code": "AS0004",
+          "line": "page 1 1.a",
+          "name": "Coin and currency on hand",
+          "how": "gl:1000",
+          "unit": "cents"
+        },
+        {
+          "code": "AS0005",
+          "line": "page 1 1.b",
+          "name": "Checks on the way to other banks",
+          "how": "gl:1006",
+          "unit": "cents"
+        },
+        {
+          "code": "730A",
+          "line": "page 1 1.c",
+          "name": "Total cash on hand",
+          "how": "fn:cuCashOnHand",
+          "unit": "cents"
+        },
+        {
+          "code": "AS0003",
+          "line": "page 1 2.b",
+          "name": "Money at the Federal Reserve Bank",
+          "how": "gl:1005",
+          "unit": "cents"
+        },
+        {
+          "code": "730B2",
+          "line": "page 1 2.c",
+          "name": "Money at other financial institutions",
+          "how": "gl:1008",
+          "unit": "cents"
+        },
+        {
+          "code": "730B",
+          "line": "page 1 2.d",
+          "name": "Total cash on deposit",
+          "how": "fn:cuCashOnDeposit",
+          "unit": "cents"
+        },
+        {
+          "code": "AS0009",
+          "line": "page 1 5",
+          "name": "Total cash and other deposits",
+          "how": "fn:cuCashAndDeposits",
+          "unit": "cents"
+        },
+        {
+          "code": "AS0055",
+          "line": "page 1 6",
+          "name": "Equity securities",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "AS0061",
+          "line": "page 1 7",
+          "name": "Trading debt securities",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "AS0067",
+          "line": "page 1 8",
+          "name": "Debt securities available to sell",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "AS0073",
+          "line": "page 1 10",
+          "name": "Debt securities held to maturity",
+          "how": "fn:heldToMaturity",
+          "unit": "cents"
+        },
+        {
+          "code": "AS0013",
+          "line": "page 1 12",
+          "name": "Total investment securities",
+          "how": "fn:heldToMaturity",
+          "unit": "cents"
+        },
+        {
+          "code": "AS0017",
+          "line": "page 1 14",
+          "name": "Total other investments",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "003",
+          "line": "page 2 15",
+          "name": "Loans held for sale",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "025A",
+          "line": "page 2 16",
+          "name": "Number of loans and leases",
+          "how": "fn:loanCount",
+          "unit": "count"
+        },
+        {
+          "code": "025B",
+          "line": "page 2 16",
+          "name": "Total loans and leases",
+          "how": "fn:loansHeldForInvestment",
+          "unit": "cents"
+        },
+        {
+          "code": "719",
+          "line": "page 2 17",
+          "name": "Allowance for loan and lease losses",
+          "how": "fn:allowance",
+          "unit": "cents"
+        },
+        {
+          "code": "AS0048",
+          "line": "page 2 18",
+          "name": "Allowance for credit losses (CECL)",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "798A",
+          "line": "page 2 19.e",
+          "name": "Total foreclosed and repossessed assets",
+          "how": "fn:oreo",
+          "unit": "cents"
+        },
+        {
+          "code": "007",
+          "line": "page 2 20",
+          "name": "Land and building",
+          "how": "fn:premises",
+          "unit": "cents"
+        },
+        {
+          "code": "008",
+          "line": "page 2 21",
+          "name": "Other fixed assets",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "794",
+          "line": "page 2 22",
+          "name": "NCUA share insurance capitalization deposit",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "009D2",
+          "line": "page 2 23.a",
+          "name": "Goodwill",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "009A",
+          "line": "page 2 23.d",
+          "name": "Accrued interest on loans and leases",
+          "how": "fn:accruedLoanInterest",
+          "unit": "cents"
+        },
+        {
+          "code": "009B",
+          "line": "page 2 23.e",
+          "name": "Accrued interest on investments",
+          "how": "gl:1120",
+          "unit": "cents"
+        },
+        {
+          "code": "009C",
+          "line": "page 2 23.f",
+          "name": "All other assets",
+          "how": "fn:cuOtherAssets",
+          "unit": "cents"
+        },
+        {
+          "code": "AS0036",
+          "line": "page 2 23.g",
+          "name": "Total other assets",
+          "how": "fn:otherAssets",
+          "unit": "cents"
+        },
+        {
+          "code": "010",
+          "line": "page 2 24",
+          "name": "Total assets",
+          "how": "fn:totalAssets",
+          "unit": "cents"
+        }
+      ]
+    },
+    {
+      "id": "Liabilities",
+      "name": "Statement of Financial Condition: Liabilities and Equity",
+      "lines": [
+        {
+          "code": "825",
+          "line": "page 3 1",
+          "name": "Accounts payable and other liabilities",
+          "how": "fn:otherLiabilities",
+          "unit": "cents"
+        },
+        {
+          "code": "820A",
+          "line": "page 3 2",
+          "name": "Accrued dividends and interest payable",
+          "how": "fn:accruedDepositInterest",
+          "unit": "cents"
+        },
+        {
+          "code": "LI0003",
+          "line": "page 3 3",
+          "name": "Allowance for credit losses on off-balance sheet exposures",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "860C",
+          "line": "page 3 4",
+          "name": "Borrowings",
+          "how": "fn:borrowed",
+          "unit": "cents"
+        },
+        {
+          "code": "013",
+          "line": "page 3 5",
+          "name": "Member shares of all types",
+          "how": "fn:deposits",
+          "unit": "cents"
+        },
+        {
+          "code": "880",
+          "line": "page 3 6",
+          "name": "Nonmember deposits",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "018",
+          "line": "page 3 7",
+          "name": "Total shares and deposits",
+          "how": "fn:deposits",
+          "unit": "cents"
+        },
+        {
+          "code": "LI0069",
+          "line": "page 3 8",
+          "name": "Total liabilities",
+          "how": "fn:totalLiabilities",
+          "unit": "cents"
+        },
+        {
+          "code": "940",
+          "line": "page 3 9",
+          "name": "Undivided earnings",
+          "how": "fn:cuUndivided",
+          "unit": "cents"
+        },
+        {
+          "code": "658",
+          "line": "page 3 10",
+          "name": "Other reserves",
+          "how": "fn:cuOtherReserves",
+          "unit": "cents"
+        },
+        {
+          "code": "668",
+          "line": "page 3 11",
+          "name": "Appropriation for non-conforming investments",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "996",
+          "line": "page 3 13",
+          "name": "Noncontrolling interest in subsidiaries",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "945A",
+          "line": "page 3 14",
+          "name": "Unrealized gains and losses on cash flow hedges",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "945C",
+          "line": "page 3 15",
+          "name": "Unrealized losses on held-to-maturity securities",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "EQ0009",
+          "line": "page 3 16",
+          "name": "Unrealized gains and losses on available-for-sale securities",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "945B",
+          "line": "page 3 17",
+          "name": "Other comprehensive income",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "602",
+          "line": "page 3 18",
+          "name": "Net income",
+          "how": "fn:netIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "014",
+          "line": "page 3 19",
+          "name": "Total liabilities, shares and equity",
+          "how": "fn:totalLiabilitiesAndEquity",
+          "unit": "cents"
+        }
+      ]
+    },
+    {
+      "id": "Income",
+      "name": "Statement of Income and Expense",
+      "lines": [
+        {
+          "code": "110",
+          "line": "page 4 1",
+          "name": "Interest on loans and leases",
+          "how": "fn:loanInterestIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "119",
+          "line": "page 4 2",
+          "name": "Interest refunded",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "120",
+          "line": "page 4 3",
+          "name": "Income from investments",
+          "how": "fn:investmentIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "IS0005",
+          "line": "page 4 4",
+          "name": "Other interest income",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "115",
+          "line": "page 4 5",
+          "name": "Total interest income",
+          "how": "fn:totalInterestIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "380",
+          "line": "page 4 6",
+          "name": "Dividends on shares",
+          "how": "fn:interestOnDeposits",
+          "unit": "cents"
+        },
+        {
+          "code": "381",
+          "line": "page 4 7",
+          "name": "Interest on deposits (state credit unions only)",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "340",
+          "line": "page 4 8",
+          "name": "Interest on borrowed money",
+          "how": "fn:otherInterestExpense",
+          "unit": "cents"
+        },
+        {
+          "code": "350",
+          "line": "page 4 9",
+          "name": "Total interest expense",
+          "how": "fn:totalInterestExpense",
+          "unit": "cents"
+        },
+        {
+          "code": "116",
+          "line": "page 4 10",
+          "name": "Net interest income",
+          "how": "fn:netInterestIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "300",
+          "line": "page 4 11",
+          "name": "Provision for loan and lease losses",
+          "how": "fn:provisions",
+          "unit": "cents"
+        },
+        {
+          "code": "131",
+          "line": "page 5 13",
+          "name": "Fee income",
+          "how": "fn:cuFeeIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "IS0020",
+          "line": "page 5 14",
+          "name": "Other income",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "IS0047",
+          "line": "page 5 16",
+          "name": "Gain or loss on other investments",
+          "how": "fn:realizedGains",
+          "unit": "cents"
+        },
+        {
+          "code": "440",
+          "line": "page 5 22",
+          "name": "Other non-interest income",
+          "how": "fn:cuOtherIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "117",
+          "line": "page 5 23",
+          "name": "Total non-interest income",
+          "how": "fn:cuTotalNoninterestIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "210",
+          "line": "page 5 24",
+          "name": "Employee compensation and benefits",
+          "how": "fn:salaries",
+          "unit": "cents"
+        },
+        {
+          "code": "250",
+          "line": "page 5 26",
+          "name": "Office occupancy expense",
+          "how": "fn:premisesExpense",
+          "unit": "cents"
+        },
+        {
+          "code": "260",
+          "line": "page 5 27",
+          "name": "Office operations expense",
+          "how": "fn:cuOperations",
+          "unit": "cents"
+        },
+        {
+          "code": "360",
+          "line": "page 5 33",
+          "name": "Miscellaneous non-interest expense",
+          "how": "fn:cuMiscExpense",
+          "unit": "cents"
+        },
+        {
+          "code": "671",
+          "line": "page 5 34",
+          "name": "Total non-interest expense",
+          "how": "fn:cuTotalNoninterestExpense",
+          "unit": "cents"
+        },
+        {
+          "code": "661A",
+          "line": "page 5 35",
+          "name": "Net income (loss)",
+          "how": "fn:cuNetIncome",
+          "unit": "cents"
+        }
+      ]
+    },
+    {
+      "id": "A-1",
+      "name": "Schedule A, Section 1: Loans and Leases",
+      "lines": [
+        {
+          "code": "396",
+          "line": "A-1 1",
+          "name": "Unsecured credit card loans",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "397A",
+          "line": "A-1 2",
+          "name": "Payday alternative loans",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "698A",
+          "line": "A-1 3",
+          "name": "Student loans not guaranteed by the government",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "397",
+          "line": "A-1 4",
+          "name": "All other unsecured loans and lines",
+          "how": "fn:cuLoansPersonal",
+          "unit": "cents"
+        },
+        {
+          "code": "385",
+          "line": "A-1 5",
+          "name": "New vehicle loans",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "370",
+          "line": "A-1 6",
+          "name": "Used vehicle loans",
+          "how": "fn:cuLoansCar",
+          "unit": "cents"
+        },
+        {
+          "code": "002",
+          "line": "A-1 8",
+          "name": "All other secured non-real-estate loans",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "703A",
+          "line": "A-1 9",
+          "name": "First lien loans on 1-4 family homes",
+          "how": "fn:cuLoansHome",
+          "unit": "cents",
+          "note": "Our loan record keeps the purpose only, not what secures the loan."
+        },
+        {
+          "code": "386A",
+          "line": "A-1 10",
+          "name": "Junior lien loans on 1-4 family homes",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "386B",
+          "line": "A-1 11",
+          "name": "All other non-commercial real estate loans",
+          "how": "fn:cuLoansOtherRealEstate",
+          "unit": "cents"
+        },
+        {
+          "code": "718A5",
+          "line": "A-1 12",
+          "name": "Commercial loans secured by real estate",
+          "how": "fn:cuLoansCommercialRealEstate",
+          "unit": "cents"
+        },
+        {
+          "code": "400P",
+          "line": "A-1 13",
+          "name": "Commercial loans not secured by real estate",
+          "how": "fn:cuLoansCommercial",
+          "unit": "cents"
+        },
+        {
+          "code": "025B1",
+          "line": "A-1 14",
+          "name": "Total loans and leases",
+          "how": "fn:loansHeldForInvestment",
+          "unit": "cents"
+        },
+        {
+          "code": "025A1",
+          "line": "A-1 14",
+          "name": "Number of loans and leases",
+          "how": "fn:loanCount",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "id": "A-2",
+      "name": "Schedule A, Section 2: Delinquent Loans",
+      "lines": [
+        {
+          "code": "041B",
+          "line": "A-2 21",
+          "name": "Total delinquent loans and leases, 30 days or more, amount",
+          "how": "fn:lateTotalAmount",
+          "unit": "cents"
+        },
+        {
+          "code": "041A",
+          "line": "A-2 21",
+          "name": "Total delinquent loans and leases, 30 days or more, number",
+          "how": "fn:lateTotalCount",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "id": "D",
+      "name": "Schedule D: Shares and Deposits",
+      "lines": [
+        {
+          "code": "902",
+          "line": "D-2 1",
+          "name": "Share drafts, total amount",
+          "how": "fn:depositTypeChecking",
+          "unit": "cents"
+        },
+        {
+          "code": "657",
+          "line": "D-2 2",
+          "name": "Regular shares, total amount",
+          "how": "fn:depositTypeSavings",
+          "unit": "cents"
+        },
+        {
+          "code": "911",
+          "line": "D-2 3",
+          "name": "Money market shares, total amount",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "908C",
+          "line": "D-2 4",
+          "name": "Share certificates, total amount",
+          "how": "fn:depositTypeCertificate",
+          "unit": "cents"
+        },
+        {
+          "code": "630",
+          "line": "D-2 6",
+          "name": "All other shares, total amount",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "SH0013",
+          "line": "D-2 7",
+          "name": "Total shares",
+          "how": "fn:deposits",
+          "unit": "cents"
+        },
+        {
+          "code": "SH0018",
+          "line": "D-2 9",
+          "name": "Total shares and deposits",
+          "how": "fn:deposits",
+          "unit": "cents"
+        },
+        {
+          "code": "083",
+          "line": "D-1 1",
+          "name": "Number of current members",
+          "how": "fn:memberCount",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "id": "G",
+      "name": "Schedule G: Capital Adequacy",
+      "lines": [
+        {
+          "code": "997",
+          "line": "G-2 8",
+          "name": "Total net worth",
+          "how": "fn:totalEquity",
+          "unit": "cents"
+        },
+        {
+          "code": "010A",
+          "line": "G-3 1",
+          "name": "Average of daily assets over the calendar quarter",
+          "how": "fn:avgTotalAssets",
+          "unit": "cents"
+        },
+        {
+          "code": "998",
+          "line": "G-4 1",
+          "name": "Net worth ratio",
+          "how": "fn:netWorthRatio",
+          "unit": "percent"
+        }
+      ]
+    }
+  ]
+}

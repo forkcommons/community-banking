@@ -1,0 +1,13 @@
+{
+  "area": "Vista Verde (made up)",
+  "rule": "The place of a customer comes from the first word of the street in the customer's address that matches a street below. If no street matches, the customer is outside our area. The income level of a person without its own setting comes from the place.",
+  "places": [
+    { "id": "aspen", "name": "Aspen Heights", "income": "upper", "streets": ["Aspen"] },
+    { "id": "main", "name": "Main Street", "income": "middle", "streets": ["Main"] },
+    { "id": "mesa", "name": "Mesa View", "income": "middle", "streets": ["Mesa"] },
+    { "id": "river", "name": "Riverbend", "income": "low", "streets": ["River"] },
+    { "id": "school", "name": "School Hill", "income": "moderate", "streets": ["School"] },
+    { "id": "third", "name": "Third Ward", "income": "low", "streets": ["Third"] }
+  ],
+  "outside": { "id": "outside", "name": "Outside our area", "income": "unknown", "streets": [] }
+}
