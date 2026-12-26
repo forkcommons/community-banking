@@ -390,8 +390,7 @@ export default area({
         if (diff !== 0 && !x.reason?.trim()) throw new RuleError("Write why the machine is over or short.");
         let entry: number | null = null;
         if (diff !== 0) entry = await post(c, { kind: "machine-count", memo: `Machine ${x.machine} ${diff > 0 ? "over" : "short"} ${usd(Math.abs(diff))}: ${x.reason}` }, [[x.machine, diff], [GL.coCash, -diff]]);
-        const limit = await setting(c, "over_short_sign", 5000);
-        const signed = Math.abs(diff) > limit ? await approver(c) : null;
+        const signed = await approver(c);
         const r = await one<{ id: number }>(c.q, "insert into machine_count (machine, day, branch, staff, counts, counted, expected, difference, reason, signed_by, entry) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id", [x.machine, c.day, m.branch, c.staff, JSON.stringify(counts), counted, expected, diff, x.reason ?? null, signed, entry]);
         return { count: r!.id, counted, expected, difference: diff, entry };
       },
