@@ -1,6 +1,7 @@
 // Letters and legal papers, statements, "this is wrong" cases, complaints, tax forms and held-back tax.
 import { addBusinessDays, routing, RuleError } from "@cb/engine";
 import { z } from "zod";
+import { sha256 } from "../secrets.ts";
 import { BOSSES, def, id, longText, OFFICE, TELLERS, text } from "../define.ts";
 import type { Role } from "../define.ts";
 import { many, one } from "../db.ts";
@@ -62,6 +63,7 @@ const letterCommands = {
   "letter.again": def({
     title: "Send a letter again", who: WRITERS, input: z.strictObject({ letter: z.number().int().positive() }),
     run: async (c, x) => {
+      if (await one(c.q, "select 1 from letter where id = $1 and title = 'deleted'", [x.letter])) throw new RuleError("The words of this letter were deleted after its keep date. It cannot be sent again.");
       const r = await one<{ id: number }>(c.q, "insert into letter (customer, about, kind, title, body, day, made_by) select customer, about, kind, title, body, $2, $3 from letter where id = $1 returning id", [x.letter, c.day, by(c)]);
       if (!r) throw new RuleError("There is no such letter.");
       await c.q.query("insert into letter_info select $2, lang, en_title, en_body from letter_info where letter = $1", [x.letter, r.id]);
@@ -70,6 +72,8 @@ const letterCommands = {
   }),
   "letter.write": def({
     title: "Write a letter", who: WRITERS, input: z.strictObject({ customer: id, title: text, text: longText }),
+    // The log outside the database cannot be cleaned later, so it gets a fingerprint and no words.
+    outside: (x) => ({ customer: x.customer, fingerprint: sha256(JSON.stringify([x.title, x.text])) }),
     run: async (c, x) => { await needCustomer(c, x.customer); return { letter: await write(c, { customer: x.customer, kind: "general", title: x.title, body: x.text.split(/\n{2,}/) }) }; },
   }),
   "letter.template": def({

@@ -16,6 +16,7 @@ create table credit_line (
   deposit text references deposit, asked_by text references staff, asked date not null, checks jsonb, decided date
 );
 create index on credit_line (customer);
+create trigger line_in_branch after insert on credit_line for each row execute function loan_home();
 create unique index on credit_line (deposit) where status = 'open' and kind = 'overdraft';
 create table line_event (line text not null references credit_line, n int not null, day date not null, type text not null, data jsonb not null, cash text, entry bigint references entry, primary key (line, n));
 create trigger line_event_fixed before update or delete on line_event for each row execute function never();

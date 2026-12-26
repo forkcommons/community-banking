@@ -13,17 +13,34 @@ create table customer_branch (
   customer text primary key references customer,
   branch text not null references branch
 );
--- The home branch of each account.
+-- The home branch of each deposit account.
 create table deposit_branch (
   deposit text primary key references deposit,
   branch text not null references branch
 );
--- Each entry keeps the branch where it was made: the branch of the person who asked. The work of the night has no branch.
+-- The home branch of each loan and credit line.
+create table loan_branch (
+  acct text primary key references acct,
+  branch text not null references branch
+);
+-- A new loan or line gets the branch of the staff member who opens it, or else that of the borrower.
+create function loan_home() returns trigger language plpgsql as $$ begin
+  insert into loan_branch select new.id, b from coalesce((select branch from staff_branch where staff = new.asked_by), (select branch from customer_branch where customer = new.customer)) b
+    where b is not null on conflict (acct) do nothing;
+  return new;
+end $$;
+create trigger loan_in_branch after insert on loan for each row execute function loan_home();
+-- The home branch that an entry gets from its accounts. Money going out names the branch first.
+-- A bulk entry over many accounts of different branches is about no one account, so it gets none.
+create function home_branch(accts text[], amounts bigint[]) returns text language sql stable as $$
+  with h as (select x.a, x.v, coalesce(d.branch, l.branch) b from unnest(accts, amounts) x(a, v) left join deposit_branch d on d.deposit = x.a left join loan_branch l on l.acct = x.a)
+  select case when count(*) <= 2 or count(distinct b) = 1 then (array_agg(b order by v desc, a))[1] end from h where b is not null
+$$;
+-- Each entry keeps the branch where it was made: the branch of the person who asked. The night work and online banking keep the
+-- home branch of the account, which post() gives. An entry that is left without a branch belongs to the whole bank.
 alter table entry add column branch text;
 create function entry_branch() returns trigger language plpgsql as $$ begin
-  if new.branch is null then
-    select sb.branch into new.branch from command c join staff_branch sb on sb.staff = c.made_by where c.key = new.command and c.type <> 'day.close';
-  end if;
+  new.branch := coalesce((select sb.branch from command c join staff_branch sb on sb.staff = c.made_by where c.key = new.command and c.type <> 'day.close'), new.branch);
   return new;
 end $$;
 create trigger entry_in_branch before insert on entry for each row execute function entry_branch();

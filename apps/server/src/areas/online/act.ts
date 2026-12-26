@@ -10,6 +10,7 @@ import { BadRequest, date, id, money, text } from "../../define.ts";
 
 import { hasSigners, needsTwoSigners, signerLimit, MOST_LIMIT, ONLINE, mine, note, notify, plain, RISKY_ABOVE, system, userRow } from "./core.ts";
 import type { User } from "./core.ts";
+import { onlineChange } from "../../changes.ts";
 import { dropCode, sendCode } from "./auth.ts";
 import type { Lang } from "./es.ts";
 import { bare, ROUTE_DEFAULT } from "../checks.ts";
@@ -215,6 +216,7 @@ export const ACTIONS = {
     run: async (e, x) => {
       const higher = x.limit > e.u.day_limit;
       await e.b.pool.query(higher ? "update online_user set limit_next = $2, limit_from = (select day + 1 from bank_day) where id = $1" : "update online_user set day_limit = $2, limit_next = null, limit_from = null where id = $1", [e.u.id, x.limit]);
+      await onlineChange(e.b.pool, e.u.id, higher ? "daily limit, from the next bank day" : "daily limit", usd(e.u.day_limit), usd(x.limit));
       const words = higher ? `It will be ${usd(x.limit)} from the next bank day.` : `It is now ${usd(x.limit)}.`;
       await note(e.b, e.u.id, "changed the online daily limit"); await notify(e.b.pool, e.u.id, "Your daily limit changed", words);
       return done(`Saved. ${words}`);
@@ -302,8 +304,11 @@ export const ACTIONS = {
       // Only an account or loan of the business itself.
       await mine(e.b.pool, e.u, x.account, "see");
       const see = x.see || x.may_pay || x.approve;
+      const rights = (r: { may_see: boolean; may_pay: boolean; may_approve: boolean; top: number | null } | undefined): string | null => (r ? `see ${r.may_see ? "yes" : "no"}, pay ${r.may_pay ? "yes" : "no"}, approve ${r.may_approve ? "yes" : "no"}, top ${usd(r.top ?? 0)}` : null);
+      const before = await one<Parameters<typeof rights>[0] & object>(e.b.pool, 'select may_see, may_pay, may_approve, top from online_right where "user" = $1 and account = $2', [x.user, x.account]);
       await e.b.pool.query(`insert into online_right ("user", account, may_see, may_pay, may_approve, top) values ($1,$2,$3,$4,$5,$6)
         on conflict ("user", account) do update set may_see = excluded.may_see, may_pay = excluded.may_pay, may_approve = excluded.may_approve, top = excluded.top`, [x.user, x.account, see, x.may_pay, x.approve, x.top]);
+      await onlineChange(e.b.pool, x.user, `rights on ${x.account}`, rights(before), rights({ may_see: see, may_pay: x.may_pay, may_approve: x.approve, top: x.top }));
       await note(e.b, e.u.id, "changed the rights of a person of the business");
       // To say yes to others, or to sign for an account with signers, the bank must first say yes to the person.
       if (!member.checked && (x.approve || (x.may_pay && await hasSigners(e.b.pool, x.account)))) {
@@ -327,6 +332,8 @@ export const ACTIONS = {
     input: z.strictObject({ above: z.number().int().min(0).max(100_000_000_000) }), risky: () => true,
     run: async (e, x) => {
       if (e.u.role !== "owner") throw no("Only the owner of the business can do this.");
+      const was = (await one<{ two_above: number }>(e.b.pool, "select two_above from online_business where customer = $1", [e.u.customer]))?.two_above;
+      await onlineChange(e.b.pool, `business ${e.u.customer}`, "two people above", was === undefined ? null : usd(was), usd(x.above));
       await e.b.pool.query("insert into online_business values ($1,$2) on conflict (customer) do update set two_above = excluded.two_above", [e.u.customer, x.above]);
       await note(e.b, e.u.id, "changed when two people must say yes");
       return done("Saved.");

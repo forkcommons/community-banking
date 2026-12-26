@@ -10,7 +10,7 @@ export const ROLES: readonly Role[] = ["teller", "lender", "manager", "operation
  * `yes` may be that second person. Without it, managers may, and admins may for the work of admins.
  * `hide` takes secrets out of the input before the action log keeps it. `secret` means only compliance may see the action at all.
  */
-export interface Def<T> { title: string; who: Role[]; input: z.ZodType<T>; second?: (c: Ctx, x: T) => string | null | Promise<string | null>; yes?: Role[]; hide?: (x: T) => object; secret?: boolean; run: (c: Ctx, x: T) => Promise<object> }
+export interface Def<T> { title: string; who: Role[]; input: z.ZodType<T>; second?: (c: Ctx, x: T) => string | null | Promise<string | null>; yes?: Role[]; hide?: (x: T) => object; outside?: (x: T) => object; secret?: boolean; run: (c: Ctx, x: T) => Promise<object> }
 export const def = <T>(d: Def<T>): Def<T> => d;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Commands = Record<string, Def<any>>;

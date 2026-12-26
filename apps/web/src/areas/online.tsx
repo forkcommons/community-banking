@@ -8,7 +8,9 @@ import { Act, Load, Table, useApp, useBank } from "../parts.tsx";
 import { webArea } from "../registry.ts";
 import { wordsFor } from "./onlineWords.ts";
 import type { OnlineLang } from "./onlineWords.ts";
+import type { Kind } from "../words.ts";
 import "./online.css";
+import { InsuranceSign } from "./house.tsx";
 
 // ---------- the words in the chosen language ----------
 type W = (key: string, vars?: Record<string, string | number>) => string;
@@ -140,7 +142,7 @@ function Photo({ label, set }: { label: string; set: (p: { data: string; type: s
 }
 
 // ---------- before sign-in ----------
-interface Info { name: string; demo: boolean; products: { id: string; name: string; type: string }[] }
+interface Info { name: string; kind: Kind; demo: boolean; products: { id: string; name: string; type: string }[] }
 function Door({ bank, info, done }: { bank: string; info: Info; done: () => void }): ReactNode {
   const { w } = useW();
   const [tab, setTab] = useState<"in" | "new" | "apply" | "status">("in"), [say, setSay] = useState<Line | null>(null);
@@ -452,7 +454,7 @@ function My({ bank, name, rest }: { bank: string; name: string; rest: string }):
     <button type="button" className="skip" onClick={() => document.getElementById("mymain")?.focus()}>{w("skip")}</button>
     {!info.data ? <main className="my" id="mymain" tabIndex={-1} lang={lang}><MyLoad error={info.error} /></main> : <>
       <LangPick lang={lang} set={pick} w={w} />
-      {home.error?.status === 401 ? <main className="my" id="mymain" tabIndex={-1} lang={lang}><h1>{name}</h1><p className="lead">{w("onlineBanking")}</p><Door bank={bank} info={info.data} done={() => { location.hash = `/${bank}/my`; done(); }} /></main>
+      {home.error?.status === 401 ? <main className="my" id="mymain" tabIndex={-1} lang={lang}><h1>{name}</h1><InsuranceSign kind={info.data.kind} demo={info.data.demo} /><p className="lead">{w("onlineBanking")}</p><Door bank={bank} info={info.data} done={() => { location.hash = `/${bank}/my`; done(); }} /></main>
         : !home.data ? <main className="my" id="mymain" tabIndex={-1} lang={lang}><MyLoad error={home.error} /></main>
           : <Signed bank={bank} name={name} rest={rest} home={home.data} info={info.data} tick={tick} done={done} go={go} out={out} setLang={setLang} />}</>}
   </LangCtx.Provider>;
@@ -473,6 +475,7 @@ function Signed({ bank, name, rest, home, info, tick, done, go, out, setLang }: 
   useEffect(() => { if (was.current !== tab) { was.current = tab; head.current?.focus(); } }, [tab]);
   return <main className="my" id="mymain" tabIndex={-1}>
     <div className="myhead"><div><h1>{name}</h1><p>{h.name}. {w("bankDay", { date: dateIn(h.day, lang) })}</p></div><button className="no" onClick={() => void out()}>{w("signOut")}</button></div>
+    <InsuranceSign kind={info.kind} demo={info.demo} />
     <nav className="mytabs" aria-label={w("onlineBanking")}>{tabs.map(([k, label]) => <button key={k} aria-current={k === tab ? "page" : undefined} onClick={() => go(k)}>{w(label)}{k === "messages" && h.unread > 0 ? ` (${h.unread})` : ""}{k === "business" && h.requests > 0 ? ` (${h.requests})` : ""}</button>)}</nav>
     <h2 id="view" ref={head} tabIndex={-1}>{w(tabName)}</h2>
     <View key={tab} bank={bank} home={h} info={info} tick={tick} done={done} setLang={setLang} />

@@ -29,6 +29,9 @@ create table collateral (
 );
 create table pledge (collateral bigint not null references collateral, loan text not null references loan, made date not null, primary key (collateral, loan));
 create index on pledge (loan);
+-- The same questions for a home equity line, kept apart from the line in the same way.
+create table line_file (line text primary key references credit_line, income bigint not null, debts bigint not null, value bigint not null check (value > 0), house_debt bigint not null default 0, payment bigint not null default 0, ours bigint not null default 0, dti numeric, day date not null, made_by text references staff);
+create table line_fair (line text primary key references credit_line, ethnicity text not null, race text not null, sex text not null, marital text not null, age int, day date not null, races text);
 -- Home loan data that staff type for the HMDA loan/application register (12 CFR 1003.4).
 create table hmda_data (
   loan text primary key references acct,

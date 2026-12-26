@@ -710,8 +710,9 @@ test("finding 8: a colleague's messages and application need a reason, and lists
     assert.equal((await call("GET", url, undefined, teller)).statusCode, 403, url);
     assert.equal((await call("GET", `${url}?reason=The+customer+asked+me`, undefined, teller)).statusCode, 200, url);
   }
-  const lists = async (): Promise<number> => (await one<{ n: number }>(b.pool, "select count(*) n from log where staff = 'teller' and what = 'looked at a list' and about like '%online%'"))!.n, before_ = await lists();
-  await call("GET", "online", undefined, teller); await call("GET", "messages", undefined, teller);
+  // Someone who has not opened these lists yet: one line per person and list in ten minutes.
+  const lists = async (): Promise<number> => (await one<{ n: number }>(b.pool, "select count(*) n from log where staff = 'boss2' and what = 'looked at a list' and about like '%online%'"))!.n, before_ = await lists(), manager = await staffSession("boss2");
+  await call("GET", "online", undefined, manager); await call("GET", "messages", undefined, manager);
   assert.equal(await lists(), before_ + 2);
   await b.pool.query("update staff set customer = null where id = 'lender'");
 });

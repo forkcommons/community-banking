@@ -21,7 +21,7 @@ const firstPlace = (xs: { name: string }[]): string => xs[0]?.name ?? "Main offi
 export function InsuranceSign({ kind, demo, where = "screen" }: { kind: Kind; demo?: boolean; where?: "screen" | "window" }): ReactNode {
   const s = insuranceSign(kind, demo, where);
   if (!s) return null;
-  return <div className="law" role="note" aria-label={s.aria}><span>{s.top}</span><p><b>{s.agency}</b></p>{s.lines.map((l, i) => l.italic ? <p key={i}><i>{l.text}</i></p> : <p key={i}>{l.text}</p>)}{s.pretend && <p><b>Pretend: this is a prototype.</b></p>}</div>;
+  return <div className="law" role="note" lang="en" aria-label={s.aria}><span>{s.top}</span><p><b className={`agency ${s.agency.toLowerCase()}`}>{s.agency}</b></p>{s.lines.map((l, i) => l.italic ? <p key={i}><i>{l.text}</i></p> : <p key={i}>{l.text}</p>)}{s.pretend && <p><b>Pretend: this is a prototype.</b></p>}</div>;
 }
 
 interface BuildingData {
@@ -192,9 +192,10 @@ interface RecordsData {
   day: string;
   keep: { kind: string; years: number | null; months: number | null; from_event: string; source: string; url: string }[];
   holds: { id: number; why: string; scope: string; from_day: string; released: string | null; made_by_name: string }[];
-  purges: { id: number; day: string; papers: number; paper_from: string | null; paper_to: string | null; logs: number; log_from: string | null; log_to: string | null; made_by_name: string }[];
+  purges: { id: number; day: string; papers: number; letters: number; paper_from: string | null; paper_to: string | null; logs: number; log_from: string | null; log_to: string | null; made_by_name: string }[];
   documents: { id: number; about: string | null; name: string; day: string; type: string; size: number; sha256: string; keep_until: string | null; deleted: boolean }[];
   counts: { entries: number; lines: number; days: number };
+  deleted: { purge: number; letter: number; kind: string; customer: string | null; day: string; sent: string; keep_until: string }[];
 }
 function Records(): ReactNode {
   const { data: d, error } = useBank<RecordsData>("house/records");
@@ -207,7 +208,7 @@ function Records(): ReactNode {
     </section>
     <section><h2>The books are never deleted</h2>
       <p>The books are the record of every dollar. The database refuses to change or delete an entry or a line. No command can delete them, and this page cannot either. At present the books hold {d.counts.entries.toLocaleString()} entries, {d.counts.lines.toLocaleString()} lines and {d.counts.days.toLocaleString()} closed days. They stay forever.</p>
-      <p>Deleting records removes only two things: the data inside papers whose keep-until day has passed, and old look logs. A deleted paper keeps its row with its day and fingerprint. Its data becomes one byte and its name becomes “deleted”.</p>
+      <p>Deleting records removes only three things: the data inside papers whose keep-until day has passed, the words of letters that went out and whose keep-until day has passed, and old look logs. A deleted letter keeps its row with its kind and dates, and its name and words become “deleted”. A deleted paper keeps its row with its day and fingerprint. Its data becomes one byte and its name becomes “deleted”.</p>
     </section>
     <section><h2>Legal hold</h2>
       {hold ? <p className="say wait" role="status">A legal hold is on: {hold.why}. No record can be deleted until it is lifted.</p> : <p className="yes"><b className="pass">{ICON.pass}</b> No legal hold is on.</p>}
@@ -216,9 +217,11 @@ function Records(): ReactNode {
       <Table heads={["Number", "Why", "Covers", "From", "Lifted", "By"]} rows={d.holds.map((h) => [h.id, h.why, h.scope, date(h.from_day), h.released ? date(h.released) : "Still on", h.made_by_name])} />
     </section>
     <section><h2>Delete records past their date</h2>
-      <p>This deletes the data of old papers and old look logs. It needs two people. It keeps only the count and the oldest and newest day of what was deleted.</p>
-      <Act type="records.purge" title="Delete papers and old look logs past their date" fields={[]} button="Ask a second person" />
-      <Table heads={["Number", "Day", "Asked by", ">Papers", "Oldest paper", "Newest paper", ">Logs", "Oldest log", "Newest log"]} rows={d.purges.map((p) => [p.id, date(p.day), p.made_by_name, p.papers, p.paper_from ? date(p.paper_from) : "", p.paper_to ? date(p.paper_to) : "", p.logs, p.log_from ? date(p.log_from) : "", p.log_to ? date(p.log_to) : ""])} />
+      <p>This deletes the data of old papers, the words of old letters, and old look logs. It needs two people. It keeps only the count and the oldest and newest day of what was deleted.</p>
+      <Act type="records.purge" title="Delete papers, letters and old look logs past their date" fields={[]} button="Ask a second person" />
+      <Table heads={["Number", "Day", "Asked by", ">Papers", "Oldest paper", "Newest paper", ">Letters", ">Logs", "Oldest log", "Newest log"]} rows={d.purges.map((p) => [p.id, date(p.day), p.made_by_name, p.papers, p.paper_from ? date(p.paper_from) : "", p.paper_to ? date(p.paper_to) : "", p.letters, p.logs, p.log_from ? date(p.log_from) : "", p.log_to ? date(p.log_to) : ""])} />
+      <h3>Letters whose words were deleted</h3>
+      <Table heads={["In deletion", "Letter", "Kind", "Whose", "Written", "Sent", "Kept until"]} rows={d.deleted.map((x) => [x.purge, x.letter, x.kind, x.customer ?? "", date(x.day), date(x.sent), date(x.keep_until)])} />
     </section>
     <section><h2>Papers</h2>
       <Table heads={["Number", "About", "Name", "Day", "Type", "Size", "Keep until", "Fingerprint"]} rows={d.documents.map((x) => [x.id, x.about ?? "", x.deleted ? <span className="gone">deleted</span> : x.name, date(x.day), x.type, x.size, x.keep_until ? date(x.keep_until) : "No date", x.sha256.slice(0, 16) + "…"])} />
@@ -363,7 +366,7 @@ export default webArea({
     "plan.write": "Write a new version of a safety plan", "plan.yes": "Say yes to a safety plan this year", "drill.log": "Record a drill", "call.add": "Add a person to the call list", "call.drop": "Take a person off the call list", "robbery.form": "Give a teller a robbery form",
     "course.add": "Add a training course", "course.done": "Record a course that a person did", "away.add": "Book two weeks away", "stafffile.set": "Record a background check date",
     "supplier.add": "Add a supplier", "supplier.exit": "Change a supplier's exit plan", "supplier.check": "Record the yearly supplier check", "supplier.soc": "Keep a supplier's safety report (SOC)",
-    "hold.start": "Start a legal hold", "hold.end": "Lift a legal hold", "records.purge": "Delete papers and old look logs past their date",
+    "hold.start": "Start a legal hold", "hold.end": "Lift a legal hold", "records.purge": "Delete papers, letters and old look logs past their date",
     "concern.answer": "Answer a report from the code word",
     "sign.check": "Check an insurance sign at a window",
     "safety.set": "Change a safety watch setting", "update.add": "Add a line to the update log", "house.outside.add": "Record an outside security test",

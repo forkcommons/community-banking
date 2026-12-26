@@ -3,6 +3,7 @@ import { addBusinessDays, addDays, dec, earlyPenalty, GL, nightInterest, RuleErr
 import type { Cents, Day } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, date, def, from, id, money, rate, TELLERS, text } from "../define.ts";
+import { giveHome } from "./cash/helpers.ts";
 import { canDeposit, into, nextNo, no, openDeposit, publicMoneyOk } from "../work.ts";
 import type { Ctx } from "../ledger.ts";
 import { cashOf, getDeposit, mustHave, post } from "../ledger.ts";
@@ -43,6 +44,7 @@ export default area({ id: "accounts", commands: {
       await guard(c, { what: "customer", name: x.name, customer: cid, kind: x.kind, born: x.born ?? null, address: x.address ?? null });
       await c.q.query("insert into customer (id, name, kind, tax_secret, tax_last4, born, address, phone, email, naics, insider, linked_to, since) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
         [cid, x.name, x.kind, x.taxId ? hide(x.taxId) : null, x.taxId?.slice(-4) ?? null, x.born ?? null, x.address ?? null, x.phone ?? null, x.email ?? null, x.naics ?? null, x.insider, root, c.day]);
+      await giveHome(c.q, cid, c.staff);
       return { customer: cid };
     },
   }),
