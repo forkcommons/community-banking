@@ -634,7 +634,7 @@ test("314(a) finds loan accounts, middle names, transfer payees, and more than 3
   await loan(b, kira, { amount: 1_000_000, count: 60, dueDay: 10 });
   const sam = await customer(b, "Sam Quintero");
   const sAcct = await funded(b, sam, "checking", 1_000_000);
-  await tx(b.pool, async (q) => { const c: Ctx = { q, bank: b, day: D, staff: "system", command: null }; for (let i = 0; i < 305; i++) await post(c, { kind: "check-in", memo: `Many ${i}`, customer: sam }, [[GL.checksOut, 1000], [sAcct, -1000]]); });
+  await tx(b.pool, async (q) => { const c: Ctx = { q, bank: b, day: D, staff: "system", command: null }; for (let i = 0; i < 305; i++) await post(c, { kind: "transfer-in", memo: `Many ${i}`, customer: sam }, [[GL.fed, 1000], [sAcct, -1000]]); });
   const sender = await customer(b, "Mina Marchetti");
   const sendAcct = await funded(b, sender, "checking", 2_000_000);
   await ok(b, "teller", "transfer.send", { deposit: sendAcct, name: "Pablo Okonjo", routing: routing("99000099"), account: "5550101", type: "checking", amount: 50_000 });
