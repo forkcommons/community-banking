@@ -377,7 +377,7 @@ async function practiceDay(k: PracticeKit): Promise<void> {
   if (soon && k.dice.next() < 0.3) await k.act("demo-teller", "customer.change", { customer: soon, phone: `303-555-01${String(k.dice.int(10, 99))}` }, false);
 }
 async function practiceEnd(k: PracticeKit): Promise<void> {
-  const last = await one<{ day: Day }>(k.b.pool, "select max(day) day from change where day < (select day from bank_day)");
+  const last = await one<{ day: Day }>(k.b.pool, "select max(day) as day from change where day < (select day from bank_day)");
   if (last?.day) await k.act("demo-compliance", "change.review", { day: last.day }, false);
   // The board member has not signed yet, so that a visitor can.
   await k.act("demo-manager", "rights.sign", {});
