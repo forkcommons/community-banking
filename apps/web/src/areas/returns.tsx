@@ -117,7 +117,7 @@ function Parent(): ReactNode {
     <Act type="parent.event" title="Record a change in the owner company" fields={[{ name: "kind", label: "Kind of change", kind: "choice", options: d.eventKinds }, { name: "name", label: "What happened" }, { name: "day", label: "Day", kind: "date", value: d.day }, { name: "note", label: "Note", optional: true }]} />
     <h2>A paper of each form to print (draft)</h2>
     <p className="note">Each paper is marked DRAFT and is not filed. The program fills what it knows; staff type the rest.</p>
-    {(["Y-6", "Y-9SP", "Y-10"] as const).map((f) => { const p = d.papers[f]; return <details key={f} open={f === "Y-6"} className="act no-print-open">
+    {(["Y-6", "Y-9SP", "Y-10"] as const).map((f) => { const p = d.papers[f]; return <details key={f} open={f === "Y-6"}>
       <summary>{p.title} ({p.period})</summary>
       <article className="paper">
         <p className="say wait">{p.draft}</p>
