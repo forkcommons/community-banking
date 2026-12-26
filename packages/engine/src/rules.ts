@@ -9,7 +9,7 @@ export type Kind = "bank" | "cu" | "npo" | "city";
 export const KINDS: readonly Kind[] = ["bank", "cu", "npo", "city"];
 export const KIND_NAME: Record<Kind, string> = { bank: "Community bank", cu: "Credit union", npo: "Nonprofit-owned bank", city: "City bank (extra)" };
 
-export interface Rule { id: string; kinds: Kind[]; name: string; plain: string; unit: "percent" | "cents" | "days" | "yes"; value: string; from: Day; to: Day | null; cite: string; url: string }
+export interface Rule { id: string; kinds: Kind[]; name: string; plain: string; unit: "percent" | "cents" | "days" | "calendar days" | "months" | "yes"; value: string; from: Day; to: Day | null; cite: string; url: string }
 const cfr = (s: string): string => `https://www.ecfr.gov/current/title-12/section-${s}`;
 const START = "2026-01-01", BANKS: Kind[] = ["bank", "npo", "city"], ALL: Kind[] = [...KINDS];
 const r = (id: string, kinds: Kind[], name: string, plain: string, unit: Rule["unit"], value: string, cite: string, url: string, from: Day = START, to: Day | null = null): Rule => ({ id, kinds, name, plain, unit, value, from, to, cite, url });
@@ -27,8 +27,19 @@ export const RULES: readonly Rule[] = [
   r("public-cover", BANKS, "Safe bonds to protect public money", "Government deposits above the insured amount need this much in safe bonds.", "percent", "102", "Colorado law 11-10.5-107(5)", "https://colorado.public.law/statutes/crs_11-10.5-107"),
   r("public-insured", BANKS, "Insured part of public money", "$250,000 for checking and $250,000 for savings, for each government customer in its own state.", "cents", "50000000", "12 CFR 330.15", cfr("330.15")),
   r("no-public-money", ["cu"], "No city money", "Colorado cities must use banks or savings and loans.", "yes", "1", "Colorado law 24-75-603", "https://colorado.public.law/statutes/crs_24-75-603"),
-  r("check-first", ALL, "First part of a check", "The customer can use this much on the next business day.", "cents", "27500", "12 CFR 229.10(c)(1)(vii)", cfr("229.10")),
+  r("check-first", ALL, "First part of a check", "The customer can use this much on the next business day. It is for all checks of one customer on one day.", "cents", "27500", "12 CFR 229.10(c)(1)(vii)", cfr("229.10")),
   r("check-days", ALL, "The rest of a check", "The customer can use the rest after this many business days.", "days", "2", "12 CFR 229.12(b)", cfr("229.12")),
+  r("check-new-first", ALL, "First part of a check in a new account", "In the first 30 days of an account, the customer can use this much of the checks that come in one day on the next business day.", "cents", "672500", "12 CFR 229.13(a)(1)(ii)", cfr("229.13")),
+  r("check-new-days", ALL, "New account days", "An account is new for this many calendar days after it opens.", "calendar days", "30", "12 CFR 229.13(a)(2)", cfr("229.13")),
+  r("check-new-longest", ALL, "Longest hold in a new account", "The rest of a new account's check deposit is free after this many business days.", "days", "9", "12 CFR 229.13(a)(1)(ii)", cfr("229.13")),
+  r("check-large", ALL, "Large check deposit", "Checks of one customer above this much in one banking day can be held longer.", "cents", "672500", "12 CFR 229.13(b)", cfr("229.13")),
+  r("check-longest", ALL, "Longest hold for a check to another bank", "With an exception, a local check can be held for this many business days: 2 days plus up to 5 more.", "days", "7", "12 CFR 229.13(h)(4)", cfr("229.13")),
+  r("check-own-extra", ALL, "Longest hold for a check of our bank", "With an exception, a check drawn on our bank can be held for this many business days: next day plus up to 1 more.", "days", "2", "12 CFR 229.13(h)(4)", cfr("229.13")),
+  r("check-repeat-days", ALL, "Repeated overdrafts", "The account was below zero on this many banking days in the last six months.", "days", "6", "12 CFR 229.13(d)(1)", cfr("229.13")),
+  r("check-repeat-large", ALL, "Large repeated overdrafts", "The account was below zero by this much or more on two banking days in the last six months.", "cents", "672500", "12 CFR 229.13(d)(2)", cfr("229.13")),
+  r("check-repeat-months", ALL, "How long the overdraft rule lasts", "Longer holds can apply for this many months after the last overdraft.", "months", "6", "12 CFR 229.13(d)", cfr("229.13")),
+  r("check-stop-months", ALL, "How long a stop lasts", "A customer's stop on a payment lasts for this many months. The customer can renew it in writing.", "months", "6", "UCC 4-403(b)", "https://www.law.cornell.edu/ucc/4/4-403"),
+  r("check-stale-months", ALL, "A check that is too old", "A bank does not have to pay a check presented more than this many months after its date. Certified checks are different.", "months", "6", "UCC 4-404", "https://www.law.cornell.edu/ucc/4/4-404"),
   r("cash-report", ALL, "Large cash report", "Report a person who uses more than this much cash in one day.", "cents", "1000000", "31 CFR 1010.311", "https://www.ecfr.gov/current/title-31/section-1010.311"),
   r("tax-form", ALL, "Interest tax form", "Send a form 1099-INT for this much interest or more in a year.", "cents", "1000", "IRS instructions for Form 1099-INT", "https://www.irs.gov/instructions/i1099int"),
 ];

@@ -1,11 +1,11 @@
 // Customers, their accounts, and money that moves at the window.
-import { addBusinessDays, addDays, dec, earlyPenalty, GL, nightInterest, RuleError, ruleOn, toCents, usd } from "@cb/engine";
+import { addDays, dec, earlyPenalty, GL, nightInterest, RuleError, toCents, usd } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, date, def, from, id, money, rate, TELLERS, text } from "../define.ts";
 import { into, nextNo, no, openDeposit, publicMoneyOk } from "../work.ts";
 import { cashOf, getDeposit, mustHave, post } from "../ledger.ts";
-import { loadRules, many, one } from "../db.ts";
+import { many, one } from "../db.ts";
 import { notePaid } from "../close.ts";
 import { hide } from "../secrets.ts";
 import { area, guard } from "../registry.ts";
@@ -66,20 +66,6 @@ export default area({ id: "accounts", commands: {
     second: (c, x) => (x.amount > c.bank.cfg.tellerLimit ? `More than ${usd(c.bank.cfg.tellerLimit)} in cash needs a second person.` : null),
     run: async (c, x) => { const d = await getDeposit(c, x.deposit); mustHave(d, x.amount); return { entry: await post(c, { kind: "cash-out", memo: "Cash withdrawal", customer: d.customer }, [[d.id, x.amount], [await cashOf(c), -x.amount]]) }; },
   }),
-  "check.in": def({
-    title: "Check deposit", who: TELLERS, input: z.strictObject({ deposit: id, amount: money }),
-    run: async (c, x) => {
-      const d = await getDeposit(c, x.deposit);
-      if (d.type === "certificate") throw new RuleError("You cannot add money to a certificate.");
-      const rules = await loadRules(c.q, c.bank.cfg.kind), first = Number(ruleOn(rules, "check-first", c.bank.cfg.kind, c.day)!.value), days = Number(ruleOn(rules, "check-days", c.bank.cfg.kind, c.day)!.value);
-      // The first part is for all checks of the customer on one day, not for each check.
-      const before = (await one<{ n: Cents }>(c.q, "select coalesce(sum(-l.amount), 0)::bigint n from entry e join line l on l.entry = e.id join deposit d on d.id = l.acct where e.kind = 'check-in' and e.day = $1 and d.customer = $2 and not exists (select 1 from entry u where u.undoes = e.id)", [c.day, d.customer]))!.n;
-      const entry = await into(c, d, x.amount, "check-in", "Check deposit"), early = Math.min(x.amount, Math.max(0, first - before)), next = addBusinessDays(c.day, 1), rest = addBusinessDays(c.day, days);
-      if (early > 0) await c.q.query("insert into hold (deposit, amount, until, why, entry) values ($1,$2,$3,'Check deposit',$4)", [d.id, early, next, entry]);
-      if (x.amount > early) await c.q.query("insert into hold (deposit, amount, until, why, entry) values ($1,$2,$3,'Check deposit',$4)", [d.id, x.amount - early, rest, entry]);
-      return { entry, free: [{ on: next, amount: early }, { on: rest, amount: x.amount - early }] };
-    },
-  }),
   "move": def({
     title: "Move money between accounts", who: TELLERS, input: z.strictObject({ from: id, to: id, amount: money }),
     run: async (c, x) => {
@@ -98,6 +84,7 @@ export default area({ id: "accounts", commands: {
       const e = await one<{ id: number; day: Day; kind: string; memo: string; customer: string }>(c.q, "select id, day, kind, memo, customer from entry where id = $1", [x.entry]);
       if (!e || !UNDO.has(e.kind)) throw new RuleError("Only cash, checks and moves can be undone here. Undo a loan payment on the loan's page.");
       if (await one(c.q, "select 1 from entry where undoes = $1", [x.entry])) throw new RuleError("That entry was undone before.");
+      if (e.kind === "check-in" && await one(c.q, "select 1 from check_item where entry = $1 and state <> 'taken'", [x.entry])) throw new RuleError("This check is on its way to another bank or was collected. Use “A check came back” instead.");
       const lines = await many<{ acct: string; amount: Cents }>(c.q, "select acct, amount from line where entry = $1 order by acct", [x.entry]);
       for (const l of lines) if (/^A-/.test(l.acct)) {
         const d = await getDeposit(c, l.acct);
