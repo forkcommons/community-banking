@@ -171,7 +171,7 @@ export default area({
   ],
   sequences: [
     "house_check_id_seq", "house_test_id_seq", "house_key_id_seq", "house_visit_id_seq", "house_shred_id_seq", "house_desk_id_seq",
-    "house_plan_id_seq", "house_drill_id_seq", "house_call_id_seq", "house_course_id_seq", "house_training_id_seq", "house_away_id_seq",
+    "house_plan_id_seq", "house_drill_id_seq", "house_backup_id_seq", "house_call_id_seq", "house_course_id_seq", "house_training_id_seq", "house_away_id_seq",
     "house_supplier_id_seq", "house_hold_id_seq", "house_purge_id_seq", "house_concern_id_seq", "house_window_id_seq",
     "house_update_id_seq", "house_outside_id_seq", "house_incident_id_seq", "house_code_id_seq",
   ],

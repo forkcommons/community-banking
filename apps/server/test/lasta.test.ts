@@ -444,17 +444,19 @@ test("P3: owners, signers, people who act and other rights are in the daily chan
     await second("teller", "deposit.owner", { deposit: acct, customer: bo, role: "joint" });
     await second("teller", "owner.remove", { deposit: acct, customer: bo, why: "Asked to be taken off" });
     assert.deepEqual((await lines("owners of an account")).map((l) => [l.id, l.old, l.new]), [[acct, null, `${bo} joint`], [acct, `${bo} joint`, null]]);
-    const biz = await customer(b, "Biz Shop", "business"), bacct = await open(b, biz, "business", 100_000);
+    const biz = await customer(b, "Biz Shop", "business");
+    await ok(b, "boss", "product.make", { id: "biz", template: "business" });
+    const bacct = await open(b, biz, "biz", 100_000);
     await second("teller", "signer.add", { deposit: bacct, name: "Sam Signer", limit: 50_000 });
     const signer = (await one<{ id: number }>(b.pool, "select id::int id from signer where deposit = $1", [bacct]))!.id;
     await second("teller", "signer.remove", { signer });
     assert.deepEqual((await lines("signers of an account")).map((l) => [l.id, l.old, l.new]), [[bacct, null, "Sam Signer up to 500.00"], [bacct, "Sam Signer up to 500.00", null]]);
-    const paper = (await ok<{ paper: number }>(b, "teller", "document.add", { customer: ann, name: "Power of attorney", type: "text/plain", data: Buffer.from("made up").toString("base64") })).paper;
+    const paper = (await ok<{ paper: number }>(b, "teller", "paper.add", { customer: ann, name: "Power of attorney", type: "text/plain", data: Buffer.from("made up").toString("base64") })).paper;
     await second("teller", "actor.add", { customer: ann, agent: bo, role: "attorney", may: "money", paper });
     const actor = (await one<{ id: number }>(b.pool, "select id::int id from cust_actor where customer = $1", [ann]))!.id;
     await second("teller", "actor.end", { actor, why: "Taken back" });
     assert.deepEqual((await lines("people who act for a customer")).map((l) => [l.id, l.old, l.new]), [[ann, null, `${bo} as attorney, may money`], [ann, `${bo} as attorney, may money`, null]]);
-    for (const type of ["deposit.owner", "owner.remove", "signer.add", "signer.remove", "actor.add", "actor.end", "death.joint", "death.estate", "death.report", "death.undo", "company.owners", "box.rentout", "online.invite", "online.close", "online.lock", "online.unlock", "key.give", "key.back", "member.add", "volunteer.add", "volunteer.end", "account.card"]) assert.ok(WATCHED[type] && COMMANDS[type], type);
+    for (const type of ["deposit.owner", "owner.remove", "signer.add", "signer.remove", "actor.add", "actor.end", "death.joint", "death.estate", "death.report", "death.wrong", "company.owners", "box.rentout", "online.invite", "online.close", "online.lock", "online.unlock", "key.give", "key.back", "member.add", "volunteer.add", "volunteer.end", "account.card"]) assert.ok(WATCHED[type] && COMMANDS[type], type);
     await clean(b);
   } finally { await b.pool.end(); }
 });

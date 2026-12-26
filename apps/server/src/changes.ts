@@ -93,7 +93,7 @@ export const WATCHED: Record<string, Watch> = {
   "deposit.owner": ownersOf, "owner.remove": ownersOf,
   "death.joint": list("owners of an account", "owner and other names", (x) => String(x["deposit"]), `select d.customer || ' first' || coalesce(', ' || (${OWNERS}), '') from deposit d where d.id = $1`, "deposit"),
   "death.estate": list("owners of an account", "accounts held", (x) => String(x["customer"]), "select string_agg(id, ', ' order by id) from deposit where customer = $1", "customer"),
-  "actor.add": actors, "death.report": actors, "death.undo": actors,
+  "actor.add": actors, "death.report": actors, "death.wrong": actors,
   "actor.end": {
     ...list("people who act for a customer", "who may act", (x) => `actor ${String(x["actor"])}`, `${ACTORS}(select customer from cust_actor where id = $1)`, "actor"),
     who: async (c, x) => (await one<{ customer: string }>(c.q, "select customer from cust_actor where id = $1", [x["actor"]]))?.customer ?? `actor ${String(x["actor"])}`,
