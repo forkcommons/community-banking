@@ -151,10 +151,12 @@ test("a home loan waits for the estimate, the closing paper and the right to can
   await numbers(l, "home-equity");
   await give(l, "loan-estimate");
   await yes(l);
+  await refused(b, "lender", "papers.sign", { loan: l }, /Loan Estimate is too new/);
+  await later(7);
   await refused(b, "lender", "papers.sign", { loan: l }, /Closing Disclosure first/);
   await give(l, "closing-disclosure");
-  await refused(b, "lender", "papers.sign", { loan: l }, /too new/);
-  await later(7);
+  await refused(b, "lender", "papers.sign", { loan: l }, /Closing Disclosure is too new/);
+  await later(3);
   await refused(b, "lender", "loan.fund", { loan: l, to: p.acct }, /not signed/);
   await ok(b, "lender", "papers.sign", { loan: l });
   await refused(b, "lender", "loan.fund", { loan: l, to: p.acct }, /right to cancel/);
@@ -179,7 +181,7 @@ test("military: the 36 percent cap stops a loan, and an older debt drops to 6 pe
   const r = await ok<{ givenBack: number }>(b, "lender", "loan.service-rate", { loan: l, from: specificDays(start, 1) });
   assert.ok(r.givenBack > 0);
   assert.equal(await bal(b, p.acct), before_ - r.givenBack); // a deposit is a debt of the bank: more money is more negative
-  assert.equal((await one<{ terms: { rate: string }; state: { rate?: string } }>(b.pool, "select terms, state from loan where id = $1", [l]))!.state.rate ?? "6", "6");
+  assert.equal((await one<{ rate: string }>(b.pool, "select data->>'rate' rate from loan_event where loan = $1 and type = 'rate'", [l]))!.rate, "6");
   await clean(b);
 });
 
