@@ -759,6 +759,8 @@ export default area({
     const out: { text: string; page: string; id?: string; bad?: boolean; who?: Role[] }[] = [];
     const a = await one<{ n: number }>(q, "select count(*)::int n from alert where status <> 'closed'");
     if (a!.n) out.push({ text: `${a!.n} crime alert${a!.n === 1 ? "" : "s"} to look at`, page: "crime", who: ["compliance", "auditor"] });
+    const cs = await one<{ n: number }>(q, "select count(*)::int n from case_file where status = 'open' and kind in ('sanctions', 'alert')");
+    if (cs!.n) out.push({ text: `${cs!.n} case${cs!.n === 1 ? "" : "s"} need${cs!.n === 1 ? "s" : ""} a decision`, page: "cases", who: ["compliance"] });
     const s = await one<{ n: number }>(q, "select count(*)::int n from sar where status = 'filed' and to_char(filed_day, 'YYYY') = $1", [day.slice(0, 4)]);
     out.push({ text: `Suspicious activity reports filed this year: ${s!.n}`, page: "reports", who: ["board"] });
     return out;
