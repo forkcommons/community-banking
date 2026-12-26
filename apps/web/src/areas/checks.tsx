@@ -230,6 +230,7 @@ function BackPage(): ReactNode {
       { name: "amount", label: "Exact amount (you can skip this)", kind: "money", optional: true },
       { name: "reason", label: "Why the customer stopped it" },
       { name: "written", label: "The customer gave this stop in writing", kind: "check" },
+      { name: "askConfirm", label: "If it was by phone: ask the customer to confirm it in writing. Without the writing it ends in 14 days", kind: "check", value: "yes" },
     ]} />
       <div className="stack"><Act type="stop.renew" title="Renew a stop for six more months" fields={[{ name: "stop", label: "Stop number in the list", kind: "number" }, { name: "written", label: "The customer renewed it in writing", kind: "check" }]} /><Act type="stop.confirm" title="Take the written confirmation of a voice stop" fields={[{ name: "stop", label: "Stop number in the list", kind: "number" }]} /><Act type="stop.cancel" title="Cancel a stop" fields={[{ name: "stop", label: "Stop number in the list", kind: "number" }]} /></div></div>
     <Table heads={["#", "Day", "Account", "Person", "Stop", "Reason", "Ends", ">Fee", "State"]} rows={d.stops.map((s) => [s.id, date(s.day), <Link page="people" id={s.deposit}>{s.deposit}</Link>, s.holder, what(s), s.reason, s.end_day === "9999-12-31" ? "No end" : date(s.end_day), full(s.fee), s.cancelled ? `Cancelled ${date(s.cancelled)}` : s.renewed_from ? `Renewed from ${s.renewed_from}` : "Open"])} />
