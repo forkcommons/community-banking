@@ -7,6 +7,7 @@ import { sha256 } from "../../secrets.ts";
 import { addTask, finishTask } from "../../shared.ts";
 import type { Ctx } from "../../ledger.ts";
 import { buildReport, draftCsv, formFor, isQuarterEnd, lastEndedOf, loadDefs, quarterEndOf } from "./form.ts";
+import { draftXbrl, hasTaxonomy, loadEdits } from "./edits.ts";
 import type { CheckResult, FormId, LineResult, ReportData, Unit } from "./form.ts";
 
 export interface QuarterRow {
@@ -69,7 +70,7 @@ export async function signReport(c: Ctx, id: number, fingerprint: string): Promi
 }
 
 export async function quarterRead(q: Q, bank: Bank, day: Day, want?: Day): Promise<{
-  period: Day; form: FormId; title: string; preview: boolean; lastEnded: Day; due: Day; unit: string; officialChecks: number; sendFormat: { accepted: string; public: string; missing: string } | null;
+  period: Day; form: FormId; title: string; preview: boolean; lastEnded: Day; due: Day; unit: string; officialChecks: number; xbrl: boolean; sendFormat: { accepted: string; public: string; missing: string } | null;
   periods: { period: Day; ended: boolean; saved: boolean; signed: boolean; version: number | null }[];
   versions: Omit<QuarterRow, "lines" | "checks">[]; view: QuarterView | null; report: ReportData;
   saved: boolean; id: number | null; signed_by: string | null; signed_day: Day | null; second_by: string | null; amends: number | null; fingerprint: string; changed: string[];
@@ -105,12 +106,17 @@ export async function quarterRead(q: Q, bank: Bank, day: Day, want?: Day): Promi
   }
   const view: QuarterView | null = latest && !preview ? { ...latest, report, saved: true } : null;
   const fingerprint = latest && !preview ? fingerprintOf(period, form, latest.lines, latest.checks) : fingerprintOf(period, form, report.lines, report.checks);
-  return { period, form, title: def.title, preview, lastEnded, due, unit, officialChecks: (def.validityChecks ?? []).length, sendFormat: def.sendFormat ?? null, periods, versions, view, report, saved, id: view?.id ?? null, signed_by: view?.signed_by ?? null, signed_day: view?.signed_day ?? null, second_by: view?.second_by ?? null, amends: view?.amends ?? null, fingerprint, changed };
+  return { period, form, title: def.title, preview, lastEnded, due, unit, officialChecks: (def.validityChecks ?? []).length + loadEdits(form).edits.length, xbrl: hasTaxonomy(form, period), sendFormat: def.sendFormat ?? null, periods, versions, view, report, saved, id: view?.id ?? null, signed_by: view?.signed_by ?? null, signed_day: view?.signed_day ?? null, second_by: view?.second_by ?? null, amends: view?.amends ?? null, fingerprint, changed };
 }
 
 export async function draftOf(q: Q, id: number): Promise<string | null> {
   const r = await one<{ form: FormId; lines: LineResult[] }>(q, "select form, lines from quarter_report where id = $1", [id]);
   return r ? draftCsv({ form: r.form, lines: r.lines }) : null;
+}
+/** The XBRL file of a saved 051 draft, when the program has the taxonomy of its quarter. */
+export async function xbrlOf(q: Q, id: number): Promise<string | null> {
+  const r = await one<QuarterRow>(q, "select * from quarter_report where id = $1 and form = '051'", [id]);
+  return r ? draftXbrl(r.period, r.lines) : null;
 }
 
 /** Saves a value that staff type for one line of a quarterly report and one quarter. An empty value clears it. Older values stay. */

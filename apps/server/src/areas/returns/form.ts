@@ -1,6 +1,7 @@
 // The public form lines, how each one is worked out from our books, and the edit checks.
 // No line and no code is written here: codes come from data/call-report-051.json and data/ncua-5300.json.
 import { readFileSync } from "node:fs";
+import { officialChecks } from "./edits.ts";
 import { add, addDays, BANK_WEIGHTS, bondQuote, bondValue, capitalRatios, CHART, curveYield, daysBetween, daysLate, dec, exposureClass, groupOf, lineDaysLate, MADE_UP_CURVE, parts, replay, replayLine, riskWeightedAssets, ruleOn, split, usd } from "@cb/engine";
 import type { Cents, CurvePoint, Day, ExposureClass, LineEvent, LineState, LineTerms, LoanEvent, LoanState, LoanTerms, Part } from "@cb/engine";
 import { csvRow } from "../../cells.ts";
@@ -798,9 +799,15 @@ export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, peri
   }
   const map = Object.fromEntries(lines.map((l) => [l.code, l]));
   return {
-    form, title: `${def.title}: ${bank.cfg.name}`, source: def.source, period, day: period < day ? period : day, schedules: def.schedules.map((s) => ({ id: s.id, name: s.name })), lines, checks: checksFor(form, map, c, prior), unplaced: c.unplaced, noPlace: c.noPlace(),
+    form, title: `${def.title}: ${bank.cfg.name}`, source: def.source, period, day: period < day ? period : day, schedules: def.schedules.map((s) => ({ id: s.id, name: s.name })), lines, checks: [...checksFor(form, map, c, prior), ...officialChecks(form, period, map, await signedEarlier(q, form, period))], unplaced: c.unplaced, noPlace: c.noPlace(),
     counts: { filled: lines.filter((l) => l.state === "filled").length, zero: lines.filter((l) => l.state === "zero").length, unknown: lines.filter((l) => l.state === "unknown").length },
   };
+}
+
+/** The lines of the newest signed report of each earlier quarter, for the checks that compare quarters. */
+async function signedEarlier(q: Q, form: FormId, period: Day): Promise<Map<Day, Record<string, LineResult>>> {
+  const rows = await many<{ period: Day; lines: LineResult[] }>(q, "select distinct on (period) period, lines from quarter_report where form = $1 and period < $2 and signed_by is not null order by period, version desc", [form, period]);
+  return new Map(rows.map((r) => [r.period, Object.fromEntries(r.lines.map((l) => [l.code, l]))]));
 }
 
 /** A plain CSV draft, with its unit written on every row. Money is in whole thousands for the 051 and whole dollars for the 5300. */

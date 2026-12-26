@@ -47,6 +47,20 @@ async function floodNotice(c: Ctx, idNo: number, customer: string, what: string)
 const linePayment = (limit: Cents, rate: string, t: { minPercent: string; minAmount: Cents }): Cents => Math.max(t.minAmount, Math.ceil((limit * (Number(rate) / 12 + Number(t.minPercent))) / 100));
 
 /** A home equity line. Its numbers are written before the yes or no and then stay; the answers may still be written once. */
+// Ethnicity, race and sex by 12 CFR 1003 Appendix B. "not-given" is "information not provided" on an application by mail, internet or telephone.
+// "seen" names what the lender noted by sight or surname, which the rule asks for when the applicant does not say it in person (or by video).
+const answers = {
+  ethnicity: z.enum(["hispanic", "not-hispanic", "both", "not-given"]), race: z.enum(["native", "asian", "black", "pacific", "white", "more", "not-given"]), sex: z.enum(["female", "male", "both", "not-given"]),
+  races: z.array(z.enum(["native", "asian", "black", "pacific", "white"])).min(1).max(5).optional(),
+  taken: z.enum(["in-person", "remote"]).default("remote"), seen: z.array(z.enum(["ethnicity", "race", "sex"])).optional(),
+};
+const MARITAL = z.enum(["married", "unmarried", "separated", "not-given"]);
+function checkAnswers(x: { ethnicity: string; race: string; sex: string; taken: string; seen?: string[] | undefined }): void {
+  if (x.taken === "in-person" && [x.ethnicity, x.race, x.sex].includes("not-given")) throw new RuleError("The application was taken in person. What the applicant does not say is noted by sight or surname: choose it and mark it as noted.");
+  if (x.seen?.length && x.taken !== "in-person") throw new RuleError("Sight or surname is used only for an application taken in person.");
+  if ((x.seen?.includes("ethnicity") && x.ethnicity === "both") || (x.seen?.includes("sex") && x.sex === "both")) throw new RuleError("By sight or surname, choose one.");
+}
+
 async function homeLine(c: Ctx, line: string, table: "line_file" | "line_fair"): Promise<LineRow> {
   const l = await getLine(c, line);
   if (l.kind !== "home") throw new RuleError("These questions are only for a home equity line.");
@@ -338,13 +352,21 @@ export default area({
     }),
     "fair.answers": def({
       title: "Write the fair-treatment answers", who: ["lender", "operations"], hide: (x) => ({ loan: x.loan, answers: "(kept apart)" }),
-      input: z.strictObject({ loan: id, ethnicity: z.enum(["hispanic", "not-hispanic", "not-given"]), race: z.enum(["native", "asian", "black", "pacific", "white", "more", "not-given"]), sex: z.enum(["female", "male", "not-given"]), marital: z.enum(["married", "unmarried", "separated", "not-given"]), races: z.array(z.enum(["native", "asian", "black", "pacific", "white"])).min(1).max(5).optional() }),
+      input: z.strictObject({ loan: id, ...answers, marital: MARITAL, co: z.strictObject(answers).optional() }),
       run: async (c, x) => {
         const l = await getLoan(c, x.loan), f = await fileOf(c.q, x.loan);
-        if (f?.use !== "buy-home" && f?.use !== "refinance-home") throw new RuleError("These questions are only for a loan to buy or refinance the home that the borrower lives in.");
+        if (f?.use !== "buy-home" && f?.use !== "refinance-home" && f?.use !== "home-equity") throw new RuleError("These questions are only for a loan to buy or refinance a home, or a home equity loan.");
+        checkAnswers(x);
+        const other = await one<{ born: Day | null }>(c.q, "select c.born from app_party a join customer c on c.id = a.customer where a.loan = $1 and a.role = 'co' order by a.added, a.customer limit 1", [l.id]);
+        let co: object | null = null;
+        if (x.co) {
+          if (!other) throw new RuleError("This application has no co-borrower. Add the person first.");
+          checkAnswers(x.co);
+          co = { ethnicity: x.co.ethnicity, race: x.co.race, sex: x.co.sex, races: x.co.race === "more" ? x.co.races : undefined, taken: x.co.taken, seen: x.co.seen, age: other.born ? Math.floor(daysBetween(other.born, f.asked) / 365.25) : null };
+        }
         const born = (await one<{ born: Day | null }>(c.q, "select born from customer where id = $1", [l.customer]))?.born;
-        await c.q.query("insert into app_fair (loan, ethnicity, race, sex, marital, age, day, races) values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (loan) do update set ethnicity = $2, race = $3, sex = $4, marital = $5, age = $6, day = $7, races = $8",
-          [l.id, x.ethnicity, x.race, x.sex, x.marital, born ? Math.floor(daysBetween(born, f.asked) / 365.25) : null, c.day, x.race === "more" && x.races ? x.races.join(",") : null]);
+        await c.q.query("insert into app_fair (loan, ethnicity, race, sex, marital, age, day, races, taken, seen, co) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) on conflict (loan) do update set ethnicity = $2, race = $3, sex = $4, marital = $5, age = $6, day = $7, races = $8, taken = $9, seen = $10, co = coalesce($11, app_fair.co)",
+          [l.id, x.ethnicity, x.race, x.sex, x.marital, born ? Math.floor(daysBetween(born, f.asked) / 365.25) : null, c.day, x.race === "more" && x.races ? x.races.join(",") : null, x.taken, x.seen?.join(",") || null, co]);
         return { loan: l.id };
       },
     }),
@@ -367,12 +389,13 @@ export default area({
     }),
     "line.answers": def({
       title: "Write the fair-treatment answers of a home equity line", who: ["lender", "operations"], hide: (x) => ({ line: x.line, answers: "(kept apart)" }),
-      input: z.strictObject({ line: id, ethnicity: z.enum(["hispanic", "not-hispanic", "not-given"]), race: z.enum(["native", "asian", "black", "pacific", "white", "more", "not-given"]), sex: z.enum(["female", "male", "not-given"]), marital: z.enum(["married", "unmarried", "separated", "not-given"]), races: z.array(z.enum(["native", "asian", "black", "pacific", "white"])).min(1).max(5).optional() }),
+      input: z.strictObject({ line: id, ...answers, marital: MARITAL }),
       run: async (c, x) => {
+        checkAnswers(x);
         const l = await homeLine(c, x.line, "line_fair");
         const born = (await one<{ born: Day | null }>(c.q, "select born from customer where id = $1", [l.customer]))?.born;
-        await c.q.query("insert into line_fair (line, ethnicity, race, sex, marital, age, day, races) values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (line) do update set ethnicity = $2, race = $3, sex = $4, marital = $5, age = $6, day = $7, races = $8",
-          [l.id, x.ethnicity, x.race, x.sex, x.marital, born ? Math.floor(daysBetween(born, l.asked) / 365.25) : null, c.day, x.race === "more" && x.races ? x.races.join(",") : null]);
+        await c.q.query("insert into line_fair (line, ethnicity, race, sex, marital, age, day, races, taken, seen) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict (line) do update set ethnicity = $2, race = $3, sex = $4, marital = $5, age = $6, day = $7, races = $8, taken = $9, seen = $10",
+          [l.id, x.ethnicity, x.race, x.sex, x.marital, born ? Math.floor(daysBetween(born, l.asked) / 365.25) : null, c.day, x.race === "more" && x.races ? x.races.join(",") : null, x.taken, x.seen?.join(",") || null]);
         return { line: l.id };
       },
     }),

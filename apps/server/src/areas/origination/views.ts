@@ -92,7 +92,10 @@ export function fairReads({ read, log, today, need }: Tools): void {
 export const SMALL = 20;
 export async function fairGroups(q: Q): Promise<{ by: string; group: string; applications: number; yes: number; no: number; days: number | null; rate: number | null; small: boolean }[]> {
   const rows = await many<{ ethnicity: string; race: string; sex: string; age: number | null; outcome: string | null; days: number | null; rate: number }>(q,
-    "select x.ethnicity, x.race, x.sex, x.age, f.outcome, (f.decided - f.asked) days, (l.terms->>'rate')::float8 rate from app_fair x join app_file f on f.loan = x.loan join loan l on l.id = x.loan where not exists (select 1 from loan_help h where h.new_loan = l.id)");
+    // Home equity lines count too: a line that was opened is a yes and a declined one is a no.
+    `select x.ethnicity, x.race, x.sex, x.age, f.outcome, (f.decided - f.asked) days, (l.terms->>'rate')::float8 rate from app_fair x join app_file f on f.loan = x.loan join loan l on l.id = x.loan where not exists (select 1 from loan_help h where h.new_loan = l.id)
+     union all
+     select x.ethnicity, x.race, x.sex, x.age, case when l.status = 'declined' then 'no' when l.status in ('open','closed','lost') then 'yes' end, (l.decided - l.asked) days, (l.terms->>'rate')::float8 rate from line_fair x join credit_line l on l.id = x.line`);
   const out: Awaited<ReturnType<typeof fairGroups>> = [], mean = (xs: number[]): number | null => (xs.length ? Math.round((100 * xs.reduce((a, b) => a + b, 0)) / xs.length) / 100 : null);
   const by: [string, (r: (typeof rows)[number]) => string][] = [["Race", (r) => r.race], ["Ethnicity", (r) => r.ethnicity], ["Sex", (r) => r.sex], ["Age", (r) => (r.age === null ? "not known" : r.age >= 62 ? "62 or older" : "under 62")]];
   for (const [name, key] of by) {

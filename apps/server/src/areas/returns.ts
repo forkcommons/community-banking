@@ -10,7 +10,7 @@ import type { Q } from "../db.ts";
 import { area } from "../registry.ts";
 import type { Tools } from "../registry.ts";
 import { draftCsv, formFor, homePlaces, loanGroup, typedLoanTotals } from "./returns/form.ts";
-import { draftOf, makeDraft, quarterRead, setTyped, signReport } from "./returns/quarter.ts";
+import { draftOf, makeDraft, quarterRead, setTyped, signReport, xbrlOf } from "./returns/quarter.ts";
 import { communityRead, INCOME_OPTIONS, isPlace, REVENUE_OPTIONS } from "./returns/community.ts";
 import { EVENT_KINDS, eventLabel, ownerCompanyOnly, parentFill, parentRead, parentSend, parentSendEvent } from "./returns/parent.ts";
 import { columnsOf, movingRead, parseCsv } from "./returns/moving.ts";
@@ -151,7 +151,7 @@ export default area({
     t.read("returns/quarter", [...BOARD], async (b, _w, r) => {
       const d = await t.today(b), x = await quarterRead(b.pool, b, d, r.query["period"] as Day | undefined);
       return {
-        period: x.period, form: x.form, title: x.title, preview: x.preview, lastEnded: x.lastEnded, due: x.due, unit: x.unit, officialChecks: x.officialChecks, sendFormat: x.sendFormat, periods: x.periods,
+        period: x.period, form: x.form, title: x.title, preview: x.preview, lastEnded: x.lastEnded, due: x.due, unit: x.unit, officialChecks: x.officialChecks, xbrl: x.xbrl, sendFormat: x.sendFormat, periods: x.periods,
         versions: x.versions, report: x.report, saved: x.saved, id: x.id, signed_by: x.signed_by, signed_day: x.signed_day, second_by: x.second_by, amends: x.amends, fingerprint: x.fingerprint,
         formTitle: formFor(b.cfg.kind) === "5300" ? "NCUA 5300" : "FFIEC 051"
       };
@@ -161,6 +161,12 @@ export default area({
       if (!csv) t.need(undefined, "quarterly report");
       await t.log(b, w.id, "took a quarterly draft file", r.params["id"]!);
       return reply.type("text/csv").header("content-disposition", `attachment; filename="quarterly-draft-${t.skip(r.params["id"])}.csv"`).send(csv);
+    });
+    t.read("returns/quarter/:id/draft.xbrl", ["manager", "operations", "compliance", "auditor"], async (b, w, r, reply) => {
+      const out = await xbrlOf(b.pool, t.skip(r.params["id"]));
+      if (!out) t.need(undefined, "XBRL draft: the program has no FFIEC taxonomy for this report");
+      await t.log(b, w.id, "took a quarterly draft file", r.params["id"]!);
+      return reply.type("application/xml").header("content-disposition", `attachment; filename="quarterly-draft-${t.skip(r.params["id"])}.xbrl"`).send(out);
     });
     t.read("returns/community", [...SEE], async (b) => communityRead(b.pool, b, await t.today(b)));
     t.read("returns/parent", [...BOARD], async (b, w, r) => {

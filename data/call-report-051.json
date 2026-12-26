@@ -10068,8 +10068,8 @@
   }
  ],
  "sendFormat": {
-  "accepted": "FFIEC Central Data Repository (CDR) accepts an XBRL instance document validated against the FFIEC Call Report taxonomy for the reporting period (CDR Help: Submit Instance Document; Test Submit runs edit validations; Download Taxonomy from the CDR public site).",
-  "public": "Read December 26, 2026 at https://cdr.ffiec.gov/cdr/Public/CDRHelp/CDRHelp.html and https://cdr.ffiec.gov/public/DownloadTaxonomy.aspx. The public Help names the XBRL instance document and taxonomy, but does not give the XML namespace/element layout in text; the taxonomy page loads its file list dynamically.",
-  "missing": "A CDR account and the current-quarter taxonomy package (no static public download link was returned on December 26, 2026). This prototype therefore writes a plain CSV draft with code, value and unit."
- }
+    "accepted": "FFIEC Central Data Repository (CDR) accepts an XBRL instance document validated against the FFIEC Call Report taxonomy for the reporting period (CDR Help: Submit Instance Document; Test Submit runs edit validations; Download Taxonomy from the CDR public site).",
+    "public": "The taxonomy is public: downloaded December 26, 2026 from https://cdr.ffiec.gov/public/DownloadTaxonomy.aspx (09/30/2026 v301 and 12/31/2026 v304). Instance rules: https://cdr.ffiec.gov/public/Files/CDR-Interchange-Specification.pdf. The program writes an XBRL instance draft for those two quarters.",
+    "missing": "A CDR account, the bank's RSSD number (the file has a stand-in), explanations for failed quality checks, and a check of the file by an XBRL processor or the CDR (not done)."
+  }
 }
