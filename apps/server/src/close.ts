@@ -9,6 +9,7 @@ import { addEvent, LOAN, moveLoan, payPartners, saveLoan } from "./loans.ts";
 import type { LoanRow } from "./loans.ts";
 import { AREAS } from "./registry.ts";
 import { sha256 } from "./secrets.ts";
+import { blockOn } from "./shared.ts";
 
 export async function notePaid(c: Ctx, deposits: string[], amounts: Cents[]): Promise<void> {
   await c.q.query("insert into interest_paid select d, $1, a from unnest($2::text[], $3::bigint[]) x(d, a) where a <> 0 on conflict (deposit, year) do update set amount = interest_paid.amount + excluded.amount", [yearOf(c.day), deposits, amounts]);
@@ -49,6 +50,7 @@ async function payLoans(c: Ctx): Promise<number> {
     if (due <= 0) continue;
     const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [l.autopay]);
     if (d?.status !== "open" || available(d) < due) continue; // it stays unpaid, and the late rules start
+    if (await blockOn(c, d.id, "out")) continue; // the same for a blocked account
     const entry = await moveLoan(c, l, pay(s, l.terms, due), l.autopay!, { kind: "loan-pay", memo: `Automatic payment, loan ${l.id}` });
     await addEvent(c, l.id, { type: "pay", day: c.day, amount: due }, l.autopay, entry);
     n++;
