@@ -104,7 +104,8 @@ export async function packetNumbers(q: Q, bank: Bank, day: Day, month: string): 
   // Counts only. The board sees how many reports went out, and never who they are about.
   const count = async (sql: string): Promise<number> => (await one<{ n: number }>(q, sql, [month]))!.n;
   const crime = await count("select count(*)::int n from sar where status = 'filed' and to_char(filed_day, 'YYYY-MM') = $1");
-  const complaints = await count("select count(*)::int n from cust_note where kind = 'complaint' and to_char(day, 'YYYY-MM') = $1");
+  // The complaint log, and complaint notes that are not in it. A note linked to an entry is that entry; an entry with no link covers the notes of its person and day.
+  const complaints = await count("select ((select count(*) from complaint where to_char(day, 'YYYY-MM') = $1) + (select count(*) from cust_note n where n.kind = 'complaint' and to_char(n.day, 'YYYY-MM') = $1 and not exists (select 1 from complaint q where q.note = n.id or (q.note is null and q.customer = n.customer and q.day = n.day))))::int n");
   const attacks = await count("select count(*)::int n from house_incident where to_char(found_at, 'YYYY-MM') = $1");
   const audits = (await one<{ n: number }>(q, "select count(*)::int n from audit_packet where to_char(made, 'YYYY-MM') = $1", [month]))!.n;
   const openFindings = (await one<{ n: number }>(q, "select count(*)::int n from finding where made <= $1 and (closed is null or closed > $1)", [asOf]))!.n;
@@ -131,7 +132,7 @@ async function auditFile(q: Q, p: { from_day: Day; to_day: Day; sample: { deposi
   if (file === "entries") return [["entry", "day", "kind", "memo", "undoes", "account", "gl", "amount_cents"], values(await many<Row>(q, "select e.id entry, e.day, e.kind, e.memo, e.undoes, l.acct account, a.gl, l.amount as amount_cents from entry e join line l on l.entry = e.id join acct a on a.id = l.acct where e.day between $1 and $2 order by e.id, l.acct", [p.from_day, p.to_day]))];
   if (file === "rights") {
     const { COMMANDS } = await import("../commands.ts");
-    const rows = await many<{ id: string; name: string; role: string; active: boolean }>(q, "select id, name, role, active from staff order by id");
+    const rows = await many<{ id: string; name: string; role: string; active: boolean }>(q, "select id, name, role, active from staff where id <> 'online' order by id");
     return [["staff", "name", "job", "active", "commands the job may start"], rows.map((r) => [r.id, r.name, r.role, r.active ? "yes" : "no", Object.entries(COMMANDS).filter(([, d]) => (d.who as Role[]).includes(r.role as Role)).map(([k]) => k).join(" ")])];
   }
   if (file === "changes") return [["key", "type", "status", "day", "made_by", "decided_by", "made_at"], values(await many<Row>(q, "select key, type, status, day, made_by, decided_by, made_at from command where day between $1 and $2 order by made_at, key", [p.from_day, p.to_day]))];

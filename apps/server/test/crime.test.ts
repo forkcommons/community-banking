@@ -316,11 +316,12 @@ test("fraud: alert, hold, loss with a second person, recovery, totals and a rule
   const done = await answer(b, "boss", asked.key, true);
   assert.equal(done.status, "done", done.error ?? "");
   assert.equal(await bal(b, GL.coFraud), 150_000);
-  await ok(b, "watch", "fraud.recover", { fraud: f.fraud, amount: 50_000, from: "cash" });
+  await ok(b, "watch", "fraud.recover", { fraud: f.fraud, amount: 30_000, from: "cash" });
+  await ok(b, "watch", "fraud.recover", { fraud: f.fraud, amount: 20_000 });
   assert.equal(await bal(b, GL.coFraud), 100_000);
   await ok(b, "watch", "fraud.close", { fraud: f.fraud, outcome: "Part came back." });
   const postings = await many<{ kind: string; amount: number }>(b.pool, "select kind, amount from fraud_posting where fraud = $1 order by id", [f.fraud]);
-  assert.deepEqual(postings, [{ kind: "loss", amount: 150_000 }, { kind: "recovery", amount: 50_000 }]);
+  assert.deepEqual(postings, [{ kind: "loss", amount: 150_000 }, { kind: "recovery", amount: 30_000 }, { kind: "recovery", amount: 20_000 }]);
   // A returned transfer makes a fraud alert from a rule at night.
   const rita = await customer(b, "Rule Rita");
   const ritaAcct = await open(b, rita, "checking", 100_000);
@@ -716,4 +717,14 @@ test("fraud recovery needs a second person, comes only from the alert account, a
   assert.equal((await answer(b, "boss2", wait.key, true)).status, "done");
   await ok(b, "watch", "fraud.close", { fraud: f.fraud, outcome: "Done." });
   await refused(b, "watch", "fraud.recover", { fraud: f.fraud, amount: 10_000, from: "cash" }, /closed/);
+});
+
+test("a teller sees that an account is blocked, but not that it is a sanctions case", async () => {
+  const x = await bank("crimesay", "bank", "2026-10-01");
+  try {
+    const who = await customer(x, "Sam Say"), acct = await open(x, who, "checking", 100_000);
+    await x.pool.query("insert into block (deposit, way, kind, why, from_day) values ($1,'both','sanctions','Sanctions case 5','2026-10-01')", [acct]);
+    const o = await act(x, "teller", "cash.out", { deposit: acct, amount: 1_000 });
+    assert.equal(o.status, "refused"); assert.match(o.error ?? "", /Ask the compliance officer/); assert.doesNotMatch(o.error ?? "", /anction/);
+  } finally { await x.pool.end(); }
 });

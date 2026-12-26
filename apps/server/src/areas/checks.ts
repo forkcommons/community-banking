@@ -9,7 +9,7 @@ import { available, DEPOSIT, getDeposit, post } from "../ledger.ts";
 import type { Ctx, DepositRow } from "../ledger.ts";
 import { loadRules, many, one } from "../db.ts";
 import type { Q } from "../db.ts";
-import { addDocument, addLetter, addTask, blockOn, finishTask } from "../shared.ts";
+import { NORMAL, addDocument, addLetter, addTask, blockOn, finishTask } from "../shared.ts";
 import { sha256 } from "../secrets.ts";
 import { unclear } from "../unclear.ts";
 import { windowReceipt } from "./cash/helpers.ts";
@@ -17,6 +17,8 @@ import { payBankCheck } from "./cash.ts";
 import { coverFromLine } from "./plans/lines.ts";
 import { takeFee, takeFeeEntry } from "../fees.ts";
 import { into } from "../work.ts";
+import { keepPaidCopies } from "./checks/picture.ts";
+import { noteChange } from "../limits.ts";
 import { area } from "../registry.ts";
 
 type CheckKind = "government" | "bank" | "own" | "other";
@@ -42,7 +44,7 @@ interface FileCheck { checkNo: string; account: string; amount: Cents; payee: st
 interface Portion { amount: Cents; until: Day; why: string }
 
 const WINDOW: Role[] = ["teller", "operations", "manager"];
-const ROUTE_DEFAULT = routingNumber("99000099");
+export const ROUTE_DEFAULT = routingNumber("99000099");
 const TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const hourText = (h: number): string => `${h % 12 === 0 ? 12 : h % 12}:00 ${h < 12 ? "AM" : "PM"}`;
 const settingOf = async (q: Q): Promise<Setting> => { await q.query("insert into check_setting default values on conflict (one) do nothing"); return (await one<Setting>(q, "select * from check_setting where one"))!; };
@@ -53,6 +55,9 @@ const checkNumber = async (c: Ctx): Promise<string> => String(1_000_000 + (await
 // Check numbers compare as numbers when they are all digits, so 0555 is the same check as 555.
 const normCheckNo = (s: string): string => { const t = s.trim(); return /^\d+$/.test(t) ? t.replace(/^0+(?=\d)/, "") : t; };
 const NORM = (col: string): string => `(case when ${col} ~ '^[0-9]+$' then coalesce(nullif(ltrim(${col}, '0'), ''), '0') else btrim(${col}) end)`;
+/** A routing or account number as it is compared: digits only, no leading zeros. The window, the file and online banking all use this. */
+export const bare = (s: string): string => s.replace(/\D/g, "").replace(/^0+/, "");
+const BARE = (col: string): string => `ltrim(regexp_replace(${col}, '\\D', '', 'g'), '0')`;
 const intOrNull = (s: string): number | null => { const t = s.trim(); if (!/^\d+$/.test(t)) return null; const n = BigInt(t); return n <= 2_147_483_647n ? Number(n) : null; };
 
 /** A new account is an account opened in the last 30 calendar days, unless each owner had another account in the bank for 30 days up to within 30 days before it opened (12 CFR 229.13(a)(2)). */
@@ -199,7 +204,7 @@ const ownLine = (c: Ctx, number: string, account: string, amount: Cents): FileCh
 
 /** An own-bank check put in at the window waits on a business list or for money, like a check in the daily file. */
 async function queueOwnCheck(c: Ctx, checkId: number, x: TakeInput): Promise<void> {
-  const drawer = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [x.account]);
+  const drawer = await one<DepositRow>(c.q, `${DEPOSIT} where ${BARE("d.number")} = $1`, [bare(x.account)]);
   if (!drawer || drawer.status !== "open" || drawer.type === "certificate") return;
   if (await stopped(c, drawer.id, { check: x.number })) return;
   if (await blockOn(c, drawer.id, "out")) return;
@@ -222,11 +227,11 @@ async function takeCheck(c: Ctx, x: TakeInput): Promise<{ entry: number; check: 
   const rows = await many<{ id: number; customer: string; state: string; redeposited: boolean; return_reason: string | null; routing: string; account: string; number_key: string | null; undone: boolean }>(c.q,
     "select id, customer, state, redeposited, return_reason, routing, account, number_key, (state = 'taken' and entry is not null and exists (select 1 from entry u where u.undoes = check_item.entry)) undone from check_item where amount = $1 order by id", [x.amount]);
   // A blank field is unknown, so it matches the same check even when only one deposit had it. Unknown fields only match for one customer.
-  const knownR = (r: string | null): string | null => (!r || r === ROUTE_DEFAULT ? null : r), knownA = (a: string | null): string | null => (!a || a === "00000000" ? null : a);
+  const knownR = (r: string | null): string | null => (!r || r === ROUTE_DEFAULT ? null : bare(r)), knownA = (a: string | null): string | null => (!a ? null : bare(a) || null);
   const wild = (a: string | null, b: string | null): boolean => a === null || b === null || a === b;
-  const nr = knownR(x.routing), na = knownA(x.account), nk = x.numberKey ?? null;
+  const nr = knownR(x.routing), na = knownA(x.account), knownN = (k: string | null | undefined): string | null => (k ? bare(k) || k : null), nk = knownN(x.numberKey);
   const real = rows.filter((p) => {
-    const pr = knownR(p.routing), pa = knownA(p.account), pk = p.number_key;
+    const pr = knownR(p.routing), pa = knownA(p.account), pk = knownN(p.number_key);
     if (!wild(pr, nr) || !wild(pa, na) || !wild(pk, nk)) return false;
     const allKnown = pr !== null && nr !== null && pa !== null && na !== null && pk !== null && nk !== null;
     if (p.customer !== d.customer && !allKnown) return false;
@@ -235,7 +240,7 @@ async function takeCheck(c: Ctx, x: TakeInput): Promise<{ entry: number; check: 
   if (real.some((p) => p.state !== "returned")) throw new RuleError("This check was deposited before.");
   if (real.length >= 2) throw new RuleError("A check can be deposited a second time only once.");
   if (x.kind === "own") {
-    const on = await one(c.q, `select 1 from on_us where account = $1 and amount = $2 and ${NORM("check_no")} = $3 and state in ('paid', 'decision', 'match', 'unclear') limit 1`, [x.account, x.amount, normCheckNo(x.number)]);
+    const on = await one(c.q, `select 1 from on_us where ${BARE("account")} = $1 and amount = $2 and ${NORM("check_no")} = $3 and state in ('paid', 'decision', 'match', 'unclear') limit 1`, [bare(x.account), x.amount, normCheckNo(x.number)]);
     if (on) throw new RuleError("This check was deposited before.");
   }
   const old = real[0] ?? null;
@@ -454,6 +459,11 @@ export default area({
       run: async (c, x) => {
         const r = await c.q.query("update check_item set reviewed = $2, reviewed_by = $3 where id = $1 and picture and reviewed is null", [x.check, c.day, c.staff]);
         if (!r.rowCount) throw new RuleError("There is no picture deposit with that number waiting for review.");
+        // An online deposit waits on a hold until this look at its pictures.
+        // Then the normal holds of the check count again.
+        await c.q.query(`with gone as (delete from hold where id in (select hold from online_deposit where check_item = $1) returning id)
+          insert into hold (deposit, amount, until, why, entry) select h.deposit, h.amount, h.until, h.why, h.entry from online_deposit o, jsonb_to_recordset(o.later) h(deposit text, amount bigint, until date, why text, entry bigint) where o.check_item = $1 and exists (select 1 from gone)`, [x.check]);
+        await finishTask(c, "online", `picture-${x.check}`);
         return { check: x.check };
       },
     }),
@@ -487,8 +497,8 @@ export default area({
             if (why) returned++; else paid++;
             continue;
           }
-          const dup = await one(c.q, `select 1 from on_us where account = $1 and ${NORM("check_no")} = $2 and amount = $3 and state in ('paid', 'decision', 'match', 'unclear') limit 1`, [line.account, normCheckNo(line.checkNo), line.amount]);
-          const ownDup = await one(c.q, "select 1 from check_item where kind = 'own' and account = $1 and amount = $2 and (number_key = $3 or number_key is null) and state in ('taken', 'paid') and not (state = 'taken' and entry is not null and exists (select 1 from entry u where u.undoes = check_item.entry)) limit 1", [line.account, line.amount, normCheckNo(line.checkNo)]);
+          const dup = await one(c.q, `select 1 from on_us where ${BARE("account")} = $1 and ${NORM("check_no")} = $2 and amount = $3 and state in ('paid', 'decision', 'match', 'unclear') limit 1`, [bare(line.account), normCheckNo(line.checkNo), line.amount]);
+          const ownDup = await one(c.q, `select 1 from check_item where kind = 'own' and ${BARE("account")} = $1 and amount = $2 and (number_key = $3 or number_key is null) and state in ('taken', 'paid') and not (state = 'taken' and entry is not null and exists (select 1 from entry u where u.undoes = check_item.entry)) limit 1`, [bare(line.account), line.amount, normCheckNo(line.checkNo)]);
           if (dup || ownDup) { await addOnUs(c, file.id, n, line, "returned", { reason: "Same check twice" }); returned++; continue; }
           let d = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [line.account]);
           if (!d) {
@@ -521,6 +531,7 @@ export default area({
           await addOnUs(c, file.id, n, line, "paid", { warning, deposit: d.id, entry });
           paid++;
         }
+        await keepPaidCopies(c);
         return { file: file.id, paid, returned, waiting, unclear: unclearCount };
       },
     }),
@@ -547,6 +558,7 @@ export default area({
           const entry = await payOnUs(c, o, d, `Check ${o.check_no} paid after a person said yes`);
           await c.q.query("update on_us set state = 'paid', entry = $2, reason = $3, decided_by = $4, decided = $5 where id = $1", [o.id, entry, reason, c.staff, c.day]);
           await finishTask(c, "checks", `on_us-${o.id}`);
+          await keepPaidCopies(c);
           return { item: o.id, state: "paid", entry };
         }
         const want = o.state === "decision" ? s.return_fee : 0;
@@ -645,6 +657,9 @@ export default area({
       title: "Set check limits and fees", who: BOSSES,
       input: z.strictObject({ matchHour: z.number().int().min(0).max(23).optional(), stopFee: z.number().int().min(0).max(10_000_000).optional(), returnFee: z.number().int().min(0).max(10_000_000).optional(), pictureLimitDay: money.optional(), pictureLimitItem: money.optional(), checkbookFee: z.number().int().min(0).max(10_000_000).optional() }),
       run: async (c, x) => {
+        const old = await setting(c);
+        for (const [field, was, next] of [["stop payment fee", old.stop_fee, x.stopFee], ["returned check fee", old.return_fee, x.returnFee], ["checkbook fee", old.checkbook_fee, x.checkbookFee]] as const)
+          if (next !== undefined) await noteChange(c, "fee", "checks", field, usd(was), usd(next));
         await c.q.query("update check_setting set match_hour = coalesce($1, match_hour), stop_fee = coalesce($2, stop_fee), return_fee = coalesce($3, return_fee), picture_limit_day = coalesce($4, picture_limit_day), picture_limit_item = coalesce($5, picture_limit_item), checkbook_fee = coalesce($6, checkbook_fee) where one",
           [x.matchHour ?? null, x.stopFee ?? null, x.returnFee ?? null, x.pictureLimitDay ?? null, x.pictureLimitItem ?? null, x.checkbookFee ?? null]);
         return { ...(await setting(c)) };
@@ -680,10 +695,39 @@ export default area({
       setting: await settingOf(b.pool),
       recent: await many(b.pool, "select o.*, c.name holder from on_us o left join deposit d on d.id = o.deposit left join customer c on c.id = d.customer where o.state in ('paid', 'returned') order by o.id desc limit 40"),
     }));
-    t.read("check-docs/:id", SEE, async (b, w, { params }, reply) => {
-      const d = t.need(await one<{ type: string; data: Buffer; name: string; check: number }>(b.pool, "select doc.type, doc.data, doc.name, i.id check from document doc join check_item i on i.front_doc = doc.id or i.back_doc = doc.id where doc.id = $1 limit 1", [t.skip(params["id"])]), "document");
-      await t.log(b, w.id, "looked at a check picture", `check-${d.check}`);
-      return reply.type(d.type).header("content-disposition", `inline; filename="check-picture-${params["id"]}.png"`).send(d.data);
+    t.read("check-docs/:id", SEE, async (b, w, { params, query }, reply) => {
+      const d = t.need(await one<{ type: string; data: Buffer; about: string; customers: string[] }>(b.pool, `select doc.type, doc.data, coalesce(doc.about, '') about, array[doc.customer] customers from document doc
+        where doc.id = $1 and doc.name <> 'deleted' and (exists (select 1 from check_item i where i.front_doc = doc.id or i.back_doc = doc.id) or exists (select 1 from on_us o where o.doc = doc.id))`, [t.skip(params["id"])]), "document");
+      await t.staffGate(b, w, d.customers, query, d.about);
+      await t.log(b, w.id, "looked at a check picture", d.about);
+      return reply.type(d.type).header("content-disposition", `inline; filename="check-${params["id"]}.${d.type === "application/pdf" ? "pdf" : d.type === "image/png" ? "png" : "jpg"}"`).send(d.data);
+    });
+    // Every paid check with its copy: by account, or by day, as far back as they go.
+    t.read("checks-paid", SEE, async (b, w, { query }) => {
+      const deposit = query["deposit"] ?? "", day = /^\d{4}-\d\d-\d\d$/.test(query["day"] ?? "") ? query["day"]! : null;
+      if (deposit) {
+        const owners = await many<{ customer: string }>(b.pool, "select customer from deposit where id = $1 union select customer from deposit_owner where deposit = $1", [deposit]);
+        await t.staffGate(b, w, owners.map((o) => o.customer), query, deposit);
+      }
+      await t.log(b, w.id, "looked at a list", deposit ? `paid checks of ${deposit}` : "paid checks");
+      const where = "o.state = 'paid' and o.deposit is not null and ($1 = '' or o.deposit = $1)", show = day ?? (deposit ? null : (await one<{ day: Day | null }>(b.pool, `select max(o.day) "day" from on_us o where ${where}`, [deposit]))!.day);
+      return {
+        day: show, deposit,
+        days: await many(b.pool, `select o.day, count(*)::int n, sum(o.amount)::bigint amount from on_us o where ${where} group by o.day order by o.day desc`, [deposit]),
+        rows: await many(b.pool, `select o.id, o.day, o.check_no, o.amount, o.payee, o.deposit, c.name holder, o.doc, i.back_doc from on_us o join deposit d on d.id = o.deposit join customer c on c.id = d.customer left join check_item i on i.id = o.check_item
+          where ${where} and ($2::date is null or o.day = $2) order by o.id desc limit ${t.PAGE} offset $3`, [deposit, show, t.skip(query["skip"])]),
+        total: (await one<{ n: number }>(b.pool, `select count(*)::int n from on_us o where ${where} and ($2::date is null or o.day = $2)`, [deposit, show]))!.n,
+      };
+    });
+    // The picture files that we made for other banks.
+    const FILES: Role[] = ["manager", "operations", "auditor"];
+    // The list shows only the last four digits of each account. The download is the whole file, and it goes in the look log.
+    const masked = (content: string): string => content.split("\n").map((line) => { const x = line.split("|"); if (x.length > 3) x[3] = `...${x[3]!.slice(-4)}`; return x.join("|"); }).join("\n");
+    t.read("checks-files", FILES, async (b) => ({ files: (await many<{ content: string }>(b.pool, "select id, day, items, amount, content from check_file where way = 'out' order by id desc limit 60")).map((f) => ({ ...f, content: masked(f.content) })) }));
+    t.read("checks-files/:id", FILES, async (b, w, { params }, reply) => {
+      const f = t.need(await one<{ content: string }>(b.pool, "select content from check_file where id = $1 and way = 'out'", [t.skip(params["id"])]), "file");
+      await t.log(b, w.id, "took a check picture file", params["id"]!);
+      return reply.type("text/plain").header("content-disposition", `attachment; filename="checks-${t.skip(params["id"])}.txt"`).send(f.content);
     });
   },
   proof: async (q) => {
@@ -743,6 +787,8 @@ export default area({
       await closeOnUs(c, o, s, closed);
       defaulted++;
     }
+    // Checks paid inside our bank tonight, and any older paid check without a copy.
+    await keepPaidCopies(c);
     let checksSent = 0, checksCollected = 0;
     if (n.businessDay) {
       // Earlier checks reach the Federal Reserve on the next business day.
@@ -774,7 +820,7 @@ export default area({
   },
   practice: {
     start: async (k) => {
-      const accts = await many<{ id: string }>(k.b.pool, "select d.id from deposit d join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings') order by md5(d.id) limit 2");
+      const accts = await many<{ id: string }>(k.b.pool, "select d.id from deposit d join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings')" + NORMAL + " order by md5(d.id) limit 2");
       for (const [i, a] of accts.entries()) {
         const first = 1001 + i * 200;
         await k.act("demo-teller", "checkbook.order", { deposit: a.id, first, last: first + 99 }, false);
@@ -789,7 +835,7 @@ export default area({
     },
     day: async (k) => {
       const d = k.dice, s = await settingOf(k.b.pool), bizDay = isBusinessDay(k.day);
-      const accts = await many<{ id: string; number: string; customer: string; free: Cents }>(k.b.pool, "select d.id, d.number, d.customer, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings') order by md5(d.id || $1) limit 16", [k.day]);
+      const accts = await many<{ id: string; number: string; customer: string; free: Cents }>(k.b.pool, "select d.id, d.number, d.customer, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings')" + NORMAL + " order by md5(d.id || $1) limit 16", [k.day]);
       const biz = await one<{ id: string; number: string; customer: string }>(k.b.pool, "select d.id, d.number, d.customer from deposit d join customer c on c.id = d.customer where c.name = 'Check Sample Business' and d.status = 'open' limit 1");
       const ranges = new Map<string, { first_no: number; last_no: number }[]>();
       for (const a of accts) ranges.set(a.id, await many<{ first_no: number; last_no: number }>(k.b.pool, "select first_no, last_no from checkbook where deposit = $1 order by id", [a.id]));
@@ -867,12 +913,12 @@ export default area({
     },
     end: async (k) => {
       const d = k.dice, s = await settingOf(k.b.pool);
-      const acct = await one<{ id: string; free: Cents }>(k.b.pool, "select d.id, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings') order by md5(d.id || $1) limit 1", [`end${k.day}`]);
+      const acct = await one<{ id: string; free: Cents }>(k.b.pool, "select d.id, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings')" + NORMAL + " order by md5(d.id || $1) limit 1", [`end${k.day}`]);
       if (!acct) return;
       // Leave one picture deposit for a visitor to review and one check that waits for a decision.
       const no = `E${k.day.replaceAll("-", "")}${d.int(100, 999)}`;
       await k.act("demo-teller", "check.picture", { deposit: acct.id, amount: Math.min(35_000, s.picture_limit_item), number: no, front: { data: TINY_PNG, type: "image/png", name: `front ${no}.png` }, back: { data: TINY_PNG, type: "image/png", name: `back ${no}.png` } }, false);
-      const accts = await many<{ id: string }>(k.b.pool, "select d.id from deposit d join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings') order by d.id limit 1");
+      const accts = await many<{ id: string }>(k.b.pool, "select d.id from deposit d join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings')" + NORMAL + " order by d.id limit 1");
       if (accts.length) {
         const a = accts[0]!, large = 900_000_000; // more than any balance, so it waits for a person
         await k.act("demo-operations", "check.file", { content: `CHECKFILE 1 ${k.day}\n9099|${(await one<{ number: string }>(k.b.pool, "select number from deposit where id = $1", [a.id]))!.number}|${large}|Leave For Visitor|${k.day}\n` }, false);

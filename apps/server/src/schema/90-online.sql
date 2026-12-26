@@ -1,0 +1,72 @@
+-- Online banking: the customer's own side. Another sign-in, other sessions, other rights.
+create sequence online_user_no;
+
+-- A person who may sign in. `customer` is the customer record that the person is (a person) or works for (a business).
+create table online_user (
+  id text primary key, customer text not null references customer, name text not null,
+  role text not null check (role in ('person','owner','member')),
+  status text not null default 'invited' check (status in ('invited','active','closed')),
+  login text unique, password text, second text not null default 'text' check (second in ('app','text')), totp text, totp_step bigint not null default 0, phone text,
+  -- The bank's lock. Mistakes at sign-in are counted in online_try and lock only for a short time.
+  locked date, lock_why text,
+  -- The code in a letter for the first sign-up, and the code of a pretend text message.
+  invite_hash text, invite_until date, code_hash text, code_until timestamptz,
+  day_limit bigint not null default 250000 check (day_limit >= 0),
+  -- A higher limit that the person asked for. It counts from the next bank day.
+  limit_next bigint, limit_from date, made date not null, made_by text
+);
+-- Tries at a password or code, for each person and place (a known device, or else an address).
+create table online_try (key text primary key, n int not null, until timestamptz not null);
+create index on online_user (customer);
+create table online_session (token_hash text primary key, "user" text not null references online_user, made timestamptz not null default now(), expires timestamptz not null);
+create table online_device ("user" text not null references online_user, hash text not null, day date not null, primary key ("user", hash));
+-- What a member of a business may do with one account or loan. An owner needs no rows.
+create table online_right ("user" text not null references online_user, account text not null references acct, may_see boolean not null default true, may_pay boolean not null default false, may_approve boolean not null default false, top bigint not null default 0 check (top >= 0), primary key ("user", account));
+-- Above this amount a second person of the business must say yes.
+create table online_business (customer text primary key references customer, two_above bigint not null check (two_above >= 0));
+-- A payment of a business that waits for its second person. `command` is set when it was sent to the bank's program.
+create table online_request (
+  id bigint generated always as identity primary key, customer text not null references customer, "user" text not null references online_user,
+  type text not null, input jsonb not null, amount bigint not null, account text not null, what text not null,
+  state text not null default 'waiting' check (state in ('waiting','sent','declined')),
+  second text references online_user, command uuid references command, spent bigint, asked uuid unique, day date not null
+);
+create index on online_request (customer, state);
+-- Money that left to others, for the daily limit of a person.
+create table online_spent (id bigint generated always as identity primary key, "user" text not null references online_user, day date not null, amount bigint not null, command uuid references command);
+create index on online_spent ("user", day);
+-- A picture deposit that was made online. The money waits on a hold until a staff member looked at the pictures.
+create table online_deposit (check_item bigint primary key references check_item, "user" text not null references online_user, hold bigint, later jsonb not null, day date not null);
+-- Messages and alerts. An alert is written by the program. `staff` is never shown to the customer.
+create table online_msg (
+  id bigint generated always as identity primary key, "user" text not null references online_user, from_bank boolean not null,
+  kind text not null check (kind in ('message','alert')), subject text not null, text text not null, day date not null, at timestamptz not null default now(), staff text references staff, seen boolean not null default false
+);
+create index on online_msg ("user", id);
+create table online_alert (
+  "user" text primary key references online_user, low bigint, large bigint, signin boolean not null default true, card boolean not null default false, late boolean not null default true,
+  -- The last entry and card payment that the program looked at.
+  entry_mark bigint not null default 0, auth_mark bigint not null default 0
+);
+-- So that an alert goes out one time.
+create table online_told (key text primary key, day date not null);
+-- The yes to electronic papers (15 USC 7001(c)). The newest row counts. `version` is the list of what a device needs.
+create table online_consent (
+  id bigint generated always as identity primary key, customer text not null references customer, "user" text not null references online_user,
+  day date not null, state text not null check (state in ('asked','yes','no')), version int not null, code_hash text
+);
+create index on online_consent (customer, id);
+-- A form from a new person, or from a customer, for an account or a loan. Staff decide. Nothing opens by itself.
+create table online_apply (
+  id bigint generated always as identity primary key, kind text not null check (kind in ('account','loan')),
+  customer text references customer, "user" text references online_user, name text not null, born date, address text, phone text, email text,
+  tax_secret text, tax_last4 text, product text, amount bigint not null check (amount > 0), months int, purpose text, from_account text,
+  sign_name text not null, sign_day date not null, sign_text text not null, sign_sha text not null,
+  state text not null default 'sent' check (state in ('sent','more','identity','approved','declined','loan')),
+  -- The fingerprint of the address that a public form came from, for the limit for each address.
+  note text, ticket_hash text, from_hash text, at timestamptz not null default now(), loan text references loan, deposit text references deposit, day date not null, decided_by text references staff, decided date
+);
+create index on online_apply (state);
+create index on online_apply (customer);
+-- Pictures that came with a form. They become papers of the customer when staff take the form up.
+create table online_apply_paper (id bigint generated always as identity primary key, apply bigint not null references online_apply, name text not null, type text not null, data bytea not null);

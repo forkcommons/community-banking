@@ -43,6 +43,9 @@ test("branches: two branches, staff and customers belong to one, and the report 
   await refused(b, "teller", "branch.customer", { customer: ann, branch: "BR-99" }, /no branch/);
   // The lender works at the north branch, so the loan payout is money moved there.
   await ok(b, "lender", "loan.fund", { loan: L, to: annAcct });
+  // An entry keeps the branch where it was made, so the main branch needs an entry made after its teller was put there.
+  await ok(b, "teller", "cash.in", { deposit: annAcct, amount: 100 });
+  await ok(b, "teller", "cash.out", { deposit: annAcct, amount: 100 });
   const rep = await cashArea.reports!["branch-money"]!.run(b.pool, b, "2026-10-01", "2026-10-01");
   const north = rep.rows.find((r) => r[0] === "BR-02");
   assert.ok(north, "the north branch has entries");
@@ -677,4 +680,15 @@ test("an approved waiting visit keeps the real ID number", async () => {
   assert.equal(lg!.id_last4, "4321");
   assert.equal(show(lg!.id_secret), "D7654321");
   await closeT1();
+});
+
+test("small cash steps of a visit count together, and count for the whole day", async () => {
+  const x = await bank("cashsum", "bank", "2026-10-01");
+  try {
+    const who = await customer(x, "Many Steps"), acct = await open(x, who, "checking", 5_000_000);
+    const step = (amount: number): object => ({ type: "cash.out", deposit: acct, amount });
+    assert.equal((await act(x, "teller", "visit.do", { customer: who, steps: [step(300_000), step(300_000)] })).status, "waiting");
+    assert.equal((await act(x, "teller", "visit.do", { customer: who, steps: [step(200_000), step(200_000)] })).status, "done");
+    assert.equal((await act(x, "teller", "cash.out", { deposit: acct, amount: 200_000 })).status, "waiting", "the visit before counts too");
+  } finally { await x.pool.end(); }
 });

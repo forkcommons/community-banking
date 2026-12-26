@@ -49,6 +49,8 @@ export async function openDeposit(c: Ctx, x: { customer: string; product: string
   await c.q.query("insert into acct (id, gl) values ($1, $2)", [acct, GL.deposits]);
   await c.q.query("insert into deposit (id, number, customer, product, opened, matures, rate, term_start) values ($1,$2,$3,$4,$5,$6,$7,$5)", [acct, `7${String(n).padStart(9, "0")}`, x.customer, x.product, opened, matures, r]);
   if (r !== null) await c.q.query("insert into deposit_term values ($1, $2, $3)", [acct, opened, r]);
+  // The home branch: that of the person who opens it, or else that of the customer.
+  await c.q.query("insert into deposit_branch select $1, b from coalesce((select branch from staff_branch where staff = $2), (select branch from customer_branch where customer = $3)) b where b is not null", [acct, c.staff, x.customer]);
   if (x.amount !== 0) await post(c, { kind: x.from === "cash" ? "cash-in" : "move", memo: `First deposit, ${p.name}`, customer: x.customer }, [[src, x.amount], [acct, -x.amount]]);
   await publicMoneyOk(c, await getDeposit(c, acct));
   return acct;

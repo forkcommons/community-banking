@@ -1,5 +1,6 @@
 // Every change to an institution is one of these commands. Nothing else writes money.
 // The same key never runs twice. Big actions wait for a second person.
+import { stillMay } from "./areas/online/core.ts";
 import { isDeepStrictEqual } from "node:util";
 import type pg from "pg";
 import { RuleError, usd } from "@cb/engine";
@@ -32,14 +33,14 @@ async function mayWork(q: pg.PoolClient, staff: string, type: string): Promise<v
 }
 /** The action log outside the database, if the server has a folder for it. */
 const outside = (bank: Bank, staff: string, o: Outcome, input: unknown): void => writeLog(bank.id, { kind: "action", staff, what: o.type, status: o.status, key: o.key, about: input });
-/** Runs a command once. A second call with the same key gives the first answer again. */
-export async function run(bank: Bank, staff: { id: string; role: Role }, key: string, type: string, raw: unknown): Promise<Outcome> {
+/** Runs a command once. A second call with the same key gives the first answer again. `by` is the customer of online banking who asked. */
+export async function run(bank: Bank, staff: { id: string; role: Role }, key: string, type: string, raw: unknown, by?: string): Promise<Outcome> {
   if (!Object.hasOwn(COMMANDS, type)) throw new BadRequest("There is no such command.");
   const d = COMMANDS[type] as Def<object>;
   if (staff.role !== "system" && !d.who.includes(staff.role)) throw new BadRequest("Your job does not include this.", 403);
   const parsed = d.input.safeParse(raw);
   if (!parsed.success) throw new BadRequest(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join(" "));
-  const input = parsed.data, log = JSON.parse(JSON.stringify(d.hide?.(input) ?? input)) as object;
+  const input = parsed.data, log = JSON.parse(JSON.stringify({ ...(d.hide?.(input) ?? input) as object, ...(by ? { online: by } : {}) })) as object;
   let fresh = false;
   const out = await tx(bank.pool, async (q) => {
     await mayWork(q, staff.id, type);
@@ -98,12 +99,17 @@ export async function decide(bank: Bank, staff: { id: string; role: Role }, key:
     await mayWork(q, staff.id, "decide");
     input = r.input;
     // The person who asked must still be allowed to ask.
-    const gone = r.made_by === "system" ? null : await one<{ why: string | null }>(q, "select case when not s.active or coalesce($2::date between s.lock_from and s.lock_to, false) then 'The person who asked is turned off or locked now.' when not s.role = any($3) then 'The person who asked has another job now, which cannot ask for this.' end why from staff s where s.id = $1", [r.made_by, day, d.who]);
+    // A request of a customer is worth nothing once that person's online banking is closed or locked.
+    const asked = r.input as Record<string, unknown>;
+    const gone = r.made_by === "online" ? { why: await stillMay(q, key, r.type, asked, String(asked["online"])) } : r.made_by === "system" ? null : await one<{ why: string | null }>(q, "select case when not s.active or coalesce($2::date between s.lock_from and s.lock_to, false) then 'The person who asked is turned off or locked now.' when not s.role = any($3) then 'The person who asked has another job now, which cannot ask for this.' end why from staff s where s.id = $1", [r.made_by, day, d.who]);
     if (gone?.why) {
       await q.query("update command set decided_by = $2, decided_at = now(), status = 'declined', error = $3, secret = null where key = $1", [key, staff.id, gone.why]);
       return { ...outcome(r), status: "declined", error: gone.why };
     }
-    const full = r.secret ? (JSON.parse(show(r.secret)) as Record<string, unknown>) : (r.input as Record<string, unknown>), c: Ctx = { q, bank, day, staff: r.made_by, command: key };
+    const full = { ...(r.secret ? (JSON.parse(show(r.secret)) as Record<string, unknown>) : (r.input as Record<string, unknown>)) };
+    // The customer's number was added to the log of an online command. Other commands may have a field of that name.
+    if (r.made_by === "online") delete full["online"];
+    const c: Ctx = { q, bank, day, staff: r.made_by, command: key };
     if (yes) {
       try { await notOwn(q, staff.id, r.input); } catch (e) { if (e instanceof RuleError) throw new BadRequest(e.message, 403); throw e; }
       if (r.type === "ach.receive" && (await ownInFile(q, staff.id, String(full["content"])))) throw new BadRequest("The file moves money on your own account. Another person must say yes.", 403);

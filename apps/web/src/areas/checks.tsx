@@ -127,6 +127,38 @@ function DecisionActs({ o }: { o: OnUs }): ReactNode {
   return <><Act type="check.decide" title={sayYes} fields={[]} fixed={{ item: o.id, pay: true }} button="Pay it" /><Act type="check.decide" title={`Send check ${o.check_no} back`} fields={[]} fixed={{ item: o.id, pay: false }} button="Send it back" /></>;
 }
 
+interface PaidData { day: string | null; days: { day: string; n: number; amount: number }[]; rows: { id: number; day: string; check_no: string; amount: number; payee: string; deposit: string; holder: string; doc: number | null; back_doc: number | null }[]; total: number }
+/** The copies of the checks that were paid: all of one account, or all of one day. Old days stay in the list. */
+function PaidChecks({ deposit }: { deposit?: string }): ReactNode {
+  const app = useApp(), [day, setDay] = useState(""), [skip, setSkip] = useState(0);
+  const { data: d, error } = useBank<PaidData>(`checks-paid?deposit=${deposit ?? ""}&day=${day}&skip=${skip}`);
+  if (!d) return <Load error={error} />;
+  const copy = (doc: number, label: string): ReactNode => <a href={`/api/${app.me.bank.id}/check-docs/${doc}`} target="_blank" rel="noopener noreferrer">{label}</a>;
+  return <>
+    <h2>{deposit ? "Checks paid from this account" : "Copies of paid checks"}</h2>
+    {d.days.length === 0 ? <p>No check was paid yet.</p> : <>
+      <p className="note">Open a copy to see it. Print it with the print button of your browser.</p>
+      <label>Day<select value={d.day ?? ""} onChange={(e) => { setDay(e.target.value); setSkip(0); }}>
+        {deposit && <option value="">All days</option>}
+        {d.days.map((x) => <option key={x.day} value={x.day}>{date(x.day)}: {x.n} {x.n === 1 ? "check" : "checks"}, {full(x.amount)}</option>)}
+      </select></label>
+      <Table heads={["Check", "Paid", "Account", "Person", "Payee", ">Amount", "Copy"]} rows={d.rows.map((r) => [r.check_no, date(r.day), r.deposit, r.holder, r.payee, full(r.amount), r.doc ? <>{copy(r.doc, "Open and print")}{r.back_doc ? <> | {copy(r.back_doc, "Back")}</> : null}</> : "Made tonight"])} />
+      {d.total > d.rows.length && <p><button disabled={skip === 0} onClick={() => setSkip(Math.max(0, skip - 50))}>Newer</button> <button disabled={skip + d.rows.length >= d.total} onClick={() => setSkip(skip + 50)}>Older</button> {skip + 1} to {skip + d.rows.length} of {d.total}</p>}
+    </>}
+  </>;
+}
+
+/** The picture files that the night work made for other banks. */
+function SentFiles(): ReactNode {
+  const app = useApp(), { data: d, error } = useBank<{ files: { id: number; day: string; items: number; amount: number; content: string }[] }>("checks-files");
+  if (!d) return <Load error={error} />;
+  return <>
+    <h2>Check files that we sent to other banks</h2>
+    <p className="note">Pretend: the file is plain text, not the real picture standard, and no file leaves this computer.</p>
+    {d.files.length === 0 ? <p>No file was made yet. The night work makes one when checks wait to go.</p> : <Table heads={["File", "Day", ">Checks", ">Amount", "Look", "Take"]} rows={d.files.map((f) => [f.id, date(f.day), f.items, full(f.amount), <details><summary>Show</summary><pre>{f.content}</pre></details>, <a href={`/api/${app.me.bank.id}/checks-files/${f.id}`}>Download</a>])} />}
+  </>;
+}
+
 function ChecksPage(): ReactNode {
   const app = useApp(), { data: d, error } = useBank<ChecksData>("checks"), [text, setText] = useState("");
   if (!d) return <Load error={error} />;
@@ -163,6 +195,8 @@ function ChecksPage(): ReactNode {
       {text && <><p className="note">Form: first line CHECKFILE 1 {d.day}. Then one check on each line: check number|account number|amount in cents|payee|date on the check (YYYY-MM-DD). Add |bank at the end for a bank check of our own.</p><Act open key={text.length} type="check.file" title="Load this check file" fixed={{ content: text }} fields={[]} /></>}</>}
     {d.waiting.map((o) => <section key={o.id} className="act"><h3>Check {o.check_no} of {full(o.amount)} on account {o.deposit ?? o.account}</h3><p className="note">{o.state === "match" ? `The check is not on the list that the business gave us. Say yes or no by ${hourText(d.setting.match_hour)}. No answer sends it back.` : "There is not enough money. Pay it anyway (overdraft) or send it back with a fee today. No answer sends it back."}{o.warning ? ` ${o.warning}` : ""}</p><DecisionActs o={o} /></section>)}
     <Table heads={["#", "Day", "Check", "Account", "Payee", ">Amount", "State", "Why", "Warning", ""]} rows={d.onUs.map((o) => [o.id, date(o.day), o.check_no, o.deposit ? <Link page="people" id={o.deposit}>{o.deposit}</Link> : o.account, o.payee, full(o.amount), ONUS[o.state] ?? o.state, o.reason ?? "", o.warning ?? "", o.entry ? <Link page="books" id={`entry-${o.entry}`}>Entry</Link> : ""])} />
+    <PaidChecks />
+    {["manager", "operations", "auditor"].includes(app.me.role) && <SentFiles />}
     <h2>Unclear items</h2>
     <p className="note">A check with a wrong account number waits here. The books hold one account for each open item. A person finds the right account and clears it on the books.</p>
     <Table heads={["Item", "Day", "Side", ">Amount", "What", "Cleared"]} rows={d.unclear.map((u) => [u.id, date(u.day), u.side === "out" ? "Money out" : "Money in", full(u.amount), u.memo, u.cleared ? date(u.cleared) : "Open"])} />
@@ -228,8 +262,14 @@ const pages: AreaPage[] = [
     explain: () => ({ what: "A business gives us a list of the checks it wrote. We compare each check with that list.", why: "This stops changed or made-up checks. A check that is not on the list can go back without waiting for money to be found.", go: "Give a list for a business account. Then load a check file on the Checks page and look at the checks that wait.", words: [["Positive pay", "Checking each check against a list from the business."], ["Set hour", "The time on the bank day when a check with no answer goes back."]] }) },
 ];
 
+/** On an account page: the checks that were paid from it. Certificates have none, so nothing shows there. */
+function OnAccountChecks({ id }: { id: string }): ReactNode {
+  const { me } = useApp();
+  return ["teller", "lender", "manager", "operations", "compliance", "auditor"].includes(me.role) ? <PaidChecks deposit={id} /> : null;
+}
 export default webArea({
   id: "checks", pages,
+  account: ({ id }) => <OnAccountChecks id={id} />,
   actions: {
     "check.in": "Check deposit", "check.picture": "Deposit a check by picture", "check.review": "Review a picture deposit", "check.return": "A check came back",
     "check.file": "Load the daily check file", "check.decide": "Pay or send back a waiting check", "stop.add": "Stop a payment", "stop.renew": "Renew a stop",

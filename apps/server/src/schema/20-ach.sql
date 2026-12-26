@@ -37,6 +37,10 @@ create table ach_pull (
   status text not null default 'waiting' check (status in ('waiting','sent','settled','returned','cancelled')),
   file bigint references ach_file, effective date, trace text unique, sent_day date, free_on date, hold bigint references hold, paid date, why text, made date not null
 );
+-- The first deposit of a new account that comes from the person's account at another bank. It is taken when the test entry is back.
+create table first_pull (
+  auth bigint primary key references ach_auth, amount bigint not null check (amount > 0), pull bigint references ach_pull, ended date
+);
 -- Entries that we send back.
 create table ach_back (id bigint generated always as identity primary key, file bigint not null, n int not null, reason text not null, day date not null, sent bigint references ach_file, statement bigint references document, foreign key (file, n) references ach_item);
 -- Notices of change. 'out' is one that we send. 'in' is one that came to us.

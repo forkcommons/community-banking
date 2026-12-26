@@ -134,6 +134,8 @@ def check_lines(t: dict[str, list[Row]]) -> tuple[list[str], int]:
         if got != want or booked[row["id"]] != line.principal:
             bad.append(f"line {row['id']}: { ({k: (got[k], want[k]) for k in want if got[k] != want[k]}) }")
     return bad, n
+
+
 Step = tuple[int, int]  # the lowest balance of a step, and its rate times 10,000
 
 
@@ -174,6 +176,8 @@ def check_interest(t: dict[str, list[Row]]) -> tuple[list[str], int]:
     # Interest on a lawyer trust account goes to the state bar foundation, not into the account.
     away = {(r["deposit"], r["day"]): r["amount"] for r in t.get("coltaf_interest", [])}
     closing = {c["key"] for c in t["command"] if c["type"] == "day.close"}
+    # What a close books after this entry came after the count of that night.
+    counted = {e["command"]: e["id"] for e in t["entry"] if e["kind"] == "deposit-interest" and e["command"] in closing}
     nights = 0
     for d in t["deposit"]:
         own = lines[d["id"]]
@@ -197,7 +201,7 @@ def check_interest(t: dict[str, list[Row]]) -> tuple[list[str], int]:
                 if e["kind"] == "interest":
                     paid += amount
                     continue
-                if e["kind"] in AFTER_INTEREST and e["command"] in closing:
+                if e["command"] in closing and (e["id"] > counted[e["command"]] if e["command"] in counted else e["kind"] in AFTER_INTEREST):
                     later += amount
                     continue
                 balance += amount

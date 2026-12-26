@@ -1,4 +1,5 @@
 // Practice data for loan care: a little of each thing at all four institutions, kept light and deterministic.
+import { NORMAL } from "../../shared.ts";
 import { addDays } from "@cb/engine";
 import { many, one } from "../../db.ts";
 import type { PracticeKit } from "../../registry.ts";
@@ -94,7 +95,7 @@ async function endWork(k: PracticeKit): Promise<void> {
       await k.act("demo-lender", "help.terms", { loan: single.id, rate: lower, skipPayments: 1, note: "Borrower lost work" }, false);
     }
     const second = late.find((r) => r.loan !== first.loan) ?? first;
-    const acct = await one<{ id: string; free: number }>(k.b.pool, "select d.id, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product join loan l on l.customer = d.customer where l.id = $1 and d.status = 'open' and p.type <> 'certificate' order by free desc limit 1", [second.loan]);
+    const acct = await one<{ id: string; free: number }>(k.b.pool, "select d.id, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product join loan l on l.customer = d.customer where l.id = $1 and d.status = 'open' and p.type <> 'certificate'" + NORMAL + " order by free desc limit 1", [second.loan]);
     if (acct && acct.free > 0) {
       const amount = Math.min(Math.max(100, second.pastDue), acct.free, 50_000);
       if (amount > 0) await k.act("demo-lender", "setoff.run", { loan: second.loan, deposit: acct.id, amount }, false);

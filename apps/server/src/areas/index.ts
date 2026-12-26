@@ -15,6 +15,7 @@ import lending from "./lending.ts";
 import letters from "./letters.ts";
 import loancare from "./loancare/index.ts";
 import office from "./office.ts";
+import online from "./online.ts";
 import origination from "./origination.ts";
 import payments from "./payments.ts";
 import plans from "./plans.ts";
@@ -24,5 +25,4 @@ import risk from "./risk.ts";
 import shared from "./shared.ts";
 import transfers from "./transfers.ts";
 
-// `cash` comes before areas whose practice start opens accounts with cash, so the drawers are open first.
-register(shared, accounts, cash, crime, lending, origination, plans, loancare, transfers, payments, cards, checks, products, letters, office, house, board, risk, access, books, returns, customers);
+register(shared, accounts, crime, cash, lending, origination, plans, loancare, transfers, payments, cards, checks, products, letters, office, house, board, risk, access, online, books, returns, customers);

@@ -1,4 +1,5 @@
 // Practice data for cash. Same seed, same numbers, every run.
+import { NORMAL } from "../../shared.ts";
 import { addDays, isBusinessDay, weekday } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
 import { many, one } from "../../db.ts";
@@ -17,8 +18,7 @@ interface OpenAcct { id: string; customer: string; free: Cents }
 async function pickAccount(k: PracticeKit, salt: string, minFree: Cents): Promise<OpenAcct | null> {
   const rows = await many<OpenAcct>(k.b.pool, `select d.id, d.customer, (-a.balance - p.min_balance)::bigint free
     from deposit d join acct a on a.id = d.id join product p on p.id = d.product
-    where d.status = 'open' and p.type <> 'certificate' and -a.balance - p.min_balance > 0
-      and not exists (select 1 from product_info i where i.product = d.product and (i.trust or i.ira is not null or i.payout is not null))
+    where d.status = 'open' and p.type <> 'certificate'${NORMAL} and -a.balance - p.min_balance > 0
     order by md5(d.id || $1)`, [salt]);
   return rows.find((r) => r.free >= minFree) ?? null;
 }
@@ -82,6 +82,7 @@ export default {
       await q.query("insert into staff_branch (staff, branch) values ($1,$2) on conflict (staff) do update set branch = excluded.branch", [staff, branch]);
     }
     await q.query(`insert into customer_branch (customer, branch) select id, case when $1 and mod(abs(hashtext(id)), 2) = 1 then 'BR-02' else 'BR-01' end from customer on conflict (customer) do nothing`, [!city]);
+    await q.query("insert into deposit_branch select d.id, b.branch from deposit d join customer_branch b on b.customer = d.customer on conflict (deposit) do nothing");
     for (const [name, cents] of [["vault_limit", 500_000_000], ["over_short_sign", 5000], ["drawer_limit", 10_000_000], ["box_late_fee", 2000]] as const)
       await k.act("demo-manager", "cash.setting", { name, cents });
     await k.act("demo-operations", "drawer.add", { teller: "demo-teller", branch: "BR-01", limit: 1_000_000_000 });
@@ -94,8 +95,7 @@ export default {
         boxIds.push((await k.act("demo-operations", "box.add", { branch: "BR-01", size, rent }))!["box"] as string);
       const holders = await many<{ customer: string; id: string; free: Cents }>(q, `select distinct on (d.customer) d.customer, d.id, (-a.balance - p.min_balance)::bigint free
         from deposit d join acct a on a.id = d.id join product p on p.id = d.product
-        where d.status = 'open' and p.type <> 'certificate' and -a.balance - p.min_balance > 100_000
-          and not exists (select 1 from product_info i where i.product = d.product and (i.trust or i.ira is not null or i.payout is not null)) order by d.customer, md5(d.id || 'box')`);
+        where d.status = 'open' and p.type <> 'certificate'${NORMAL} and -a.balance - p.min_balance > 100_000 order by d.customer, md5(d.id || 'box')`);
       const picks = holders.slice(0, 4);
       if (picks.length >= 1) await k.act("demo-teller", "box.rentout", { box: boxIds[0]!, renters: picks[0]!.customer === picks[1]?.customer ? [picks[0]!.customer] : [picks[0]!.customer, picks[1]!.customer] });
       if (picks.length >= 2) await k.act("demo-teller", "box.rentout", { box: boxIds[1]!, renters: [picks[1]!.customer] });

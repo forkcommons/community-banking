@@ -496,3 +496,17 @@ test("print style applies only to a page that shows a paper", async () => {
   assert.match(css, /body:has\(\.paper\) main>h1/);
   assert.ok(!/(^|\n)\s*\.fake,\s*header/.test(css));
 });
+
+test("tax is held back before a certificate ends and moves its money away", async () => {
+  const x = await bank("letcd", "bank", "2026-10-30");
+  try {
+    const who = await customer(x, "No Number"), to = await open(x, who, "checking", 100_000), cd = await open(x, who, "cd12", 100_000_000);
+    await x.pool.query("update deposit set matures = '2026-11-01', at_end = 'move', end_to = $2 where id = $1", [cd, to]);
+    await until(x, "2026-11-01");
+    assert.equal((await one<{ status: string }>(x.pool, "select status from deposit where id = $1", [cd]))!.status, "closed");
+    assert.equal(await bal(x, cd), 0);
+    const t = (await one<{ interest: number; tax: number }>(x.pool, "select interest, tax from backup_tax where deposit = $1", [cd]))!;
+    assert.equal(t.tax, Math.round(t.interest * 0.24)); assert.equal(-(await bal(x, to)), 100_000 + 100_000_000 + t.interest - t.tax);
+    await clean(x);
+  } finally { await x.pool.end(); }
+});

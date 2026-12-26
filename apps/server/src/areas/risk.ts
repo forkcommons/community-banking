@@ -1,5 +1,5 @@
 // Risk: bonds, cash plan, what-if rates, borrowing, money for bad loans (CECL), concentration and the full owners' money test.
-import { add, addBusinessDays, addDays, addMonths, against, BANK_WEIGHTS, bondQuote, bondValue, capitalRatios, ceclCalc, checkAll, creClass, CU_WEIGHTS, curveYield, daysBetween, daysLate, dec, exposureClass, GL, isBusinessDay, isMonthEnd, maturity, MADE_UP_CURVE, NEV_TEST, nevClass, nightInterest, outlook, RATE_DEFAULTS, rateWhatIf, riskWeightedAssets, RuleError, ruleOn, schedule, split, toCents, warmYears, yearOf } from "@cb/engine";
+import { add, addBusinessDays, addDays, addMonths, against, BANK_WEIGHTS, bondQuote, bondValue, capitalRatios, ceclCalc, checkAll, creClass, CU_WEIGHTS, curveYield, daysBetween, daysLate, dec, exposureClass, GL, isBusinessDay, isMonthEnd, maturity, MADE_UP_CURVE, NEV_TEST, nevClass, nightInterest, RATE_DEFAULTS, rateWhatIf, riskWeightedAssets, RuleError, ruleOn, schedule, split, toCents, warmYears, yearOf } from "@cb/engine";
 import type { Cents, CeclGroup, CurvePoint, Day, ExposureClass, LoanState, LoanTerms, RateAssumptions, RateItem } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, date, def, id, longText, money, rate, text } from "../define.ts";
@@ -120,8 +120,15 @@ export async function ceclNow(q: Q, bank: Bank, day: Day): Promise<{ total: Cent
     const gross = split(l.state.principal, l.weights)[0]!, principal = gross - Math.round((gross * Number(l.percent)) / 100);
     if (principal > 0) {
       // WARM uses the average years left of each principal payment, not the years to the final payment.
-      let before = l.state.principal;
-      const pays = outlook(l.terms, l.state).map((p) => { const part = Math.max(0, before - p.left); before = p.left; return { due: p.due, principal: part }; });
+      // One step for each payment, not one for each night: this is an average of years, not a bill.
+      let left = l.state.principal, from = l.state.day;
+      const pays: { due: Day; principal: Cents }[] = [];
+      for (const o of l.state.owed) {
+        if (o.due < l.state.day || left <= 0) continue;
+        const interest = (left * Number(l.state.rate) * daysBetween(from, o.due)) / 36500, part = Math.min(left, Math.max(0, Math.round(o.amount - o.paid - interest)));
+        pays.push({ due: o.due, principal: part }); left -= part; from = o.due;
+      }
+      if (left > 0 && pays.length) pays[pays.length - 1]!.principal += left;
       loans.push({ id: l.id, group: groupFor(l.purpose, groups), principal, daysLate: daysLate(l.state), matures: maturity(l.terms), warmYears: warmYears(day, pays) });
     }
   }

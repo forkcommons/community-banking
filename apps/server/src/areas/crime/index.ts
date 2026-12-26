@@ -846,13 +846,14 @@ export default area({
     }),
     "fraud.recover": def({
       title: "Record money that came back after a fraud", who: WATCH, second: () => "Recording money that came back needs a second person.",
-      input: z.strictObject({ fraud: z.number().int().positive(), amount: money, from: z.union([z.literal("cash"), id]).default("cash") }),
+      input: z.strictObject({ fraud: z.number().int().positive(), amount: money, from: z.union([z.literal("cash"), z.literal("bank"), id]).default("bank") }),
       run: async (c, x) => {
         const f = await one<{ id: number; customer: string | null; deposit: string | null; status: string }>(c.q, "select id, customer, deposit, status from fraud where id = $1", [x.fraud]);
         if (!f) throw new RuleError("There is no such fraud alert.");
         if (f.status === "closed") throw new RuleError("That fraud alert is closed.");
         let src: string;
         if (x.from === "cash") src = await cashOf(c);
+        else if (x.from === "bank") src = GL.fed; // another bank or a card company sent it back
         else {
           if (x.from !== f.deposit) throw new RuleError("Money can come back only from the account of this fraud alert.");
           const d = await getDeposit(c, x.from);
@@ -1117,7 +1118,7 @@ export default area({
           await k.act("demo-compliance", "fraud.note", { fraud: fid, note: "Called the customer. The check did not clear." });
           await k.act("demo-compliance", "fraud.hold", { fraud: fid, mode: "amount", amount: 120_000, until: addDays(k.day, 7), why: "Hold while we look into the check" });
           await k.act("demo-compliance", "fraud.loss", { fraud: fid, amount: 100_000, payTo: cashAcct });
-          await k.act("demo-compliance", "fraud.recover", { fraud: fid, amount: 40_000, from: cashAcct });
+          await k.act("demo-compliance", "fraud.recover", { fraud: fid, amount: 40_000, from: "bank" });
           await k.act("demo-compliance", "fraud.close", { fraud: fid, outcome: "The customer was made whole for the part not recovered." });
         }
       }

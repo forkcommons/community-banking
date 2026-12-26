@@ -12,6 +12,9 @@ import { activeLoan, addEvent, moveLoan, mustPass, testLoan } from "../../loans.
 import { addLetter, blockOn } from "../../shared.ts";
 import { isMember, no, payLoan, source } from "../../work.ts";
 import { latestValue } from "./rates.ts";
+import { writeBankCheck } from "../cash/helpers.ts";
+import { giveBackSecond } from "../products/money.ts";
+import { rule } from "../origination/core.ts";
 import { creditLine } from "../products/moves.ts";
 
 export interface LineRow { id: string; customer: string; borrower: string; person: boolean; kind: "business" | "home" | "overdraft"; purpose: string; status: string; terms: LineTerms; state: LineState | null; idx: string | null; margin: string | null; max_rate: string | null; deposit: string | null; asked_by: string | null; asked: Day; checks: unknown }
@@ -86,6 +89,35 @@ creditLine.pay = async (c: Ctx, deposit, amount: Cents): Promise<Cents> => {
   return 0;
 };
 
+/** The highest rate of a line of a person in military service (50 USC 3937), or null. A line asked for before the service is protected when the line, or a loan of the same person, was marked. */
+export async function lineCap(c: Ctx, line: string): Promise<string | null> {
+  const hit = await one(c.q, `select 1 from credit_line l where l.id = $1 and (exists (select 1 from line_service s where s.line = l.id)
+      or exists (select 1 from loan o join app_file f on f.loan = o.id where o.customer = l.customer and f.service_from > l.asked))`, [line]);
+  return hit ? String(await rule(c, "service-rate")) : null;
+}
+/** Marks a line as a debt from before military service, lowers its rate and gives back the interest above the cap. */
+export async function protectLine(c: Ctx, line: string, from: Day): Promise<{ loan: string; rate: string; givenBack: Cents }> {
+  const l = await getLine(c, line), cap = String(await rule(c, "service-rate"));
+  if (!l.state || l.state.status !== "open") throw new RuleError("This credit line is not open.");
+  if (!l.person) throw new RuleError("This protection is for people.");
+  if (from > c.day) throw new RuleError("Service has not started yet.");
+  if (l.asked >= from) throw new RuleError("This protection is for debts from before military service.");
+  const old = await one<{ from_day: Day; given_back: Cents }>(c.q, "select from_day, given_back from line_service where line = $1", [line]);
+  const since = old && old.from_day < from ? old.from_day : from, start = since > l.terms.start ? since : l.terms.start;
+  const all = await lineEvents(c.q, line), at = all.findIndex((e) => e.day >= start), capped: LineEvent[] = all.map((e) => (e.type === "rate" && e.day >= start && Number(e.rate) > Number(cap) ? { ...e, rate: cap } : e));
+  if (Number(l.terms.rate) > Number(cap)) capped.splice(at < 0 ? capped.length : at, 0, { type: "rate", day: start, rate: cap });
+  const paid = (s: LineState): Cents => s.interestPaid + Math.round(Number(s.accrued));
+  const back = Math.max(0, paid(replayLine(l.terms, all, c.day)) - paid(replayLine(l.terms, capped, c.day)) - (old?.given_back ?? 0));
+  if (Number(l.state.rate) > Number(cap)) await move(c, l, { type: "rate", day: l.state.day, rate: cap }, GL.fed, { kind: "loan-change", memo: `Rate lowered to ${cap}% for military service, line ${l.id}` });
+  await c.q.query("insert into line_service (line, from_day, given_back) values ($1,$2,$3) on conflict (line) do update set from_day = excluded.from_day, given_back = line_service.given_back + excluded.given_back", [line, since, back]);
+  if (back > 0) {
+    const d = await one<{ id: string }>(c.q, "select d.id from deposit d join product p on p.id = d.product where d.customer = $1 and d.status = 'open' and p.type <> 'certificate' order by d.id limit 1", [l.customer]);
+    const entry = await post(c, { kind: "refund", memo: `Interest above ${cap}% given back, line ${l.id}`, customer: l.customer, forced: true }, [[GL.inLoans, back], [d?.id ?? GL.bankChecks, -back]]);
+    if (!d) await writeBankCheck(c, { amount: back, payee: l.borrower, entry, about: `service-${l.id}`, customer: l.customer });
+  }
+  return { loan: line, rate: cap, givenBack: back };
+}
+
 export interface Statement { line: string; from: Day; closed: Day; previous: Cents; items: { day: Day; what: string; amount: Cents }[]; interest: Cents; fees: Cents; balance: Cents; average: Cents; rates: string[]; due: Day | null; minimum: Cents; lateFee: Cents }
 /** The statement of one month, worked out again from the events. 12 CFR 1026.7 lists what a person must see. */
 export async function statementOf(q: Q, l: LineRow, month: string): Promise<Statement> {
@@ -151,7 +183,7 @@ async function followIndex(c: Ctx, l: LineRow): Promise<void> {
   if (value === null) return;
   const moved = movedRate(value, { margin: l.margin!, floor: "0", round: "0", start: l.terms.rate, ...(l.max_rate ? { capLife: String(Math.max(0, Number(l.max_rate) - Number(l.terms.rate))) } : {}) }, l.state!.rate);
   const top = ruleOn(await loadRules(c.q, c.bank.cfg.kind), "top-rate", c.bank.cfg.kind, l.state!.day);
-  const rate = top && Number(moved) > Number(top.value) ? top.value : moved;
+  const military = await lineCap(c, l.id), most = [top?.value, military].filter((x) => x !== undefined && x !== null).map(Number), rate = most.some((x) => Number(moved) > x) ? String(Math.min(...most)) : moved;
   if (rate !== l.state!.rate) await move(c, l, { type: "rate", day: l.state!.day, rate }, GL.fed, { kind: "loan-change", memo: `New rate, line ${l.id}` });
 }
 
@@ -267,12 +299,14 @@ export const lineCommands: Commands = {
       if (l.idx) throw new RuleError("This line follows a public rate. It changes by itself each month.");
       const top = ruleOn(await loadRules(c.q, c.bank.cfg.kind), "top-rate", c.bank.cfg.kind, c.day);
       if (top && Number(x.rate) > Number(top.value)) throw new RuleError(`The law does not allow this. The highest rate is ${top.value}%.`);
+      const military = await lineCap(c, l.id);
+      if (military !== null && Number(x.rate) > Number(military)) throw new RuleError(`The law does not allow this. This borrower is protected for military service, so the rate can be at most ${military}% (50 USC 3937).`);
       await move(c, l, { type: "rate", day: s.day, rate: x.rate }, GL.fed, { kind: "loan-change", memo: `New rate, line ${l.id}` });
       return { line: l.id };
     },
   }),
   "line.waive": def({
-    title: "Take off a late fee on a line", who: LENDERS, input: z.strictObject({ line: id, amount: amountIn }),
+    title: "Take off a late fee on a line", who: LENDERS, input: z.strictObject({ line: id, amount: amountIn }), second: (c, x) => giveBackSecond(c, x.amount),
     run: async (c, x) => { const l = await getLine(c, x.line); return { line: l.id, entry: await move(c, l, { type: "waive", day: state(l).day, amount: x.amount }, GL.fed, { kind: "loan-change", memo: `Late fee taken off, line ${l.id}` }) }; },
   }),
   "line.close": def({

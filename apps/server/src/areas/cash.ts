@@ -1,6 +1,7 @@
 // Cash: branches, teller drawers, the vault, cash orders, bank checks, night drops, machines and safe boxes.
 import { addDays, addMonths, GL, RuleError, ruleOn } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
+import { noteChange, overToday } from "../limits.ts";
 import { z } from "zod";
 import { BOSSES, BadRequest, date, def, from, id, money, TELLERS, text } from "../define.ts";
 import type { Role } from "../define.ts";
@@ -101,7 +102,7 @@ export async function payBankCheck(c: Ctx, number: string, amount: Cents): Promi
 export default area({
   id: "cash",
   tables: [
-    ["branch", "id"], ["staff_branch", "staff"], ["customer_branch", "customer"], ["cash_setting", "name"],
+    ["branch", "id"], ["staff_branch", "staff"], ["customer_branch", "customer"], ["deposit_branch", "deposit"], ["cash_setting", "name"],
     ["drawer", "id"], ["machine", "id"], ["instrument_log", "id"], ["bank_check", "number"],
     ["drawer_session", "id"], ["vault_count", "id"], ["vault_move", "id"],
     ["cash_order", "id"], ["cash_case", "id"], ["machine_load", "id"], ["machine_count", "id"],
@@ -165,10 +166,23 @@ export default area({
         return { customer: x.customer, branch: x.branch };
       },
     }),
+    "branch.account": def({
+      title: "Set an account's home branch", who: TELLERS, input: z.strictObject({ deposit: id, branch: branchId }),
+      run: async (c, x) => {
+        await getDeposit(c, x.deposit);
+        if (!(await one(c.q, "select 1 from branch where id = $1", [x.branch]))) throw new RuleError(`There is no branch ${x.branch}.`);
+        await c.q.query("insert into deposit_branch (deposit, branch) values ($1,$2) on conflict (deposit) do update set branch = excluded.branch", [x.deposit, x.branch]);
+        return { deposit: x.deposit, branch: x.branch };
+      },
+    }),
     "cash.setting": def({
       title: "Change a cash limit", who: BOSSES, input: z.strictObject({ name: z.enum(["vault_limit", "over_short_sign", "box_late_fee", "drawer_limit"]), cents: z.number().int().min(0).max(100_000_000_000) }),
       second: () => "A cash limit needs a second person.",
       run: async (c, x) => {
+        if (x.name === "box_late_fee") {
+          const old = await one<{ cents: Cents }>(c.q, "select cents from cash_setting where name = $1", [x.name]);
+          await noteChange(c, "fee", "safe boxes", "late fee", old ? usd(old.cents) : "the starting amount", usd(x.cents));
+        }
         await c.q.query("insert into cash_setting (name, cents) values ($1,$2) on conflict (name) do update set cents = excluded.cents", [x.name, x.cents]);
         return { name: x.name, cents: x.cents };
       },
@@ -642,6 +656,10 @@ export default area({
       input: z.strictObject({ customer: id, steps: z.array(visitStep).min(1).max(12) }),
       hide: (x) => ({ ...x, steps: x.steps.map((s) => (s.type === "bankcheck.sell" && s.idNumber ? { ...s, idNumber: `(ends in ${s.idNumber.slice(-4)})` } : s)) }),
       second: async (c, x) => {
+        // All cash of the visit counts together, so that many small steps are not smaller than one large one.
+        const out = x.steps.reduce((t, s) => t + (s.type === "cash.out" ? s.amount : s.type === "cashback" ? s.back : 0), 0);
+        const much = out > 0 ? await overToday(c, "cash", out, "in cash") : null;
+        if (much) return much;
         const { COMMANDS } = await import("../commands.ts");
         for (const step of x.steps) for (const call of stepCalls(step)) {
           const d = COMMANDS[call.type] as CommandsMap[string] | undefined;
@@ -655,11 +673,6 @@ export default area({
       },
       run: async (c, x) => {
         if (!(await one(c.q, "select 1 from customer where id = $1", [x.customer]))) throw new RuleError(`There is no customer ${x.customer}.`);
-        const waits = (s: VisitStep): boolean =>
-          s.type === "cash.out" ? s.amount > c.bank.cfg.tellerLimit
-            : s.type === "cashback" ? s.back > c.bank.cfg.tellerLimit
-              : s.type === "bankcheck.sell" ? s.from !== "cash" && s.amount > c.bank.cfg.tellerLimit
-                : false;
         const ownDeposit = async (deposit: string): Promise<void> => {
           const d = await one<{ customer: string; joint: boolean }>(c.q, "select d.customer, exists (select 1 from deposit_owner o where o.deposit = d.id and o.customer = $2 and o.role = 'joint') joint from deposit d where d.id = $1", [deposit, x.customer]);
           if (!d) throw new RuleError(`There is no account ${deposit}.`);
@@ -777,22 +790,37 @@ export default area({
   },
 
   reports: {
+    "books-branch": {
+      title: "The books by branch and by department",
+      run: async (q, _bank, from, to) => {
+        // Debit is plus in the ledger. Debts, owners' money and income are shown with the sign turned, as in the books.
+        const rows = await many<{ branch: string; dept: string; code: string; name: string; amount: Cents }>(q, `select coalesce(br.name, 'No branch') branch, coalesce(d.dept, 'No department') dept, g.code, g.name,
+            sum(case when g.grp in ('asset','cost') then l.amount else -l.amount end)::bigint amount
+          from entry e join line l on l.entry = e.id join acct a on a.id = l.acct join gl g on g.code = a.gl
+            left join branch br on br.id = e.branch left join entry_dept d on d.entry = e.id
+          where e.day between $1 and $2 group by 1, 2, 3, 4 having sum(l.amount) <> 0 order by 1, 2, 3`, [from, to]);
+        return { title: "The books by branch and by department", note: "What changed on each line of the books from the first day to the last day. Start before the bank opened to see the totals. An entry belongs to the branch where it was made. The work of the night has no branch.", heads: ["Branch", "Department", "Line", "Name", "$Change"], rows: rows.map((r) => [r.branch, r.dept, r.code, r.name, r.amount]) };
+      },
+    },
     "branch-money": {
       title: "Money moved for each branch",
       run: async (q, bank, from, to) => {
-        const rows = await many<{ branch: string; name: string; entries: number; moved: Cents }>(q, `select coalesce(sb.branch, 'none') branch, coalesce(br.name, 'No branch') name, count(distinct e.id)::int entries,
+        const rows = await many<{ branch: string; name: string; entries: number; moved: Cents }>(q, `select coalesce(e.branch, 'none') branch, coalesce(br.name, 'No branch') name, count(distinct e.id)::int entries,
             coalesce(sum(case when l.amount > 0 then l.amount else 0 end), 0)::bigint moved
-          from entry e join line l on l.entry = e.id
-            left join command cmd on cmd.key = e.command
-            left join staff_branch sb on sb.staff = cmd.made_by
-            left join branch br on br.id = sb.branch
+          from entry e join line l on l.entry = e.id left join branch br on br.id = e.branch
           where e.day between $1 and $2 group by 1, 2 order by 1`, [from, to]);
-        return { title: "Money moved for each branch", note: "Each entry belongs to the branch of the staff member who made it. One side of each entry is the money moved.", heads: ["Branch", "Name", "Entries", "$Money moved"], rows: rows.map((r) => [r.branch, r.name, r.entries, r.moved]) };
+        return { title: "Money moved for each branch", note: "Each entry keeps the branch where it was made. The work of the night has no branch. One side of each entry is the money moved.", heads: ["Branch", "Name", "Entries", "$Money moved"], rows: rows.map((r) => [r.branch, r.name, r.entries, r.moved]) };
       },
     },
   },
 
   reads: (t) => {
+    // The home branch of a customer and of each account, for the customer page and the account page.
+    t.read("branch-of/:id", VIEWERS, async (b, _w, { params }) => ({
+      customer: (await one<{ name: string }>(b.pool, "select br.name from customer_branch x join branch br on br.id = x.branch where x.customer = $1", [params["id"]]))?.name ?? null,
+      accounts: await many(b.pool, "select d.id, br.name from deposit d left join deposit_branch x on x.deposit = d.id left join branch br on br.id = x.branch where d.id = $1 or d.customer = $1 order by d.id", [params["id"]]),
+      branches: await many(b.pool, "select id, name from branch order by id"),
+    }));
     t.read("window", VIEWERS, async (b, w) => {
       const day = await t.today(b);
       const branch = await one<{ branch: string; name: string }>(b.pool, "select sb.branch, br.name from staff_branch sb join branch br on br.id = sb.branch where sb.staff = $1", [w.id]);

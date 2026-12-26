@@ -106,7 +106,9 @@ create table on_us (
   decided_by text references staff,
   decided date,
   -- Set when the check was put in at the window from our own bank, not from the daily file.
-  check_item bigint references check_item
+  check_item bigint references check_item,
+  -- The copy of a paid check.
+  doc bigint references document
 );
 create index on on_us (account, check_no);
 create index on on_us (state);

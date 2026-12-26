@@ -36,12 +36,15 @@ export async function addDocument(c: Ctx, d: { customer: string | null; about?: 
 export interface Block { deposit: string; way: "in" | "out" | "both"; kind: string; why: string; until?: Day | null }
 export async function addBlock(c: Ctx, b: Block): Promise<number> { return (await one<{ id: number }>(c.q, "insert into block (deposit, way, kind, why, from_day, until, made_by) values ($1,$2,$3,$4,$5,$6,$7) returning id", [b.deposit, b.way, b.kind, b.why, c.day, b.until ?? null, by(c)]))!.id; }
 export async function liftBlock(c: Ctx, id: number): Promise<void> { if (!(await c.q.query("update block set lifted = $2, lifted_by = $3 where id = $1 and lifted is null", [id, c.day, by(c)])).rowCount) throw new RuleError("There is no such block, or it was lifted already."); }
+// Only the compliance officer and the auditor may know that there is a sanctions case.
 /** Why a block stops this money, or null. Work at night must ask this first, because a refusal there stops the whole close. */
 export async function blockOn(c: Ctx, deposit: string, way: "in" | "out"): Promise<string | null> {
-  return (await one<{ why: string }>(c.q, "select why from block where deposit = $1 and lifted is null and (until is null or until >= $2) and way in ('both', $3) order by id limit 1", [deposit, c.day, way]))?.why ?? null;
+  return (await one<{ why: string }>(c.q, "select case when kind = 'sanctions' then 'Ask the compliance officer.' else why end why from block where deposit = $1 and lifted is null and (until is null or until >= $2) and way in ('both', $3) order by id limit 1", [deposit, c.day, way]))?.why ?? null;
 }
 /** Stops money that a block does not allow. Work of the program with `forced` does not come here. */
 export async function notBlocked(c: Ctx, deposit: string, way: "in" | "out"): Promise<void> {
   const why = await blockOn(c, deposit, way);
   if (why !== null) throw new RuleError(`Account ${deposit} is blocked. ${why}`);
 }
+/** For practice work: only accounts without special rules or a block. The query names the account d and its product p. */
+export const NORMAL = " and not exists (select 1 from product_info i where i.product = p.id and (i.ira is not null or i.trust or i.payout is not null or i.template = 'hsa')) and not exists (select 1 from block k where k.deposit = d.id and k.lifted is null) and not exists (select 1 from cust_account t where t.deposit = d.id and t.together)";
