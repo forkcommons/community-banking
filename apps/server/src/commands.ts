@@ -15,6 +15,7 @@ import { hide, show } from "./secrets.ts";
 import { AREAS } from "./registry.ts";
 import { neededBy, notOwn, ownInFile, yesLimit } from "./limits.ts";
 import { writeLog } from "./logfile.ts";
+import { watch } from "./changes.ts";
 
 export const COMMANDS: Commands = Object.assign({}, ...AREAS.map((a) => a.commands ?? {})) as Commands;
 export { BadRequest };
@@ -74,7 +75,9 @@ async function finish(c: Ctx, d: Def<object>, input: object, key: string, type: 
   let status: Outcome["status"] = "done", result: object | null = null, error: string | null = null;
   try {
     await notOwn(q, c.staff, input);
+    const changed = await watch(c, type, input);
     result = await d.run(c, input);
+    await changed();
     await q.query("set constraints all immediate"); await q.query("set constraints all deferred");
     // It works. If it needs a second person, take it back and keep only the question.
     if (wait) { await q.query("rollback to savepoint work"); status = "waiting"; result = null; }

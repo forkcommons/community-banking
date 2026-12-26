@@ -75,9 +75,9 @@ export async function hmdaRows(q: Q, to: Day, lines: boolean): Promise<HmdaRow[]
   if (!lines) return loans;
   const open = await many<HmdaRow>(q, `select l.id, l.customer, c.name, c.born, c.kind, l.status, l.purpose, 0::bigint fee, (l.terms->>'limit')::bigint principal, l.terms->>'rate' rate,
     ((extract(year from age((l.terms->>'ends')::date, (l.terms->>'start')::date)) * 12) + extract(month from age((l.terms->>'ends')::date, (l.terms->>'start')::date)))::int count, (l.terms->>'start')::date start,
-    l.asked, l.decided, null outcome, 'home-equity' use, null income, null dti, null score, null reasons, null asked_amount, null canceled, false closed_incomplete, null cltv_debt, true line,
-    null value, null what, null ethnicity, null race, null races, null sex, null age, coalesce(h.values, '{}') values, false co
-    from credit_line l join customer c on c.id = l.customer left join hmda_data h on h.loan = l.id where l.kind = 'home' and l.asked <= $1 order by l.id`, [to]);
+    l.asked, l.decided, null outcome, 'home-equity' use, f.income, f.dti, null score, null reasons, null asked_amount, null canceled, false closed_incomplete, f.house_debt cltv_debt, true line,
+    f.value, null what, x.ethnicity, x.race, x.races, x.sex, x.age, coalesce(h.values, '{}') values, false co
+    from credit_line l join customer c on c.id = l.customer left join line_file f on f.line = l.id left join line_fair x on x.line = l.id left join hmda_data h on h.loan = l.id where l.kind = 'home' and l.asked <= $1 order by l.id`, [to]);
   return [...loans, ...open];
 }
 /** The action of 12 CFR 1003.4(a)(8) and its day. An application that still waits for someone has no action. */
@@ -118,6 +118,12 @@ export function hmdaLine(r: HmdaRow, setup: HmdaSetup): HmdaLine {
   const rateSpread = v("rateSpread");
   if (made && !business && !/^-?\d+(\.\d{1,15})?$/.test(rateSpread)) missing.push("rate spread");
   if (made && actionDate === null) missing.push("action date");
+  // A line has no application file of its own, so staff must write its numbers and the answers.
+  if (r.line && natural && action && !dropped) {
+    if (r.income === null) missing.push("income and debts");
+    if (r.value === null && moneyOf("propertyValue") === null) missing.push("property value");
+    if (r.ethnicity === null) missing.push("the applicant's answers");
+  }
   const races = (r.races ?? "").split(",").filter((x) => x in raceCode);
   if (natural && r.race === "more" && !races.length) missing.push("which races (the answer was more than one)");
   const propValue = moneyOf("propertyValue") ?? r.value;
@@ -148,7 +154,7 @@ export function hmdaLine(r: HmdaRow, setup: HmdaSetup): HmdaLine {
   set(63, r.co || dropped ? "8888" : "9999"); set(64, model); set(65, model === "8" ? pick("creditModelText", "Made-up credit score of this prototype") : ""); set(66, r.co || dropped ? "9" : "10");
   set(68, den[0]!); set(69, den[1]!); set(70, den[2]!); set(71, den[3]!); set(72, reasons.includes("9") ? pick("denialText", "Other reason given by the bank") : "");
   set(73, costs ? money(totalCosts) : "NA"); set(74, "NA"); set(75, costs ? money(origCharges) : "NA"); set(76, costs && discount > 0 ? money(discount) : costs ? "" : "NA"); set(77, costs && credits > 0 ? money(credits) : costs ? "" : "NA");
-  const prepay = Number(pick("prepaymentTerm", "0")), debt = amount + (r.line ? 0 : r.cltv_debt ?? 0);
+  const prepay = Number(pick("prepaymentTerm", "0")), debt = amount + (r.cltv_debt ?? 0);
   set(78, made ? r.rate : "NA"); set(79, prepay > 0 && !business ? String(prepay) : "NA"); set(80, dropped || !natural ? "NA" : r.dti ?? "NA"); set(81, !dropped && propValue && propValue > 0 ? ((debt / propValue) * 100).toFixed(2) : "NA"); set(82, pick("term", String(r.count))); set(83, pick("introMonths", "NA"));
   set(84, flag("balloon") ? "1" : "2"); set(85, flag("interestOnly") ? "1" : "2"); set(86, flag("negativeAmort") ? "1" : "2"); set(87, flag("otherNonAmort") ? "1" : "2");
   set(88, !dropped && propValue ? money(propValue) : "NA"); set(89, "3"); set(90, "5"); set(91, pick("units", "1")); set(92, "NA"); set(93, pick("submission", "1")); set(94, pick("payable", "1")); set(95, v("nmlsr") || "NA");

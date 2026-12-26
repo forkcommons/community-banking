@@ -1,0 +1,221 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { test } from "node:test";
+import { COMMANDS, run } from "../src/commands.ts";
+import { many, one } from "../src/db.ts";
+import type { Bank } from "../src/db.ts";
+import { sha256 } from "../src/secrets.ts";
+import { buildServer, NO_PERSONAL, READS, ROUTES } from "../src/server.ts";
+import { WATCHED } from "../src/changes.ts";
+import { hmdaReport } from "../src/areas/origination/hmda.ts";
+import { insuranceSign } from "../../web/src/areas/houseText.ts";
+import { act, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
+
+const HOST = { host: "bank.test", origin: "http://bank.test" };
+const session = async (b: Bank, staff: string): Promise<string> => {
+  const t = randomUUID();
+  await b.pool.query("insert into session (token_hash, staff, expires) values ($1, $2, now() + interval '5 minutes')", [sha256(t), staff]);
+  return `cb_${b.id}=${t}`;
+};
+const n = async (b: Bank, sql: string, p: unknown[] = []): Promise<number> => (await one<{ n: number }>(b.pool, `select count(*)::int n from ${sql}`, p))!.n;
+const branchOfEntry = async (b: Bank, where: string, p: unknown[]): Promise<(string | null)[]> => (await many<{ branch: string | null }>(b.pool, `select branch from entry where ${where} order by id`, p)).map((r) => r.branch);
+
+test("D4: customers, loans, lines and entries have a home branch, and the branch report adds up to the ledger", async () => {
+  const b = await bank("lasta_branch", "bank", "2026-10-05");
+  try {
+    await ok(b, "office", "branch.add", { name: "Main" });
+    await ok(b, "office", "branch.add", { name: "North" });
+    await ok(b, "boss", "branch.staff", { staff: "teller", branch: "BR-02" });
+    const north = await customer(b, "North Nora"), homeOf = async (c: string): Promise<string | undefined> => (await one<{ branch: string }>(b.pool, "select branch from customer_branch where customer = $1", [c]))?.branch;
+    assert.equal(await homeOf(north), "BR-02", "the branch of the person who adds them");
+    await b.pool.query("delete from staff_branch where staff = 'teller'");
+    assert.equal(await homeOf(await customer(b, "Main Mo")), "BR-01", "the first branch when that person has none");
+    await ok(b, "boss", "branch.staff", { staff: "teller", branch: "BR-02" });
+    const acct = await open(b, north, "checking", 5_000_000);
+    await ok(b, "boss", "branch.staff", { staff: "lender", branch: "BR-01" });
+    const l = await loan(b, north, { amount: 1_000_000, count: 12 });
+    const inBranch = async (id: string): Promise<string | undefined> => (await one<{ branch: string }>(b.pool, "select branch from loan_branch where acct = $1", [id]))?.branch;
+    assert.equal(await inBranch(l), "BR-01", "the branch of the staff member who opens it");
+    await refused(b, "teller", "branch.loan", { loan: l, branch: "BR-09" }, /no branch/);
+    await ok(b, "teller", "branch.loan", { loan: l, branch: "BR-02" });
+    assert.equal(await inBranch(l), "BR-02");
+    const idx = (await ok<{ index: string }>(b, "lender", "index.add", { name: "Home rate", source: "Made up" })).index;
+    await ok(b, "office", "index.value", { index: idx, day: "2026-10-05", value: "6" });
+    const line = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: north, kind: "home", purpose: "Repairs", limit: 1_000_000, index: idx, margin: "0.5", maxRate: "12", months: 120 })).line;
+    assert.equal(await inBranch(line), "BR-01");
+    // A payment that the night work takes is about the loan, so it goes to its branch, not to whoever closed the day.
+    await ok(b, "lender", "loan.fund", { loan: l, to: acct });
+    await ok(b, "lender", "loan.autopay", { loan: l, deposit: acct });
+    await ok(b, "teller", "branch.account", { deposit: acct, branch: "BR-02" });
+    await ok(b, "boss", "branch.staff", { staff: "boss", branch: "BR-01" });
+    await until(b, "2026-11-05");
+    assert.deepEqual([...new Set(await branchOfEntry(b, "kind = 'loan-pay' and memo like 'Automatic payment%'", []))], ["BR-02"]);
+    // A night's interest is one total over all loans. It is about no one account, so it is for the whole bank.
+    assert.deepEqual([...new Set(await branchOfEntry(b, "kind = 'loan-interest'", []))], [null]);
+    // Online banking: the command is made by the program's own name, which has no branch.
+    const savings = await open(b, north, "savings", 100_000);
+    await b.pool.query("update deposit_branch set branch = 'BR-01' where deposit = $1", [savings]);
+    const o = await run(b, { id: "system", role: "system" }, randomUUID(), "move", { from: savings, to: acct, amount: 500 }, "U-1");
+    assert.equal(o.status, "done", o.error ?? "");
+    assert.deepEqual(await branchOfEntry(b, "command = $1", [o.key]), ["BR-01"], "the account the money left");
+    const report = (await (await import("../src/registry.ts")).AREAS.find((a) => a.id === "cash")!.reports!["books-branch"]!.run(b.pool, b, "2000-01-01", await dayOf(b))).rows;
+    const sum = new Map<string, number>();
+    for (const r of report) sum.set(String(r[2]), (sum.get(String(r[2])) ?? 0) + Number(r[4]));
+    const books = await many<{ code: string; total: number }>(b.pool, "select g.code, (case when g.grp in ('asset','cost') then 1 else -1 end * coalesce(sum(a.balance), 0))::bigint total from gl g join acct a on a.gl = g.code group by g.code, g.grp having coalesce(sum(a.balance), 0) <> 0 order by g.code");
+    for (const x of books) assert.equal(sum.get(x.code) ?? 0, x.total, `line ${x.code}`);
+    assert.ok(report.some((r) => r[0] === "Main") && report.some((r) => r[0] === "North"));
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+/** Every screen for staff that writes in the record of looks. A new screen fails the test until someone puts it here or in NO_PERSONAL. */
+const LOGGED = `access access/rights access/changes access/looks access/loans access/certificate/:id account-more/:id account-transfers/:id actions approvals audit audit/:id/:file bank-checks bank-checks/:number bill-pay bills board/now board/packets board/paper/:id bonds boxes branch-of/:id card-disputes cards cases cases/:id cash cash-plan check-docs/:id checks checks-back checks-files checks-files/:id checks-match checks-paid companies complaints copy/:key crime cust/account/:id cust/blocks cust/customer/:id cust/identity cust/insurance cust/paper/:id cust/papers customers customers/:id deposits deposits/:id disputes entries entries/:id files/:id fraud house/building house/concerns house/records house/safety house/suppliers house/training instant applications collateral fair hmda hmda/file loan-file/:id large-cash large-cash/:id/xml letter-prefs/:id letter-setup letters letters/:id lines lines/:id loancare/bureau-files/:id loancare/collect loancare/grades loancare/loan/:id loancare/taken loans loans/:id loss-money match match/pretend meetings messages messages/:id month my-findings online online/apply-paper/:id online/apply/:id overdrawn owners past payments plans/loan/:id policies rates rates-what-if reports/:id requests/:id returns/community returns/moving returns/parent returns/quarter returns/quarter/:id/draft.csv risk/:customer rules sanctions sars/:id sars/:id/xml shared sleeping spread staff staff/:id/code statements statements/:id tax-files/:key tax-forms today transfer-returns transfers unclaimed/:id/file unclear window window/receipt/:id wires`.split(/\s+/);
+/** Addresses that staff do not use: a customer's own pages, the public form for reports, and the list of banks. */
+const OUTSIDE = [/^\/api\/banks$/, /^\/api\/:bank\/my\//, /^\/api\/:bank\/speak-up\/:code$/];
+
+test("O4: every screen is on one of the two lists, and a list look is written once in ten minutes with its filter", async () => {
+  const b = await bank("lasta_looks", "bank", "2026-10-05");
+  const app = buildServer(new Map([[b.id, b]]), { web: "/nowhere" });
+  try {
+    await app.ready();
+    const unknown: string[] = [];
+    for (const url of ROUTES) {
+      const path = url.replace("/api/:bank/", "");
+      if (OUTSIDE.some((x) => x.test(url))) continue;
+      if (!READS.has(path) || !(NO_PERSONAL.has(path) || LOGGED.includes(path))) unknown.push(url);
+    }
+    assert.deepEqual(unknown, [], "add each new screen to the test's list, or to NO_PERSONAL in server.ts when it shows nobody");
+    assert.ok([...NO_PERSONAL].every((p) => !LOGGED.includes(p) && READS.has(p)));
+    const teller = await session(b, "teller"), get = async (url: string): Promise<void> => { const r = await app.inject({ method: "GET", url: `/api/${b.id}/${url}`, headers: { ...HOST, cookie: teller } }); assert.equal(r.statusCode, 200, `${url}: ${r.body}`); };
+    await customer(b, "Zed Zephyr");
+    for (const url of ["customers", "customers", "customers?find=Zed", "customers?find=Zed", "checks", "checks", "letters", "boxes", "complaints", "cash", "books", "books"]) await get(url);
+    const lines = async (about: string): Promise<number> => n(b, "log where staff = 'teller' and what = 'looked at a list' and about = $1", [about]);
+    for (const about of ["customers", "customers find=Zed", "checks", "letters", "boxes", "complaints", "cash"]) assert.equal(await lines(about), 1, about);
+    assert.equal(await n(b, "log where about like 'books%'"), 0, "the books name nobody");
+    assert.equal(await n(b, "log where about like '%Zephyr%'"), 0, "what was on the list is not kept");
+    await b.pool.query("alter table log disable trigger user");
+    await b.pool.query("update log set at = at - interval '11 minutes'");
+    await b.pool.query("alter table log enable trigger user");
+    await get("customers");
+    assert.equal(await lines("customers"), 2, "after ten minutes it is written again");
+    await clean(b);
+  } finally { await app.close(); await b.pool.end(); }
+});
+
+/** Commands whose name sounds like a setting that write no line in the daily change list here, and why. */
+const LEFT_OUT: Record<string, string> = {
+  "loan.rate.ask": "only asks the partner lenders", "sar.update": "secret case work", "hmda.set": "the data of one application for a file", "grade.set": "a grade with its reason, kept as its own history", "setoff.run": "moves money", "stafffile.set": "writes that a check was made", "code.changed": "is itself the record of a change", "change.review": "a review of the list", "asset.buy": "moves money", "asset.sell": "moves money", "company.changed": "asks staff to look at a company",
+};
+/** These write their own lines inside the command. */
+const WRITES_ITSELF = ["customer.change", "product.rate", "loan.rate", "fee.set", "rule.set", "limit.set", "job.limit"];
+
+test("P3: every command that sets something is in the daily change list, or has a reason", () => {
+  const named = Object.keys(COMMANDS).filter((k) => /set|change|limit|rate|tier/.test(k));
+  const missing = named.filter((k) => !WATCHED[k] && !WRITES_ITSELF.includes(k) && !LEFT_OUT[k]);
+  assert.deepEqual(missing, []);
+  assert.deepEqual(Object.keys(WATCHED).filter((k) => !COMMANDS[k]), [], "no watch for a command that is gone");
+});
+
+test("P3: card limits, overdraft limits, account terms, rate steps, company limits and more are listed with old and new", async () => {
+  const b = await bank("lasta_change", "bank", "2026-10-05");
+  try {
+    const who = await customer(b, "Change Cam"), biz = await customer(b, "Cam Works", "business"), acct = await open(b, who, "checking", 100_000), bacct = await open(b, biz, "checking", 100_000);
+    const card = (await ok<{ card: string }>(b, "teller", "card.issue", { deposit: acct })).card;
+    await ok(b, "teller", "card.activate", { card });
+    const rows = async (what: string): Promise<[string, string | null, string | null][]> => (await many<{ field: string; old: string | null; new: string | null }>(b.pool, "select field, old, new from change where what = $1 order by n", [what])).map((r) => [r.field, r.old, r.new]);
+    await ok(b, "teller", "card.limits", { card, atm: 10_000 });
+    assert.deepEqual((await rows("card limit")).map((r) => [r[0], r[2]]), [["limit atm", "$100.00"]]);
+    await ok(b, "boss", "overdraft.set", { deposit: acct, limit: 20_000 });
+    assert.deepEqual(await rows("overdraft limit"), [["od limit", "$0.00", "$200.00"]]);
+    await ok(b, "boss", "product.change", { product: "savings", from: "2026-10-05", minKeep: 1_000 });
+    assert.deepEqual(await rows("account kind"), [["minKeep, from 2026-10-05", "$0.00", "$10.00"]]);
+    await ok(b, "boss", "product.tiers", { product: "savings", from: "2026-11-01", way: "whole", tiers: [{ floor: 0, rate: "1" }, { floor: 100_000, rate: "2" }] });
+    assert.match((await rows("rate steps by balance"))[0]![2]!, /whole: \$0.00 1%, \$1,000.00 2%/);
+    await ok(b, "office", "company.add", { customer: biz, deposit: bacct, name: "Payroll Co", pays: true, collects: false, fileLimit: 500_000, dayLimit: 900_000, agreement: "Payroll agreement signed by the owner" });
+    assert.deepEqual((await rows("company that sends files")).slice(0, 2), [["file limit", null, "$5,000.00"], ["day limit", null, "$9,000.00"]]);
+    await ok(b, "boss", "cash.setting", { name: "vault_limit", cents: 1_000_000 });
+    assert.deepEqual((await rows("cash limit")).map((r) => r[2]), ["$10,000.00"]);
+    // The same value again is not a change.
+    await ok(b, "boss", "cash.setting", { name: "vault_limit", cents: 1_000_000 });
+    assert.equal((await rows("cash limit")).length, 1);
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+test("P3: a daily limit that a customer changes in online banking is listed", async () => {
+  const b = await bank("lasta_online", "bank", "2027-01-04");
+  const app = buildServer(new Map([[b.id, b]]), { web: "/nowhere" });
+  try {
+    const who = await customer(b, "Ola Online", "person", { born: "1980-02-03", address: "5 Elm Street", phone: "303-555-0111" });
+    await open(b, who, "checking", 100_000);
+    await ok(b, "teller", "id.check", { customer: who, kind: "license", number: "D1234567", place: "Colorado", method: "saw the paper", result: "passed", expires: "2031-01-01" });
+    const user = (await ok<{ user: string }>(b, "teller", "online.invite", { customer: who })).user;
+    const t = randomUUID();
+    await b.pool.query(`insert into online_session (token_hash, "user", expires) values ($1, $2, now() + interval '5 minutes')`, [sha256(t), user]);
+    await b.pool.query("update online_user set status = 'active' where id = $1", [user]);
+    const info = await app.inject({ method: "GET", url: `/api/${b.id}/my/info`, headers: HOST });
+    assert.equal(info.json().kind, "bank", "the screens need the kind to show the right sign");
+    const r = await app.inject({ method: "POST", url: `/api/${b.id}/my/do/limit.set`, payload: { key: randomUUID(), input: { limit: 1_000 } }, headers: { ...HOST, cookie: `cbmy_${b.id}=${t}` } });
+    assert.equal(r.statusCode, 200, r.body);
+    assert.deepEqual(await one(b.pool, "select what, id, field, old, new from change where what = 'online limit'"), { what: "online limit", id: user, field: "daily limit", old: "$2,500.00", new: "$10.00" });
+  } finally { await app.close(); await b.pool.end(); }
+});
+
+test("R7: letters past their keep date lose their words, two people, a hold wins, and each leaves a line", async () => {
+  const b = await bank("lasta_keep", "bank", "2026-10-05");
+  try {
+    const who = await customer(b, "Old Olga");
+    const add = async (title: string, keep: string | null, sent: boolean): Promise<number> => (await one<{ id: number }>(b.pool,
+      `insert into letter (customer, kind, title, body, day, sent, way, keep_until) values ($1, 'note', $2, 'Words about Olga', '2024-01-02', $3, $4, $5) returning id`, [who, title, sent ? "2024-01-03" : null, sent ? "mail" : null, keep]))!.id;
+    const old = await add("Old", "2026-01-01", true), young = await add("Young", "2027-01-01", true), waits = await add("Waits", "2026-01-01", false), forever = await add("Forever", null, true);
+    const entries = await n(b, "entry");
+    const hold = (await ok<{ hold: number }>(b, "boss", "hold.start", { why: "Court case" })).hold;
+    await refused(b, "boss", "records.purge", {}, /legal hold/);
+    await ok(b, "boss", "hold.end", { id: hold });
+    const asked = await act(b, "boss", "records.purge", {});
+    assert.equal(asked.status, "waiting", "it needs a second person");
+    assert.equal((await ok<{ letters: number }>(b, "boss", "records.purge", {})).letters, 1);
+    const text = async (id: number): Promise<string> => (await one<{ body: string }>(b.pool, "select body from letter where id = $1", [id]))!.body;
+    assert.equal(await text(old), "deleted");
+    for (const id of [young, waits, forever]) assert.equal(await text(id), "Words about Olga");
+    assert.deepEqual(await one(b.pool, "select letter::int letter, kind, customer, day::text, sent::text, keep_until::text from house_purge_letter"), { letter: old, kind: "note", customer: who, day: "2024-01-02", sent: "2024-01-03", keep_until: "2026-01-01" });
+    assert.equal(await n(b, "letter_proof where letter = $1", [old]), 0);
+    assert.equal(await n(b, "entry"), entries, "never the books");
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+test("R9: the sign words for a bank and a credit union, and none for a city bank", () => {
+  assert.ok(insuranceSign("bank")!.lines.some((l) => l.text === "FDIC-Insured—Backed by the full faith and credit of the U.S. Government." && l.italic));
+  assert.equal(insuranceSign("cu")!.agency, "NCUA");
+  assert.equal(insuranceSign("city"), null);
+});
+
+test("H10: a home equity line has income, value, debt ratio, combined loan to value and the answers in the file", async () => {
+  const b = await bank("lasta_hmda", "bank", "2026-10-05");
+  try {
+    const who = await customer(b, "Lin Line", "person", { born: "1980-02-03", address: "3 River Road, Vista Verde, CO 80000" });
+    const idx = (await ok<{ index: string }>(b, "lender", "index.add", { name: "Home rate", source: "Made up" })).index;
+    await ok(b, "office", "index.value", { index: idx, day: "2026-10-05", value: "6" });
+    const ask = async (): Promise<string> => (await ok<{ line: string }>(b, "lender", "line.ask", { customer: who, kind: "home", purpose: "Repairs", limit: 1_000_000, index: idx, margin: "0", maxRate: "12", months: 120 })).line;
+    const eq = await ask();
+    await refused(b, "lender", "line.numbers", { line: "R-99999", income: 1, debts: 1, propertyValue: 1 }, /no credit line/);
+    await b.pool.query("update rule set value = '0' where id = 'hmda-open-min'");
+    await ok(b, "boss", "line.decide", { line: eq, yes: true });
+    const report = async (fair: boolean): Promise<Awaited<ReturnType<typeof hmdaReport>>> => hmdaReport(b.pool, b, await dayOf(b), "2026-01-01", "2026-12-31", fair);
+    const line = async (fair: boolean): Promise<Awaited<ReturnType<typeof hmdaReport>>["lines"][number]> => (await report(fair)).lines.find((x) => x.row.id === eq)!;
+    assert.ok((await line(true)).missing.includes("income and debts"), "staff see what is missing");
+    // $6,000 a month of income, $1,200 other debt; the whole $10,000 in use costs $250 a month (2% and 6% a year).
+    const got = await ok<{ dti: string }>(b, "lender", "line.numbers", { line: eq, income: 600_000, debts: 120_000, propertyValue: 20_000_000, houseDebt: 7_000_000 });
+    assert.equal(got.dti, "24.17");
+    await ok(b, "lender", "line.answers", { line: eq, ethnicity: "not-hispanic", race: "white", sex: "female", marital: "married" });
+    const l = await line(true), f = (k: number): string => l.fields[k - 1]!;
+    assert.deepEqual([57, 80, 81, 88, 55, 19, 33, 51].map(f), ["72", "24.17", "40.00", "200000", "46", "2", "5", "2"]);
+    assert.ok(!l.missing.some((m) => /income|value|answers/.test(m)));
+    assert.equal((await line(false)).fields[18], "hidden", "answers stay apart");
+    await refused(b, "lender", "line.numbers", { line: eq, income: 1, debts: 1, propertyValue: 100 }, /decided/);
+    const biz = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: await customer(b, "Works", "business"), kind: "business", purpose: "Stock", limit: 1_000_000, rate: "8", months: 12 })).line;
+    await refused(b, "lender", "line.answers", { line: biz, ethnicity: "not-given", race: "not-given", sex: "not-given", marital: "not-given" }, /home equity/);
+    await clean(b);
+  } finally { await b.pool.end(); }
+});

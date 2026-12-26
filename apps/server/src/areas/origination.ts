@@ -12,7 +12,8 @@ import { area } from "../registry.ts";
 import { addLetter, addTask, finishTask, sendLetter } from "../shared.ts";
 import { aprOf, change, usd } from "../work.ts";
 import { AREA, aprMoved, asked, atNo, atWithdraw, beforeFunding, beforeYes, borrower, breaches, consumer, ensureEstimate, fileOf, firstStart, floodNeed, giveBack, homeSecured, isFlood, keepCopy, missingPapers, olderLoans, otherOwed, owedOn, paymentOf, payoutTerms, productKey, received, refreshMilitary, releaseDeposits, rule, tellNow, zoneOf } from "./origination/core.ts";
-import { protectLine } from "./plans/lines.ts";
+import { getLine, protectLine } from "./plans/lines.ts";
+import type { LineRow } from "./plans/lines.ts";
 import type { Collateral } from "./origination/core.ts";
 import { BREACH, isHome, PAPERS, REASONS, specificDays, USES } from "./origination/math.ts";
 import { counterLetter, disclosure, truthPaper } from "./origination/papers.ts";
@@ -39,9 +40,17 @@ async function floodNotice(c: Ctx, idNo: number, customer: string, what: string)
   await addTask(c, { area: AREA, text: "Give the flood notice and see the flood insurance", who: "lender", page: "collateral", about: `flood-${idNo}` });
 }
 
+/** A home equity line that can still take these answers: before the yes or no, or when they were never written. */
+async function homeLine(c: Ctx, line: string, table: "line_file" | "line_fair"): Promise<LineRow> {
+  const l = await getLine(c, line);
+  if (l.kind !== "home") throw new RuleError("These questions are only for a home equity line.");
+  if (l.status !== "asked" && (await one(c.q, `select 1 from ${table} where line = $1`, [l.id]))) throw new RuleError("The line was decided, and these answers are written. They stay as they are.");
+  return l;
+}
+
 export default area({
   id: "origination",
-  tables: [["app_file", "loan"], ["app_party", "loan, customer"], ["app_fair", "loan"], ["collateral", "id"], ["pledge", "collateral, loan"], ["hmda_data", "loan"]],
+  tables: [["app_file", "loan"], ["app_party", "loan, customer"], ["app_fair", "loan"], ["line_file", "line"], ["line_fair", "line"], ["collateral", "id"], ["pledge", "collateral, loan"], ["hmda_data", "loan"]],
   sequences: ["collateral_id_seq"],
   loanAsked: asked,
   loanDecided: async (c, loanId, d) => {
@@ -322,6 +331,32 @@ export default area({
         await c.q.query("insert into app_fair (loan, ethnicity, race, sex, marital, age, day, races) values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (loan) do update set ethnicity = $2, race = $3, sex = $4, marital = $5, age = $6, day = $7, races = $8",
           [l.id, x.ethnicity, x.race, x.sex, x.marital, born ? Math.floor(daysBetween(born, f.asked) / 365.25) : null, c.day, x.race === "more" && x.races ? x.races.join(",") : null]);
         return { loan: l.id };
+      },
+    }),
+    "line.numbers": def({
+      title: "The numbers of a home equity line application", who: LENDERS,
+      input: z.strictObject({ line: id, income: cents, debts: cents, propertyValue: z.number().int().min(1).max(100_000_000_000), houseDebt: cents.default(0) }),
+      run: async (c, x) => {
+        const l = await homeLine(c, x.line, "line_file");
+        // The month's payment as if the whole limit were in use: interest for a month, the smallest part of the money, and at least the smallest payment.
+        const payment = Math.max(l.terms.minAmount, Math.ceil((l.terms.limit * (Number(l.terms.rate) / 12 + Number(l.terms.minPercent))) / 100));
+        const loans = await many<{ owed: { amount: Cents; paid: Cents }[] | null }>(c.q, "select owed from loan where customer = $1 and status = 'active'", [l.customer]);
+        const ours = loans.reduce((t, m) => { const u = (m.owed ?? []).find((o) => o.paid < o.amount); return t + (u ? u.amount - u.paid : 0); }, 0);
+        const dti = x.income > 0 ? Math.min(999, (100 * (x.debts + ours + payment)) / x.income).toFixed(2) : null;
+        await c.q.query("insert into line_file (line, income, debts, value, house_debt, dti, day, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (line) do update set income = $2, debts = $3, value = $4, house_debt = $5, dti = $6, day = $7, made_by = $8",
+          [l.id, x.income, x.debts, x.propertyValue, x.houseDebt, dti, c.day, c.staff === "system" ? null : c.staff]);
+        return { line: l.id, dti };
+      },
+    }),
+    "line.answers": def({
+      title: "Write the fair-treatment answers of a home equity line", who: ["lender", "operations"], hide: (x) => ({ line: x.line, answers: "(kept apart)" }),
+      input: z.strictObject({ line: id, ethnicity: z.enum(["hispanic", "not-hispanic", "not-given"]), race: z.enum(["native", "asian", "black", "pacific", "white", "more", "not-given"]), sex: z.enum(["female", "male", "not-given"]), marital: z.enum(["married", "unmarried", "separated", "not-given"]), races: z.array(z.enum(["native", "asian", "black", "pacific", "white"])).min(1).max(5).optional() }),
+      run: async (c, x) => {
+        const l = await homeLine(c, x.line, "line_fair");
+        const born = (await one<{ born: Day | null }>(c.q, "select born from customer where id = $1", [l.customer]))?.born;
+        await c.q.query("insert into line_fair (line, ethnicity, race, sex, marital, age, day, races) values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (line) do update set ethnicity = $2, race = $3, sex = $4, marital = $5, age = $6, day = $7, races = $8",
+          [l.id, x.ethnicity, x.race, x.sex, x.marital, born ? Math.floor(daysBetween(born, l.asked) / 365.25) : null, c.day, x.race === "more" && x.races ? x.races.join(",") : null]);
+        return { line: l.id };
       },
     }),
     "hmda.setup": def({

@@ -103,7 +103,13 @@ create table house_hold (
 create table house_purge (
   id bigint generated always as identity primary key,
   day date not null, papers int not null, paper_from date, paper_to date,
-  logs int not null, log_from date, log_to date, made_by text not null references staff
+  logs int not null, log_from date, log_to date, made_by text not null references staff,
+  letters int not null default 0
+);
+-- One line for each letter whose words were deleted: what kind it was, whose it was, and its dates. Never the words.
+create table house_purge_letter (
+  purge bigint not null references house_purge, letter bigint not null references letter, kind text not null, customer text,
+  day date not null, sent date not null, keep_until date not null, primary key (purge, letter)
 );
 
 create table house_concern (
