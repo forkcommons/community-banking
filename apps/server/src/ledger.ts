@@ -20,7 +20,15 @@ export async function post(c: Ctx, note: Note, lines: Posting | [string, Cents][
   if (!list.length) throw new Error(`${note.memo}: there is nothing to write`);
   if (add(list.map(([, v]) => v)) !== 0) throw new Error(`${note.memo}: the lines do not add up to zero`);
   if (new Set(list.map(([a]) => a)).size !== list.length) throw new Error(`${note.memo}: an account is there twice`);
-  if (!note.forced && !QUIET.has(note.kind)) for (const [a, v] of list) if (a.startsWith("A-")) { const d = await getDeposit(c, a); await guard(c, { what: v > 0 ? "out" : "in", deposit: d, amount: Math.abs(v), kind: note.kind }); }
+  if (!note.forced && !QUIET.has(note.kind)) {
+    // Some entries touch paper money. Tell the areas, so that the large-cash count sees every kind of cash move.
+    const cash = list.some(([a]) => a === GL.cash || /^[TM]-/.test(a));
+    for (const [a, v] of list) {
+      if (a.startsWith("L-")) await guard(c, { what: "loan", loan: a });
+      else if (a.startsWith("A-")) { const d = await getDeposit(c, a, note.kind === "cash-in"); await guard(c, { what: v > 0 ? "out" : "in", deposit: d, amount: Math.abs(v), kind: note.kind, cash, customer: note.customer ?? null }); }
+      else if (a === GL.cash || /^[TM]-/.test(a)) await guard(c, { what: "cash", acct: a, amount: Math.abs(v), way: v > 0 ? "in" : "out", kind: note.kind });
+    }
+  }
   // Lock accounts in one fixed order, so two pieces of work cannot wait for each other.
   await c.q.query("select 1 from acct where id = any($1) order by id for update", [list.map(([a]) => a)]);
   const { rows } = await c.q.query<{ id: number }>("insert into entry (day, kind, memo, customer, command, undoes) values ($1,$2,$3,$4,$5,$6) returning id", [c.day, note.kind, note.memo, note.customer ?? null, c.command, note.undoes ?? null]);
@@ -52,16 +60,16 @@ export function totals(t: Map<string, Cents>, over: Cents = 0): Totals {
   return { assets: of("1") + over, deposits: -v("2000") + over, loans: v("1200") + v("1205") + v("1210") + v("1240") + over, reserve: v("1290"), ownersMoney: -of("3") + income - costs, income, costs, result: income - costs };
 }
 
-export interface DepositRow { id: string; number: string; customer: string; holder: string; product: string; product_name: string; type: "checking" | "savings" | "certificate"; status: string; opened: Day; matures: Day | null; rate: string | null; accrued: string; paid_year: Cents; balance: Cents; min_balance: Cents; penalty_days: number; months: number | null; held: Cents; owner_kind: string; od_limit: Cents }
+export interface DepositRow { id: string; number: string; customer: string; holder: string; product: string; product_name: string; type: "checking" | "savings" | "certificate"; status: string; opened: Day; matures: Day | null; term_start: Day | null; at_end: "renew" | "move" | "wait"; end_to: string | null; rate: string | null; accrued: string; paid_year: Cents; balance: Cents; min_balance: Cents; penalty_days: number; months: number | null; held: Cents; owner_kind: string; od_limit: Cents }
 /** Money in a deposit account is a debt of the bank, so the ledger has it as a minus. Here it is a plus. */
 export const DEPOSIT = `select d.*, c.name holder, c.kind owner_kind, p.name product_name, p.type, p.min_balance, p.penalty_days, p.months, -a.balance balance,
   coalesce((select sum(h.amount) from hold h where h.deposit = d.id and h.until > (select day from bank_day)), 0)::bigint held
   from deposit d join acct a on a.id = d.id join customer c on c.id = d.customer join product p on p.id = d.product`;
-export async function getDeposit(c: Ctx, id: string): Promise<DepositRow> {
+export async function getDeposit(c: Ctx, id: string, allowClosed = false): Promise<DepositRow> {
   await c.q.query("select 1 from acct where id = $1 for update", [id]);
   const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [id]);
   if (!d) throw new RuleError(`There is no account ${id}.`);
-  if (d.status !== "open") throw new RuleError(`Account ${id} is closed.`);
+  if (d.status !== "open" && !allowClosed) throw new RuleError(`Account ${id} is closed.`);
   return d;
 }
 /** Money that can leave today: not on hold, and not part of the lowest balance that the account must keep. */

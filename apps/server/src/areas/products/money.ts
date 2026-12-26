@@ -126,7 +126,7 @@ export const commands = {
         return { item: o.id, state: "paid", entry, fee };
       }
       const fee = await takeFee(c, o.deposit, "returned", `${o.company}: ${o.what}`);
-      await c.q.query("update ach_item set result = 'R01' where file = $1 and n = $2", [o.file, o.n]);
+      await goBack(c, o.file, o.n);
       await c.q.query("update ach_decision set state = 'returned', reason = $2, fee = $3, decided_by = $4, decided = $5 where id = $1", [o.id, x.why ?? "Not enough money", fee, c.staff, c.day]);
       await finishTask(c, "products", `ach-${o.id}`);
       return { item: o.id, state: "returned", fee };
@@ -134,11 +134,16 @@ export const commands = {
   }),
 };
 
+/** Puts the payment in line for the next return file. */
+async function goBack(c: Ctx, file: number, n: number): Promise<void> {
+  await c.q.query("update ach_item set result = 'R01' where file = $1 and n = $2", [file, n]);
+  await c.q.query("insert into ach_back (file, n, reason, day) values ($1,$2,'R01',$3)", [file, n, c.day]);
+}
 /** An incoming payment with no answer by the close goes back to the other bank. Runs before the return file is written. */
 export async function closeDecisions(c: Ctx): Promise<void> {
   for (const o of await many<{ id: number; file: number; n: number; deposit: string; company: string; what: string }>(c.q, "select * from ach_decision where state = 'waiting' order by id for update")) {
     const fee = await takeFee(c, o.deposit, "returned", `${o.company}: ${o.what}`);
-    await c.q.query("update ach_item set result = 'R01' where file = $1 and n = $2", [o.file, o.n]);
+    await goBack(c, o.file, o.n);
     await c.q.query("update ach_decision set state = 'returned', reason = 'No answer by the close', fee = $2 where id = $1", [o.id, fee]);
     await finishTask(c, "products", `ach-${o.id}`);
   }

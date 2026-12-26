@@ -25,7 +25,10 @@ export async function publicMoneyOk(c: Ctx, d: DepositRow): Promise<void> {
   const bad = checkAll(await loadRules(c.q, c.bank.cfg.kind), c.bank.cfg.kind, c.day, await standing(c.q)).filter((f) => (f.id === "public-cover" || f.id === "no-public-money") && f.status === "fail");
   mustPass(bad);
 }
-export const into = async (c: Ctx, d: DepositRow, amount: Cents, kind: string, memo: string): Promise<number> => { const e = await post(c, { kind, memo, customer: d.customer }, [[kind === "cash-in" ? await cashOf(c) : GL.checksOut, amount], [d.id, -amount]]); await publicMoneyOk(c, d); return e; };
+export function canDeposit(d: DepositRow): void {
+  if (d.type === "certificate") throw new RuleError("You cannot add money to a certificate.");
+}
+export const into = async (c: Ctx, d: DepositRow, amount: Cents, kind: string, memo: string): Promise<number> => { canDeposit(d); const e = await post(c, { kind, memo, customer: d.customer }, [[kind === "cash-in" ? await cashOf(c) : GL.checksOut, amount], [d.id, -amount]]); await publicMoneyOk(c, d); return e; };
 export const isMember = async (c: Ctx, customer: string): Promise<boolean> => !!(await one(c.q, "select 1 from deposit where customer = $1 and product = 'share' and status = 'open'", [customer]));
 
 export async function openDeposit(c: Ctx, x: { customer: string; product: string; amount: Cents; from: string }): Promise<string> {
@@ -43,7 +46,7 @@ export async function openDeposit(c: Ctx, x: { customer: string; product: string
   const n = await nextNo(c, "deposit_no"), acct = no(n, "A", 5), src = await source(c, x.from, x.amount);
   const r = p.type === "certificate" ? (await one<{ rate: string }>(c.q, "select rate from product_rate where product = $1 and from_day <= $2 order by from_day desc limit 1", [p.id, c.day]))?.rate ?? "0" : null;
   await c.q.query("insert into acct (id, gl) values ($1, $2)", [acct, GL.deposits]);
-  await c.q.query("insert into deposit (id, number, customer, product, opened, matures, rate) values ($1,$2,$3,$4,$5,$6,$7)", [acct, `7${String(n).padStart(9, "0")}`, x.customer, x.product, c.day, p.months ? addMonths(c.day, p.months) : null, r]);
+  await c.q.query("insert into deposit (id, number, customer, product, opened, matures, rate, term_start) values ($1,$2,$3,$4,$5,$6,$7,$5)", [acct, `7${String(n).padStart(9, "0")}`, x.customer, x.product, c.day, p.months ? addMonths(c.day, p.months) : null, r]);
   if (r !== null) await c.q.query("insert into deposit_term values ($1, $2, $3)", [acct, c.day, r]);
   await post(c, { kind: x.from === "cash" ? "cash-in" : "move", memo: `First deposit, ${p.name}`, customer: x.customer }, [[src, x.amount], [acct, -x.amount]]);
   await publicMoneyOk(c, await getDeposit(c, acct));

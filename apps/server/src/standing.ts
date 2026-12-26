@@ -1,5 +1,4 @@
 // Where the institution stands against its limits today.
-import { add } from "@cb/engine";
 import type { Cents, Standing } from "@cb/engine";
 import { many, one } from "./db.ts";
 import type { Q } from "./db.ts";
@@ -17,5 +16,7 @@ export async function standing(q: Q): Promise<Standing> {
   const owner = await one<{ cents: Cents }>(q, `select coalesce(sum(${OWN}), 0)::bigint cents from loan l join customer c on c.id = l.customer left join customer r on r.id = c.linked_to where (c.is_owner or r.is_owner) and l.status = 'active'`);
   const ownerParts = await one<{ cents: Cents }>(q, "select coalesce(sum((b.part->>'principal')::bigint), 0)::bigint cents from bought b where b.status = 'active' and exists (select 1 from customer c left join customer r on r.id = c.linked_to where (c.is_owner or r.is_owner) and lower(c.name) = lower(b.borrower))");
   const gov = await many<{ cents: Cents }>(q, "select sum(-a.balance)::bigint cents from deposit d join acct a on a.id = d.id join customer c on c.id = d.customer where c.kind = 'government' and d.status = 'open' group by coalesce(c.linked_to, c.id)");
-  return { assets: sum.assets, ownersMoney: sum.ownersMoney, topBorrower: top ?? { name: "no one", cents: 0 }, topShared: shared ?? { name: "", cents: 0 }, topRate: rate?.rate ?? "0", toOwner: owner!.cents + ownerParts!.cents, publicMoney: gov.map((g) => g.cents), safeBonds: add([t.get("1100") ?? 0, t.get("1110") ?? 0]) };
+  // Only US government bonds count toward the rule, and a bond pledged to a borrowing counts once: not here too.
+  const safe = await one<{ n: Cents }>(q, "select coalesce(sum(amount), 0)::bigint n from bond where gl = '1100' and amount > 0 and (pledged is null or pledged = 'public')");
+  return { assets: sum.assets, ownersMoney: sum.ownersMoney, topBorrower: top ?? { name: "no one", cents: 0 }, topShared: shared ?? { name: "", cents: 0 }, topRate: rate?.rate ?? "0", toOwner: owner!.cents + ownerParts!.cents, publicMoney: gov.map((g) => g.cents), safeBonds: safe!.n };
 }

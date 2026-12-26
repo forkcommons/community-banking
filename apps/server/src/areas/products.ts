@@ -144,7 +144,6 @@ export default area({
     // An automatic loan payment cannot come from these accounts. Without this, the refusal would stop the close.
     const stopped = await many<{ id: string }>(c.q, "update loan set autopay = null where autopay in (select d.id from deposit d join product_info i on i.product = d.product where i.trust or i.ira is not null or i.payout is not null) returning id");
     for (const l of stopped) await addTask(c, { area: "products", text: "Choose another account for a loan's automatic payment", due: n.next, who: "teller", page: "loans", about: l.id });
-    await money.closeDecisions(c);
     await sleeping.returnedItems(c);
     await sleeping.endedCertificates(c, n.next);
   },

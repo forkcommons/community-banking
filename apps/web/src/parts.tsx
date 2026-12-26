@@ -4,7 +4,7 @@ import { ApiError, call, full, newKey, short, toCents, useData } from "./api.ts"
 import type { Outcome } from "./api.ts";
 import type { Kind, Page } from "./words.ts";
 
-export interface Me { id: string; name: string; role: string; day: string; can: string[]; decides: string[]; bank: { id: string; kind: Kind; name: string; what: string; tellerLimit: number; partners: { id: string; name: string }[] } }
+export interface Me { mustChange: boolean; id: string; name: string; role: string; day: string; can: string[]; decides: string[]; bank: { id: string; kind: Kind; name: string; what: string; tellerLimit: number; partners: { id: string; name: string }[] } }
 export interface App { me: Me; tick: number; changed: () => void; go: (page: Page, id?: string) => void; url: (path: string) => string }
 export const Ctx = createContext<App>(null as never);
 export const useApp = (): App => useContext(Ctx);
@@ -52,7 +52,8 @@ export function Act({ type, title, fields, fixed, open, shape, button }: { type:
     setBusy(true); setSay(null);
     try {
       const all = { ...fixed, ...input }, o = await call<Outcome>(app.url("commands"), { key, type, input: shape ? shape(all) : all });
-      setSay(o.status === "done" ? { cls: "", text: `Done.${note(o)}` } : o.status === "waiting" ? { cls: "wait", text: `It waits for a second person. ${o.why ?? ""}` } : { cls: "fail", text: `Not done. ${o.error ?? ""}` });
+      const no = o.result?.["yes"] === false;
+      setSay(o.status === "done" ? (no ? { cls: "fail", text: `No. ${String(o.result?.["reason"] ?? "The card payment was refused.")}` } : { cls: "", text: `Done.${note(o)}` }) : o.status === "waiting" ? { cls: "wait", text: `It waits for a second person. ${o.why ?? ""}` } : { cls: "fail", text: `Not done. ${o.error ?? ""}` });
       setKey(newKey()); if (o.status === "done") set(start()); if (o.status !== "refused") app.changed();
       // After a lost connection or trouble at the server, the same key makes a second try safe.
     } catch (e) { const x = e as ApiError; setSay({ cls: "fail", text: x.message }); if (x.status > 0 && x.status < 500) setKey(newKey()); }
@@ -70,7 +71,7 @@ function note(o: Outcome): string {
   const r = o.result ?? {}, free = r["free"] as { on: string; amount: number }[] | undefined;
   if (free) return ` ${free.filter((f) => f.amount > 0).map((f) => `${full(f.amount)} is free on ${f.on}`).join(", and ")}.`;
   if (typeof r["paid"] === "number") return ` Pay the customer ${full(r["paid"])}.`;
-  for (const [k, w] of [["customer", "The customer number"], ["deposit", "The account number"], ["loan", "The loan number"]] as const) if (typeof r[k] === "string") return ` ${w} is ${r[k]}.`;
+  for (const [k, w] of [["customer", "The customer number"], ["deposit", "The account number"], ["loan", "The loan number"], ["wire", "The wire number"], ["instant", "The instant payment number"], ["payment", "The payment number"], ["payee", "The payee number"], ["plan", "The repeat payment number"]] as const) if (typeof r[k] === "string") return ` ${w} is ${r[k]}.`;
   if (typeof r["posted"] === "number") return ` ${r["posted"]} transfers used, ${String(r["sentBack"])} not used.`;
   return "";
 }

@@ -4,7 +4,9 @@ create table setting (key text primary key, value jsonb not null);
 -- People who work here.
 create table staff (
   id text primary key, name text not null, role text not null check (role in ('teller','lender','manager','operations','compliance','auditor','board','admin','system')),
-  password text, totp text, totp_step bigint not null default 0, active boolean not null default true, failed int not null default 0, locked_until timestamptz
+  password text, totp text, totp_step bigint not null default 0, active boolean not null default true, failed int not null default 0, locked_until timestamptz,
+  -- A first password must be changed. `off` is the day a person was turned off. `customer` is the person's own customer number.
+  must_change boolean not null default false, off date, lock_from date, lock_to date, customer text, code_for text
 );
 create table session (token_hash text primary key, staff text not null references staff, made timestamptz not null default now(), expires timestamptz not null);
 
@@ -12,7 +14,9 @@ create table session (token_hash text primary key, staff text not null reference
 create table command (
   key uuid primary key, type text not null, input jsonb not null, status text not null check (status in ('waiting','done','refused','declined')),
   why text, result jsonb, error text, day date not null, made_by text not null references staff, decided_by text references staff,
-  made_at timestamptz not null default now(), decided_at timestamptz, check (decided_by is null or decided_by <> made_by)
+  made_at timestamptz not null default now(), decided_at timestamptz,
+  -- The full input of a waiting command whose log hides a part, locked like a tax number. Empty after the answer.
+  secret text, check (decided_by is null or decided_by <> made_by)
 );
 create index on command (status, made_at);
 create table log (id bigint generated always as identity primary key, at timestamptz not null default now(), staff text, what text not null, about text);
@@ -75,7 +79,9 @@ create table product_rate (product text not null references product, from_day da
 create table deposit (
   id text primary key references acct, number text not null unique, customer text not null references customer, product text not null references product,
   status text not null default 'open' check (status in ('open','closed')), opened date not null, closed date, matures date, rate numeric,
-  accrued numeric not null default 0, od_limit bigint not null default 0 check (od_limit >= 0)
+  accrued numeric not null default 0, od_limit bigint not null default 0 check (od_limit >= 0),
+  -- `opened` never changes. `term_start` is the start of the present term of a certificate. `at_end` says what happens when it ends.
+  term_start date, at_end text not null default 'renew' check (at_end in ('renew','move','wait')), end_to text
 );
 -- Each time that a certificate starts or starts again, with the rate for that time.
 create table deposit_term (deposit text not null references deposit, from_day date not null, rate numeric not null, primary key (deposit, from_day));
