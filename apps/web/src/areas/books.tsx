@@ -106,7 +106,7 @@ interface MonthData {
 }
 interface LineRow { code: string; name: string; by_hand: boolean; active: boolean; under: string | null; main: boolean; used: boolean; balance: number | null }
 function Lines(): ReactNode {
-  const { data: d, error } = useBank<{ rows: LineRow[]; depts: string[] }>("lines");
+  const { data: d, error } = useBank<{ rows: LineRow[]; depts: string[] }>("book-lines");
   if (!d) return <Load error={error} />;
   const hand = lines(d.rows.filter((r) => r.by_hand && r.active)), main = lines(d.rows.filter((r) => r.main));
   return <><h2>Lines of the books</h2><p>{d.rows.length} lines. Staff may add lines below a main line, and turn off a line that was never used.</p>
@@ -116,7 +116,7 @@ function Lines(): ReactNode {
     <Act type="books.hand" title="Write in the books by hand, for a department" shape={({ memo, dept, from, to, amount }) => ({ memo, ...(dept ? { dept } : {}), lines: [{ account: to, amount }, { account: from, amount: -(amount as number) }] })} fields={[{ name: "memo", label: "What it is" }, { name: "amount", label: "Amount", kind: "money" }, choice("to", "Plus side", hand), choice("from", "Minus side", hand), { ...choice("dept", "Department", depts(d.depts)), optional: true }]} /></>;
 }
 function Month({ id }: { id: string }): ReactNode {
-  const { me, go, url } = useApp(), { data: d, error } = useBank<MonthData>(`month${id ? `?month=${id}` : ""}`), report = useBank<{ rows: Name[] }>("lines");
+  const { me, go, url } = useApp(), { data: d, error } = useBank<MonthData>(`month${id ? `?month=${id}` : ""}`), report = useBank<{ rows: Name[] }>("book-lines");
   if (!d) return <Load error={error} />;
   const shift = (n: number): string => { const x = new Date(`${d.month}-15T12:00:00Z`); x.setUTCMonth(x.getUTCMonth() + n); return x.toISOString().slice(0, 7); };
   const budgetable = lines((report.data?.rows ?? []).filter((r) => r.code >= "4000"));

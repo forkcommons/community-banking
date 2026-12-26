@@ -2,11 +2,12 @@
 import { AchError, changeData, CHANGE_CODES, GL, isCredit, isNoteOnly, isPrenote, readAch, readChange, RETURN_REASON, RuleError, usd } from "@cb/engine";
 import type { AchBatch, AchEntry, Cents, Day } from "@cb/engine";
 import { one } from "../../db.ts";
-import { canPay, DEPOSIT, post } from "../../ledger.ts";
+import { available, canPay, DEPOSIT, post } from "../../ledger.ts";
 import type { Ctx, DepositRow } from "../../ledger.ts";
 import { sha256 } from "../../secrets.ts";
 import { addTask, blockOn } from "../../shared.ts";
 import { overdraftFee } from "../../fees.ts";
+import { coverFromLine } from "../plans/lines.ts";
 import { kindStop } from "../products/guard.ts";
 import { attempt } from "./common.ts";
 import { park } from "./wait.ts";
@@ -66,6 +67,8 @@ async function one_(c: Ctx, file: number, n: number, e: AchEntry, b: AchBatch): 
   const credit = isCredit(e.code), money = !isPrenote(e.code) && !isNoteOnly(e.code);
   // A blocked or special account sends the money back.
   if (money && ((await blockOn(c, d.id, credit ? "in" : "out")) !== null || (await kindStop(c, d, credit ? "in" : "out", credit ? "transfer-in" : "transfer-debit")) !== null)) return { result: "R16" };
+  // The customer's own overdraft line fills the account first, so that the payment does not bounce and costs no fee.
+  if (money && !credit && available(d) < e.amount && (await coverFromLine(c, d.id, e.amount))) d = (await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [d.id]))!;
   if (money && !credit && !canPay(d, e.amount, true)) {
     // The limit does not cover this payment. A person says pay or send back before the close.
     const row = await one<{ id: number }>(c.q, "insert into ach_decision (file, n, trace, account, deposit, name, company, what, amount, day, state, reason) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'waiting','Not enough money') returning id", [file, n, e.trace, e.account, d.id, e.name, b.company, b.what, e.amount, c.day]);

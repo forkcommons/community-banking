@@ -178,7 +178,8 @@ export class Practice {
       for (const x of await many<{ id: number }>(b.pool, "select id from letter where about = $1 and sent is null and kind = 'truth-in-lending' order by id", [loan])) await this.act(b, "demo-lender", "papers.give", { letter: x.id, way: "online" }, false);
       await this.act(b, "demo-lender", "papers.sign", { loan }, false);
     }
-    await this.act(b, "demo-lender", "loan.fund", { loan, to: who.id });
+    // A bank that pays out in cash can run short in its vault. Then the loan waits.
+    if (!(await this.act(b, "demo-lender", "loan.fund", { loan, to: who.id }, who.id !== "cash"))) return;
     if (who.id !== "cash") await this.act(b, "demo-teller", "loan.autopay", { loan, deposit: who.id });
   }
   /** A file from other banks: pay for workers, bills, one wrong number, and now and then a transfer that came back. */

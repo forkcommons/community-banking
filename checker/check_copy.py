@@ -14,7 +14,7 @@ from datetime import date, timedelta
 from fractions import Fraction
 from typing import Any
 
-from check_loans import Loan, cents
+from check_loans import Line, Loan, cents
 
 Row = dict[str, Any]
 ONE = timedelta(days=1)
@@ -106,6 +106,34 @@ def check_loans(t: dict[str, list[Row]]) -> tuple[list[str], int]:
     return bad, n
 
 
+def check_lines(t: dict[str, list[Row]]) -> tuple[list[str], int]:
+    """Plays each credit line again from its first day."""
+    bad: list[str] = []
+    events: dict[str, list[Row]] = defaultdict(list)
+    for e in t["line_event"]:
+        events[e["line"]].append(e)
+    booked = {a["id"]: a["balance"] for a in t["acct"]}
+    n = 0
+    for row in t["credit_line"]:
+        s = row["state"]
+        if s is None:
+            continue
+        n += 1
+        line = Line(row["terms"])
+        for e in sorted(events[row["id"]], key=lambda e: e["n"]):
+            while line.today < date.fromisoformat(e["day"]):
+                line.close_day()
+            line.event({"type": e["type"], **e["data"]})
+        while line.today < date.fromisoformat(s["day"]):
+            line.close_day()
+        got = {**line.answer(), "recovered": line.recovered}
+        keys = "day status principal fees stopped frozen interestPaid feesPaid lost recovered"
+        want = {k: s[k] for k in keys.split()}
+        want["interest"] = cents(Fraction(s["accrued"])) if s["status"] == "open" else 0
+        want["bills"] = [[b["due"], b["amount"], b["paid"]] for b in s["owed"]]
+        if got != want or booked[row["id"]] != line.principal:
+            bad.append(f"line {row['id']}: { ({k: (got[k], want[k]) for k in want if got[k] != want[k]}) }")
+    return bad, n
 Step = tuple[int, int]  # the lowest balance of a step, and its rate times 10,000
 
 
@@ -211,10 +239,11 @@ def main() -> int:
         ledger, days = check_ledger(tables)
         loans, n = check_loans(tables)
         interest, nights = check_interest(tables)
-        bad += ledger + loans + interest
+        lines, m = check_lines(tables)
+        bad += ledger + loans + lines + interest
         wrong += len(bad)
         name = tables["setting"][0]["value"]["name"]
-        print(f"{name}: {len(tables['line'])} ledger lines, {days} closed days, {n} loans,", end=" ")
+        print(f"{name}: {len(tables['line'])} ledger lines, {days} closed days, {n} loans, {m} credit lines,", end=" ")
         print(f"{nights} nights of deposit interest, {len(bad)} mistakes")
         for b in bad[:8]:
             print("  ", b)

@@ -1,5 +1,5 @@
 // Pieces of work that more than one command needs.
-import { addMonths, apply, apr, checkAll, GL, RuleError, schedule } from "@cb/engine";
+import { addMonths, apply, checkAll, GL, loanApr, RuleError } from "@cb/engine";
 import type { Cents, Day, LoanEvent, LoanTerms } from "@cb/engine";
 import { loadRules, one } from "./db.ts";
 import { cashOf, getDeposit, mustHave, post } from "./ledger.ts";
@@ -53,7 +53,7 @@ export async function openDeposit(c: Ctx, x: { customer: string; product: string
   await publicMoneyOk(c, await getDeposit(c, acct));
   return acct;
 }
-export const aprOf = (t: LoanTerms, fee: Cents): string => apr(t.principal - fee, t.start, schedule(t).rows.map((r) => ({ due: r.due, amount: r.principal + r.interest })));
+export const aprOf = (t: LoanTerms, fee: Cents): string => loanApr(t, fee);
 export async function change(c: Ctx, loan: string, e: LoanEvent, memo: string): Promise<object> {
   const l = await activeLoan(c, loan), entry = await moveLoan(c, l, apply(l.state, l.terms, e), GL.fed, { kind: "loan-change", memo: `${memo}, loan ${loan}` });
   await addEvent(c, loan, e, null, entry);

@@ -275,7 +275,7 @@ function Safety(): ReactNode {
     </section>
     <section><h2>Outside security test</h2>
       {d.outside.length === 0 ? <p className="say fail" role="alert">No outside security test has been done. Before a real bank uses this program, people who did not build it must test it.</p> : <Table heads={["Day", "Who", "What", "Result", "Recorded by"]} rows={d.outside.map((o) => [date(o.day), o.who, o.what, o.result, o.made_by_name])} />}
-      <Act type="outside.add" title="Record an outside security test" fields={[{ name: "who", label: "Who did the test" }, { name: "what", label: "What they tested" }, { name: "result", label: "Result" }]} />
+      <Act type="house.outside.add" title="Record an outside security test" fields={[{ name: "who", label: "Who did the test" }, { name: "what", label: "What they tested" }, { name: "result", label: "Result" }]} />
     </section>
     <section><h2>Report a computer attack</h2>
       <p>{d.incidentCite}. The clock uses the real clock and starts when the bank decides that a computer incident is a notification incident. A bank must tell its regulator as soon as possible, and no later than {d.incidentHours} hours after that decision. The clock stops when the notice is sent.</p>
@@ -361,7 +361,7 @@ export default webArea({
     "hold.start": "Start a legal hold", "hold.end": "Lift a legal hold", "records.purge": "Delete papers and old look logs past their date",
     "concern.answer": "Answer a report from the code word",
     "sign.check": "Check an insurance sign at a window",
-    "safety.set": "Change a safety watch setting", "update.add": "Add a line to the update log", "outside.add": "Record an outside security test",
+    "safety.set": "Change a safety watch setting", "update.add": "Add a line to the update log", "house.outside.add": "Record an outside security test",
     "incident.open": "Open a computer incident", "incident.decide": "Decide if a computer incident must be reported", "incident.tell": "Tell the regulator about a computer incident", "incident.close": "Close a computer incident",
   },
   pages: [

@@ -49,7 +49,7 @@ async function visitSteps(k: PracticeKit, acct: OpenAcct, salt: string): Promise
 
 async function openDrawers(k: PracticeKit): Promise<void> {
   const city = k.b.cfg.kind === "city";
-  for (const teller of city ? ["demo-teller"] : ["demo-teller", "demo-lender"]) {
+  for (const teller of ["demo-teller", "demo-lender"]) {
     const drawer = await drawerOf(k, teller);
     if (!drawer) continue;
     if (await one(k.b.pool, "select 1 from drawer_session where drawer = $1 and status = 'open'", [drawer])) continue;
@@ -59,7 +59,7 @@ async function openDrawers(k: PracticeKit): Promise<void> {
 
 async function closeDrawers(k: PracticeKit): Promise<void> {
   const city = k.b.cfg.kind === "city";
-  for (const teller of city ? ["demo-teller"] : ["demo-teller", "demo-lender"]) {
+  for (const teller of ["demo-teller", "demo-lender"]) {
     const drawer = await drawerOf(k, teller);
     if (!drawer) continue;
     if (!(await one(k.b.pool, "select 1 from drawer_session where drawer = $1 and status = 'open'", [drawer]))) continue;
@@ -84,7 +84,7 @@ export default {
     for (const [name, cents] of [["vault_limit", 500_000_000], ["over_short_sign", 5000], ["drawer_limit", 10_000_000], ["box_late_fee", 2000]] as const)
       await k.act("demo-manager", "cash.setting", { name, cents });
     await k.act("demo-operations", "drawer.add", { teller: "demo-teller", branch: "BR-01", limit: 1_000_000_000 });
-    if (!city) await k.act("demo-operations", "drawer.add", { teller: "demo-lender", branch: "BR-02", limit: 1_000_000_000 });
+    await k.act("demo-operations", "drawer.add", { teller: "demo-lender", branch: city ? "BR-01" : "BR-02", limit: 1_000_000_000 });
     if (!city) {
       await k.act("demo-operations", "machine.add", { branch: "BR-01", name: "Front ATM", kind: "atm" });
       await k.act("demo-operations", "machine.add", { branch: "BR-01", name: "Lobby coin counter", kind: "coin" });
@@ -112,7 +112,7 @@ export default {
     const day = k.day, d = k.dice, city = k.b.cfg.kind === "city", q = k.b.pool, open = isBusinessDay(day);
     if (open) {
       // Cash that sits too long in a drawer goes to the vault.
-      for (const teller of city ? ["demo-teller"] : ["demo-teller", "demo-lender"]) {
+      for (const teller of ["demo-teller", "demo-lender"]) {
         const drawer = await drawerOf(k, teller);
         if (!drawer) continue;
         const bal = await acctBalance(k, drawer);
@@ -203,6 +203,8 @@ export default {
 
   end: async (k: PracticeKit): Promise<void> => {
     const city = k.b.cfg.kind === "city", q = k.b.pool;
+    // Later areas add a customer with a cash deposit at the end.
+    if (!city) await openDrawers(k);
     await k.act("demo-teller", "vault.count", { counts: greedyCounts(await acctBalance(k, "1000")), surprise: true, note: "Count waits for a second person" });
     if (!city) await k.ask("demo-operations", "cash.order", { branch: "BR-01", amount: 1_500_000, bags: ["BAG-NEXT"], courier: "Practice Courier (pretend)", note: "Next week" });
     if (!city) {

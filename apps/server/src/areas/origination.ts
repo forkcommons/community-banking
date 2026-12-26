@@ -6,7 +6,7 @@ import { ADMIN, BOSSES, date, def, id, LENDERS, longText, money, rate, text } fr
 import { loadRules, many, one } from "../db.ts";
 import type { Ctx } from "../ledger.ts";
 import { getDeposit, post, totals, trial } from "../ledger.ts";
-import { activeLoan, events, getLoan } from "../loans.ts";
+import { activeLoan, events, getLoan, owes, promisedPart } from "../loans.ts";
 import type { LoanRow } from "../loans.ts";
 import { area } from "../registry.ts";
 import { addLetter, addTask, finishTask, sendLetter } from "../shared.ts";
@@ -68,11 +68,16 @@ export default area({
     if (x.id) for (const p of await many<{ customer: string }>(c.q, "select customer from app_party where loan = $1 and (role = 'co' or benefit or common)", [x.id])) group.add(p.customer);
     const ids = [...group], more = await many<{ customer: string }>(c.q, "select p.customer from app_party p join loan l on l.id = p.loan where p.customer = any($1) and (p.role = 'co' or p.benefit or p.common) and l.status in ('approved','active') and l.id <> $2", [ids, x.id ?? ""]);
     if (ids.length === family.length && !more.length) return [];
-    const debts = (await one<{ n: Cents }>(c.q, `select coalesce(sum(case when l.status = 'approved' then l.own_part else round((l.state->>'principal')::numeric * (l.weights->>0)::numeric / (select sum(w::numeric) from jsonb_array_elements_text(l.weights) w)) end), 0)::bigint n
-      from loan l where l.status in ('approved','active') and l.id <> $2 and (l.customer = any($1) or exists (select 1 from app_party p where p.loan = l.id and p.customer = any($1) and (p.role = 'co' or p.benefit or p.common)))`, [ids, x.id ?? ""]))!.n;
+    // Each person's family counts as in a normal test. Loans of other people that this group must pay count too.
+    let debts = 0;
+    const roots = (await many<{ id: string }>(c.q, "select distinct coalesce(linked_to, id) id from customer where id = any($1) order by 1", [ids])).map((r) => r.id);
+    for (const r of roots) debts += await owes(c, r, x.id);
+    debts += (await one<{ n: Cents }>(c.q, `select coalesce(sum(case when l.status = 'approved' then l.own_part else round((l.state->>'principal')::numeric * (l.weights->>0)::numeric / (select sum(w::numeric) from jsonb_array_elements_text(l.weights) w)) end), 0)::bigint n
+      from loan l join customer k on k.id = l.customer where l.status in ('approved','active') and l.id <> $2 and coalesce(k.linked_to, k.id) <> all($3)
+        and exists (select 1 from app_party p where p.loan = l.id and p.customer = any($1) and (p.role = 'co' or p.benefit or p.common))`, [ids, x.id ?? "", roots]))!.n;
     const kind = c.bank.cfg.kind, r = ruleOn(await loadRules(c.q, kind), "one-borrower", kind, c.day);
     if (!r) return [];
-    const max = Math.floor((totals(await trial(c.q)).ownersMoney * Number(r.value)) / 100), now = debts + x.ownPart;
+    const max = Math.floor((totals(await trial(c.q)).ownersMoney * Number(r.value)) / 100), now = debts + x.ownPart - (await promisedPart(c, x));
     return [{ id: "one-borrower-group", name: "All debts of the people on this loan", plain: "Co-borrowers, and guarantors who get the money or pay from the same source, count together.", now: usd(now), limit: usd(max), status: now > max ? "fail" : now > max * 0.9 ? "watch" : "pass", cite: kind === "cu" ? "12 CFR 723.2 and 701.21(c)(5)" : "12 CFR 32.5", url: `https://www.ecfr.gov/current/title-12/section-${kind === "cu" ? "723.2" : "32.5"}` }];
   },
   commands: {

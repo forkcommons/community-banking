@@ -1,11 +1,11 @@
 // One loan, from the first dollar to the last. This file has no database and no clock.
 // A loan is its terms plus a list of events. The same list always gives the same loan, so a wrong
 // payment is undone by playing the list again without it.
-import { add, cents, dec, toCents } from "./money.ts";
+import { add, cents, dec, split, toCents } from "./money.ts";
 import type { Cents } from "./money.ts";
-import { addDays, addMonths, dayOfMonth, daysBetween } from "./dates.ts";
+import { addDays, dayOfMonth, daysBetween } from "./dates.ts";
 import type { Day } from "./dates.ts";
-import { schedule, yearPart } from "./schedule.ts";
+import { interestOnly, lines, planDates, schedule, yearPart } from "./schedule.ts";
 import type { Terms } from "./schedule.ts";
 
 export class RuleError extends Error { override name = "RuleError"; }
@@ -17,7 +17,10 @@ export interface LoanTerms extends Terms {
   graceDays: number; // days after the due date before a late fee
   order: Bucket[]; // what a payment covers first
 }
-export interface Owed { n: number; due: Day; amount: Cents; paid: Cents; late?: boolean }
+/** `io` marks a bill that asks only for the interest earned. Its amount is set on its due day. */
+export interface Owed { n: number; due: Day; amount: Cents; paid: Cents; late?: boolean; io?: boolean }
+/** A part of the loan that was sold after the start. The totals say what had happened before the sale. */
+export interface Sold { w: [number, number]; interestPaid: Cents; lost: Cents; recovered: Cents; accrued: Cents }
 export interface LoanState {
   day: Day; // interest is counted up to the morning of this day
   status: "active" | "paid" | "lost";
@@ -28,12 +31,15 @@ export interface LoanState {
   stopped: boolean; // interest is not counted as income, because the loan is very late
   owed: Owed[];
   lent: Cents; principalPaid: Cents; interestPaid: Cents; feesPaid: Cents; lost: Cents; recovered: Cents;
+  sold?: Sold;
 }
 export type LoanEvent =
   | { type: "pay"; day: Day; amount: Cents; principalOnly?: boolean }
   | { type: "rate"; day: Day; rate: string }
   | { type: "waive"; day: Day; amount: Cents }
   | { type: "resume"; day: Day }
+  | { type: "draw"; day: Day; amount: Cents } // a building loan pays out one more step
+  | { type: "sell"; day: Day; amount: Cents } // another lender buys a part of what is still owed
   | { type: "lose"; day: Day }
   // New terms: a new loan takes over the whole payoff. It is not a payment in cash, and it cannot be undone by half.
   | { type: "new-terms"; day: Day; amount: Cents; capitalized?: Cents };
@@ -45,10 +51,11 @@ export const STOP_DAYS = 90;
 
 export function openLoan(t: LoanTerms): LoanState {
   const s = schedule(t, t.payment);
+  const out = t.plan?.kind === "build" ? 0 : t.principal, io = interestOnly(t.plan); // a building loan has paid nothing out yet
   return {
-    day: t.start, status: "active", principal: t.principal, accrued: "0", fees: 0, rate: t.rate, stopped: false,
-    owed: s.rows.map((r) => ({ n: r.n, due: r.due, amount: r.principal + r.interest, paid: 0 })),
-    lent: t.principal, principalPaid: 0, interestPaid: 0, feesPaid: 0, lost: 0, recovered: 0,
+    day: t.start, status: "active", principal: out, accrued: "0", fees: 0, rate: t.rate, stopped: false,
+    owed: s.rows.map((r) => ({ n: r.n, due: r.due, amount: r.principal + r.interest, paid: 0, ...(r.n <= io ? { io: true } : {}) })),
+    lent: out, principalPaid: 0, interestPaid: 0, feesPaid: 0, lost: 0, recovered: 0,
   };
 }
 
@@ -80,16 +87,30 @@ export function advance(t: LoanTerms, from: LoanState, to: Day): LoanState {
       s.accrued = dec(s.accrued).plus(yearPart(t.basis, s.day, next, t.dueDay ?? dayOfMonth(t.firstDue)).times(s.rate).div(100).times(s.principal)).toString();
     }
     s.day = next;
-    if (s.status === "active") bill(s);
+    if (s.status === "active") bill(s, t);
   }
   return s;
 }
 
 /** On a due date, a bill never asks for more than the whole debt. The last bill asks for all of it, each day until it is paid. */
-function bill(s: LoanState): void {
+function bill(s: LoanState, t: LoanTerms): void {
   const end = s.owed[s.owed.length - 1]!, o = s.day >= end.due ? end : s.owed.find((x) => x.due === s.day);
   if (!o) return;
-  const older = add(s.owed.filter((x) => x.n < o.n).map(unpaid)), rest = Math.max(0, s.principal + interestDue(s) - older);
+  const older = add(s.owed.filter((x) => x.n < o.n).map(unpaid));
+  if (o.io) {
+    if (o.paid === 0) o.amount = Math.max(0, interestDue(s) - older);
+    // The building time ends. The equal payments are worked out from what was really paid out.
+    if (t.plan?.kind === "build" && o.n === t.plan.months) {
+      replan(s, t);
+      // Nothing was drawn, so there is nothing left to pay.
+      if (s.principal === 0 && interestDue(s) === 0 && s.fees === 0) {
+        s.status = "paid"; s.accrued = "0"; s.stopped = false;
+        for (const x of s.owed) x.amount = x.paid;
+      }
+    }
+    return;
+  }
+  const rest = Math.max(0, s.principal + interestDue(s) - older);
   if (o.n === s.owed.length || o.amount - o.paid > rest) o.amount = o.paid + rest;
 }
 
@@ -115,7 +136,8 @@ export function pay(from: LoanState, t: LoanTerms, amount: Cents, principalOnly 
     if (amount > s.principal) throw new RuleError("That is more than the principal.");
     toPrincipal(left);
   } else {
-    const soon = addDays(s.day, BILL_DAYS), bills = s.owed.filter((o) => o.due <= soon && unpaid(o) > 0);
+    // An interest-only bill that is not due yet has no amount. Money paid early goes to the interest earned first.
+    const soon = addDays(s.day, BILL_DAYS), bills = s.owed.filter((o) => o.due <= soon && unpaid(o) > 0 && !(o.io && o.due > s.day));
     // `billed` is the part of this payment that covers bills. Fees never make a bill look unpaid.
     let billed = Math.min(add(bills.map(unpaid)), s.principal + interestDue(s));
     for (const b of t.order) {
@@ -145,13 +167,21 @@ export function changeRate(from: LoanState, t: LoanTerms, rate: string): LoanSta
   if (s.status !== "active") throw new RuleError("Only an active loan can get a new rate.");
   if (!(Number(rate) >= 0 && Number(rate) < 100)) throw new RuleError("The rate must be from 0 to 100 percent.");
   s.rate = rate;
-  const open = s.owed.filter((o) => o.due > s.day && o.paid === 0), behind = add(s.owed.filter((o) => o.due <= s.day).map(unpaid));
-  const rest = Math.max(1, s.principal - behind);
-  if (open.length) {
-    const next = schedule({ ...t, principal: rest, rate, start: s.day, firstDue: open[0]!.due, count: open.length, dueDay: t.dueDay ?? dayOfMonth(t.firstDue) });
-    open.forEach((o, i) => { const r = next.rows[i]!; o.amount = r.principal + r.interest; });
-  }
+  replan(s, t);
   return s;
+}
+
+/** Works out again the payments that are not due yet, from what is owed today. */
+function replan(s: LoanState, t: LoanTerms): void {
+  const open = s.owed.filter((o) => o.due > s.day && o.paid === 0), behind = add(s.owed.filter((o) => o.due <= s.day && !o.io).map(unpaid));
+  if (!open.length) return;
+  if (s.principal - behind <= 0 && t.plan) { for (const o of open) o.amount = 0; return; }
+  const rest = Math.max(1, s.principal - behind), dueDay = t.dueDay ?? dayOfMonth(t.firstDue);
+  const over = t.plan?.kind === "balloon" ? t.plan.over - (open[0]!.n - 1) : undefined;
+  // Without a plan the dates are one month apart, so this is the same as a new loan from today.
+  const dates = t.plan ? open.map((o) => o.due) : planDates({ ...t, firstDue: open[0]!.due, dueDay }, open.length);
+  const next = lines({ principal: rest, rate: s.rate, basis: t.basis, start: s.day }, dates, dueDay, { io: open.filter((o) => o.io).length, ...(over === undefined ? {} : { over }) });
+  open.forEach((o, i) => { const r = next.rows[i]!; o.amount = r.principal + r.interest; });
 }
 
 export function apply(from: LoanState, t: LoanTerms, e: LoanEvent): LoanState {
@@ -163,6 +193,20 @@ export function apply(from: LoanState, t: LoanTerms, e: LoanEvent): LoanState {
       if (e.amount <= 0 || e.amount > from.fees) throw new RuleError("You can waive only fees that are still owed.");
       const fees = from.fees - e.amount;
       return { ...copy(from), fees, status: from.principal === 0 && fees === 0 && interestDue(from) === 0 ? "paid" : from.status };
+    }
+    case "draw": {
+      const plan = t.plan, end = from.owed.filter((o) => o.io).at(-1);
+      if (plan?.kind !== "build" || from.status !== "active") throw new RuleError("Only an active building loan can pay out a step.");
+      if (!end || from.day >= end.due) throw new RuleError("The building time is over. No more money goes out.");
+      if (!Number.isSafeInteger(e.amount) || e.amount <= 0 || from.lent + e.amount > t.principal) throw new RuleError(`That is more than is left of the loan. ${((t.principal - from.lent) / 100).toFixed(2)} is left.`);
+      return { ...copy(from), principal: from.principal + e.amount, lent: from.lent + e.amount };
+    }
+    case "sell": {
+      if (from.status !== "active" || from.stopped || from.sold) throw new RuleError("A part can be sold once, of a loan that is paid on time.");
+      if (t.plan?.kind === "build") throw new RuleError("A part of a building loan cannot be sold.");
+      if (!Number.isSafeInteger(e.amount) || e.amount <= 0 || e.amount > from.principal) throw new RuleError("The part cannot be more than what is still owed.");
+      const w: [number, number] = [from.principal - e.amount, e.amount];
+      return { ...copy(from), sold: { w, interestPaid: from.interestPaid, lost: from.lost, recovered: from.recovered, accrued: split(interestDue(from), w)[1]! } };
     }
     case "resume": {
       if (!from.stopped) throw new RuleError("This loan already counts its interest.");
@@ -205,4 +249,4 @@ export function outlook(t: LoanTerms, s: LoanState): { due: Day; amount: Cents; 
   }
   return out;
 }
-export const maturity = (t: Terms): Day => addMonths(t.firstDue, t.count - 1, t.dueDay ?? dayOfMonth(t.firstDue));
+export const maturity = (t: Terms): Day => planDates(t).at(-1)!;

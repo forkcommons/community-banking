@@ -6,11 +6,12 @@ import type { Q } from "./db.ts";
 import { DEPOSIT, available, overdrawn, post, sumPostings, totals, trial } from "./ledger.ts";
 import { ratesByProduct } from "./areas/products/interest.ts";
 import type { Ctx, DepositRow } from "./ledger.ts";
-import { addEvent, LOAN, moveLoan, payPartners, saveLoan } from "./loans.ts";
+import { addEvent, guaranteed, LOAN, moveLoan, payPartners, saveLoan } from "./loans.ts";
+import { coverFromLine } from "./areas/plans/lines.ts";
 import type { LoanRow } from "./loans.ts";
 import { AREAS } from "./registry.ts";
 import { holdBack, noteHeld } from "./areas/letters/backup.ts";
-import { blockOn } from "./shared.ts";
+import { addTask, blockOn } from "./shared.ts";
 
 /** Kinds of account whose interest does not go on a Form 1099-INT: clients' money, retirement and health savings. */
 export const NOT_ON_1099 = "select i.product from product_info i where i.trust or i.ira is not null or i.template = 'hsa'";
@@ -51,12 +52,26 @@ async function payLoans(c: Ctx): Promise<number> {
     // A payment covers the next bill before late fees, when that bill comes soon. So we ask for fees only when no bill comes soon.
     const soon = s.owed.some((o) => o.due > c.day && o.due <= addDays(c.day, BILL_DAYS) && o.paid < o.amount), due = Math.min(payoff(s), bills + (soon ? 0 : s.fees));
     if (due <= 0) continue;
-    const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [l.autopay]);
-    if (d?.status !== "open" || d.customer !== l.customer || available(d) < due) continue; // it stays unpaid, and the late rules start
-    if (await blockOn(c, d.id, "out")) continue; // the same for a blocked account
-    const entry = await moveLoan(c, l, pay(s, l.terms, due), l.autopay!, { kind: "loan-pay", memo: `Automatic payment, loan ${l.id}` });
-    await addEvent(c, l.id, { type: "pay", day: c.day, amount: due }, l.autopay, entry);
-    n++;
+    let d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [l.autopay]);
+    const why = d?.status === "open" ? await blockOn(c, d.id, "out") : null;
+    if (why) {
+      await addTask(c, { area: "lending", text: `Automatic payment for loan ${l.id} did not run: account ${d!.id} is blocked. ${why}`, who: "lender", page: "loans", about: l.id, due: c.day });
+      continue;
+    }
+    if (d?.status !== "open" || d.customer !== l.customer) continue; // it stays unpaid, and the late rules start
+    await c.q.query("savepoint autopay");
+    try {
+      if (available(d) < due && (await coverFromLine(c, d.id, due))) d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [l.autopay]);
+      if (d?.status !== "open" || available(d) < due) { await c.q.query("release savepoint autopay"); continue; }
+      const entry = await moveLoan(c, l, pay(s, l.terms, due), l.autopay!, { kind: "loan-pay", memo: `Automatic payment, loan ${l.id}` });
+      await addEvent(c, l.id, { type: "pay", day: c.day, amount: due }, l.autopay, entry);
+      await c.q.query("release savepoint autopay");
+      n++;
+    } catch (e) {
+      if (!(e instanceof RuleError)) throw e;
+      await c.q.query("rollback to savepoint autopay");
+      await addTask(c, { area: "lending", text: `Automatic payment for loan ${l.id} did not run: ${e.message}`, who: "lender", page: "loans", about: l.id, due: c.day });
+    }
   }
   return n;
 }
@@ -153,7 +168,7 @@ async function moveAtEnd(c: Ctx, r: { id: string; customer: string; end_to: stri
 async function setReserve(c: Ctx): Promise<void> {
   let chosen: Cents | null = null;
   for (const a of AREAS) { chosen = (await a.reserve?.(c)) ?? null; if (chosen !== null) break; }
-  const t = await trial(c.q), target = chosen ?? toCents(dec(totals(t).loans).times(c.bank.cfg.reservePercent).div(100)), change = target + (t.get(GL.reserve) ?? 0);
+  const t = await trial(c.q), target = chosen ?? toCents(dec(totals(t).loans - (await guaranteed(c.q))).times(c.bank.cfg.reservePercent).div(100)), change = target + (t.get(GL.reserve) ?? 0);
   if (change !== 0) await post(c, { kind: "reserve", memo: "Money set aside for bad loans" }, [[GL.coLoss, change], [GL.reserve, -change]]);
 }
 async function endYear(c: Ctx, t: Map<string, Cents>): Promise<void> {
@@ -186,7 +201,8 @@ export async function proof(q: Q, deep = false): Promise<string[]> {
     if (l.weights.length > 1) parts(s, l.weights).forEach((p, i) => { if (i > 0) { sold += p.principal; toPartners += p.collected - paidOver.get(`${l.id}/${i}`)!; partnerInterest += p.income - p.interestPaid; } });
   }
   const b = (await one<{ principal: Cents; interest: Cents; due: Cents }>(q, "select coalesce(sum((part->>'principal')::bigint), 0)::bigint principal, coalesce(sum((part->>'income')::bigint - (part->>'interestPaid')::bigint), 0)::bigint interest, coalesce(sum((part->>'collected')::bigint - paid_over), 0)::bigint due from bought where part is not null"))!;
-  same("Loan interest", at(GL.loanInterest), interest + b.interest); same("Late fees", at(GL.loanFees), fees);
+  const lineFees = (await one<{ n: Cents }>(q, "select coalesce(sum((state->>'fees')::bigint), 0)::bigint n from credit_line where state is not null"))!.n;
+  same("Loan interest", at(GL.loanInterest), interest + b.interest); same("Late fees", at(GL.loanFees), fees + lineFees);
   same("Parts that partners own", at(GL.partsSold), -sold); same("Collected for partners", at(GL.toPartners), -toPartners); same("Partners' interest", at(GL.partnerInterest), -partnerInterest);
   same("Our parts of partners' loans", at(GL.partsBought), b.principal); same("Owed by partners", at(GL.fromPartners), b.due);
   const d = await many<{ accrued: string }>(q, "select accrued from deposit where accrued <> 0");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { add, addDays, addMonths, advance, apply, daysLate, interestDue, loanPosting, nextDue, openLoan, outlook, parts, partPosting, pastDue, pay, payoff, replay, schedule, split } from "../src/index.ts";
-import type { LoanTerms, Part, Posting } from "../src/index.ts";
+import { add, addDays, addMonths, advance, apply, daysLate, interestDue, loanPosting, nextDue, openLoan, outlook, parts, partPosting, pastDue, pay, payoff, replay, schedule, split, advanceLine, applyLine, lineFree, lineInterest, linePayoff, loanApr, movedRate, openLine, planDates } from "../src/index.ts";
+import type { LineTerms, LoanTerms, Part, Posting } from "../src/index.ts";
 import { rng, story } from "./helpers.ts";
 
 const T: LoanTerms = { principal: 1_000_000, rate: "12", basis: "actual/actual", start: "2023-12-12", firstDue: "2024-01-12", count: 6, lateFee: 2500, graceDays: 10, order: ["interest", "principal", "fees"] };
@@ -103,4 +103,68 @@ test("the outlook pays the loan to zero", () => {
   }
   assert.equal(addMonths("2026-01-31", 1), "2026-02-28");
   assert.equal(addDays("2026-12-31", 1), "2027-01-01");
+});
+
+test("payment plans: dates, interest only, balloon, and old loans stay the same", () => {
+  const base: LoanTerms = { principal: 1_200_000, rate: "6", basis: "30/360", start: "2027-01-05", firstDue: "2027-02-05", dueDay: 5, count: 12, lateFee: 0, graceDays: 10, order: ["interest", "principal", "fees"] };
+  const io = schedule({ ...base, plan: { kind: "interest-only", months: 3 } });
+  assert.deepEqual(io.rows.slice(0, 3).map((r) => [r.principal, r.interest]), [[0, 6000], [0, 6000], [0, 6000]]);
+  assert.equal(io.rows.reduce((t, r) => t + r.principal, 0), 1_200_000);
+  const big = schedule({ ...base, plan: { kind: "balloon", over: 60 } });
+  assert.equal(big.payment, schedule({ ...base, count: 60 }).payment);
+  assert.equal(big.rows.reduce((t, r) => t + r.principal, 0), 1_200_000);
+  assert.deepEqual(planDates({ ...base, count: 3, plan: { kind: "every", months: 12 } }), ["2027-02-05", "2028-02-05", "2029-02-05"]);
+  assert.throws(() => schedule({ ...base, plan: { kind: "seasons", months: [3] } }), /chosen months/);
+  assert.equal(loanApr(base, 0), "6.00");
+  assert.equal(loanApr({ ...base, firstDue: "2027-04-05", count: 4, plan: { kind: "every", months: 3 } }, 0), "6.00");
+});
+
+test("a moved rate: round first, then the caps and the floor", () => {
+  const f = { margin: "1", capEach: "2", capLife: "5", floor: "3", round: "0.125", start: "6" };
+  assert.equal(movedRate("5.3", f, "6"), "6.25");
+  assert.equal(movedRate("9", f, "6"), "8");
+  assert.equal(movedRate("20", f, "10"), "11");
+  assert.equal(movedRate("0", f, "4"), "3");
+});
+
+test("a credit line: borrow, bill, pay and borrow again", () => {
+  const t: LineTerms = { limit: 1_000_000, rate: "7.3", start: "2027-03-22", drawUntil: "2028-03-22", ends: "2028-03-22", dueDay: 25, minPercent: "2", minAmount: 2500, lateFee: 2500, graceDays: 10 };
+  let s = applyLine(openLine(t), t, { type: "draw", day: t.start, amount: 500_000 });
+  s = advanceLine(t, s, "2027-04-01");
+  assert.equal(lineInterest(s), 1000); // 100 cents each night for 10 nights
+  assert.deepEqual(s.owed, [{ n: 1, due: "2027-04-25", amount: 11_000, paid: 0 }]);
+  assert.throws(() => applyLine(s, t, { type: "draw", day: s.day, amount: 500_001 }), /limit/);
+  s = applyLine(s, t, { type: "pay", day: s.day, amount: 501_000 });
+  assert.equal(linePayoff(s), 0);
+  assert.equal(applyLine(s, t, { type: "draw", day: s.day, amount: 1_000_000 }).principal, 1_000_000);
+  assert.throws(() => applyLine(advanceLine(t, s, "2028-03-22"), t, { type: "draw", day: "2028-03-22", amount: 1 }), /ended/);
+});
+
+test("a stopped line cannot lend, and resume waits for catch-up", () => {
+  const t: LineTerms = { limit: 1_000_000, rate: "7.3", start: "2027-03-22", drawUntil: "2028-03-22", ends: "2028-03-22", dueDay: 25, minPercent: "2", minAmount: 2500, lateFee: 2500, graceDays: 10 };
+  let s = applyLine(openLine(t), t, { type: "draw", day: t.start, amount: 500_000 });
+  s = advanceLine(t, s, "2027-08-01");
+  assert.equal(s.stopped, true);
+  assert.equal(lineFree(t, s), 0);
+  assert.throws(() => applyLine(s, t, { type: "draw", day: s.day, amount: 1 }), /stopped/);
+  assert.throws(() => applyLine(s, t, { type: "resume", day: s.day }), /catch up/);
+  const late = add(s.owed.filter((o) => o.due < s.day).map((o) => o.amount - o.paid));
+  const caught = applyLine(s, t, { type: "pay", day: s.day, amount: late });
+  assert.ok(caught.principal > 0); assert.equal(caught.stopped, true);
+  const resumed = applyLine(caught, t, { type: "resume", day: caught.day });
+  assert.equal(resumed.stopped, false); assert.ok(lineFree(t, resumed) > 0);
+});
+
+test("a building loan with no draws becomes paid when the building time ends", () => {
+  const t: LoanTerms = { ...T, principal: 1_000_000, rate: "6", basis: "actual/365", start: "2026-10-01", firstDue: "2026-11-01", dueDay: 1, count: 24, plan: { kind: "build", months: 2 }, lateFee: 0, graceDays: 10 };
+  const s = advance(t, openLoan(t), "2026-12-02");
+  assert.equal(s.status, "paid"); assert.equal(s.principal, 0);
+});
+
+test("a sale closes for all that is left when the balance has fallen", () => {
+  const t: LoanTerms = { ...T, principal: 1_000_000, rate: "6", basis: "actual/365", start: "2026-10-01", firstDue: "2026-11-01", dueDay: 1, count: 12, lateFee: 0, graceDays: 10 };
+  const s = openLoan(t), x = apply(s, t, { type: "sell", day: s.day, amount: 1_000_000 });
+  assert.deepEqual(x.sold!.w, [0, 1_000_000]);
+  assert.equal(parts(x, [0, 1_000_000])[1]!.principal, 1_000_000);
+  assert.throws(() => apply(s, t, { type: "sell", day: s.day, amount: 1_000_001 }), /more than/);
 });

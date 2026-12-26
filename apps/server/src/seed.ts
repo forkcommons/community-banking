@@ -11,6 +11,7 @@ import type { Bank } from "./db.ts";
 import { deliver } from "./deliver.ts";
 import { balance } from "./ledger.ts";
 import { exportAll } from "./portable.ts";
+import { outsideShare } from "./areas/plans/partners.ts";
 import { makeBank, ORDER, Practice, START } from "./practice.ts";
 
 if (process.argv[2] !== "--replace") { console.error("This erases the four practice databases and makes them again. Add --replace if you want that."); process.exit(2); }
@@ -22,7 +23,9 @@ console.log(`Made four institutions, ${since()}`);
 async function partnersAgree(): Promise<void> {
   const sum = async (gl: string): Promise<Cents> => (await Promise.all(all.map((b) => balance(b.pool, gl)))).reduce((x, y) => x + y, 0);
   const [sold, bought, owe, owed] = await Promise.all([GL.partsSold, GL.partsBought, GL.toPartners, GL.fromPartners].map(sum));
-  if (sold! + bought! !== 0 || owe! + owed! !== 0) throw new Error(`Partners do not agree: ${sold} ${bought} ${owe} ${owed}`);
+  // Lenders outside our system have no books here. What they own comes off first.
+  const out = (await Promise.all(all.map((b) => outsideShare(b.pool)))).reduce((x, y) => ({ principal: x.principal + y.principal, owed: x.owed + y.owed }));
+  if (sold! + out.principal + bought! !== 0 || owe! + out.owed + owed! !== 0) throw new Error(`Partners do not agree: ${sold} ${bought} ${owe} ${owed}`);
 }
 const practice = new Practice(banks);
 for (const b of all) await practice.areas(b, START, "start");

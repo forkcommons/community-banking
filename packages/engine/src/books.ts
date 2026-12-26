@@ -3,7 +3,9 @@
 import { add, split } from "./money.ts";
 import type { Cents } from "./money.ts";
 import { interestDue } from "./loan.ts";
-import type { LoanState } from "./loan.ts";
+import type { LoanState, Sold } from "./loan.ts";
+import { lineInterest } from "./lines.ts";
+import type { LineState } from "./lines.ts";
 
 export type Group = "asset" | "debt" | "equity" | "income" | "cost";
 export interface GlAccount { code: string; name: string; group: Group; detail: boolean; byHand: boolean }
@@ -80,15 +82,33 @@ export const CHART: readonly GlAccount[] = [
 export const sign = (g: Group): 1 | -1 => (g === "asset" || g === "cost" ? 1 : -1);
 
 /** Where one loan stands, for each owner. Owner 0 is the lender that runs the loan. */
-export interface Part { principal: Cents; income: Cents; interestPaid: Cents; collected: Cents; lost: Cents }
+export interface Part { principal: Cents; income: Cents; interestPaid: Cents; collected: Cents; lost: Cents; extra?: Cents }
 export function parts(s: LoanState, weights: readonly number[]): Part[] {
   const waiting = s.stopped || s.status !== "active" ? 0 : interestDue(s);
+  if (s.sold) return soldParts(s, s.sold, waiting);
   const principal = split(s.principal, weights), lost = split(s.lost, weights), lent = split(s.lent, weights);
   const interestPaid = split(s.interestPaid, weights), income = split(s.interestPaid + waiting, weights), back = split(s.recovered, weights);
   return weights.map((_, i) => ({
     principal: principal[i]!, income: income[i]!, interestPaid: interestPaid[i]!, lost: lost[i]! - back[i]!,
     collected: lent[i]! - principal[i]! - lost[i]! + interestPaid[i]! + back[i]!,
   }));
+}
+/**
+ * A part sold after the start. What happened before the sale stays with the lender. What is owed now, and
+ * all that happens later, is shared. The buyer also pays for its part of the interest that was waiting.
+ */
+function soldParts(s: LoanState, x: Sold, waiting: Cents): Part[] {
+  const principal = split(s.principal, x.w), wait = split(waiting, x.w), paid = split(s.interestPaid - x.interestPaid, x.w);
+  const lost = split(s.lost - x.lost, x.w), back = split(s.recovered - x.recovered, x.w);
+  const lender: Part = {
+    principal: principal[0]!, income: x.interestPaid + paid[0]! + wait[0]! + x.accrued, interestPaid: x.interestPaid + paid[0]! + x.accrued,
+    collected: s.lent - x.w[1] - principal[0]! - (x.lost + lost[0]!) + x.interestPaid + paid[0]! + x.recovered + back[0]!, lost: x.lost + lost[0]! - x.recovered - back[0]!,
+  };
+  const buyer: Part = {
+    principal: principal[1]!, income: paid[1]! + wait[1]! - x.accrued, interestPaid: paid[1]! - x.accrued,
+    collected: x.w[1] - principal[1]! - lost[1]! + paid[1]! + back[1]!, lost: lost[1]! - back[1]!, extra: x.accrued,
+  };
+  return [lender, buyer];
 }
 export type Posting = Map<string, Cents>;
 export const put = (p: Posting, account: string, amount: Cents): void => { const v = (p.get(account) ?? 0) + amount; if (v === 0) p.delete(account); else p.set(account, v); };
@@ -112,12 +132,27 @@ export function loanPosting(before: LoanState | null, after: LoanState, weights:
     put(p, GL.inFees, -k * (s.feesPaid + s.fees));
     put(p, GL.reserve, k * me.lost);
     // Partners paid for their parts on the first day, so our cash went out only for our own part.
-    const lentParts = split(s.lent, weights);
+    // After a sale the split of what was lent does not move, so only the lender's own money shows here.
+    const lentParts = split(s.lent, s.sold?.w ?? weights);
     put(p, cash, k * (s.principalPaid + s.interestPaid + s.feesPaid + s.recovered) - k * lentParts[0]!);
   };
   book(after, 1);
   if (before) book(before, -1);
   if (add([...p.values()]) !== 0) throw new Error("loan posting does not add up to zero");
+  return p;
+}
+/** The ledger lines that move the books from one credit line state to the next. "line" is the line's own account. */
+export function linePosting(before: LineState | null, after: LineState, cash: string): Posting {
+  const p: Posting = new Map();
+  const book = (s: LineState, k: 1 | -1): void => {
+    const waiting = s.stopped || s.status !== "open" ? 0 : lineInterest(s);
+    put(p, "line", k * s.principal); put(p, GL.lineInterest, k * waiting); put(p, GL.loanFees, k * s.fees);
+    put(p, GL.inLoans, -k * (s.interestPaid + waiting)); put(p, GL.inFees, -k * (s.feesPaid + s.fees)); put(p, GL.reserve, k * (s.lost - s.recovered));
+    put(p, cash, k * (s.principalPaid + s.interestPaid + s.feesPaid + s.recovered - s.drawn));
+  };
+  book(after, 1);
+  if (before) book(before, -1);
+  if (add([...p.values()]) !== 0) throw new Error("line posting does not add up to zero");
   return p;
 }
 /** The same for a lender that owns part of a partner's loan. It learns of changes from the partner's notices. */
@@ -126,7 +161,7 @@ export function partPosting(before: Part | null, after: Part, bought: Cents): Po
   const book = (x: Part, k: 1 | -1): void => {
     put(p, GL.partsBought, k * x.principal); put(p, GL.loanInterest, k * (x.income - x.interestPaid));
     put(p, GL.fromPartners, k * x.collected); put(p, GL.inLoans, -k * x.income); put(p, GL.reserve, k * x.lost);
-    put(p, GL.fed, -k * bought);
+    put(p, GL.fed, -k * (bought + (x.extra ?? 0)));
   };
   book(after, 1);
   if (before) book(before, -1);

@@ -386,7 +386,7 @@ test("safety watch finds signals from the database and has settings, parts, upda
   assert.ok(!r2.looks.some((x: { staff: string }) => x.staff === "teller"));
   await refused(b, "admin", "safety.set", { key: "night_start", value: "24" }, /hour is from 0 to 23/);
   await ok(b, "admin", "update.add", { version: "0.1.1", what: "Fixed a thing." });
-  await ok(b, "watch", "outside.add", { who: "Outside firm", what: "Tested the web pages", result: "No big problem." });
+  await ok(b, "watch", "house.outside.add", { who: "Outside firm", what: "Tested the web pages", result: "No big problem." });
   const r3 = (await app.inject({ url: "/api/house/house/safety", headers: { cookie: admin } })).json();
   assert.equal(r3.outside.length, 1);
   assert.ok(r3.updates.some((u: { version: string }) => u.version === "0.1.1"));

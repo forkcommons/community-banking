@@ -17,10 +17,11 @@ import loancare from "./loancare/index.ts";
 import office from "./office.ts";
 import origination from "./origination.ts";
 import payments from "./payments.ts";
+import plans from "./plans.ts";
 import products from "./products.ts";
 import returns from "./returns.ts";
 import risk from "./risk.ts";
 import shared from "./shared.ts";
 import transfers from "./transfers.ts";
 
-register(shared, accounts, crime, cash, lending, origination, loancare, transfers, payments, cards, checks, products, letters, office, house, board, risk, access, books, returns, customers);
+register(shared, accounts, crime, cash, lending, origination, plans, loancare, transfers, payments, cards, checks, products, letters, office, house, board, risk, access, books, returns, customers);
