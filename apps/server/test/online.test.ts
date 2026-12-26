@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { after, before, test } from "node:test";
-import { routing } from "@cb/engine";
+import { addDays, routing } from "@cb/engine";
 import type { FastifyInstance } from "fastify";
 import { createDatabase, many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
@@ -795,6 +795,7 @@ test("round 3, 4: a joint owner pays a bill from the joint account", async () =>
   const payee = (await get(joint.cookie, "bills")).payees[0].id, before_ = await bal(b, main.acct);
   await done(joint.cookie, "bill.pay", { from: main.acct, payee, amount: 1_500, way: "transfer", fraudOk: true });
   assert.equal(await bal(b, main.acct), before_ + 1_500);
+  await ok(b, "teller", "plan.add", { deposit: main.acct, payee, amount: 1_500, way: "transfer", first: addDays(await dayOf(b), 5) });
 });
 
 test("round 3, 5: money for a new account is asked for only with the right to pay, and looked at again at the yes", async () => {
