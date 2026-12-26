@@ -36,7 +36,7 @@ export async function owes(c: Ctx, customer: string, notLoan = ""): Promise<Cent
 }
 /** Two people must not say yes to the same borrower at one moment, each without seeing the other loan. */
 const oneAtATime = (c: Ctx): Promise<unknown> => c.q.query("select pg_advisory_xact_lock(1)");
-export async function testLoan(c: Ctx, l: { customer: string; ownPart: Cents; rate: string; id?: string }): Promise<Finding[]> {
+export async function testLoan(c: Ctx, l: { customer: string; ownPart: Cents; rate: string; id?: string; count?: number }): Promise<Finding[]> {
   await oneAtATime(c);
   const who = await one<{ is_owner: boolean }>(c.q, "select c.is_owner or coalesce(r.is_owner, false) is_owner from customer c left join customer r on r.id = c.linked_to where c.id = $1", [l.customer]);
   if (!who) throw new RuleError(`There is no customer ${l.customer}.`);
@@ -84,7 +84,9 @@ export async function undoEvent(c: Ctx, loan: string, n: number): Promise<number
     if (x instanceof RuleError) throw new RuleError(`Undo the later payments first. Without this one, a later one does not fit. ${x.message}`);
     throw x;
   }
-  const entry = await moveLoan(c, l, next, e.cash && !/^(1000|T-)/.test(e.cash) ? e.cash : await cashOf(c), { kind: "loan-undo", memo: `Undo of ${e.type === "pay" ? "the payment" : "the change"} on ${e.day}, loan ${loan}` });
+  const openDrawer = e.cash && /^T-/.test(e.cash) && await one(c.q, "select 1 from drawer_session where drawer = $1 and status = 'open'", [e.cash]);
+  const acct = e.cash === null ? GL.cash : e.cash.startsWith("A-") ? e.cash : openDrawer ? e.cash : e.cash === "cash" || /^(1000|[TM]-)/.test(e.cash) ? await cashOf(c) : e.cash;
+  const entry = await moveLoan(c, l, next, acct, { kind: "loan-undo", memo: `Undo of ${e.type === "pay" ? "the payment" : "the change"} on ${e.day}, loan ${loan}` });
   await addEvent(c, loan, { type: "undo", day: c.day }, e.cash, entry, n);
   return entry;
 }

@@ -4,6 +4,7 @@
 // and the sale posts a gain or a loss.
 import { addDays, addMonths, dayOfMonth, daysLate, GL, RuleError, usd } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
+import { writeBankCheck } from "../cash/helpers.ts";
 import { z } from "zod";
 import { def, LENDERS, money, text } from "../../define.ts";
 import { addLetter, addTask, finishTask } from "../../shared.ts";
@@ -148,12 +149,13 @@ export const takenCommands = {
       if (amount <= 0) throw new RuleError("There is no surplus to pay on this property.");
       const borrower = (await one<{ name: string }>(c.q, "select name from customer where id = $1", [t.customer]))?.name ?? t.customer;
       await guard(c, { what: "payee", name: borrower, amount, kind: "taken-surplus-paid", customer: t.customer });
-      const entry = await post(c, { kind: "taken-surplus-paid", memo: `Paid the surplus of ${usd(amount)} from property ${t.id} to ${borrower}`, customer: t.customer }, [[GL.owedToBorrower, amount], [GL.fed, -amount]]);
+      const entry = await post(c, { kind: "taken-surplus-paid", memo: `Paid the surplus of ${usd(amount)} from property ${t.id} to ${borrower}`, customer: t.customer }, [[GL.owedToBorrower, amount], [GL.bankChecks, -amount]]);
+      const check = await writeBankCheck(c, { amount, payee: borrower, entry, about: "extra value of taken property", customer: t.customer });
       await c.q.query("update taken set surplus_paid = surplus_paid + $2 where id = $1", [t.id, amount]);
       await c.q.query("insert into taken_move (property, day, kind, acct, amount, entry, memo) values ($1,$2,'surplus-paid',0,$3,$4,$5)", [t.id, c.day, amount, entry, "Surplus paid to the borrower"]);
       await finishTask(c, "taken", `surplus:${t.id}`);
       await addLetter(c, { customer: t.customer, about: t.loan, kind: "taken-surplus", title: `Surplus from property ${t.id} paid`, body: [`${c.bank.cfg.name}`, `We paid you ${usd(amount)}, the extra value from property ${t.id} taken back for loan ${t.loan}.`] });
-      return { property: t.id, paid: amount, entry };
+      return { property: t.id, paid: amount, entry, check };
     },
   }),
 };

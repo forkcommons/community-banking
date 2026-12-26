@@ -35,6 +35,10 @@ export function hide(text: string): string {
   const iv = randomBytes(12), c = createCipheriv("aes-256-gcm", key(), iv), body = Buffer.concat([c.update(text, "utf8"), c.final()]);
   return Buffer.concat([iv, c.getAuthTag(), body]).toString("base64");
 }
+/** A keyed fingerprint, so that two records with the same secret can be matched without reading it. */
+export function fingerprint(text: string): string {
+  return createHmac("sha256", key()).update(text).digest("hex");
+}
 export function show(hidden: string): string {
   const b = Buffer.from(hidden, "base64"), d = createDecipheriv("aes-256-gcm", key(), b.subarray(0, 12));
   d.setAuthTag(b.subarray(12, 28));

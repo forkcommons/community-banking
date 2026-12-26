@@ -2,6 +2,7 @@
 // repossession steps, legal steps, and the early contact rules for home loans.
 import { addDays, addMonths, daysLate, payoff, pastDue, RuleError } from "@cb/engine";
 import type { Cents, Day, LoanState, Rule } from "@cb/engine";
+import { writeBankCheck } from "../cash/helpers.ts";
 import { z } from "zod";
 import { date, def, id, LENDERS, TELLERS, text } from "../../define.ts";
 import { addLetter, addTask, finishTask } from "../../shared.ts";
@@ -310,11 +311,12 @@ export const collectCommands = {
       const amount = r.surplus - r.surplus_paid;
       const who = (await one<{ customer: string; borrower: string }>(c.q, "select l.customer, c.name borrower from loan l join customer c on c.id = l.customer where l.id = $1", [x.loan]))!;
       await guard(c, { what: "payee", name: who.borrower, amount, kind: "repo-surplus-paid", customer: who.customer });
-      const entry = await post(c, { kind: "repo-surplus-paid", memo: `Paid the surplus of ${usd(amount)} from the collateral sale for loan ${x.loan} to ${who.borrower}` }, [[GL.owedToBorrower, amount], [GL.fed, -amount]]);
+      const entry = await post(c, { kind: "repo-surplus-paid", memo: `Paid the surplus of ${usd(amount)} from the collateral sale for loan ${x.loan} to ${who.borrower}`, customer: who.customer }, [[GL.owedToBorrower, amount], [GL.bankChecks, -amount]]);
+      const check = await writeBankCheck(c, { amount, payee: who.borrower, entry, about: "money from a sale", customer: who.customer });
       await c.q.query("update repo_step set surplus_paid = surplus_paid + $2 where id = $1", [r.id, amount]);
       await addLetter(c, { customer: who.customer, about: x.loan, kind: "repo-surplus", title: `Extra money from the sale of collateral for loan ${x.loan}`, body: [`${c.bank.cfg.name}`, `We paid you ${usd(amount)}, the extra money from the sale of the collateral for loan ${x.loan}.`, "Questions? Call " + PHONE + "."] });
       await finishTask(c, "collect", `repo-surplus:${x.loan}`);
-      return { loan: x.loan, paid: amount, entry };
+      return { loan: x.loan, paid: amount, entry, check };
     },
   }),
   "collect.legal": def({

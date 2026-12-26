@@ -5,6 +5,7 @@
 // spread over 12 months. When the loan ends, the escrow account ends and the rest goes back (1024.34(b)).
 import { addDays, addMonths, daysLate, escrowAnalysis, escrowMonthly, GL, isBusinessDay, RuleError, usd } from "@cb/engine";
 import type { Cents, Day, LoanState } from "@cb/engine";
+import { writeBankCheck } from "../cash/helpers.ts";
 import { z } from "zod";
 import { date, def, from as fromSchema, id, LENDERS, money, TELLERS, text } from "../../define.ts";
 import { addLetter, addTask, blockOn, finishTask } from "../../shared.ts";
@@ -226,7 +227,7 @@ async function refundPlace(c: Ctx, autopay: string | null): Promise<{ dest: stri
       return { dest: autopay, kind: "account" };
     }
   }
-  return { dest: GL.fed, kind: "check" };
+  return { dest: GL.bankChecks, kind: "check" };
 }
 
 /** Sends a surplus refund that waited because the account was blocked, as soon as the account can take it. */
@@ -240,6 +241,7 @@ export async function escrowRefundNight(c: Ctx): Promise<number> {
     if (place.kind === "blocked") continue; // the money waits
     if (place.kind === "check") await guard(c, { what: "payee", name: e.borrower, amount: e.amount, kind: "escrow-refund", customer: e.customer });
     const entry = await post(c, { kind: "escrow-refund", memo: `Escrow surplus refund for loan ${e.loan} to ${e.borrower}`, customer: e.customer }, [[e.id, e.amount], [place.dest, -e.amount]]);
+    if (place.kind === "check") await writeBankCheck(c, { amount: e.amount, payee: e.borrower, entry, about: "escrow refund", customer: e.customer });
     await c.q.query("insert into escrow_move (escrow, day, kind, amount, entry, memo) values ($1,$2,'refund',$3,$4,$5)", [e.id, c.day, e.amount, entry, place.kind === "account" ? `Refund to ${place.dest}` : `Refund by check to ${e.borrower}`]);
     await c.q.query("update escrow_check set refund = refund + $3, refund_pending = 0 where escrow = $1 and year = $2", [e.id, e.year, e.amount]);
     await finishTask(c, "escrow", `refund:${e.id}`);
@@ -277,6 +279,7 @@ export async function escrowCheckNight(c: Ctx, next: Day): Promise<number> {
       } else {
         if (place.kind === "check") await guard(c, { what: "payee", name: e.borrower, amount: refund, kind: "escrow-refund", customer: e.customer });
         const entry = await post(c, { kind: "escrow-refund", memo: `Escrow surplus refund for loan ${e.loan}${place.kind === "check" ? ` to ${e.borrower}` : ""}`, customer: e.customer }, [[e.id, refund], [place.dest, -refund]]);
+        if (place.kind === "check") await writeBankCheck(c, { amount: refund, payee: e.borrower, entry, about: "escrow refund", customer: e.customer });
         await c.q.query("insert into escrow_move (escrow, day, kind, amount, entry, memo) values ($1,$2,'refund',$3,$4,$5)", [e.id, c.day, refund, entry, place.kind === "account" ? `Refund to ${place.dest}` : `Refund by check to ${e.borrower}`]);
         refundDone = refund;
         refundTo = place.kind === "account" ? `We put it in your account ${place.dest}.` : "We are sending it to you by check.";
@@ -325,9 +328,10 @@ export async function escrowEndNight(c: Ctx): Promise<number> {
     let sent = "";
     if (funds > 0) {
       const place = await refundPlace(c, e.autopay);
-      const dest = place.kind === "account" ? place.dest : GL.fed;
+      const dest = place.dest;
       if (place.kind === "check") await guard(c, { what: "payee", name: e.borrower, amount: funds, kind: "escrow-close", customer: e.customer });
       const entry = await post(c, { kind: "escrow-close", memo: `Escrow account ${e.id} closed, ${usd(funds)} returned${place.kind === "check" ? ` to ${e.borrower}` : ""}, loan ${e.loan}`, customer: e.customer }, [[e.id, funds], [dest, -funds]]);
+      if (place.kind === "check") await writeBankCheck(c, { amount: funds, payee: e.borrower, entry, about: "escrow closed", customer: e.customer });
       await c.q.query("insert into escrow_move (escrow, day, kind, amount, entry, memo) values ($1,$2,'close',$3,$4,$5)", [e.id, c.day, funds, entry, place.kind === "account" ? `Closed, refund to ${dest}` : "Closed, refund by check"]);
       sent = place.kind === "account" ? `We put ${usd(funds)} in your account ${dest}.` : `We are sending ${usd(funds)} to you by check.`;
     }
