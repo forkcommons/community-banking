@@ -1,28 +1,35 @@
 // Loans, from the application to the last payment, and parts of partners' loans.
-import { GL, maturity, openLoan, RuleError, ruleOn } from "@cb/engine";
-import type { Basis, Cents, LoanTerms } from "@cb/engine";
+import { GL, maturity, openLoan, RuleError, ruleOn, schedule } from "@cb/engine";
+import type { Basis, Cents, LoanTerms, Plan } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, def, from, id, LENDERS, money, rate, TELLERS, text } from "../define.ts";
 import { aprOf, change, isMember, nextNo, no, payLoan } from "../work.ts";
 import { cashOf, getDeposit, post } from "../ledger.ts";
-import { activeLoan, firstDueFor, getLoan, moveLoan, mustPass, send, testLoan, testPart, undoEvent } from "../loans.ts";
+import { activeLoan, firstDueFor, getLoan, isOutside, moveLoan, mustPass, send, testLoan, testPart, undoEvent } from "../loans.ts";
 import type { BoughtRow } from "../loans.ts";
 import { loadRules, many, one } from "../db.ts";
 import { area } from "../registry.ts";
 
+const count = z.number().int(), plan = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("interest-only"), months: count.min(1).max(479) }), z.strictObject({ kind: z.literal("balloon"), over: count.min(2).max(600) }),
+  z.strictObject({ kind: z.literal("seasons"), months: z.array(count.min(1).max(12)).min(1).max(11) }), z.strictObject({ kind: z.literal("every"), months: z.union([z.literal(3), z.literal(12)]) }),
+  z.strictObject({ kind: z.literal("build"), months: count.min(1).max(60) }),
+]);
 export default area({ id: "lending", commands: {
   "loan.ask": def({
     title: "Loan application", who: LENDERS,
-    input: z.strictObject({ customer: id, purpose: text, amount: money, rate, count: z.number().int().min(1).max(480), dueDay: z.number().int().min(1).max(28), basis: z.enum(["actual/365", "actual/actual", "actual/360", "30/360"]).default("actual/365"), lateFee: z.number().int().min(0).max(100_000).default(2500), graceDays: z.number().int().min(1).max(60).default(15), fee: z.number().int().min(0).default(0), parts: z.array(z.strictObject({ lender: text, amount: money })).max(8).default([]) }),
+    input: z.strictObject({ customer: id, purpose: text, amount: money, rate, count: z.number().int().min(1).max(480), dueDay: z.number().int().min(1).max(28), plan: plan.optional(), basis: z.enum(["actual/365", "actual/actual", "actual/360", "30/360"]).default("actual/365"), lateFee: z.number().int().min(0).max(100_000).default(2500), graceDays: z.number().int().min(1).max(60).default(15), fee: z.number().int().min(0).default(0), parts: z.array(z.strictObject({ lender: text, amount: money })).max(8).default([]) }),
     run: async (c, x) => {
       const shared = x.parts.reduce((t, p) => t + p.amount, 0);
       if (shared >= x.amount) throw new RuleError("We must keep a part of our own loan.");
       if (new Set(x.parts.map((p) => p.lender)).size !== x.parts.length) throw new RuleError("A partner is there twice.");
-      if (x.parts.some((p) => !c.bank.cfg.partners.some((k) => k.id === p.lender))) throw new RuleError("That lender is not a partner.");
+      for (const p of x.parts) if (!c.bank.cfg.partners.some((k) => k.id === p.lender) && !(await isOutside(c, p.lender))) throw new RuleError("That lender is not a partner.");
+      if (x.plan?.kind === "build" && x.parts.length) throw new RuleError("A building loan cannot be shared.");
       if (c.bank.cfg.kind === "cu" && !(await isMember(c, x.customer))) throw new RuleError("A credit union lends to its members. Open a share account first.");
       if (x.fee >= x.amount) throw new RuleError("The fee is larger than the loan.");
       const own = x.amount - shared, checks = await testLoan(c, { customer: x.customer, ownPart: own, rate: x.rate });
-      const terms: LoanTerms = { principal: x.amount, rate: x.rate, basis: x.basis as Basis, start: c.day, firstDue: firstDueFor(c.day, x.dueDay), count: x.count, dueDay: x.dueDay, lateFee: x.lateFee, graceDays: x.graceDays, order: ["interest", "principal", "fees"] };
+      const terms: LoanTerms = { principal: x.amount, rate: x.rate, basis: x.basis as Basis, start: c.day, firstDue: firstDueFor(c.day, x.dueDay, x.plan as Plan | undefined), ...(x.plan ? { plan: x.plan as Plan } : {}), count: x.count, dueDay: x.dueDay, lateFee: x.lateFee, graceDays: x.graceDays, order: ["interest", "principal", "fees"] };
+      try { schedule(terms); } catch (e) { throw e instanceof RangeError ? new RuleError(`The payment plan does not work: ${e.message}.`) : e; }
       const lid = no(await nextNo(c, "loan_no"), "L", 4);
       await c.q.query("insert into acct (id, gl) values ($1, $2)", [lid, GL.loans]);
       await c.q.query("insert into loan (id, customer, purpose, status, terms, apr, fee, asked_by, asked, own_part, weights, checks) values ($1,$2,$3,'asked',$4,$5,$6,$7,$8,$9,$10,$11)", [lid, x.customer, x.purpose, terms, aprOf(terms, x.fee), x.fee, c.staff, c.day, own, JSON.stringify([own, ...x.parts.map((p) => p.amount)]), JSON.stringify(checks)]);
@@ -61,13 +68,16 @@ export default area({ id: "lending", commands: {
       if (l.status !== "approved") throw new RuleError("This loan is not approved.");
       if (await one(c.q, "select 1 from loan_part where loan = $1 and status <> 'accepted'", [l.id])) throw new RuleError("Not every partner lender said yes yet.");
       mustPass(await testLoan(c, { customer: l.customer, ownPart: l.own_part, rate: l.terms.rate, id: l.id }));
-      const terms: LoanTerms = { ...l.terms, start: c.day, firstDue: firstDueFor(c.day, l.terms.dueDay!) };
+      const terms: LoanTerms = { ...l.terms, start: c.day, firstDue: firstDueFor(c.day, l.terms.dueDay!, l.terms.plan) };
       await c.q.query("update loan set terms = $2, apr = $3 where id = $1", [l.id, terms, aprOf(terms, l.fee)]);
       l.terms = terms;
       if (x.to !== "cash") { const d = await getDeposit(c, x.to); if (d.customer !== l.customer) throw new RuleError("The money must go to the borrower's own account."); if (d.type === "certificate") throw new RuleError("Choose a checking or savings account."); }
+      const build = terms.plan?.kind === "build";
+      if (build && !(await one(c.q, "select 1 from build_item where loan = $1", [l.id]))) throw new RuleError("Write the building budget first.");
       const entry = await moveLoan(c, l, openLoan(terms), GL.fed, { kind: "loan-out", memo: `Loan ${l.id} paid out` }), dest = x.to === "cash" ? await cashOf(c) : x.to;
       // The money goes through our Fed account, because partner lenders pay for their parts there.
-      await post(c, { kind: x.to === "cash" ? "loan-out-cash" : "loan-out", memo: `Money from loan ${l.id}`, customer: l.customer }, [[GL.fed, terms.principal], [dest, -terms.principal]]);
+      // A building loan pays nothing out yet. Each step is paid after an inspection.
+      if (!build) await post(c, { kind: x.to === "cash" ? "loan-out-cash" : "loan-out", memo: `Money from loan ${l.id}`, customer: l.customer }, [[GL.fed, terms.principal], [dest, -terms.principal]]);
       if (l.fee > 0) await post(c, { kind: "fee", memo: `Fee for loan ${l.id}`, customer: l.customer }, [[dest, l.fee], [GL.inFees, -l.fee]]);
       return { loan: l.id, entry };
     },
@@ -83,7 +93,8 @@ export default area({ id: "lending", commands: {
   "loan.rate": def({
     title: "Change a loan's rate", who: LENDERS, input: z.strictObject({ loan: id, rate }), second: () => "A new rate needs a second person.",
     run: async (c, x) => {
-      if ((await getLoan(c, x.loan)).weights.length > 1) throw new RuleError("Partner lenders own parts of this loan at the old rate. Its rate cannot change here.");
+      if ((await getLoan(c, x.loan)).weights.length > 1) throw new RuleError("Partner lenders own parts of this loan at the old rate. Ask them for a new rate on the loan's page.");
+      if (await one(c.q, "select 1 from loan_float where loan = $1", [x.loan])) throw new RuleError("This loan follows a public rate. Its rate changes on its change days.");
       const rules = await loadRules(c.q, c.bank.cfg.kind), top = ruleOn(rules, "top-rate", c.bank.cfg.kind, c.day);
       if (top && Number(x.rate) > Number(top.value)) throw new RuleError(`The law does not allow this. The highest rate is ${top.value}%.`);
       return change(c, x.loan, { type: "rate", day: c.day, rate: x.rate }, `New rate ${x.rate}%`);

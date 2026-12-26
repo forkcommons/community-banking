@@ -4,6 +4,7 @@ import type { Cents } from "@cb/engine";
 import { z } from "zod";
 import { def, id, money, OFFICE, TELLERS, text } from "../define.ts";
 import { available, DEPOSIT, getDeposit, mustHave, post } from "../ledger.ts";
+import { coverFromLine } from "./plans/lines.ts";
 import type { Ctx, DepositRow } from "../ledger.ts";
 import { one } from "../db.ts";
 import { sha256 } from "../secrets.ts";
@@ -46,7 +47,9 @@ async function receiveAch(c: Ctx, content: string): Promise<object> {
       if (t) { const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [t.deposit]); if (d?.status === "open") entry = await post(c, { kind: "transfer-back", memo: `Transfer came back: ${e.returns.reason}`, customer: d.customer }, [[GL.fed, t.amount], [d.id, -t.amount]]); else result = "needs a person"; }
       else result = "needs a person";
     } else {
-      const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [e.account]);
+      let d = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [e.account]);
+      // An overdraft line fills the account, so that the payment does not bounce.
+      if (!credit && d?.status === "open" && d.type !== "certificate" && available(d) < e.amount && (await coverFromLine(c, d.id, e.amount))) d = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [e.account]);
       if (!d) result = "R03"; else if (d.status !== "open") result = "R02";
       else if (d.type === "certificate") result = "R03";
       else if (!credit && available(d) < e.amount) result = "R01";
