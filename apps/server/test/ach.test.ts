@@ -271,7 +271,7 @@ test("entries that need a person wait in the unclear line, and a person can book
   content = edit(content, "6", 3, (l) => l.slice(0, 1) + "47" + l.slice(3));
   const file = (await ok<{ file: number }>(b, "office", "ach.receive", { content })).file;
   assert.deepEqual(await results(file), ["needs a person", "needs a person", "needs a person"]);
-  assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from ach_wait where file = $1 and cleared is null", [file]))!.n, 3);
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from ach_item i join unclear u on u.id = i.wait_item where i.file = $1 and u.cleared is null", [file]))!.n, 3);
   assert.equal(await have(acct), had, "waiting money is not in the account yet");
   const book = await act(b, "office", "ach.wait-book", { file, n: 1, to: acct });
   assert.equal(book.status, "waiting"); assert.match(book.why ?? "", /second person/);
@@ -285,7 +285,7 @@ test("entries that need a person wait in the unclear line, and a person can book
   const book2 = await act(b, "office", "ach.wait-book", { file, n: 3, to: acct });
   assert.equal((await answer(b, "boss2", book2.key)).status, "done");
   assert.equal(await have(acct), had + 4_100 - 1_500);
-  assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from ach_wait where file = $1 and cleared is null", [file]))!.n, 0);
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from ach_item i join unclear u on u.id = i.wait_item where i.file = $1 and u.cleared is null", [file]))!.n, 0);
   await clean(b);
 });
 
@@ -317,7 +317,7 @@ test("a transfer that comes back to a closed account goes to the unclear line an
   const f = await load([entry(21, "1", 10_000, { returns: { reason: "R02", trace: await trace("transfer", sent.transfer) } })]);
   assert.equal(await status("transfer", sent.transfer), "returned");
   assert.equal(Math.abs(await have(acct)), 0);
-  assert.equal((await one<{ side: string }>(b.pool, "select side from ach_wait where file = $1 and n = 1", [f.file]))?.side, "in");
+  assert.equal((await one<{ side: string }>(b.pool, "select side from ach_item i join unclear u on u.id = i.wait_item where i.file = $1 and i.n = 1", [f.file]))?.side, "in");
   assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from task where area = 'transfers' and about = $1 and done is null", [`item-${f.file}-1`]))!.n, 1);
   await clean(b);
 });
@@ -340,7 +340,7 @@ test("a pull return to a closed account waits in the unclear line, and closing w
   const f = await load([entry(26, "1", 30_000, { returns: { reason: "R01", trace: await trace("ach_pull", pull) } })]);
   assert.equal(await status("ach_pull", pull), "returned");
   assert.equal(Math.abs(await have(acct)), 0, "the closed account stays at zero");
-  assert.equal((await one<{ side: string }>(b.pool, "select side from ach_wait where file = $1 and n = 1", [f.file]))?.side, "out");
+  assert.equal((await one<{ side: string }>(b.pool, "select side from ach_item i join unclear u on u.id = i.wait_item where i.file = $1 and i.n = 1", [f.file]))?.side, "out");
   assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from task where area = 'transfers' and about = $1 and done is null", [`item-${f.file}-1`]))!.n, 1);
   // Closing is refused while repeats, permissions and company files are active, and it says which ones.
   const biz = await customer(b, "Close Wait Co", "business"), acct2 = await open(b, biz, "checking", 10_000), day = await dayOf(b);

@@ -37,11 +37,13 @@ export function Act({ type, title, fields, fixed, open, shape, button }: { type:
   const app = useApp(), id = useId(), start = (): Record<string, string> => Object.fromEntries(fields.map((f) => [f.name, f.value ?? (f.kind === "choice" ? f.options?.[0]?.[0] ?? "" : "")]));
   const [v, set] = useState(start), [key, setKey] = useState(() => newKey()), [busy, setBusy] = useState(false), [say, setSay] = useState<{ cls: string; text: string } | null>(null);
   if (!app.me.can.includes(type)) return null;
+  // A choice list that was empty at first shows its first option when options arrive, so send that same value.
+  const chosen = (f: Field): string => { const x = v[f.name] ?? ""; return x !== "" || f.kind !== "choice" ? x : f.options?.[0]?.[0] ?? ""; };
   const change = (name: string, value: string): void => { set({ ...v, [name]: value }); setKey(newKey()); setSay(null); };
   const send = async (): Promise<void> => {
     const input: Record<string, unknown> = {};
     for (const f of fields) {
-      const x = (v[f.name] ?? "").trim();
+      const x = chosen(f).trim();
       if (f.kind === "check") { input[f.name] = x === "yes"; continue; }
       if (x === "") { if (f.optional) continue; setSay({ cls: "fail", text: `Fill in “${f.label}”.` }); return; }
       if (f.kind === "money") { const c = toCents(x); if (c === null) { setSay({ cls: "fail", text: `“${f.label}” is not an amount. Write it like 125.50.` }); return; } input[f.name] = c; }
@@ -50,7 +52,8 @@ export function Act({ type, title, fields, fixed, open, shape, button }: { type:
     setBusy(true); setSay(null);
     try {
       const all = { ...fixed, ...input }, o = await call<Outcome>(app.url("commands"), { key, type, input: shape ? shape(all) : all });
-      setSay(o.status === "done" ? { cls: "", text: `Done.${note(o)}` } : o.status === "waiting" ? { cls: "wait", text: `It waits for a second person. ${o.why ?? ""}` } : { cls: "fail", text: `Not done. ${o.error ?? ""}` });
+      const no = o.result?.["yes"] === false;
+      setSay(o.status === "done" ? (no ? { cls: "fail", text: `No. ${String(o.result?.["reason"] ?? "The card payment was refused.")}` } : { cls: "", text: `Done.${note(o)}` }) : o.status === "waiting" ? { cls: "wait", text: `It waits for a second person. ${o.why ?? ""}` } : { cls: "fail", text: `Not done. ${o.error ?? ""}` });
       setKey(newKey()); if (o.status === "done") set(start()); if (o.status !== "refused") app.changed();
       // After a lost connection or trouble at the server, the same key makes a second try safe.
     } catch (e) { const x = e as ApiError; setSay({ cls: "fail", text: x.message }); if (x.status > 0 && x.status < 500) setKey(newKey()); }
@@ -58,7 +61,7 @@ export function Act({ type, title, fields, fixed, open, shape, button }: { type:
   };
   return <details className="act" open={open}><summary>{title}</summary><form onSubmit={(e) => { e.preventDefault(); if (!busy) void send(); }}>
     {fields.map((f) => f.kind === "check" ? <label key={f.name} className="check"><input type="checkbox" checked={v[f.name] === "yes"} onChange={(e) => change(f.name, e.target.checked ? "yes" : "")} />{f.label}</label>
-      : <label key={f.name} htmlFor={id + f.name}>{f.label}{f.optional ? " (you can skip this)" : ""}{f.kind === "choice" ? <select id={id + f.name} value={v[f.name]} onChange={(e) => change(f.name, e.target.value)}>{f.options!.map(([a, b]) => <option key={a} value={a}>{b}</option>)}</select>
+      : <label key={f.name} htmlFor={id + f.name}>{f.label}{f.optional ? " (you can skip this)" : ""}{f.kind === "choice" ? <select id={id + f.name} value={chosen(f)} onChange={(e) => change(f.name, e.target.value)}>{f.options!.map(([a, b]) => <option key={a} value={a}>{b}</option>)}</select>
         : <input id={id + f.name} type={f.kind === "date" || f.kind === "password" ? f.kind : "text"} inputMode={f.kind === "money" || f.kind === "number" ? "decimal" : undefined} placeholder={f.kind === "money" ? "0.00" : undefined} value={v[f.name]} onChange={(e) => change(f.name, e.target.value)} autoComplete={f.kind === "password" ? "new-password" : "off"} />}</label>)}
     <button className="go" disabled={busy}>{busy ? "Working…" : button ?? title}</button>
     {say && <p className={`say ${say.cls}`} role={say.cls === "fail" ? "alert" : "status"}>{say.text}</p>}
@@ -68,7 +71,7 @@ function note(o: Outcome): string {
   const r = o.result ?? {}, free = r["free"] as { on: string; amount: number }[] | undefined;
   if (free) return ` ${free.filter((f) => f.amount > 0).map((f) => `${full(f.amount)} is free on ${f.on}`).join(", and ")}.`;
   if (typeof r["paid"] === "number") return ` Pay the customer ${full(r["paid"])}.`;
-  for (const [k, w] of [["customer", "The customer number"], ["deposit", "The account number"], ["loan", "The loan number"]] as const) if (typeof r[k] === "string") return ` ${w} is ${r[k]}.`;
+  for (const [k, w] of [["customer", "The customer number"], ["deposit", "The account number"], ["loan", "The loan number"], ["wire", "The wire number"], ["instant", "The instant payment number"], ["payment", "The payment number"], ["payee", "The payee number"], ["plan", "The repeat payment number"]] as const) if (typeof r[k] === "string") return ` ${w} is ${r[k]}.`;
   if (typeof r["posted"] === "number") return ` ${r["posted"]} transfers used, ${String(r["sentBack"])} not used.`;
   return "";
 }

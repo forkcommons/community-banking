@@ -46,10 +46,3 @@ create table ach_noc (
   old_account text, old_routing text, old_code int, new_account text, new_routing text, new_code int, applied date, foreign key (file, n) references ach_item
 );
 create table ach_window (day date not null, n int not null check (n between 1 and 3), file bigint not null references ach_file, primary key (day, n));
--- A waiting line for money that needs a person, when the books area is not there.
-create sequence ach_wait_no;
-create table ach_wait (
-  id text primary key references acct, file bigint not null, n int not null, side text not null check (side in ('in','out')),
-  amount bigint not null check (amount > 0), memo text not null, day date not null, cleared date, cleared_entry bigint references entry, cleared_to text,
-  foreign key (file, n) references ach_item
-);

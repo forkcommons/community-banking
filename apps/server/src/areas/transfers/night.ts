@@ -7,7 +7,7 @@ import type { Ctx, DepositRow } from "../../ledger.ts";
 import { activeLoan } from "../../loans.ts";
 import { guard } from "../../registry.ts";
 import { sha256 } from "../../secrets.ts";
-import { addTask } from "../../shared.ts";
+import { addTask, blockOn } from "../../shared.ts";
 import { payLoan } from "../../work.ts";
 import { attempt, makeTransfer, rule, senderOf, traceOf } from "./common.ts";
 
@@ -25,12 +25,17 @@ async function writeFile(c: Ctx, way: "out" | "returns", effective: Day, items: 
   return (await one<{ id: number }>(c.q, "insert into ach_file (way, day, hash, content, items, debit, credit) values ($1,$2,$3,$4,$5,$6,$7) returning id", [way, c.day, sha256(content), content, items.length, total(false), total(true)]))!.id;
 }
 
-interface Row { id: number; name: string; routing: string; account: string; code: number; amount: Cents; secc: string; company: string | null; company_id: string | null; source: string }
+interface Row { id: number; deposit: string; name: string; routing: string; account: string; code: number; amount: Cents; secc: string; company: string | null; company_id: string | null; source: string }
 /** Puts what waits in one file. With `sameDayOnly`, only the transfers that are marked for today. Gives the number of the file. */
 export async function sendOut(c: Ctx, effective: Day, sameDayOnly: boolean): Promise<number | null> {
   const bank = c.bank.cfg, us = bank.routing, items: Item[] = [];
   const own = (e: AchEntry, secc = "PPD", what = "TRANSFER", company = bank.name, companyId = us): void => { items.push({ entry: e, secc, what, company, companyId }); };
-  const transfers = await many<Row>(c.q, `select * from transfer where status = 'waiting'${sameDayOnly ? " and same_day" : ""} order by id for update`);
+  const transfers: Row[] = [];
+  for (const t of await many<Row>(c.q, `select * from transfer where status = 'waiting'${sameDayOnly ? " and same_day" : ""} order by id for update`)) {
+    // A block that came after the order stops the money. It stays in line until the block ends or a person stops it.
+    const why = await blockOn(c, t.deposit, "out");
+    if (why) await c.q.query("update transfer set why = $2 where id = $1", [t.id, `Stopped: ${why}`]); else transfers.push(t);
+  }
   for (const t of transfers) own({ code: t.code, routing: t.routing, account: t.account, amount: t.amount, id: `T${t.id}`, name: t.name, trace: traceOf(us, t.id) }, t.secc, t.source === "payroll" ? "PAYROLL" : "TRANSFER", t.company ?? bank.name, t.company_id ?? us);
   const pulls = sameDayOnly ? [] : await many<Row & { batch: number | null }>(c.q, "select p.*, coalesce(b.secc, 'PPD') secc, o.name company, '9' || lpad(o.id::text, 9, '0') company_id from ach_pull p left join ach_batch b on b.id = p.batch left join ach_company o on o.id = b.company where p.status = 'waiting' order by p.id for update of p");
   for (const p of pulls) own({ code: p.code, routing: p.routing, account: p.account, amount: p.amount, id: `P${p.id}`, name: p.name, trace: traceOf(us, 6_000_000 + p.id) }, p.secc, "COLLECT", p.company ?? bank.name, p.company_id ?? us);
@@ -38,7 +43,7 @@ export async function sendOut(c: Ctx, effective: Day, sameDayOnly: boolean): Pro
   for (const a of tests) own({ code: prenoteCode(a.code), routing: a.routing, account: a.account, amount: 0, id: `A${a.id}`, name: a.name, trace: traceOf(us, 7_000_000 + a.id) }, "PPD", "PRENOTE");
   if (!items.length) return null;
   const file = await writeFile(c, "out", effective, items);
-  for (const t of transfers) await c.q.query("update transfer set status = 'sent', file = $2, effective = $3, trace = $4, sent_day = $5 where id = $1", [t.id, file, effective, traceOf(us, t.id), c.day]);
+  for (const t of transfers) await c.q.query("update transfer set status = 'sent', file = $2, effective = $3, trace = $4, sent_day = $5, why = null where id = $1", [t.id, file, effective, traceOf(us, t.id), c.day]);
   for (const p of pulls) await c.q.query("update ach_pull set status = 'sent', file = $2, effective = $3, trace = $4, sent_day = $5 where id = $1", [p.id, file, effective, traceOf(us, 6_000_000 + p.id), c.day]);
   // We wait three business days after a test entry, so that a "no" from the other bank has time to arrive. This is our own caution.
   for (const a of tests) await c.q.query("update ach_auth set test_file = $2, test_trace = $3, ready_on = $4 where id = $1", [a.id, file, traceOf(us, 7_000_000 + a.id), addBusinessDays(effective, 3)]);
@@ -84,7 +89,7 @@ async function runBatches(c: Ctx): Promise<void> {
       const d = await getDeposit(c, b.deposit);
       if (b.way === "pay") { mustHave(d, b.total); for (const l of lines) await makeTransfer(c, { ...l, deposit: d.id, secc: b.secc, company: b.name, companyId: `9${String(b.company).padStart(9, "0")}`, source: "payroll", ref: b.id }); }
       else for (const l of lines) {
-        await guard(c, { what: "payee", name: l.name, amount: l.amount, kind: "transfer-pull", customer: d.customer });
+        await guard(c, { what: "payee", name: l.name, amount: l.amount, kind: "transfer-pull", customer: d.customer, routing: l.routing, account: l.account });
         await c.q.query("insert into ach_pull (batch, deposit, name, routing, account, code, amount, made) values ($1,$2,$3,$4,$5,$6,$7,$8)", [b.id, d.id, l.name, l.routing, l.account, l.code, l.amount, c.day]);
       }
     });

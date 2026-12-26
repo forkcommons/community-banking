@@ -6,13 +6,14 @@ import type { ApiError, Outcome } from "../api.ts";
 import { Act, Link, Load, Table, useApp, useBank } from "../parts.tsx";
 import type { Field } from "../parts.tsx";
 import { webArea } from "../registry.ts";
+import { AskReason, because } from "../pages.tsx";
 import { ROLES } from "../words.ts";
 
 const JOBS: [string, string][] = [["teller", "Teller"], ["lender", "Lender"], ["manager", "Manager"], ["operations", "Back office"], ["compliance", "Rules officer"], ["board", "Board member"], ["auditor", "Auditor"], ["admin", "Admin"]];
 const jobName = (r: string): string => JOBS.find(([k]) => k === r)?.[1] ?? (r === "board" ? "Board" : r);
 interface Person { id: string; name: string; role: string; active: boolean; off: string | null; lock_from: string | null; lock_to: string | null; customer: string | null }
 interface Access { staff: Person[]; jobLimits: { job: string; what: string; amount: number }[]; staffLimits: { staff: string; what: string; amount: number }[]; tellerLimit: number; what: Record<string, string> }
-interface Waiting { rows: { id: string; borrower: string; purpose: string; own_part: number; rate: string; insider: boolean; board: string | null; boardDone: boolean; votes: string[]; yes: string[] }[]; boardAmount: number; insiderFrom: number }
+interface Waiting { rows: { id: string; borrower: string; purpose: string; own_part: number; rate: string; insider: boolean; board: string | null; boardDone: boolean; votes: string[]; yes: string[]; bought?: boolean }[]; boardAmount: number; insiderFrom: number }
 interface Rights { year: number; commands: { id: string; title: string; who: string[]; second: boolean; yes: string[] }[]; reads: { path: string; who: string[] | "all" }[]; signed: { by: string; role: string; day: string; current: boolean }[] }
 
 /** A button for one action without fields. */
@@ -49,7 +50,7 @@ function Limits(): ReactNode {
   const { data: d, error } = useBank<Access>("access");
   if (!d) return <Load error={error} />;
   const what = Object.entries(d.what), name = (k: string): string => d.what[k] ?? k;
-  return <><h2>Limits in dollars</h2><p>Above the limit, a second person must say yes. A loan above it needs two other managers. The limit of the job “Board” is the loan amount above which the board votes too. Cash and transfers without a line use {full(d.tellerLimit)}.</p>
+  return <><h2>Limits in dollars</h2><p>Above the limit, a second person must say yes. A loan above it needs two other managers. Cash, transfers and late fees count for the whole day. The person who says yes needs a limit as large; a manager with no line for cash or transfers may say yes to any amount. The limit of the job “Board” is the loan amount above which the board votes too. Cash and transfers without a line use {full(d.tellerLimit)}.</p>
     <Table heads={["Job", "For", ">Limit"]} rows={d.jobLimits.map((l) => [jobName(l.job), name(l.what), full(l.amount)])} />
     <h3>People with their own limit</h3><Table heads={["Person", "For", ">Limit"]} rows={d.staffLimits.map((l) => [l.staff, name(l.what), full(l.amount)])} />
     <Act type="limit.set" title="Set the limit of one person" fields={[{ name: "staff", label: "Person", kind: "choice", options: d.staff.map((s) => [s.id, s.name]) }, { name: "what", label: "For", kind: "choice", options: what }, { name: "amount", label: "Limit. Leave empty to use the limit of the job", kind: "money", optional: true }]} shape={(x) => ({ amount: null, ...x })} />
@@ -59,7 +60,7 @@ function LargeLoans(): ReactNode {
   const { data: d, error } = useBank<Waiting>("access/loans");
   if (!d) return <Load error={error} />;
   return <><h2>Loan applications that wait</h2><p>The board votes on a loan above {full(d.boardAmount)}, and on a loan to an insider who then owes more than {full(d.insiderFrom)}.</p>
-    <Table heads={["Loan", "Borrower", ">Our part", "Insider", "Committee yes", "Board", ""]} rows={d.rows.map((l) => [<Link page="loans" id={l.id}>{l.id}</Link>, l.borrower, full(l.own_part), l.insider ? "Yes" : "", l.votes.join(", "), l.board ? (l.boardDone ? `Said yes: ${l.yes.join(", ")}` : "Must say yes") : "Not needed", <><Do type="loan.vote" input={{ loan: l.id }} label="Vote yes" />{l.board && !l.boardDone && <Do type="board.yes" input={{ about: l.id }} label="Yes for the board" />}</>])} /></>;
+    <Table heads={["Loan", "Borrower", ">Our part", "Insider", "Committee yes", "Board", ""]} rows={d.rows.map((l) => [l.bought ? <Link page="shared">{l.id}</Link> : <Link page="loans" id={l.id}>{l.id}</Link>, l.borrower, full(l.own_part), l.insider ? "Yes" : "", l.votes.join(", "), l.board ? (l.boardDone ? `Said yes: ${l.yes.join(", ")}` : "Must say yes") : "Not needed", <><Do type="loan.vote" input={{ loan: l.id }} label="Vote yes" />{l.board && !l.boardDone && <Do type="board.yes" input={{ about: l.id }} label="Yes for the board" />}</>])} /></>;
 }
 function Looks(): ReactNode {
   const { data: d, error } = useBank<{ people: { staff: string; opened: number; lists: number; staff_accounts: number; downloads: number }[]; unusual: { at: string; staff: string; what: string; about: string | null }[]; reviews: { day: string; by: string; note: string | null }[] }>("access/looks");
@@ -94,13 +95,15 @@ function Changes(): ReactNode {
 
 function CustomerExtra({ id }: { id: string }): ReactNode {
   const same: [string, string] = ["", "No change"], fields: Field[] = [{ name: "name", label: "New name", optional: true }, { name: "address", label: "New address", optional: true }, { name: "phone", label: "New phone", optional: true }, { name: "email", label: "New email", optional: true }, { name: "born", label: "Birth date", kind: "date", optional: true }, { name: "kind", label: "Kind", kind: "choice", options: [same, ["person", "Person"], ["business", "Business"], ["nonprofit", "Nonprofit"], ["government", "Government"]], optional: true },
-    { name: "taxId", label: "New tax number, made up, nine digits", optional: true }, { name: "insider", label: "Insider (director, officer or large owner)", kind: "choice", options: [same, ["yes", "Yes"], ["no", "No"]], optional: true }, { name: "linkedTo", label: "Counts together with customer number", optional: true }];
-  return <Act type="customer.change" title="Correct the details" fixed={{ customer: id }} fields={fields} shape={({ insider, ...x }) => ({ ...x, ...(insider ? { insider: insider === "yes" } : {}) })} />;
+    { name: "taxId", label: "New tax number, made up, nine digits", optional: true }, { name: "insider", label: "Insider (director, officer or large owner)", kind: "choice", options: [same, ["yes", "Yes"], ["no", "No"]], optional: true }, { name: "linkedTo", label: "Counts together with customer number", optional: true }, { name: "clear", label: "Take a detail away", kind: "choice", options: [["", "Nothing"], ["address", "The address"], ["phone", "The phone"], ["email", "The email"], ["born", "The birth date"], ["linkedTo", "The link to another customer"]], optional: true }];
+  return <Act type="customer.change" title="Correct the details" fixed={{ customer: id }} fields={fields} shape={({ insider, clear, ...x }) => ({ ...x, ...(insider ? { insider: insider === "yes" } : {}), ...(clear ? { [String(clear)]: null } : {}) })} />;
 }
 function Certificate({ id }: { id: string }): ReactNode {
-  const { data: d } = useBank<{ opened: string; term_start: string | null; matures: string; at_end: string; end_to: string | null; terms: { from_day: string; rate: string }[]; others: { id: string; name: string }[] }>(`access/certificate/${id}`);
+  const [why, setWhy] = useState(""), { data: d, error } = useBank<{ opened: string; term_start: string | null; matures: string; at_end: string; end_to: string | null; terms: { from_day: string; rate: string }[]; others: { id: string; name: string }[] }>(`access/certificate/${id}${because(why)}`);
   const { me } = useApp();
-  if (!d || ["board", "admin"].includes(me.role)) return null;
+  // Not every account is a certificate. Only a staff account asks for a reason here.
+  if (["board", "admin"].includes(me.role)) return null;
+  if (!d) return error?.message.startsWith("Staff account") ? <AskReason error={error} set={setWhy} /> : null;
   const word = d.at_end === "renew" ? "It starts again" : d.at_end === "move" ? `It stops and the money goes to ${d.end_to}` : "It stops and the money waits, with no penalty";
   return <><h2>When this certificate ends</h2><dl className="facts"><div><dt>First opened</dt><dd>{date(d.opened)}</dd></div><div><dt>This term started</dt><dd>{date(d.term_start ?? d.opened)}</dd></div><div><dt>Ends</dt><dd>{date(d.matures)}</dd></div><div><dt>Then</dt><dd>{word}</dd></div></dl>
     <p>A letter goes out 30 days before the end. After it starts again, there are 10 days to close it without a penalty.</p>
@@ -109,9 +112,13 @@ function Certificate({ id }: { id: string }): ReactNode {
 }
 function LoanExtra({ id }: { id: string }): ReactNode {
   const { me } = useApp(), { data: d } = useBank<Waiting>("access/loans"), l = d?.rows.find((x) => x.id === id);
-  if (!l || !["manager", "lender", "board", "auditor"].includes(me.role)) return null;
+  if (!["manager", "lender", "board", "auditor"].includes(me.role)) return null;
+  // A new rate for an insider with no loan to compare with needs the board first.
+  const rate = me.role === "board" ? <Act type="board.yes" title="Say yes for the board to a new rate" fields={[{ name: "rate", label: "The new rate, percent" }]} shape={(x) => ({ about: `${id} rate ${Number(x["rate"])}` })} /> : null;
+  if (!l) return rate;
   return <><h2>Votes</h2><p>Committee yes: {l.votes.join(", ") || "none yet"}. {l.board ? `${l.board} ${l.boardDone ? "The board said yes." : "The board did not say yes yet."}` : "The board need not vote."}</p>
-    <Do type="loan.vote" input={{ loan: id }} label="Vote yes in the committee" />{l.board && !l.boardDone && <Do type="board.yes" input={{ about: id }} label="Say yes for the board" />}</>;
+    <Do type="loan.vote" input={{ loan: id }} label="Vote yes in the committee" />{l.board && !l.boardDone && <Do type="board.yes" input={{ about: id }} label="Say yes for the board" />}
+    {l.insider && <><p>When no loan to another person compares with this one, the yes needs a written reason and the board.</p><Act type="loan.decide" title="Say yes with a written reason" fixed={{ loan: id, yes: true }} fields={[{ name: "why", label: "Why this rate is right" }]} />{!l.board && <Do type="board.yes" input={{ about: id }} label="Say yes for the board" />}</>}</>;
 }
 
 export default webArea({
