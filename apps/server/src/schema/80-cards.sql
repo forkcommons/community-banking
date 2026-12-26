@@ -26,7 +26,9 @@ create table card_auth (
   -- True when the yes counted on the room of the overdraft line. The line is drawn when the payment posts, not before.
   on_line boolean not null default false,
   -- The entry of the cash machine fee. It links the fee to its row in fee_taken, so it is given back only once.
-  fee_entry bigint references entry
+  fee_entry bigint references entry,
+  -- Our own cash machine that paid out the cash, and the day its account was lowered.
+  machine text references machine
 );
 create index on card_auth (card, day);
 create index on card_auth (deposit, day);

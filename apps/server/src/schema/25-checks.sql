@@ -133,6 +133,14 @@ create table checkbook (
 create index on checkbook (deposit);
 
 -- Limits and fees that the bank sets itself, not the law.
+-- What an account does when a check is not on the business's list and nobody answers in time.
+create table check_choice (
+  deposit text primary key references deposit,
+  choice text not null check (choice in ('pay', 'return')),
+  day date not null,
+  made_by text references staff
+);
+
 create table check_setting (
   one boolean primary key default true check (one),
   match_hour int not null default 14 check (match_hour between 0 and 23),

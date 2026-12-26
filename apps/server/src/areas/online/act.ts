@@ -159,6 +159,10 @@ export const ACTIONS = {
     input: z.strictObject({ account: id, check: z.string().trim().regex(/^\d{1,9}$/, "A check number is only digits."), reason: text }),
     run: async (e, x) => { await depositOf(e, x.account, "pay", false); return send(e, "stop.add", { deposit: x.account, kind: "check", check: x.check, reason: x.reason, written: true }); },
   }),
+  "match.answer": act({
+    input: z.strictObject({ item: z.number().int().positive(), pay: z.boolean() }),
+    run: async (e, x) => { const out = await send(e, "my.match", { item: x.item, pay: x.pay }); return { ...out, message: x.pay ? "Saved. The check will be paid." : "Saved. The check will go back." }; },
+  }),
   "checkbook": act({
     input: z.strictObject({ account: id }),
     run: async (e, x) => {

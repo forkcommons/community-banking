@@ -123,6 +123,7 @@ export default area({
         if (c.bank.cfg.kind === "city") throw new RuleError("The city bank does not offer debit cards.");
         const d = await getDeposit(c, x.deposit);
         if (d.type === "certificate") throw new RuleError("A certificate cannot have a debit card. Choose a checking or savings account.");
+        if (await one(c.q, "select 1 from cust_account where deposit = $1 and together", [d.id])) throw new RuleError("The owners of this account must act together. A debit card cannot be made for an account like this.");
         if (await one(c.q, "select 1 from card where deposit = $1 and status in ('ordered','active','locked')", [d.id])) throw new RuleError("This account has a card already. Replace it or close it first.");
         const top = await getTop(c.q), r = await orderCard(c, { deposit: d, limits: { atm: Math.min(30_000, top.atm), shop: Math.min(100_000, top.shop), online: Math.min(50_000, top.online) } });
         return { card: r.id, letter: r.letter };
@@ -169,6 +170,7 @@ export default area({
       run: async (c, x) => {
         const k = await getCard(c, x.card);
         if (!["ordered", "active", "locked"].includes(k.status)) throw new RuleError("This card cannot be replaced. Order a new card for the account.");
+        if (await one(c.q, "select 1 from cust_account where deposit = $1 and together", [k.deposit])) throw new RuleError("The owners of this account must act together. A debit card cannot be made for an account like this.");
         if (x.why === "endsSoon" && k.ends > addDays(c.day, 60)) throw new RuleError("This card does not end in the next 60 days. Choose lost or damaged.");
         const pending = await one<{ id: string; status: string }>(c.q, "select id, status from card where replaces = $1 and status <> 'closed' order by id desc limit 1", [k.id]);
         if (pending) {
@@ -221,10 +223,10 @@ export default area({
     }),
     "card.pretend": def({
       title: "Pretend a purchase", who: CARD_SELL,
-      input: z.strictObject({ card: id, kind: z.enum(["shop", "online", "atm"]), merchant: text, amount: money, final: money.optional(), place: z.enum(["own", "other"]).default("other"), hold: z.boolean().default(false) }),
+      input: z.strictObject({ card: id, kind: z.enum(["shop", "online", "atm"]), merchant: text, amount: money, final: money.optional(), place: z.enum(["own", "other"]).default("other"), hold: z.boolean().default(false), machine: z.string().regex(/^M-\d{3,6}$/, "A machine number looks like M-001.").optional() }),
       run: async (c, x) => {
         if (!c.bank.cfg.demo) throw new RuleError("This command works only in the demo.");
-        const r = { card: x.card, kind: x.kind, merchant: x.merchant, amount: x.amount, ...(x.kind === "atm" ? { place: x.place } : {}) };
+        const r = { card: x.card, kind: x.kind, merchant: x.merchant, amount: x.amount, ...(x.kind === "atm" ? { place: x.place, ...(x.machine ? { machine: x.machine } : {}) } : {}) };
         const a = await NETWORK.authorize(c, r);
         if (!a.yes) return { yes: false, reason: a.reason ?? "Refused.", auth: null };
         if (x.kind === "atm") return { yes: true, auth: a.auth, posted: true };
@@ -243,9 +245,9 @@ export default area({
     }),
     "card.present": def({
       title: "Post a card payment that came without a yes", who: OFFICE,
-      input: z.strictObject({ card: id, kind: z.enum(["shop", "online", "atm"]), merchant: text, amount: money, place: z.enum(["own", "other"]).optional() }),
+      input: z.strictObject({ card: id, kind: z.enum(["shop", "online", "atm"]), merchant: text, amount: money, place: z.enum(["own", "other"]).optional(), machine: z.string().regex(/^M-\d{3,6}$/, "A machine number looks like M-001.").optional() }),
       second: () => "A card payment posted without a yes moves customer money. It needs a second person.",
-      run: async (c, x) => { const a = await NETWORK.present(c, { card: x.card, kind: x.kind, merchant: x.merchant, amount: x.amount, ...(x.place ? { place: x.place } : {}) }); return { auth: a.auth }; },
+      run: async (c, x) => { const a = await NETWORK.present(c, { card: x.card, kind: x.kind, merchant: x.merchant, amount: x.amount, ...(x.place ? { place: x.place } : {}), ...(x.kind === "atm" && x.machine ? { machine: x.machine } : {}) }); return { auth: a.auth }; },
     }),
     "card.return": def({
       title: "Take a return of goods", who: OFFICE, input: z.strictObject({ auth: z.number().int().positive(), amount: money, why: text }),
@@ -301,7 +303,7 @@ export default area({
         }
         if (k.status === "active" || (k.status === "locked" && k.lock_why === CUSTOMER_LOCK)) await c.q.query("update card set status = 'locked', locked = $2, lock_why = $3 where id = $1", [k.id, c.day, "Reported by the customer: I did not buy this"]);
         let newCard: string | null = null;
-        if (["active", "locked"].includes(k.status) && !(await one(c.q, "select 1 from card where replaces = $1 and status <> 'closed'", [k.id]))) {
+        if (["active", "locked"].includes(k.status) && !(await one(c.q, "select 1 from card where replaces = $1 and status <> 'closed'", [k.id])) && !(await one(c.q, "select 1 from cust_account where deposit = $1 and together", [d.id]))) {
           newCard = (await orderCard(c, { deposit: d, limits: { atm: k.limit_atm, shop: k.limit_shop, online: k.limit_online }, replaces: k.id, replaceWhy: "lost" })).id;
         }
         const n = (await one<{ n: number }>(c.q, "select nextval('card_dispute_no') n"))!.n, caseId = `D-${String(n).padStart(4, "0")}`;
@@ -519,7 +521,7 @@ export default area({
   night: async (c, n) => {
     // A card gets a new card ordered 30 days before its end date. When it ends, it stops working.
     const ending = await many<{ id: string; deposit: string; number: string; customer: string; atm: Cents; shop: Cents; online: Cents }>(c.q, `select k.id, k.deposit, d.number, d.customer, k.limit_atm atm, k.limit_shop shop, k.limit_online online from card k join deposit d on d.id = k.deposit
-      where k.status in ('active','locked') and d.status = 'open' and k.ends >= $1 and k.ends <= $2 and not exists (select 1 from card x where x.replaces = k.id and x.status <> 'closed') order by k.id`, [c.day, addDays(n.next, 30)]);
+      where k.status in ('active','locked') and d.status = 'open' and k.ends >= $1 and k.ends <= $2 and not exists (select 1 from cust_account t where t.deposit = k.deposit and t.together) and not exists (select 1 from card x where x.replaces = k.id and x.status <> 'closed') order by k.id`, [c.day, addDays(n.next, 30)]);
     for (const k of ending) await orderCard(c, { deposit: { id: k.deposit, number: k.number, customer: k.customer }, limits: { atm: k.atm, shop: k.shop, online: k.online }, replaces: k.id, replaceWhy: "endsSoon" });
     await c.q.query("update card set status = 'ended' where status in ('ordered','active','locked') and ends <= $1", [c.day]);
     // A hold ends by itself after its days.

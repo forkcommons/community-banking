@@ -14,7 +14,7 @@ import { ASK, benefitsIn, LIFTERS, ORDER_WORDS, orderCommands } from "./customer
 import { allOver, insured } from "./customers/insurance.ts";
 import { practice } from "./customers/practice.ts";
 
-const SLIP_KINDS = ["cash-out", "move", "transfer-out", "close", "loan-pay"];
+const SLIP_KINDS = ["cash-out", "move", "transfer-out", "close", "loan-pay", "wire-out", "instant-out", "bill-transfer", "bill-check"];
 
 /**
  * Money in an account that Federal benefit payments of the last two months protect (31 CFR 212).

@@ -332,13 +332,48 @@ export default area({
     "cash.arrive": def({
       title: "Count cash that arrived", who: ["teller", "lender", "manager", "operations"], input: z.strictObject({ order: orderId, amount: money, note: text.optional() }),
       run: async (c, x) => {
-        const o = await one<{ id: string; amount: Cents; status: string }>(c.q, "select id, amount, status from cash_order where id = $1 for update", [x.order]);
+        const o = await one<{ id: string; amount: Cents; status: string; way: string }>(c.q, "select id, amount, status, way from cash_order where id = $1 for update", [x.order]);
         if (!o) throw new RuleError(`There is no cash order ${x.order}.`);
+        if (o.way !== "in") throw new RuleError("This cash went to the Federal Reserve. Record what the Federal Reserve confirmed with \"Record what the Federal Reserve confirmed\".");
         if (o.status !== "shipped") throw new RuleError(`Cash order ${x.order} arrived before.`);
         const diff = x.amount - o.amount;
         const lines: [string, Cents][] = [[GL.cash, x.amount], [GL.cashOnWay, -o.amount]];
         if (diff !== 0) lines.push([diff > 0 ? GL.unclearIn : GL.unclearOut, -diff]);
         const entry = await post(c, { kind: "cash-arrive", memo: `Cash order ${x.order} arrived${diff ? `, ${diff > 0 ? "over" : "short"} ${usd(Math.abs(diff))}` : ""}` }, lines);
+        await c.q.query("update cash_order set status = 'arrived', arrive_day = $2, arrived_amount = $3, arrive_entry = $4, arrive_by = $5, note = coalesce($6, note) where id = $1", [x.order, c.day, x.amount, entry, c.staff, x.note ?? null]);
+        let cid: number | null = null;
+        if (diff !== 0) {
+          const r = await one<{ id: number }>(c.q, "insert into cash_case (order_id, day, difference, kind, note) values ($1,$2,$3,$4,$5) returning id", [x.order, c.day, diff, diff < 0 ? "short" : "over", x.note ?? null]);
+          cid = r!.id;
+        }
+        return { order: x.order, difference: diff, case: cid, entry };
+      },
+    }),
+    "cash.ship": def({
+      title: "Ship surplus cash to the Federal Reserve", who: ORDERERS, input: z.strictObject({ branch: branchId, amount: money, bags: z.array(text).min(1).max(20), courier: text, note: text.optional() }),
+      second: () => "Shipping cash to the Federal Reserve needs two signatures.",
+      run: async (c, x) => {
+        if (!(await one(c.q, "select 1 from branch where id = $1", [x.branch]))) throw new RuleError(`There is no branch ${x.branch}.`);
+        if ((await balance(c.q, GL.cash)) < x.amount) throw new RuleError("The vault does not have that much cash.");
+        const sig2 = await approver(c);
+        if (!sig2) return { order: "" };
+        const oid = `CO-${String((await one<{ n: number }>(c.q, "select nextval('cash_order_no') n"))!.n).padStart(4, "0")}`;
+        const entry = await post(c, { kind: "cash-ship", memo: `Cash shipment ${oid} to the Federal Reserve (pretend)` }, [[GL.cashOnWay, x.amount], [GL.cash, -x.amount]]);
+        await c.q.query("insert into cash_order (id, way, day, branch, amount, bags, courier, sig1, sig2, ship_entry, note) values ($1,'out',$2,$3,$4,$5,$6,$7,$8,$9,$10)", [oid, c.day, x.branch, x.amount, JSON.stringify(x.bags), x.courier, c.staff, sig2, entry, x.note ?? null]);
+        return { order: oid, entry };
+      },
+    }),
+    "cash.confirm": def({
+      title: "Record what the Federal Reserve confirmed for shipped cash", who: ["teller", "lender", "manager", "operations"], input: z.strictObject({ order: orderId, amount: money, note: text.optional() }),
+      run: async (c, x) => {
+        const o = await one<{ id: string; amount: Cents; status: string; way: string }>(c.q, "select id, amount, status, way from cash_order where id = $1 for update", [x.order]);
+        if (!o) throw new RuleError(`There is no cash shipment ${x.order}.`);
+        if (o.way !== "out") throw new RuleError("This cash came from the Federal Reserve. Count it with \"Count cash that arrived\".");
+        if (o.status !== "shipped") throw new RuleError(`Cash shipment ${x.order} was confirmed before.`);
+        const diff = x.amount - o.amount;
+        const lines: [string, Cents][] = [[GL.fed, x.amount], [GL.cashOnWay, -o.amount]];
+        if (diff !== 0) lines.push([diff > 0 ? GL.unclearIn : GL.unclearOut, -diff]);
+        const entry = await post(c, { kind: "cash-confirm", memo: `Cash shipment ${x.order} reached the Federal Reserve${diff ? `, ${diff > 0 ? "over" : "short"} ${usd(Math.abs(diff))}` : ""}` }, lines);
         await c.q.query("update cash_order set status = 'arrived', arrive_day = $2, arrived_amount = $3, arrive_entry = $4, arrive_by = $5, note = coalesce($6, note) where id = $1", [x.order, c.day, x.amount, entry, c.staff, x.note ?? null]);
         let cid: number | null = null;
         if (diff !== 0) {
@@ -746,7 +781,8 @@ export default area({
     for (const m of await many<{ id: string; balance: Cents }>(q, "select m.id, a.balance from machine m join acct a on a.id = m.id order by m.id")) {
       const loads = (await one<{ n: Cents }>(q, "select coalesce(sum(amount), 0)::bigint n from machine_load where machine = $1", [m.id]))!.n;
       const diffs = (await one<{ n: Cents }>(q, "select coalesce(sum(difference), 0)::bigint n from machine_count where machine = $1", [m.id]))!.n;
-      if (m.balance !== loads + diffs) bad.push(`Machine ${m.id}: the books say ${m.balance}, but its loads and counts say ${loads + diffs}.`);
+      const out = (await one<{ n: Cents }>(q, "select coalesce(sum(final), 0)::bigint n from card_auth where machine = $1 and status = 'posted' and final is not null", [m.id]))!.n;
+      if (m.balance !== loads + diffs - out) bad.push(`Machine ${m.id}: the books say ${m.balance}, but its loads, counts and card withdrawals say ${loads + diffs - out}.`);
     }
     for (const s of await many<{ id: number; drawer: string; open_total: Cents; open_entry: number | null }>(q, "select id, drawer, open_total, open_entry from drawer_session where status = 'open' order by id")) {
       const after = s.open_entry === null
@@ -761,7 +797,7 @@ export default area({
     if ((await balance(q, GL.bankChecks)) !== -outstanding) bad.push(`Bank checks: the books say ${await balance(q, GL.bankChecks)}, but the unpaid checks say ${-outstanding}.`);
     const short = (await one<{ n: Cents }>(q, "select coalesce(sum(-difference), 0)::bigint n from cash_case where status = 'open' and kind = 'short'"))!.n;
     const over = (await one<{ n: Cents }>(q, "select coalesce(sum(difference), 0)::bigint n from cash_case where status = 'open' and kind = 'over'"))!.n;
-    const cashUnclear = async (acct: string): Promise<Cents> => (await one<{ n: Cents }>(q, "select coalesce(sum(l.amount), 0)::bigint n from line l join entry e on e.id = l.entry where l.acct = $1 and e.kind in ('cash-arrive', 'cash-case')", [acct]))!.n;
+    const cashUnclear = async (acct: string): Promise<Cents> => (await one<{ n: Cents }>(q, "select coalesce(sum(l.amount), 0)::bigint n from line l join entry e on e.id = l.entry where l.acct = $1 and e.kind in ('cash-arrive', 'cash-confirm', 'cash-case')", [acct]))!.n;
     if ((await cashUnclear(GL.unclearOut)) !== short) bad.push(`Cash shortages in cases: the books say ${await cashUnclear(GL.unclearOut)}, but the cases say ${short}.`);
     if ((await cashUnclear(GL.unclearIn)) !== -over) bad.push(`Cash overages in cases: the books say ${await cashUnclear(GL.unclearIn)}, but the cases say ${-over}.`);
     return bad;
@@ -779,8 +815,8 @@ export default area({
     if (waiting > 0) out.push({ text: `${waiting} vault count${waiting === 1 ? "" : "s"} wait${waiting === 1 ? "s" : ""} for a second person.`, page: "cash" });
     for (const d of await many<{ id: string; balance: Cents; limit_cents: Cents }>(q, "select d.id, a.balance, d.limit_cents from drawer d join acct a on a.id = d.id join drawer_session s on s.drawer = d.id and s.status = 'open' where a.balance > d.limit_cents"))
       out.push({ text: `Drawer ${d.id} holds ${usd(d.balance)}, above its limit of ${usd(d.limit_cents)}. Move cash to the vault.`, page: "cash", bad: true });
-    for (const k of await many<{ id: number; order_id: string; difference: Cents; kind: string }>(q, "select id, order_id, difference, kind from cash_case where status = 'open' order by id"))
-      out.push({ text: `Cash order ${k.order_id} arrived ${usd(Math.abs(k.difference))} ${k.kind}. Case ${k.id} is open.`, page: "cash", id: String(k.id), bad: true });
+    for (const k of await many<{ id: number; order_id: string; difference: Cents; kind: string; way: string }>(q, "select k.id, k.order_id, k.difference, k.kind, o.way from cash_case k join cash_order o on o.id = k.order_id where k.status = 'open' order by k.id"))
+      out.push({ text: k.way === "out" ? `Cash shipment ${k.order_id} reached the Federal Reserve ${usd(Math.abs(k.difference))} ${k.kind}. Case ${k.id} is open.` : `Cash order ${k.order_id} arrived ${usd(Math.abs(k.difference))} ${k.kind}. Case ${k.id} is open.`, page: "cash", id: String(k.id), bad: true });
     for (const b of await many<{ number: string; wait_until: Day }>(q, "select number, wait_until from bank_check where status = 'lost' order by wait_until, number"))
       out.push({ text: `Lost check ${b.number}: the waiting time ends ${b.wait_until}${b.wait_until <= day ? " (the claim can be enforced now)" : ""}.`, page: "bank-checks", id: b.number, bad: b.wait_until <= day });
     for (const b of await many<{ id: string; rent_through: Day | null }>(q, "select id, rent_through from box where status = 'rented' and (rent_through is null or rent_through < $1) order by id", [day]))
@@ -870,7 +906,7 @@ export default area({
       const countDone = counts.filter((k) => k["status"] !== "waiting");
       const moves = await many(b.pool, `select m.id, m.day, m.drawer, m.branch, br.name branch_name, m.way, m.amount, m.reason, m.made_by, s.name made_name, m.second_by, s2.name second_name, m.entry
         from vault_move m join branch br on br.id = m.branch join staff s on s.id = m.made_by left join staff s2 on s2.id = m.second_by order by m.id desc limit 40`);
-      const orders = await many(b.pool, `select o.id, o.day, o.branch, br.name branch_name, o.amount, o.bags, o.courier, o.sig1, s1.name sig1_name, o.sig2, s2.name sig2_name,
+      const orders = await many(b.pool, `select o.id, o.way, o.day, o.branch, br.name branch_name, o.amount, o.bags, o.courier, o.sig1, s1.name sig1_name, o.sig2, s2.name sig2_name,
           o.status, o.arrive_day, o.arrived_amount, o.arrive_by, o.note
         from cash_order o join branch br on br.id = o.branch join staff s1 on s1.id = o.sig1 join staff s2 on s2.id = o.sig2 order by o.id desc limit 40`);
       const cases = await many(b.pool, `select k.id, k.order_id, k.day, k.difference, k.kind, k.status, k.note, k.close_day, k.close_note, s.name close_name

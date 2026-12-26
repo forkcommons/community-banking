@@ -81,6 +81,7 @@ export const WATCHED: Record<string, Watch> = {
   "ira.setup": { what: "retirement account", id: (x) => String(x["deposit"]), read: (c, x) => row(c, "select jsonb_build_object('tax held percent', withhold, 'paid to', payout_to, 'value last year', prior_value) r from ira where deposit = $1", x["deposit"]) },
   "account.rights": { what: "how owners may act", id: (x) => String(x["deposit"]), read: (c, x) => row(c, "select jsonb_build_object('together', together) r from cust_account where deposit = $1", x["deposit"]) },
   "account.retirement": { what: "retirement mark", id: (x) => String(x["deposit"]), read: (c, x) => row(c, "select jsonb_build_object('retirement', retirement) r from cust_account where deposit = $1", x["deposit"]) },
+  "match.choice": { what: "standing choice for a check not on a business list", id: (x) => String(x["deposit"]), read: (c, x) => row(c, "select jsonb_build_object('choice', choice) r from check_choice where deposit = $1", x["deposit"]) },
   "line.limit": lineState("credit line"), "line.rate": lineState("credit line"), "line.freeze": lineState("credit line"),
   "loan.service-rate": { what: "loan rate", id: (x) => String(x["loan"]), read: (c, x) => loanRate(c, x["loan"]) },
   "part.rate.answer": { what: "loan rate", id: (x) => `wish ${String(x["offer"])}`, read: (c, x) => row(c, "select jsonb_build_object('rate', l.state->>'rate') r from rate_offer o join loan l on l.id = o.loan where o.id = $1", x["offer"]) },

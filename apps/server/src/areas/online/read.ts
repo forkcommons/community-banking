@@ -69,13 +69,18 @@ export async function cards(b: Bank, u: User): Promise<object> {
   return { rows: rows.map((r) => ({ id: r.id, last4: r.last4, deposit: r.deposit, ends: r.ends, status: r.status, mine: r.status === "locked" && r.lock_why === CUSTOMER_LOCK && u.role !== "member" && !!mineCards.has(r.deposit) })) };
 }
 export async function checks(b: Bank, u: User): Promise<object> {
-  const ids = await visible(b, u);
+  const ids = await visible(b, u), day = await today(b.pool);
   const words: Record<string, string> = { taken: "Received", sent: "Being collected", cleared: "Paid", returned: "Came back unpaid", cancelled: "Taken back", paid: "Paid" };
   return {
     books: await many(b.pool, "select deposit, first_no, last_no, day from checkbook where deposit = any($1) order by id desc limit 20", [ids]),
     stops: await many(b.pool, "select deposit, check_no, check_from, check_to, company, end_day from check_stop where deposit = any($1) and cancelled is null order by id desc limit 40", [ids]),
     deposits: (await many<{ id: number; deposit: string; number: string; amount: number; state: string; day: Day; reviewed: Day | null; picture: boolean }>(b.pool, "select id, deposit, number, amount, state, day, reviewed, picture from check_item where deposit = any($1) and picture order by id desc limit 40", [ids]))
       .map((r) => ({ id: r.id, deposit: r.deposit, number: r.number, amount: r.amount, day: r.day, state: words[r.state] ?? "Received", looked: !!r.reviewed })),
+    matches: await many(b.pool, `select o.id, o.deposit, right(d.number, 4) last4, o.check_no, o.amount, o.payee, o.warning, coalesce(c.choice, 'return') choice
+      from on_us o join deposit d on d.id = o.deposit left join check_choice c on c.deposit = o.deposit
+      where o.deposit = any($1) and o.state = 'match' and o.day = $2
+        and ($3 or exists (select 1 from online_right r where r."user" = $4 and r.account = o.deposit and r.may_pay)) order by o.id`, [ids, day, u.role !== "member", u.id]),
+    matchHour: (await one<{ match_hour: number }>(b.pool, "select match_hour from check_setting where one"))?.match_hour ?? 14,
   };
 }
 /** The picture of a check, for the person whose account it went into. */
