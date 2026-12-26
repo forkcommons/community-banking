@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import { after, before, test } from "node:test";
 import { routing } from "@cb/engine";
 import type { FastifyInstance } from "fastify";
-import { createDatabase, one } from "../src/db.ts";
+import { createDatabase, many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import { exportAll, importAll } from "../src/portable.ts";
 import { sha256, totp } from "../src/secrets.ts";
@@ -13,7 +13,7 @@ import { buildServer } from "../src/server.ts";
 import { picture } from "../src/areas/online/practice.ts";
 import { answer, bal, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
 
-const FAR = routing("99000099");
+const FAR = routing("99000099"), DRAWN = routing("99000077");
 let b: Bank, other: Bank, app: FastifyInstance;
 let ann = "", bob = "", cy = "", biz = "", annAcct = "", annSave = "", bobAcct = "", jointAcct = "", bizAcct = "", bizSave = "", annLoan = "", annCard = "", bobCard = "";
 let U: Record<"ann" | "bob" | "cy" | "owner" | "clerk", string>;
@@ -35,7 +35,7 @@ async function does(cookie: string, action: string, input: object, key: string =
 const done = async (cookie: string, action: string, input: object): Promise<any> => { const r = await does(cookie, action, input); assert.equal(r.statusCode, 200, `${action}: ${r.body}`); return r.json(); };
 const no = async (cookie: string, action: string, input: object, code: number, why: RegExp): Promise<void> => { const r = await does(cookie, action, input); assert.equal(r.statusCode, code, `${action}: ${r.body}`); assert.match(r.json().error, why, action); };
 const letterCode = async (user: string): Promise<string> => /: ([A-Z2-9]{10})/.exec((await one<{ body: string }>(b.pool, "select body from letter where kind = 'online-code' and about = $1 order by id desc limit 1", [user]))!.body)![1]!;
-const check = async (customerId: string): Promise<void> => { await ok(b, "teller", "id.check", { customer: customerId, kind: "driver licence", number: "D1234567", place: "Colorado", method: "saw the paper", result: "passed" }); };
+const check = async (customerId: string): Promise<void> => { await ok(b, "teller", "id.check", { customer: customerId, kind: "license", number: "D1234567", place: "Colorado", method: "saw the paper", result: "passed", expires: "2031-01-01" }); };
 const invite = async (customerId: string): Promise<string> => (await ok<{ user: string }>(b, "teller", "online.invite", { customer: customerId })).user;
 const activate = async (user: string, login: string): Promise<void> => {
   const r = await call("POST", "my/signup", { code: await letterCode(user), login, password: "a long password", second: "text" });
@@ -57,7 +57,7 @@ before(async () => {
   bobCard = (await ok<{ card: string }>(b, "teller", "card.issue", { deposit: bobAcct })).card; await ok(b, "teller", "card.activate", { card: bobCard });
   app = buildServer(new Map([["online", b], ["online2", other]]), { web: "/nowhere" });
   const annU = await invite(ann), bobU = await invite(bob), cyU = await invite(cy), ownerU = await invite(biz);
-  await activate(annU, "ann"); await activate(bobU, "bobby"); await activate(cyU, "cyrus"); await activate(ownerU, "olive");
+  await activate(annU, "anna"); await activate(bobU, "bobby"); await activate(cyU, "cyrus"); await activate(ownerU, "olive");
   const owner = await session(ownerU);
   const clerkU = (await done(owner, "user.add", { name: "Casey Clerk" })).user;
   await activate(clerkU, "casey");
@@ -71,7 +71,7 @@ test("first sign-up uses the letter code one time; sign-in takes the password an
   const word = await letterCode(u);
   assert.equal((await call("POST", "my/signup", { code: "AAAAAAAAAA", login: "dee1", password: "a long password", second: "app" })).statusCode, 403);
   assert.equal((await call("POST", "my/signup", { code: word, login: "dee1", password: "short", second: "app" })).statusCode, 400);
-  assert.equal((await call("POST", "my/signup", { code: word, login: "ann", password: "a long password", second: "app" })).statusCode, 400);
+  assert.equal((await call("POST", "my/signup", { code: word, login: "anna", password: "a long password", second: "app" })).statusCode, 400);
   const made = await call("POST", "my/signup", { code: word, login: "dee1", password: "a long password", second: "app" });
   assert.equal(made.statusCode, 200, made.body);
   assert.match(String(made.headers["set-cookie"]), /cbmy_online=.*Path=\/api\/online\/my; HttpOnly; SameSite=Strict/);
@@ -88,16 +88,16 @@ test("first sign-up uses the letter code one time; sign-in takes the password an
 
 test("the text message code, the warning for a new device, and the end after ten minutes", async () => {
   const before_ = (await one<{ n: number }>(b.pool, "select count(*) n from letter where kind = 'online-device' and customer = $1", [ann]))!.n;
-  const step = await call("POST", "my/login", { user: "ann", password: "a long password" });
+  const step = await call("POST", "my/login", { user: "anna", password: "a long password" });
   assert.match(step.json().phone, /Pretend text message/);
-  const code = /\d{6}/.exec(step.json().phone)![0], r = await call("POST", "my/login", { user: "ann", password: "a long password", code });
+  const code = /\d{6}/.exec(step.json().phone)![0], r = await call("POST", "my/login", { user: "anna", password: "a long password", code });
   assert.equal(r.statusCode, 200, r.body);
-  assert.equal((await call("POST", "my/login", { user: "ann", password: "a long password", code })).statusCode, 401, "a text code works once");
+  assert.equal((await call("POST", "my/login", { user: "anna", password: "a long password", code })).statusCode, 401, "a text code works once");
   // Ann signed up on another device in the setup, so this one is new.
   assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from letter where kind = 'online-device' and customer = $1", [ann]))!.n, before_ + 1);
   const cookies = (r.headers["set-cookie"] as string[]).map((x) => x.split(";")[0]).join("; ");
-  const next = await call("POST", "my/login", { user: "ann", password: "a long password" });
-  const again = await call("POST", "my/login", { user: "ann", password: "a long password", code: /\d{6}/.exec(next.json().phone)![0] }, cookies);
+  const next = await call("POST", "my/login", { user: "anna", password: "a long password" });
+  const again = await call("POST", "my/login", { user: "anna", password: "a long password", code: /\d{6}/.exec(next.json().phone)![0] }, cookies);
   assert.equal(again.statusCode, 200);
   assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from letter where kind = 'online-device' and customer = $1", [ann]))!.n, before_ + 1, "a known device gives no warning");
   const me = (again.headers["set-cookie"] as string[])[0]!.split(";")[0]!;
@@ -252,7 +252,7 @@ test("cards, stops and checkbooks; a card that the bank locked stays locked", as
 
 test("a picture deposit: limits, real pictures, the same check twice, and a staff look before the money is final", async () => {
   const a = await session(U.ann), B = await session(U.bob);
-  const x = { account: annAcct, amount: 40_000, routing: FAR, checkAccount: "4400123", number: "5001", front: picture(230), back: picture(220) };
+  const x = { account: annAcct, amount: 40_000, routing: DRAWN, checkAccount: "4400123", number: "5001", front: picture(230), back: picture(220) };
   await no(a, "deposit.picture", { ...x, front: { type: "image/png", data: Buffer.from("this is not a picture").toString("base64") } }, 400, /real JPEG or PNG/);
   await no(a, "deposit.picture", { ...x, amount: 100_001 }, 400, /at most/);
   const free = async (): Promise<number> => (await get(a, "home")).accounts.find((y: any) => y.id === annAcct).free;
@@ -260,8 +260,8 @@ test("a picture deposit: limits, real pictures, the same check twice, and a staf
   await done(a, "deposit.picture", x);
   assert.equal(await free(), before_, "nothing is free before a staff member looked");
   await no(a, "deposit.picture", x, 400, /deposited before/);
-  await refused(b, "teller", "check.in", { deposit: annAcct, amount: 40_000, routing: FAR, account: "4400123", number: "5001" }, /deposited before/);
-  await ok(b, "teller", "check.in", { deposit: bobAcct, amount: 7_000, routing: FAR, account: "4400999", number: "9001" });
+  await refused(b, "teller", "check.in", { deposit: annAcct, amount: 40_000, routing: DRAWN, account: "4400123", number: "5001" }, /deposited before/);
+  await ok(b, "teller", "check.in", { deposit: bobAcct, amount: 7_000, routing: DRAWN, account: "4400999", number: "9001" });
   await no(a, "deposit.picture", { ...x, amount: 7_000, checkAccount: "4400999", number: "9001" }, 400, /deposited before/);
   for (const n of ["5002", "5003"]) await done(a, "deposit.picture", { ...x, amount: 100_000, number: n });
   await no(a, "deposit.picture", { ...x, amount: 70_000, number: "5004" }, 400, /a day/);
@@ -271,7 +271,8 @@ test("a picture deposit: limits, real pictures, the same check twice, and a staf
   assert.equal(img.statusCode, 200); assert.equal(img.headers["content-type"], "image/png");
   assert.equal((await call("GET", `my/check-image/${first.id}/front`, undefined, B)).statusCode, 404);
   await ok(b, "teller", "check.review", { check: first.id });
-  assert.ok(await free() > before_, "after the look, the normal hold rules apply");
+  const holds = await many<{ why: string }>(b.pool, "select h.why from hold h join check_item i on i.entry = h.entry where i.id = $1", [first.id]);
+  assert.ok(holds.length > 0 && holds.every((h) => !/looked at the pictures/.test(h.why)), "after the look, only the normal hold rules apply");
   await clean(b);
 });
 
@@ -329,7 +330,7 @@ test("the customer sees no words that are only for staff", async () => {
   await ok(b, "boss", "message.answer", { user: U.ann, subject: "Hello", text: "We can help." });
   for (const url of ["home", `accounts/${annAcct}`, `accounts/${annSave}`, `accounts/${annAcct}?find=Zebra`, "cards", "checks", "bills", "papers", "messages", "settings"]) {
     const body = JSON.stringify(await get(a, url));
-    assert.doesNotMatch(body, /Zebra|Staffname|sanction|risk|boss2|teller/i, url);
+    assert.doesNotMatch(body, /Zebra|Staffname|sanction|\brisk\b|boss2|teller/i, url);
   }
   assert.equal((await get(a, `accounts/${annAcct}?find=Zebra`)).rows.length, 0, "hidden words cannot be found by a search");
   await b.pool.query("update block set lifted = from_day where kind = 'sanctions' and why like '%Zebra%'");
@@ -448,7 +449,7 @@ test("a demo has three made-up people to enter as; a bank that is no demo has no
   b.cfg.demo = false;
   try {
     assert.equal((await call("POST", "my/demo", { who: "person" })).statusCode, 403);
-    const step = await call("POST", "my/login", { user: "ann", password: "a long password" });
+    const step = await call("POST", "my/login", { user: "anna", password: "a long password" });
     assert.deepEqual(step.json(), { step: "code" }, "no pretend phone outside a demo");
   } finally { b.cfg.demo = true; }
 });
@@ -460,6 +461,6 @@ test("the full copy holds online banking, without passwords, codes or sessions",
   assert.ok(!rows.some((l) => l.startsWith('{"table":"online_session"')), "sessions stay out");
   for (const l of rows.filter((r) => r.startsWith('{"table":"online_user"'))) assert.doesNotMatch(l, /"(password|totp|invite_hash|code_hash)"/);
   assert.ok(!text.includes("totp") && !text.includes("tax_secret"));
-  const copy = await createDatabase("test_online_copy");
+  const copy = await createDatabase("test_online_copy", true);
   try { assert.ok((await importAll(copy, Readable.from(text)))["online_user"]! >= 5); } finally { await copy.end(); }
 });

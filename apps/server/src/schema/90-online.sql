@@ -32,7 +32,7 @@ create index on online_request (customer, state);
 create table online_spent (id bigint generated always as identity primary key, "user" text not null references online_user, day date not null, amount bigint not null, command uuid references command);
 create index on online_spent ("user", day);
 -- A picture deposit that was made online. The money waits on a hold until a staff member looked at the pictures.
-create table online_deposit (check_item bigint primary key references check_item, "user" text not null references online_user, hold bigint, day date not null);
+create table online_deposit (check_item bigint primary key references check_item, "user" text not null references online_user, hold bigint, later jsonb not null, day date not null);
 -- Messages and alerts. An alert is written by the program. `staff` is never shown to the customer.
 create table online_msg (
   id bigint generated always as identity primary key, "user" text not null references online_user, from_bank boolean not null,

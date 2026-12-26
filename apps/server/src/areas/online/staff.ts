@@ -1,7 +1,7 @@
 // What staff do for online banking, and the two commands that only the program runs for a customer.
 import { addDays, RuleError, usd } from "@cb/engine";
 import { z } from "zod";
-import { one } from "../../db.ts";
+import { many, one } from "../../db.ts";
 import { def, id, longText, money, TELLERS, text } from "../../define.ts";
 import type { Role } from "../../define.ts";
 import type { Ctx } from "../../ledger.ts";
@@ -79,11 +79,12 @@ export const staffCommands = {
     hide: (x) => ({ deposit: x.deposit, amount: x.amount, number: x.number }),
     run: async (c, x) => {
       const made = await depositByPicture(c, x);
-      // The money that would be free at once waits until a staff member has looked at the pictures.
-      const held = (await one<{ n: number }>(c.q, "select coalesce(sum(amount), 0)::bigint n from hold where entry = $1", [made.entry]))!.n, rest = x.amount - held;
-      const hold = rest > 0 ? (await one<{ id: number }>(c.q, "insert into hold (deposit, amount, until, why, entry) values ($1,$2,$3,'Waits until the bank has looked at the pictures of the check.',$4) returning id", [x.deposit, rest, addDays(c.day, 60), made.entry]))!.id : null;
+      // Nothing of it can be used until a staff member has looked at the pictures: one hold for all of it. The normal holds
+      // of the check wait aside and come back with that look.
+      const later = (await many(c.q, "delete from hold where entry = $1 returning deposit, amount, until, why, entry", [made.entry]));
+      const hold = (await one<{ id: number }>(c.q, "insert into hold (deposit, amount, until, why, entry) values ($1,$2,$3,'Waits until the bank has looked at the pictures of the check.',$4) returning id", [x.deposit, x.amount, addDays(c.day, 60), made.entry]))!.id;
       const user = (await one<{ u: string }>(c.q, "select input->>'online' u from command where key = $1", [c.command]))!.u;
-      await c.q.query('insert into online_deposit (check_item, "user", hold, day) values ($1,$2,$3,$4)', [made.check, user, hold, c.day]);
+      await c.q.query('insert into online_deposit (check_item, "user", hold, later, day) values ($1,$2,$3,$4,$5)', [made.check, user, hold, JSON.stringify(later), c.day]);
       await notify(c.q, user, "Your check arrived", `We received your check for ${usd(x.amount)}. The money is yours to use after we looked at the pictures.`);
       return { check: made.check, free: made.free };
     },

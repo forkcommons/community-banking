@@ -93,7 +93,7 @@ export async function day(k: PracticeKit): Promise<void> {
   }
   if (n % 4 === 2) await does(k, p, "transfer.bank", { from: from.id, name: "Ada Farrow", routing: FAR, account: "8812345", type: "checking", amount: small() });
   // A check by picture, now and then. The newest one is left for a staff member to look at.
-  if (n % 5 === 1) await does(k, p, "deposit.picture", { account: from.id, amount: k.dice.int(2_000, 40_000), routing: FAR, checkAccount: "4400123", number: String(2000 + n), front: picture(235), back: picture(220) });
+  if (n % 5 === 1) await does(k, p, "deposit.picture", { account: from.id, amount: k.dice.int(2_000, 40_000), routing: routing("99000077"), checkAccount: "4400123", number: String(2000 + n), front: picture(235), back: picture(220) });
   if (n === 2) {
     const card = await one<{ id: string }>(k.b.pool, "select id from card where deposit = $1 and status = 'active' limit 1", [from.id]);
     if (card && await does(k, p, "card.lock", { card: card.id })) await does(k, p, "card.unlock", { card: card.id });

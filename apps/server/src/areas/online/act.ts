@@ -139,7 +139,12 @@ export const ACTIONS = {
     },
   }),
   "card.lock": act({ input: z.strictObject({ card: id }), run: async (e, x) => { await cardOf(e, x.card); return send(e, "card.lock", { card: x.card, why: "Locked in online banking" }); } }),
-  "card.unlock": act({ input: z.strictObject({ card: id }), run: async (e, x) => { await cardOf(e, x.card); return send(e, "card.unlock", x); } }),
+  "card.unlock": act({ input: z.strictObject({ card: id }), run: async (e, x) => {
+    await cardOf(e, x.card);
+    // A card that the bank locked stays locked until the bank opens it.
+    if (!(await one(e.b.pool, "select 1 from card where id = $1 and status = 'locked' and lock_why = 'Locked in online banking'", [x.card]))) throw no("Please call us to unlock this card.");
+    return send(e, "card.unlock", x);
+  } }),
   "check.stop": act({
     input: z.strictObject({ account: id, check: z.string().trim().regex(/^\d{1,9}$/, "A check number is only digits."), reason: text }),
     run: async (e, x) => { await depositOf(e, x.account); return send(e, "stop.add", { deposit: x.account, kind: "check", check: x.check, reason: x.reason, written: true }); },

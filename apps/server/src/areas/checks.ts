@@ -449,7 +449,9 @@ export default area({
         const r = await c.q.query("update check_item set reviewed = $2, reviewed_by = $3 where id = $1 and picture and reviewed is null", [x.check, c.day, c.staff]);
         if (!r.rowCount) throw new RuleError("There is no picture deposit with that number waiting for review.");
         // An online deposit waits on a hold until this look at its pictures.
-        await c.q.query("delete from hold where id in (select hold from online_deposit where check_item = $1)", [x.check]);
+        // Then the normal holds of the check count again.
+        await c.q.query(`with gone as (delete from hold where id in (select hold from online_deposit where check_item = $1) returning id)
+          insert into hold (deposit, amount, until, why, entry) select h.deposit, h.amount, h.until, h.why, h.entry from online_deposit o, jsonb_to_recordset(o.later) h(deposit text, amount bigint, until date, why text, entry bigint) where o.check_item = $1 and exists (select 1 from gone)`, [x.check]);
         return { check: x.check };
       },
     }),
