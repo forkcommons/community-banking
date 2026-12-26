@@ -11,7 +11,7 @@ import { buildReport, checksFor, loadDefs } from "../src/areas/returns/form.ts";
 import { irisFile } from "../src/areas/letters/tax.ts";
 import { hmdaReport } from "../src/areas/origination/hmda.ts";
 import { parentRead } from "../src/areas/returns/parent.ts";
-import { specificDays } from "../src/areas/origination/math.ts";
+import { militaryOf, specificDays } from "../src/areas/origination/math.ts";
 import { act, answer, bank, clean, customer, dayOf, ok, open, refused, until } from "./helpers.ts";
 
 const cookieFor = async (b: Bank, staff: string): Promise<string> => {
@@ -481,7 +481,7 @@ test("HMDA: business applicants, all debts on the house, and home equity lines w
 test("HMDA: a home loan that got new terms is in the file once, with the value of the house", async () => {
   const b = await bank("resta_hm4", "bank", "2026-10-05");
   try {
-    const x = await home(b, "Later Terms", { house: 20_000_000 }), acct = await open(b, x.who, "checking", 100_000);
+    const x = await home(b, "Later Terms", { house: 20_000_000, more: { taxId: [1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => String(900300000 + i)).find((t) => !militaryOf(t))! } }), acct = await open(b, x.who, "checking", 100_000);
     await payOut(b, x.l, acct);
     const read = async (): Promise<[string, string, string | null][]> => (await hmdaReport(b.pool, b, await dayOf(b), "2026-01-01", "2026-12-31", true)).lines.map((l) => [l.row.id, l.action!, l.row.value === null ? null : String(l.row.value)]);
     assert.deepEqual(await read(), [[x.l, "1", "20000000"]]);
@@ -498,7 +498,14 @@ const payOut = async (b: Bank, l: string, to: string): Promise<void> => {
   await ok(b, "boss", "loan.decide", { loan: l, yes: true });
   await give("closing-disclosure"); await until(b, specificDays(await dayOf(b), 3));
   await ok(b, "lender", "papers.sign", { loan: l });
-  await ok(b, "lender", "loan.fund", { loan: l, to });
+  // New terms on the way ask for a new closing paper and three more days.
+  for (let i = 0; i < 4; i++) {
+    const o = await act(b, "lender", "loan.fund", { loan: l, to });
+    if (o.status === "done") return;
+    assert.match(o.error ?? "", /Work out the cost papers again/);
+    await ok(b, "lender", "papers.again", { loan: l }); await give("closing-disclosure"); await until(b, specificDays(await dayOf(b), 3));
+  }
+  assert.fail("The loan was not paid out.");
 };
 
 type TaxRow = { type: string; customer: string; about: string; boxes: Record<string, string | number>; version: number; letter: number };
