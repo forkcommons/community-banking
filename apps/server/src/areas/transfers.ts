@@ -334,7 +334,7 @@ export default area({
     return bad;
   },
   reads: (t) => {
-    t.read("transfers", SEE, async (b) => ({
+    t.read("transfers", SEE, async (b, w) => (await t.log(b, w.id, "looked at a list", "transfers"), {
       routing: b.cfg.routing, limit: Number((await one<{ value: string }>(b.pool, "select value from rule where id = 'same-day-limit' and from_day <= (select day from bank_day) order by from_day desc limit 1"))!.value),
       windows: await many(b.pool, "select n, file from ach_window where day = (select day from bank_day) order by n"),
       transfers: await many(b.pool, "select id, deposit, name, routing, right(account, 4) last4, amount, status, effective, why, same_day, source from transfer order by id desc limit 100"),
