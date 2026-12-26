@@ -25,6 +25,7 @@ Read these files first: `registry.ts` (every hook, with comments), `define.ts` (
 5. **Lines of the books** come from `GL` in `packages/engine/src/books.ts`. The chart has a line for each area already. If a line has accounts below it (one for each drawer, one for each loan), make an `acct` row with its own id and that `gl`. Then `proof` in your area must show that your own table and the `acct` balances agree.
 6. **Paper money** is `await cashOf(c)`. It is the drawer of the person who works, or the vault. Money at the Fed is `GL.fed`. A check that is not collected yet is `GL.checksOut`.
 7. **Money of a customer** moves with `getDeposit`, `mustHave`, and `post`. `post` asks every area first (`look`). Use `forced: true` only for a thing that the law or the network makes happen, such as a returned check.
+   At night, ask `blockOn` first and skip a blocked account. A refusal at night stops the whole close.
 8. **Every table** of the area is in `tables`, in an order where parents come first, and each sequence is in `sequences`. Then the full copy has it. A test checks this. A secret (card number, ID number) is stored with `hide()` and is listed in `secrets`. Show only the last four.
 9. **Every page that shows a customer** uses `tools.read` with the right jobs, and `tools.log` when it opens one customer.
 10. **Work with a clock** (30 days for a letter, 10 business days for an answer) uses `addTask` with `due`, and `finishTask` when it is done.
