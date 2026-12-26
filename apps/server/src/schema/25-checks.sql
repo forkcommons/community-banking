@@ -131,7 +131,6 @@ create table check_setting (
   picture_limit_item bigint not null default 100000 check (picture_limit_item > 0),
   checkbook_fee bigint not null default 1500 check (checkbook_fee >= 0)
 );
-insert into check_setting default values;
 
 -- Shared clear items. Each open item has its own acct row X-000001, below GL.unclearOut or GL.unclearIn.
 create table unclear (

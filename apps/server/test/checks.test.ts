@@ -102,6 +102,7 @@ test("E1: new accounts, large deposits, doubtful checks and repeated overdrafts 
   assert.match(l2Notice!.body, /Large deposit/); assert.match(l2Notice!.body, /3,275\.00/);
   // Repeated overdrafts: overdraw by $6,900 on one banking day and stay negative to the next.
   const eve = await customer(b, "Eve Over"), eveAcct = await open(b, eve, "checking", 10_000), eveNo = await acctNo(eveAcct);
+  await old(eveAcct);
   const firstFile = `CHECKFILE 1 ${day}\n701|${eveNo}|700000|Alder Bakery|${day}\n`;
   const r1 = await ok<{ waiting: number }>(b, "office", "check.file", { content: firstFile });
   assert.equal(r1.waiting, 1);
@@ -114,7 +115,7 @@ test("E1: new accounts, large deposits, doubtful checks and repeated overdrafts 
   const today2 = await dayOf(b);
   await ok(b, "teller", "check.in", { deposit: eveAcct, amount: 50_000, number: "E1" });
   const eh = await many<{ until: string; amount: number; why: string }>(b.pool, "select until, amount, why from hold where deposit = $1", [eveAcct]);
-  assert.deepEqual(eh, [{ until: addBusinessDays(today2, 7), amount: 50_000, why: "Repeated overdrafts" }]);
+  assert.deepEqual(eh, [{ until: addBusinessDays(today2, 7), amount: 50_000, why: "Repeated overdrafts hold" }]);
   const el = await one<{ id: number }>(b.pool, "select id from check_item where number = 'E1'"), eNotice = await one<{ body: string }>(b.pool, "select body from letter where kind = 'hold' and about = $1", [`check-${el!.id}`]);
   assert.match(eNotice!.body, /Repeated overdrafts/);
 });
@@ -175,7 +176,7 @@ test("E3: the daily file pays, holds for a decision, returns for stop/block/stal
   assert.ok(stop.stop > 0);
   const cb = await ok<{ checkbook: number; fee: number }>(b, "teller", "checkbook.order", { deposit: grace.id, first: 100, last: 110 });
   assert.equal(cb.fee, 1_500);
-  await ok(b, "teller", "match.file", { deposit: ken.id, items: [{ number: "700", amount: 100_000, payee: "Alder Bakery" }] });
+  await ok(b, "teller", "match.file", { deposit: ken.id, items: [{ number: "1700", amount: 100_000, payee: "Alder Bakery" }] });
   const lines = [
     `101|${grace.no}|100000|Alder Bakery|${day}`,
     `150|${grace.no}|15000|Alder Bakery|${day}`,
@@ -188,13 +189,13 @@ test("E3: the daily file pays, holds for a decision, returns for stop/block/stal
     `103|${grace.no}|15000|Alder Bakery|${day}`,
     `401|7999999999|30000|Mystery|${day}`,
     `900|BANK|25000|Cashier check|${day}|bank`,
-    `700|${ken.no}|100000|alder bakery|${day}`,
-    `701|${ken.no}|100000|Wrong Payee|${day}`,
-    `702|${ken.no}|60000|Wrong Payee|${day}`,
+    `1700|${ken.no}|100000|alder bakery|${day}`,
+    `1701|${ken.no}|100000|Wrong Payee|${day}`,
+    `1702|${ken.no}|60000|Wrong Payee|${day}`,
   ];
   const content = `CHECKFILE 1 ${day}\n${lines.join("\n")}\n`;
   const res = await ok<{ file: number; paid: number; returned: number; waiting: number; unclear: number }>(b, "office", "check.file", { content });
-  assert.deepEqual({ paid: res.paid, returned: res.returned, waiting: res.waiting, unclear: res.unclear }, { paid: 5, returned: 4, waiting: 3, unclear: 1 });
+  assert.deepEqual({ paid: res.paid, returned: res.returned, waiting: res.waiting, unclear: res.unclear }, { paid: 6, returned: 4, waiting: 3, unclear: 1 });
   await refused(b, "office", "check.file", { content }, /loaded before/);
   await refused(b, "office", "check.file", { content: `CHECKFILE 1 2020-01-01\n1|${grace.no}|100|X|${day}\n` }, /CHECKFILE 1/);
   const rows = await many<{ id: number; check_no: string; state: string; reason: string | null; warning: string | null; fee: number; bank_check: boolean; deposit: string | null }>(b.pool, "select * from on_us order by id");
@@ -210,10 +211,10 @@ test("E3: the daily file pays, holds for a decision, returns for stop/block/stal
   assert.equal(by("401").state, "unclear"); assert.match(by("401").reason ?? "", /No account/);
   assert.equal(by("900").state, "paid"); assert.equal(by("900").bank_check, true);
   assert.equal(await bal(b, GL.bankChecks), 25_000, "the bank check was paid from GL.bankChecks because the cash area is not here");
-  assert.equal(by("700").state, "paid"); assert.equal(by("701").state, "match"); assert.equal(by("702").state, "match");
+  assert.equal(by("1700").state, "paid"); assert.equal(by("1701").state, "match"); assert.equal(by("1702").state, "match");
   assert.equal(await bal(b, grace.id), -353_500);
   assert.equal(await bal(b, henry.id), -50_000);
-  assert.equal(await bal(b, judy.id), -300_000);
+  assert.equal(await bal(b, judy.id), -297_500, "the stop payment fee of $25 came out of Judy's account");
   // Wrong account: one unclear item and one acct row X-000001 under GL.unclearOut.
   const x = "X-000001", un = await one<{ id: string; side: string; amount: number; cleared: string | null }>(b.pool, "select id, side, amount, cleared from unclear where id = $1", [x]);
   assert.deepEqual(un, { id: x, side: "out", amount: 30_000, cleared: null });
@@ -244,12 +245,12 @@ test("E3: the daily file pays, holds for a decision, returns for stop/block/stal
   assert.equal(await bal(b, henry.id), 613_000);
   assert.ok(await one(b.pool, "select 1 from letter where kind = 'return-out' and customer = $1", [henry.c]));
   // Business list: say yes to a check that was not on the list.
-  await ok(b, "office", "check.decide", { item: by("701").id, pay: true });
+  await ok(b, "office", "check.decide", { item: by("1701").id, pay: true });
   assert.equal(await bal(b, ken.id), -100_000);
-  assert.equal((await one<{ reason: string }>(b.pool, "select reason from on_us where id = $1", [by("701").id]))!.reason, "Business said yes");
+  assert.equal((await one<{ reason: string }>(b.pool, "select reason from on_us where id = $1", [by("1701").id]))!.reason, "Business said yes");
   // No answer by the close: it goes back (UCC 4-302 midnight deadline).
   await ok(b, "boss", "day.close", { day });
-  const i702 = by("702").id, back702 = await one<{ state: string; reason: string; fee: number }>(b.pool, "select state, reason, fee from on_us where id = $1", [i702]);
+  const i702 = by("1702").id, back702 = await one<{ state: string; reason: string; fee: number }>(b.pool, "select state, reason, fee from on_us where id = $1", [i702]);
   assert.equal(back702!.state, "returned"); assert.match(back702!.reason, /No answer by the set hour/); assert.equal(back702!.fee, 0);
   assert.ok((await one<{ done: string | null }>(b.pool, "select done from task where about = $1", [`on_us-${i702}`]))!.done);
   // Jobs: a teller cannot load the file or decide.
@@ -306,13 +307,13 @@ test("E6: picture deposits keep front and back, respect daily and item limits, f
   assert.ok(await one(b.pool, "select 1 from document where id = $1 and data is not null", [row!.front_doc]));
   const hidden = await many<{ t: string }>(b.pool, "select input::text t from command where type = 'check.picture'");
   assert.ok(hidden.length && hidden.every((x) => !x.t.includes(PNG) && x.t.includes("letters")), "the picture data stays out of the action log");
+  // The same check twice is found at a picture deposit and at the window.
+  await refused(b, "teller", "check.picture", { deposit: a1, amount: 60_000, number: "P1", front: pic("f5"), back: pic("b5") }, /deposited before/);
+  await refused(b, "teller", "check.in", { deposit: a1, amount: 60_000, routing: "990000990", account: "00000000", number: "P1" }, /deposited before/);
   // Second deposit on another account of the same customer counts toward the customer's day limit.
   await ok(b, "teller", "check.picture", { deposit: a2, amount: 60_000, number: "P2", front: pic("f2"), back: pic("b2") });
   await refused(b, "teller", "check.picture", { deposit: a1, amount: 60_000, number: "P3", front: pic("f3"), back: pic("b3") }, /limited to/);
   await refused(b, "teller", "check.picture", { deposit: a1, amount: 100_001, number: "P4", front: pic("f4"), back: pic("b4") }, /at most/);
-  // The same check twice is found at a picture deposit and at the window.
-  await refused(b, "teller", "check.picture", { deposit: a1, amount: 60_000, number: "P1", front: pic("f5"), back: pic("b5") }, /deposited before/);
-  await refused(b, "teller", "check.in", { deposit: a1, amount: 60_000, routing: "990000990", account: "00000000", number: "P1" }, /deposited before/);
   // Another customer has their own day limit.
   const q = await makeAcct("Quinn Picture", 100_000);
   await ok(b, "teller", "check.picture", { deposit: q.id, amount: 60_000, number: "P9", front: pic("f6"), back: pic("b6") });
@@ -352,7 +353,7 @@ test("E7/C12: a business list matches by number, amount and payee; no answer sen
   assert.match(t801!.text, /3:00 PM/, "the set hour is on the task and the screen");
   await ok(b, "office", "check.decide", { item: r801!.id, pay: true });
   assert.equal((await one<{ state: string; reason: string }>(b.pool, "select state, reason from on_us where id = $1", [r801!.id]))!.reason, "Business said yes");
-  assert.equal(await bal(b, biz.id), -200_000, "started at $3,000, paid $500 from the list and $500 after a yes");
+  assert.equal(await bal(b, biz.id), -198_500, "started at $3,000, paid a $15 checkbook fee, $500 from the list and $500 after a yes");
   await ok(b, "office", "check.file", { content: `CHECKFILE 1 ${day}\n802|${biz.no}|40000|Someone Else|${day}\n` });
   const r802 = (await one<{ id: number }>(b.pool, "select id from on_us where check_no = '802'"))!.id;
   await ok(b, "office", "check.decide", { item: r802, pay: false });

@@ -41,7 +41,7 @@ const WINDOW: Role[] = ["teller", "operations", "manager"];
 const ROUTE_DEFAULT = routingNumber("99000099");
 const TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const hourText = (h: number): string => `${h % 12 === 0 ? 12 : h % 12}:00 ${h < 12 ? "AM" : "PM"}`;
-const settingOf = async (q: Q): Promise<Setting> => (await one<Setting>(q, "select * from check_setting where one"))!;
+const settingOf = async (q: Q): Promise<Setting> => { await q.query("insert into check_setting default values on conflict (one) do nothing"); return (await one<Setting>(q, "select * from check_setting where one"))!; };
 const setting = (c: Ctx): Promise<Setting> => settingOf(c.q);
 const ruleNum = (rules: readonly Rule[], id2: string, c: Ctx): number => Number(ruleOn(rules, id2, c.bank.cfg.kind, c.day)?.value ?? 0);
 const kindOf = (c: Ctx, routing: string, kind?: CheckKind): CheckKind => (kind === "own" || routing === c.bank.cfg.routing ? "own" : kind ?? "other");
@@ -121,12 +121,12 @@ async function planHolds(c: Ctx, d: DepositRow, amount: Cents, kind: CheckKind, 
 
   if (over.active) {
     const until = maxFor(kind, longest);
-    for (const p of parts) if (p.until < until) p.until = until;
+    for (const p of parts) if (p.until < until) { p.until = until; p.why = "Repeated overdrafts hold"; }
     exceptions.push({ reason: "Repeated overdrafts", amount, until });
   }
   if (doubtful) {
     const until = maxFor(kind, longest);
-    for (const p of parts) if (p.until < until) p.until = until;
+    for (const p of parts) if (p.until < until) { p.until = until; p.why = "Doubtful collection hold"; }
     exceptions.push({ reason: `Doubtful collection (${doubtful})`, amount, until });
   }
 
