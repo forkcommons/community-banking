@@ -60,7 +60,9 @@ export async function createDatabase(id: string, replace = false): Promise<pg.Po
   await admin.connect();
   try {
     if (replace) await admin.query(`drop database if exists ${PREFIX}${id} with (force)`);
-    await admin.query(`create database ${PREFIX}${id}`);
+    // The owner user owns its database, so that it may make tables there.
+    const owner = /^postgres(?:ql)?:\/\/([a-z_][a-z0-9_]*)[:@]/.exec(process.env["CB_OWNER_URL"] ?? "")?.[1];
+    await admin.query(`create database ${PREFIX}${id}${owner ? ` owner ${owner}` : ""}`);
   } finally { await admin.end(); }
   // Tables belong to the owner user, if one is named. The program itself connects as the app user.
   const pool = openPool(id, process.env["CB_OWNER_URL"]);

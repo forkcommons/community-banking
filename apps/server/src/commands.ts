@@ -2,7 +2,7 @@
 // The same key never runs twice. Big actions wait for a second person.
 import { isDeepStrictEqual } from "node:util";
 import type pg from "pg";
-import { RuleError } from "@cb/engine";
+import { RuleError, usd } from "@cb/engine";
 import type { Day } from "@cb/engine";
 import "./areas/index.ts";
 import { one, tx } from "./db.ts";
@@ -12,7 +12,7 @@ import type { Commands, Def, Role } from "./define.ts";
 import type { Ctx } from "./ledger.ts";
 import { hide, show } from "./secrets.ts";
 import { AREAS } from "./registry.ts";
-import { notOwn } from "./limits.ts";
+import { neededBy, notOwn, ownInFile, yesLimit } from "./limits.ts";
 import { writeLog } from "./logfile.ts";
 
 export const COMMANDS: Commands = Object.assign({}, ...AREAS.map((a) => a.commands ?? {})) as Commands;
@@ -51,8 +51,15 @@ export async function run(bank: Bank, staff: { id: string; role: Role }, key: st
       if (old.type !== type || old.made_by !== staff.id || !isDeepStrictEqual(old.input, log)) throw new BadRequest("That key was used for something else.", 409);
       return outcome(old);
     }
-    const c: Ctx = { q, bank, day, staff: staff.id, command: key }, why = (await d.second?.(c, input)) ?? null;
+    const c: Ctx = { q, bank, day, staff: staff.id, command: key };
+    let why: string | null;
     fresh = true;
+    // The question itself may run into a rule. That is a refusal like any other.
+    try { why = (await d.second?.(c, input)) ?? null; } catch (e) {
+      if (!(e instanceof RuleError)) throw e;
+      await q.query("update command set status = 'refused', error = $2 where key = $1", [key, e.message]);
+      return { status: "refused" as const, key, type, why: null, result: null, error: e.message };
+    }
     const o = await finish(c, d, input, key, type, why);
     if (o.status === "waiting" && d.hide) await q.query("update command set secret = $2 where key = $1", [key, hide(JSON.stringify(input))]);
     return o;
@@ -88,11 +95,24 @@ export async function decide(bank: Bank, staff: { id: string; role: Role }, key:
     if (!yesFrom(d).includes(staff.role)) throw new BadRequest("Your job does not include this.", 403);
     if (r.made_by === staff.id) throw new BadRequest("A second person must decide. You asked for this.", 403);
     await mayWork(q, staff.id, "decide");
-    if (yes) try { await notOwn(q, staff.id, r.input); } catch (e) { if (e instanceof RuleError) throw new BadRequest(e.message, 403); throw e; }
     input = r.input;
+    // The person who asked must still be allowed to ask.
+    const gone = r.made_by === "system" ? null : await one<{ why: string | null }>(q, "select case when not s.active or coalesce($2::date between s.lock_from and s.lock_to, false) then 'The person who asked is turned off or locked now.' when not s.role = any($3) then 'The person who asked has another job now, which cannot ask for this.' end why from staff s where s.id = $1", [r.made_by, day, d.who]);
+    if (gone?.why) {
+      await q.query("update command set decided_by = $2, decided_at = now(), status = 'declined', error = $3, secret = null where key = $1", [key, staff.id, gone.why]);
+      return { ...outcome(r), status: "declined", error: gone.why };
+    }
+    const full = r.secret ? (JSON.parse(show(r.secret)) as Record<string, unknown>) : (r.input as Record<string, unknown>), c: Ctx = { q, bank, day, staff: r.made_by, command: key };
+    if (yes) {
+      try { await notOwn(q, staff.id, r.input); } catch (e) { if (e instanceof RuleError) throw new BadRequest(e.message, 403); throw e; }
+      if (r.type === "ach.receive" && (await ownInFile(q, staff.id, String(full["content"])))) throw new BadRequest("The file moves money on your own account. Another person must say yes.", 403);
+      // A yes is worth only as much as the limit of the person who says it.
+      const need = await neededBy(q, r.type, full);
+      if (need) { const top = await yesLimit(c, need.what, staff.id); if (need.amount > top) throw new BadRequest(`This is above your limit of ${usd(top)}. A person with a higher limit must say yes.`, 403); }
+    }
     await q.query("update command set decided_by = $2, decided_at = now(), status = 'declined', secret = null where key = $1", [key, staff.id]);
     if (!yes) return { ...outcome(r), status: "declined" };
-    return finish({ q, bank, day, staff: r.made_by, command: key }, d, d.input.parse(r.secret ? JSON.parse(show(r.secret)) : r.input), key, r.type, null);
+    return finish({ q, bank, day, staff: r.made_by, command: key }, d, d.input.parse(full), key, r.type, null);
   });
   outside(bank, staff.id, out, input);
   return out;

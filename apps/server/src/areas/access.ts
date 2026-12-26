@@ -1,5 +1,5 @@
 // Staff rights: who works here and what each one may do, what changed, who looked, and loans to insiders.
-import { addDays, RuleError, ruleOn, usd, yearOf } from "@cb/engine";
+import { addDays, addMonths, RuleError, ruleOn, usd, yearOf } from "@cb/engine";
 import type { Cents, Day, Finding } from "@cb/engine";
 import { z } from "zod";
 import { ADMIN, date, def, id, ROLES, text } from "../define.ts";
@@ -11,9 +11,9 @@ import { totals, trial } from "../ledger.ts";
 import { owes } from "../loans.ts";
 import { hashPassword, hide, newTotpSecret, passwordOk, sha256 } from "../secrets.ts";
 import { area } from "../registry.ts";
-import type { PracticeKit } from "../registry.ts";
+import type { LoanLook, PracticeKit } from "../registry.ts";
 import { addLetter } from "../shared.ts";
-import { allInsidersOwe, boardAmount, boardSaidYes, insiderBoardFrom, INSIDER, isInsider, needsBoard, noteChange, staffAccounts, WHAT } from "../limits.ts";
+import { allInsidersOwe, boardAmount, boardSaidYes, boughtTotal, notOwn, insiderBoardFrom, INSIDER, isInsider, needsBoard, noteChange, staffAccounts, WHAT } from "../limits.ts";
 
 export { needsBoard };
 const job = z.enum(ROLES as [Role, ...Role[]]), what = z.enum(["cash", "move", "transfer", "loan", "waive"]), sign = z.string().regex(/^[a-z][a-z0-9.-]{1,30}$/);
@@ -29,18 +29,26 @@ async function person(c: Ctx, staff: string): Promise<Person> {
 const keepDemo = (c: Ctx, staff: string): void => { if (c.bank.cfg.demo && staff.startsWith("demo-")) throw new RuleError("The demo needs this person, so that visitors can enter. Try it with a person that you added."); };
 const notSelf = (c: Ctx, staff: string): void => { if (c.staff === staff) throw new RuleError("Ask another person. You cannot do this for yourself."); };
 /** An institution must never be left without a manager or an admin who can work. */
-async function notLast(c: Ctx, s: Person): Promise<void> {
+async function notLast(c: Ctx, s: Person, from: Day = c.day, to: Day = "9999-12-31"): Promise<void> {
   if (s.role !== "admin" && s.role !== "manager") return;
-  const n = (await one<{ n: number }>(c.q, "select count(*) n from staff where role = $1 and id <> $2 and active and not coalesce($3::date between lock_from and lock_to, false)", [s.role, s.id, c.day]))!.n;
-  if (!n) throw new RuleError(`${s.name} is the last ${s.role} who can work. Add another one first.`);
+  // All of this job are locked in the database for a moment, so that two changes at once see each other.
+  const others = (await many<{ id: string; active: boolean; lock_from: Day | null; lock_to: Day | null }>(c.q, "select id, active, lock_from, lock_to from staff where role = $1 order by id for update", [s.role])).filter((o) => o.id !== s.id && o.active);
+  // A day without anyone can only begin on the first day, or on the first day of another lock.
+  for (const day of [from, ...others.flatMap((o) => (o.lock_from && o.lock_from > from && o.lock_from <= to ? [o.lock_from] : []))]) {
+    if (!others.some((o) => !(o.lock_from && o.lock_to && o.lock_from <= day && day <= o.lock_to))) throw new RuleError(`${s.name} is the last ${s.role} who can work on ${day}. Choose other days, or add another one first.`);
+  }
 }
+/** The person whom a change is about never says yes to it. */
+const notTheirOwnYes = async (c: Ctx, staff: string): Promise<void> => { if ((await second(c))?.id === staff) throw new RuleError("A person cannot say yes to a change about themselves."); };
 const endSessions = (c: Ctx, staff: string): Promise<unknown> => c.q.query("delete from session where staff = $1", [staff]);
 /** The person who said yes to this command. It is empty while the command still waits. */
 const second = async (c: Ctx): Promise<{ id: string; role: Role } | undefined> => one<{ id: string; role: Role }>(c.q, "select s.id, s.role from command x join staff s on s.id = x.decided_by where x.key = $1", [c.command]);
 
 /** Every command, read and limit, made from the code, so that the list cannot be old. */
 export async function rightsList(): Promise<{ commands: { id: string; title: string; who: Role[]; second: boolean; yes: Role[] }[]; reads: { path: string; who: Role[] | "all" }[] }> {
-  const [{ COMMANDS }, { yesFrom }, { READS }] = await Promise.all([import("../commands.ts"), import("../define.ts"), import("../server.ts")]);
+  const [{ COMMANDS }, { yesFrom }, { buildServer, READS }] = await Promise.all([import("../commands.ts"), import("../define.ts"), import("../server.ts")]);
+  // The server notes each read when it is built. The practice run has no server, so it builds one that no one can reach.
+  if (!READS.size) buildServer(new Map(), { web: "/nowhere" });
   return { commands: Object.entries(COMMANDS).map(([key, d]) => ({ id: key, title: d.title, who: d.who, second: !!d.second, yes: d.second ? yesFrom(d) : [] })).sort((a, b) => (a.id < b.id ? -1 : 1)), reads: [...READS].map(([path, who]) => ({ path, who })).sort((a, b) => (a.path < b.path ? -1 : 1)) };
 }
 /** A fingerprint of the list and of all limits. A sign-off is for this exact list. */
@@ -50,7 +58,7 @@ export async function rightsHash(q: Ctx["q"] | Bank["pool"]): Promise<string> {
 }
 
 /** Loans to insiders: how much to one, how much to all, and no better terms than others get. 12 CFR 215 and 701.21(d). */
-async function insiderChecks(c: Ctx, x: { customer: string; ownPart: Cents; rate: string; id?: string }): Promise<Finding[]> {
+async function insiderChecks(c: Ctx, x: LoanLook): Promise<Finding[]> {
   if (!(await isInsider(c, x.customer))) return [];
   const kind = c.bank.cfg.kind, rules = await loadRules(c.q, kind), capital = totals(await trial(c.q)).ownersMoney, out: Finding[] = [];
   const add = (rid: string, ok: boolean, now: string, limit: string): void => { const r = ruleOn(rules, rid, kind, c.day)!; out.push({ id: rid, name: r.name, plain: r.plain, now, limit, status: ok ? "pass" : "fail", cite: r.cite, url: r.url }); };
@@ -60,10 +68,13 @@ async function insiderChecks(c: Ctx, x: { customer: string; ownPart: Cents; rate
     add("insider-one", one_ <= top("insider-one"), usd(one_), usd(top("insider-one")));
     add("insider-all", all <= top("insider-all"), usd(all), usd(top("insider-all")));
   }
-  // No one who is not an insider gets a rate below this one for the same purpose.
-  const best = await one<{ rate: string | null }>(c.q, `select min((l.terms->>'rate')::numeric)::text rate from loan l join customer c on c.id = l.customer where l.status in ('approved','active') and not ${INSIDER} and l.id is distinct from $1
-    and l.purpose = coalesce((select purpose from loan where id = $1), l.purpose)`, [x.id ?? null]);
-  add("insider-terms", best?.rate == null || Number(x.rate) >= Number(best.rate), `${x.rate}%`, best?.rate == null ? "no other loan to compare with" : `not below ${Number(best.rate)}%, the lowest rate that others have`);
+  // The rate is compared with loans to people who are not insiders: the same kind of borrower and about the same number of months.
+  const like = (await one<{ kind: string; count: number | null }>(c.q, "select c.kind, coalesce($3::int, (select (terms->>'count')::int from loan where id = $2)) count from customer c where c.id = $1", [x.customer, x.id ?? null, x.count ?? null]))!;
+  const low = Math.ceil((like.count ?? 0) * 0.75), high = Math.floor((like.count ?? 100_000) * 1.25), peers = `loans to others: ${like.kind}, ${low} to ${high} months`;
+  const best = (await one<{ rate: string | null }>(c.q, `select min(coalesce(l.state->>'rate', l.terms->>'rate')::numeric)::text rate from loan l join customer c on c.id = l.customer
+    where l.status in ('approved','active','paid') and not ${INSIDER} and l.id is distinct from $1 and c.kind = $2 and (l.terms->>'count')::int between $3 and $4`, [x.id ?? null, like.kind, low, high]))!.rate;
+  add("insider-terms", best === null || Number(x.rate) >= Number(best), `${x.rate}%`, best === null ? `there are no ${peers}, so a written reason and a board yes are needed` : `not below ${Number(best)}%, the lowest rate of ${peers}`);
+  if (best === null) out.at(-1)!.status = "watch";
   return out;
 }
 
@@ -71,6 +82,12 @@ export default area({ id: "access",
   tables: [["change", "n"], ["change_review", "day"], ["job_limit", "job, what"], ["staff_limit", "staff, what"], ["loan_vote", "loan, \"by\""], ["board_yes", "about, \"by\""], ["rights_sign", "year, \"by\""], ["look_review", "day"]],
   sequences: ["change_n_seq"],
   loanChecks: insiderChecks,
+  // Every line of money on an account or a loan, whatever command writes it. Night work is free. A transfer file has its own second person.
+  look: async (c, x) => {
+    if (c.staff === "system" || !c.command || (x.what !== "in" && x.what !== "out" && x.what !== "loan")) return;
+    const type = (await one<{ type: string }>(c.q, "select type from command where key = $1", [c.command]))?.type;
+    if (type !== "day.close" && type !== "ach.receive") await notOwn(c.q, c.staff, { id: x.what === "loan" ? x.loan : x.deposit.id });
+  },
   commands: {
     "staff.off": def({
       title: "Turn a staff member off", who: ["manager", "admin"], input: z.strictObject({ staff: sign, why: text }),
@@ -90,9 +107,11 @@ export default area({ id: "access",
       run: async (c, x) => {
         const s = await person(c, x.staff);
         notSelf(c, s.id);
+        await notTheirOwnYes(c, s.id);
         if (!s.off) throw new RuleError("This person is not turned off.");
         // A person who never signed in goes back to waiting for a second person.
-        await c.q.query("update staff set off = null, failed = 0, locked_until = null, active = (totp_step > 0 or password is null) where id = $1", [s.id]);
+        await c.q.query(`update staff set off = null, failed = 0, locked_until = null, active = not exists (select 1 from command where type = 'staff.add' and status = 'done' and input->>'id' = $1)
+          or exists (select 1 from command where type = 'staff.start' and status = 'done' and input->>'staff' = $1) where id = $1`, [s.id]);
         await noteChange(c, "staff", s.id, "turned off", "yes", "no");
         return { staff: s.id };
       },
@@ -102,7 +121,7 @@ export default area({ id: "access",
       run: async (c, x) => {
         const s = await person(c, x.staff);
         notSelf(c, s.id); keepDemo(c, s.id);
-        if ((await second(c))?.id === s.id) throw new RuleError("A person cannot say yes to their own new job.");
+        await notTheirOwnYes(c, s.id);
         if (s.role === x.role) throw new RuleError("This person has that job already.");
         await notLast(c, s);
         await c.q.query("update staff set role = $2 where id = $1", [s.id, x.role]);
@@ -115,11 +134,13 @@ export default area({ id: "access",
     }),
     "staff.lock": def({
       title: "Lock a staff member for a vacation", who: ["manager", "admin"], input: z.strictObject({ staff: sign, from: date, to: date }),
+      second: async (c, x) => ((await one(c.q, "select 1 from staff where id = $1 and lock_to >= $2", [x.staff, c.day])) ? "This person has a lock already. Changing it needs a second person." : null),
       run: async (c, x) => {
         const s = await person(c, x.staff);
         notSelf(c, s.id); keepDemo(c, s.id);
         if (x.to < x.from || x.to < c.day) throw new RuleError("The last day must be today or later, and not before the first day.");
-        await notLast(c, s);
+        await notTheirOwnYes(c, s.id);
+        await notLast(c, s, x.from > c.day ? x.from : c.day, x.to);
         await c.q.query("update staff set lock_from = $2, lock_to = $3 where id = $1", [s.id, x.from, x.to]);
         if (x.from <= c.day) await endSessions(c, s.id);
         await noteChange(c, "staff", s.id, "vacation lock", s.lock_from ? `${s.lock_from} to ${s.lock_to}` : null, `${x.from} to ${x.to}`);
@@ -131,6 +152,7 @@ export default area({ id: "access",
       run: async (c, x) => {
         const s = await person(c, x.staff);
         notSelf(c, s.id);
+        await notTheirOwnYes(c, s.id);
         if (!s.lock_from) throw new RuleError("This person has no lock.");
         await c.q.query("update staff set lock_from = null, lock_to = null where id = $1", [s.id]);
         await noteChange(c, "staff", s.id, "vacation lock", `${s.lock_from} to ${s.lock_to}`, null);
@@ -178,11 +200,17 @@ export default area({ id: "access",
       },
     }),
     "limit.set": def({
-      title: "Set the limit of one person", who: ADMIN, yes: ["manager"], input: z.strictObject({ staff: sign, what, amount: amount.nullable() }), second: () => "A limit needs a manager to say yes.",
+      title: "Set the limit of one person", who: ADMIN, yes: ["manager", "board"], input: z.strictObject({ staff: sign, what, amount: amount.nullable() }), second: () => "A limit needs a manager to say yes.",
       run: async (c, x) => {
         const s = await person(c, x.staff);
         notSelf(c, s.id);
-        if ((await second(c))?.id === s.id) throw new RuleError("No one can say yes to their own limit.");
+        const by = await second(c);
+        if (by?.id === s.id) throw new RuleError("No one can say yes to their own limit.");
+        const jobs = (await one<{ amount: Cents }>(c.q, "select amount from job_limit where job = $1 and what = $2", [s.role, x.what]))?.amount ?? (x.what === "cash" || x.what === "transfer" ? c.bank.cfg.tellerLimit : 0);
+        const now = (await one<{ amount: Cents }>(c.q, "select amount from staff_limit where staff = $1 and what = $2", [s.id, x.what]))?.amount ?? jobs;
+        // A manager's higher limit is for the board, so that managers cannot raise each other.
+        const board = s.role === "manager" && (x.amount ?? jobs) > now;
+        if (by && by.role !== (board ? "board" : "manager") && !(by.role === "board" && s.role === "manager")) throw new RuleError(board ? "A board member must say yes to a higher limit of a manager." : "A manager must say yes to this limit.");
         const old = (await one<{ amount: Cents }>(c.q, "select amount from staff_limit where staff = $1 and what = $2", [s.id, x.what]))?.amount;
         if (x.amount === null) await c.q.query("delete from staff_limit where staff = $1 and what = $2", [s.id, x.what]);
         else await c.q.query("insert into staff_limit values ($1,$2,$3) on conflict (staff, what) do update set amount = excluded.amount", [s.id, x.what, x.amount]);
@@ -206,7 +234,7 @@ export default area({ id: "access",
     "loan.vote": def({
       title: "Say yes in the loan committee", who: ["manager"], input: z.strictObject({ loan: id }),
       run: async (c, x) => {
-        const l = await one<{ status: string; asked_by: string | null }>(c.q, "select status, asked_by from loan where id = $1", [x.loan]);
+        const l = await one<{ status: string; asked_by: string | null }>(c.q, "select status, asked_by from loan where id = $1 union all select 'asked', null from bought where id = $1 and status = 'offered'", [x.loan]);
         if (l?.status !== "asked") throw new RuleError("There is no application that waits with that number.");
         if (l.asked_by === c.staff) throw new RuleError("You wrote this application, so you have no vote.");
         await c.q.query("insert into loan_vote values ($1,$2,$3) on conflict do nothing", [x.loan, c.staff, c.day]);
@@ -216,7 +244,8 @@ export default area({ id: "access",
     "board.yes": def({
       title: "Say yes for the board", who: ["board"], input: z.strictObject({ about: z.string().trim().min(1).max(60) }),
       run: async (c, x) => {
-        if (/^L-/.test(x.about) && !(await one(c.q, "select 1 from loan where id = $1 and status = 'asked'", [x.about]))) throw new RuleError("There is no application that waits with that number.");
+        const rate = /^(L-\d+) rate \d+(\.\d+)?$/.exec(x.about)?.[1];
+        if (/^L-/.test(x.about) && !(await one(c.q, "select 1 from loan where id = $1 and status = any($2)", [rate ?? x.about, rate ? ["asked", "approved", "active"] : ["asked"]]))) throw new RuleError("There is no application that waits with that number.");
         await c.q.query("insert into board_yes values ($1,$2,$3) on conflict do nothing", [x.about, c.day, c.staff]);
         return { about: x.about };
       },
@@ -225,7 +254,7 @@ export default area({ id: "access",
       title: "Mark a day of changes as looked at", who: ["manager", "compliance"], input: z.strictObject({ day: date }),
       run: async (c, x) => {
         if (x.day >= c.day) throw new RuleError("Look at a day after it is over.");
-        if (await one(c.q, "select 1 from change where day = $1 and (who = $2 or second = $2)", [x.day, c.staff])) throw new RuleError("You made or approved a change on that day, so another person must look at it.");
+        if (await one(c.q, `select 1 from change where day = $1 and (who = $2 or second = $2 or (what in ('staff','limit of a person') and id = $2) or (what = 'limit of a job' and id = (select role from staff where id = $2)))`, [x.day, c.staff])) throw new RuleError("A change on that day is yours, or about you, so another person must look at it.");
         if (!(await c.q.query("insert into change_review values ($1,$2,$3) on conflict do nothing", [x.day, c.staff, c.day])).rowCount) throw new RuleError("That day was looked at already.");
         return { day: x.day };
       },
@@ -281,18 +310,26 @@ export default area({ id: "access",
     });
     t.read("access/loans", ["manager", "lender", "board", "auditor"], async (b, w) => {
       const q = await b.pool.connect();
+      let out: object;
       try {
-        const c: Ctx = { q, bank: b, day: await t.today(b), staff: w.id, command: null }, rows: object[] = [];
+        const c: Ctx = { q, bank: b, day: (await one<{ day: Day }>(q, "select day from bank_day"))!.day, staff: w.id, command: null }, rows: object[] = [];
         for (const l of await many<{ id: string; customer: string; borrower: string; purpose: string; own_part: Cents; rate: string }>(q, "select l.id, l.customer, c.name borrower, l.purpose, l.own_part, l.terms->>'rate' rate from loan l join customer c on c.id = l.customer where l.status = 'asked' order by l.id")) {
           const board = await needsBoard(c, l);
           const votes = (await many<{ by: string }>(q, "select \"by\" from loan_vote where loan = $1 order by 1", [l.id])).map((v) => v.by), yes = (await many<{ by: string }>(q, "select \"by\" from board_yes where about = $1 order by 1", [l.id])).map((v) => v.by);
           rows.push({ ...l, insider: await isInsider(c, l.customer), board, boardDone: board ? await boardSaidYes(c, l.id) : false, votes, yes });
         }
-        await t.log(b, w.id, "looked at a list", "loans that wait");
-        return { rows, boardAmount: await boardAmount(c), insiderFrom: await insiderBoardFrom(c) };
+        for (const p of await many<{ id: string; borrower: string; purpose: string; amount: Cents; rate: string }>(q, "select id, borrower, purpose, amount, rate from bought where status = 'offered' order by id")) {
+          const total = await boughtTotal(q, p), top = await boardAmount(c), board = total > top ? "With this part the borrower is above the amount where the board votes." : null;
+          const votes = (await many<{ by: string }>(q, "select \"by\" from loan_vote where loan = $1 order by 1", [p.id])).map((v) => v.by), yes = (await many<{ by: string }>(q, "select \"by\" from board_yes where about = $1 order by 1", [p.id])).map((v) => v.by);
+          rows.push({ id: p.id, borrower: p.borrower, purpose: p.purpose, own_part: p.amount, rate: p.rate, insider: false, board, boardDone: board ? await boardSaidYes(c, p.id) : false, votes, yes, bought: true });
+        }
+        out = { rows, boardAmount: await boardAmount(c), insiderFrom: await insiderBoardFrom(c) };
       } finally { q.release(); }
+      // Only after the one connection is free again, so that many readers cannot wait for each other.
+      await t.log(b, w.id, "looked at a list", "loans that wait");
+      return out;
     });
-    t.read("access/certificate/:id", ["teller", "lender", "manager", "operations", "compliance", "auditor"], async (b, _w, { params }) => ({
+    t.read("access/certificate/:id", ["teller", "lender", "manager", "operations", "compliance", "auditor"], async (b, w, { params, query }) => (await t.staffGate(b, w, (await many<{ c: string }>(b.pool, "select customer c from deposit where id = $1 union select customer from deposit_owner where deposit = $1", [params["id"]])).map((x) => x.c), query, `certificate ${params["id"]}`), {
       ...t.need(await one(b.pool, "select d.opened, d.term_start, d.matures, d.at_end, d.end_to, d.customer from deposit d join product p on p.id = d.product where d.id = $1 and p.type = 'certificate'", [params["id"]]), "certificate"),
       terms: await many(b.pool, "select from_day, rate from deposit_term where deposit = $1 order by from_day desc", [params["id"]]),
       others: await many(b.pool, "select d.id, p.name from deposit d join product p on p.id = d.product where d.customer = (select customer from deposit where id = $1) and d.status = 'open' and p.type <> 'certificate' order by d.id", [params["id"]]),
@@ -307,10 +344,10 @@ export default area({ id: "access",
       const staff = new Set((await staffAccounts(q)).map((x) => x.id));
       const insiders = (await many<{ id: string }>(q, `select c.id from customer c where ${INSIDER}`)).map((x) => x.id);
       const rows = await many<{ day: Day; customer: string; name: string; account: string; memo: string; amount: Cents; made_by: string | null }>(q, `with x as (select id from customer where id = any($1))
-        select e.day, c.id customer, c.name, l.acct account, e.memo, (-l.amount)::bigint amount, m.made_by from entry e join line l on l.entry = e.id
+        select e.day, c.id customer, c.name, l.acct account, e.memo, (case when l.acct like 'L-%' then l.amount else -l.amount end)::bigint amount, m.made_by from entry e join line l on l.entry = e.id
         join (select id, customer from deposit union all select id, customer from loan) a on a.id = l.acct join customer c on c.id = a.customer left join command m on m.key = e.command
         where c.id in (select id from x) and e.day between $2 and $3 and e.kind not in ('deposit-interest','loan-interest') order by e.day, e.id limit 2000`, [[...staff, ...insiders], from, to]);
-      return { title: "Activity on staff and insider accounts", note: "Every movement of money on these accounts and loans in the period. A plus amount makes an account larger.", heads: ["Day", "Customer", "Name", "Why on this list", "Account or loan", "What", "$Amount", "Who did it"], rows: rows.map((r) => [r.day, r.customer, r.name, [staff.has(r.customer) ? "staff" : "", insiders.includes(r.customer) ? "insider" : ""].filter(Boolean).join(" and "), r.account, r.memo, r.amount, r.made_by ?? "the program"]) };
+      return { title: "Activity on staff and insider accounts", note: "Every movement of money on these accounts and loans in the period. A plus amount makes an account balance larger, or a loan debt larger.", heads: ["Day", "Customer", "Name", "Why on this list", "Account or loan", "What", "$Amount", "Who did it"], rows: rows.map((r) => [r.day, r.customer, r.name, [staff.has(r.customer) ? "staff" : "", insiders.includes(r.customer) ? "insider" : ""].filter(Boolean).join(" and "), r.account, r.memo, r.amount, r.made_by ?? "the program"]) };
     } },
     "changed-details": { title: "Changed details", who: ["manager", "compliance", "auditor"], run: async (q, _b, from, to) => {
       const rows = await many<{ day: Day; what: string; id: string; field: string; old: string | null; new: string | null; who: string | null; second: string | null; reviewed: string | null }>(q, "select c.day, c.what, c.id, c.field, c.old, c.new, c.who, c.second, r.\"by\" reviewed from change c left join change_review r on r.day = c.day where c.day between $1 and $2 order by c.n", [from, to]);
@@ -320,18 +357,26 @@ export default area({ id: "access",
   // 30 days before a certificate ends, the owner gets a letter. 12 CFR 1030.5(b); 12 CFR 707.5(b) for credit unions.
   night: async (c, n) => {
     const kind = c.bank.cfg.kind, days = Number(ruleOn(await loadRules(c.q, kind), "cd-notice", kind, c.day)!.value);
-    const due = await many<{ id: string; customer: string; name: string; months: number; penalty_days: number; min_balance: Cents; matures: Day; at_end: string; rate: string | null }>(c.q, `select d.id, d.customer, p.name, p.months, p.penalty_days, p.min_balance, d.matures, d.at_end,
+    const due = await many<{ id: string; customer: string; name: string; months: number; penalty_days: number; min_balance: Cents; matures: Day; at_end: string; end_to: string | null; rate: string | null }>(c.q, `select d.id, d.customer, p.name, p.months, p.penalty_days, p.min_balance, d.matures, d.at_end, d.end_to,
       (select r.rate from product_rate r where r.product = p.id and r.from_day <= $1 order by r.from_day desc limit 1) rate
       from deposit d join product p on p.id = d.product where p.type = 'certificate' and d.status = 'open' and d.matures > $1 and d.matures <= $2
       and not exists (select 1 from letter l where l.kind = 'certificate-end' and l.about = d.id and l.day >= d.matures - 90) order by d.id`, [n.next, addDays(n.next, days)]);
-    for (const d of due) await addLetter(c, { customer: d.customer, about: d.id, kind: "certificate-end", title: `Your certificate ${d.id} ends on ${d.matures}`, body: [
-      `Your ${d.name.toLowerCase()}, number ${d.id}, ends on ${d.matures}.`,
-      `If you do nothing, it starts again on that day for ${d.months} months. The new one then ends ${d.months} months later.`,
-      `The interest rate and the yearly yield for the new certificate are not decided yet. They are set on ${d.matures}. Today's rate for a new one is ${d.rate}%. To learn the new rate, call 303-555-0100.`,
-      `The other terms stay the same: an early penalty of ${d.penalty_days} days of interest, and at least ${usd(d.min_balance)} to open.`,
-      "You can choose that it stops. Then we move the money to your checking or savings account, or it waits with no penalty. No interest is paid while it waits.",
-      "If it starts again, you have 10 days to close it and take the money without a penalty.",
-    ] });
+    for (const d of due) {
+      const until = addMonths(d.matures, d.months);
+      const then = d.at_end === "move" ? [
+        `You chose that it stops. It stops on ${d.matures}. Then we move the money and the interest to your account ${d.end_to}.`,
+        "If that account cannot take the money on that day, the money waits, with no penalty and no interest.",
+      ] : d.at_end === "wait" ? [
+        `You chose that it stops. It stops on ${d.matures}. Then the money waits for you, with no penalty. No interest is paid while it waits.`,
+      ] : [
+        `If you do nothing, it starts again on ${d.matures} for ${d.months} months. The new one then ends on ${until}.`,
+        `The interest rate and the yearly yield for the new certificate are not decided yet. They are set on ${d.matures}. Today's rate for a new one is ${d.rate}%. To learn the new rate, call 303-555-0100.`,
+        `The other terms stay the same: an early penalty of ${d.penalty_days} days of interest, and at least ${usd(d.min_balance)} to open.`,
+        "You can choose that it stops. Then we move the money to your checking or savings account, or it waits with no penalty and no interest.",
+        "If it starts again, you have 10 days to close it and take the money without a penalty.",
+      ];
+      await addLetter(c, { customer: d.customer, about: d.id, kind: "certificate-end", title: `Your certificate ${d.id} ends on ${d.matures}`, body: [`Your ${d.name.toLowerCase()}, number ${d.id}, ends on ${d.matures}.`, ...then] });
+    }
     return { certificateLetters: due.length };
   },
   todo: async (q, day) => [
@@ -366,7 +411,9 @@ async function practiceStart(k: PracticeKit): Promise<void> {
   const insider = await newCustomer(k, "Bea Hathorne-Vale", { insider: true }), cu = k.b.cfg.kind === "cu";
   await certificate(k, insider, 500_000);
   const small = (await k.act("demo-lender", "loan.ask", { customer: insider, purpose: "Roof repair", amount: 900_000, rate: "9.5", count: 36, dueDay: 12 }))!["loan"];
-  await k.act("demo-manager", "loan.decide", { loan: small, yes: true }, false);
+  // If no loan can be compared with it, the board says yes and the manager writes why.
+  await k.act("demo-board", "board.yes", { about: String(small) }, false);
+  await k.act("demo-manager", "loan.decide", { loan: small, yes: true, why: "The usual rate for a roof loan here" }, false);
   await k.act("demo-lender", "loan.ask", { customer: insider, purpose: "Land purchase", amount: cu ? 3_000_000 : 60_000_000, rate: "9.5", count: 120, dueDay: 12 });
   // A changed detail, and one that waits for a second person.
   await k.act("demo-teller", "customer.change", { customer: soon, address: "48 River Street, Vista Verde" });

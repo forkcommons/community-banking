@@ -4,16 +4,25 @@ import type { Cents, Day } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, date, def, from, id, money, rate, TELLERS, text } from "../define.ts";
 import { into, nextNo, no, openDeposit, publicMoneyOk } from "../work.ts";
+import type { Ctx } from "../ledger.ts";
 import { cashOf, getDeposit, mustHave, post } from "../ledger.ts";
 import { loadRules, many, one } from "../db.ts";
 import { GRACE_DAYS, notePaid } from "../close.ts";
 import { hide } from "../secrets.ts";
 import { area, guard } from "../registry.ts";
-import { limitOf, noteChange, otherOwner } from "../limits.ts";
+import { noteChange, otherOwner, overToday } from "../limits.ts";
 
 const UNDO = new Set(["cash-in", "cash-out", "check-in", "move"]);
 const KINDS = ["person", "business", "nonprofit", "government"] as const, taxNo = z.string().regex(/^\d{9}$/, "A tax number has nine digits.");
 const maskTax = <T extends { taxId?: string | undefined }>(x: T): T => ({ ...x, ...(x.taxId ? { taxId: `(ends in ${x.taxId.slice(-4)})` } : {}) });
+/** A new kind changes which rules for government money apply, so they are checked again. */
+async function kindRules(c: Ctx, customer: string, kind: string): Promise<void> {
+  const open = await many<{ id: string }>(c.q, "select id from deposit where customer = $1 and status = 'open' order by id", [customer]);
+  if (!open.length) return;
+  if (c.bank.cfg.kind === "city" && kind !== "government") throw new RuleError("This bank holds only the city's money, so this customer stays a government.");
+  if (c.bank.cfg.kind === "cu" && kind === "government") throw new RuleError("The law does not allow this. A Colorado credit union cannot hold city money (24-75-603).");
+  for (const d of open) await publicMoneyOk(c, await getDeposit(c, d.id));
+}
 export default area({ id: "accounts", commands: {
   "customer.add": def({
     title: "Add a customer", who: TELLERS, hide: maskTax,
@@ -30,16 +39,16 @@ export default area({ id: "accounts", commands: {
   }),
   "customer.change": def({
     title: "Change a customer's details", who: TELLERS, hide: maskTax,
-    input: z.strictObject({ customer: id, name: text.optional(), kind: z.enum(KINDS).optional(), taxId: taxNo.optional(), born: date.optional(), address: text.optional(), phone: text.optional(), email: text.optional(), insider: z.boolean().optional(), linkedTo: id.optional() }),
+    input: z.strictObject({ customer: id, name: text.optional(), kind: z.enum(KINDS).optional(), taxId: taxNo.optional(), born: date.nullable().optional(), address: text.nullable().optional(), phone: text.nullable().optional(), email: text.nullable().optional(), insider: z.boolean().optional(), linkedTo: id.nullable().optional() }),
     second: async (c, x) => {
-      const old = await one<{ name: string; insider: boolean; linked_to: string | null }>(c.q, "select name, insider, linked_to from customer where id = $1", [x.customer]);
-      const risky = (x.name !== undefined && x.name !== old?.name) || x.taxId !== undefined || (x.insider !== undefined && x.insider !== old?.insider) || (x.linkedTo !== undefined && x.linkedTo !== old?.linked_to);
-      return risky ? "A new name, tax number, insider mark or family link needs a second person." : null;
+      const old = await one<{ name: string; kind: string; insider: boolean; linked_to: string | null }>(c.q, "select name, kind, insider, linked_to from customer where id = $1", [x.customer]);
+      const risky = (x.name !== undefined && x.name !== old?.name) || (x.kind !== undefined && x.kind !== old?.kind) || x.taxId !== undefined || (x.insider !== undefined && x.insider !== old?.insider) || (x.linkedTo !== undefined && x.linkedTo !== old?.linked_to);
+      return risky ? "A new name, kind, tax number, insider mark or family link needs a second person." : null;
     },
     run: async (c, x) => {
       const old = await one<{ name: string; kind: string; tax_last4: string | null; born: Day | null; address: string | null; phone: string | null; email: string | null; insider: boolean; linked_to: string | null }>(c.q, "select name, kind, tax_last4, born, address, phone, email, insider, linked_to from customer where id = $1 for update", [x.customer]);
       if (!old) throw new RuleError(`There is no customer ${x.customer}.`);
-      let root: string | undefined;
+      let root: string | null | undefined = x.linkedTo === null ? null : undefined;
       if (x.linkedTo) {
         root = (await one<{ root: string }>(c.q, "select coalesce(linked_to, id) root from customer where id = $1", [x.linkedTo]))?.root;
         if (!root || root === x.customer || (await one(c.q, "select 1 from customer where linked_to = $1", [x.customer]))) throw new RuleError("Choose another customer to count together with.");
@@ -49,6 +58,7 @@ export default area({ id: "accounts", commands: {
       if (!changed.length && !x.taxId) throw new RuleError("Nothing is different. Type the new detail.");
       if (x.name !== undefined && x.name !== old.name) await guard(c, { what: "customer", name: x.name, customer: x.customer });
       for (const [k, v] of changed) { await c.q.query(`update customer set ${k} = $2 where id = $1`, [x.customer, v]); await noteChange(c, "customer", x.customer, k, old[k as keyof typeof next], v); }
+      if (x.kind !== undefined && x.kind !== old.kind) await kindRules(c, x.customer, x.kind);
       if (x.taxId) {
         await c.q.query("update customer set tax_secret = $2, tax_last4 = $3 where id = $1", [x.customer, hide(x.taxId), x.taxId.slice(-4)]);
         // Only the last four digits are ever in this list.
@@ -97,7 +107,7 @@ export default area({ id: "accounts", commands: {
   }),
   "cash.out": def({
     title: "Cash withdrawal", who: TELLERS, input: z.strictObject({ deposit: id, amount: money }),
-    second: async (c, x) => { const top = await limitOf(c, "cash"); return x.amount > top ? `More than ${usd(top)} in cash needs a second person.` : null; },
+    second: (c, x) => overToday(c, "cash", x.amount, "in cash"),
     run: async (c, x) => { const d = await getDeposit(c, x.deposit); mustHave(d, x.amount); return { entry: await post(c, { kind: "cash-out", memo: "Cash withdrawal", customer: d.customer }, [[d.id, x.amount], [await cashOf(c), -x.amount]]) }; },
   }),
   "check.in": def({

@@ -36,7 +36,7 @@ export async function owes(c: Ctx, customer: string, notLoan = ""): Promise<Cent
 }
 /** Two people must not say yes to the same borrower at one moment, each without seeing the other loan. */
 const oneAtATime = (c: Ctx): Promise<unknown> => c.q.query("select pg_advisory_xact_lock(1)");
-export async function testLoan(c: Ctx, l: { customer: string; ownPart: Cents; rate: string; id?: string }): Promise<Finding[]> {
+export async function testLoan(c: Ctx, l: { customer: string; ownPart: Cents; rate: string; id?: string; count?: number }): Promise<Finding[]> {
   await oneAtATime(c);
   const who = await one<{ is_owner: boolean }>(c.q, "select c.is_owner or coalesce(r.is_owner, false) is_owner from customer c left join customer r on r.id = c.linked_to where c.id = $1", [l.customer]);
   if (!who) throw new RuleError(`There is no customer ${l.customer}.`);

@@ -36,7 +36,7 @@ export const RULES: readonly Rule[] = [
   r("insider-board-part", BANKS, "Board yes for an insider: part of owners' money", "Above this part of the owners' money, the whole board must say yes first.", "percent", "5", "12 CFR 215.4(b)(1)", cfr("215.4")),
   r("insider-board-top", BANKS, "Board yes for an insider: always above", "Above this, the board must always say yes first.", "cents", "50000000", "12 CFR 215.4(b)(2)", cfr("215.4")),
   r("insider-board", ["cu"], "Board yes for a loan to an official", "When an official's loans are above this, the board must say yes. Pledged savings would add to it; this program does not count them.", "cents", "2000000", "12 CFR 701.21(d)(4)", cfr("701.21")),
-  r("insider-terms", ALL, "Same terms for insiders", "An insider must not get a better rate than others get.", "yes", "1", "12 CFR 215.4(a) and 701.21(d)(5)", cfr("215.4")),
+  r("insider-terms", ALL, "Same terms for insiders", "An insider must not get a lower rate than others: it is compared with loans to people who are not insiders, the same kind of borrower, with a number of months within one quarter.", "yes", "1", "12 CFR 215.4(a) and 701.21(d)(5)", cfr("215.4")),
   r("cd-notice", BANKS, "Letter before a certificate ends", "The owner gets a letter this many calendar days before the certificate ends.", "days", "30", "12 CFR 1030.5(b)", cfr("1030.5")),
   r("cd-notice", ["cu"], "Letter before a certificate ends", "The member gets a letter this many calendar days before the certificate ends.", "days", "30", "12 CFR 707.5(b)", cfr("707.5")),
   r("tax-form", ALL, "Interest tax form", "Send a form 1099-INT for this much interest or more in a year.", "cents", "1000", "IRS instructions for Form 1099-INT", "https://www.irs.gov/instructions/i1099int"),

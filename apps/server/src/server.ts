@@ -74,7 +74,7 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
     return reply.code(500).send({ error: "Something went wrong here. Nothing was changed." });
   });
   app.addHook("onRequest", async (r, reply) => {
-    if (options.tls) reply.header("strict-transport-security", "max-age=31536000");
+    if (options.tls || options.secureCookies) reply.header("strict-transport-security", "max-age=31536000");
     reply.headers({ "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "content-security-policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" });
     if (r.url.startsWith("/api/")) reply.header("cache-control", "no-store");
     // Another website must not be able to use a signed-in browser.
@@ -115,7 +115,7 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
       const query = r.query as Record<string, string | undefined>, out = await work(b, w, { params: r.params as Record<string, string>, query }, reply);
       // A person who gave a reason to open one staff account sees it as it is.
       // The names of colleagues as colleagues stay: only their customer records are hidden.
-      if (!HIDDEN_FROM.includes(w.role) || path === "me" || path === "staff" || reply.sent || out === reply || query["reason"]?.trim()) return out;
+      if (!HIDDEN_FROM.includes(w.role) || path === "me" || path === "staff" || reply.sent || out === reply || opened.has(w)) return out;
       const names = new Set((await staffAccounts(b.pool)).map((x) => x.name));
       return names.size ? maskNames(out, names) : out;
     });
@@ -124,11 +124,12 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
   /** The customer numbers that are hidden from this person, for searches and lists. */
   const hidden = async (b: Bank, w: Who): Promise<string[]> => (HIDDEN_FROM.includes(w.role) ? (await staffAccounts(b.pool)).map((x) => x.id) : []);
   /** Opening a staff account needs a reason, and the reason is kept. */
-  const reasonFor = async (b: Bank, w: Who, customers: string[], query: Record<string, string | undefined>, what: string): Promise<void> => {
+  const opened = new WeakSet<Who>(), reasonFor = async (b: Bank, w: Who, customers: string[], query: Record<string, string | undefined>, what: string): Promise<void> => {
     if (!HIDDEN_FROM.includes(w.role) || !(await hidden(b, w)).some((x) => customers.includes(x))) return;
     const why = (query["reason"] ?? "").trim().slice(0, 200);
     if (why.length < 5) throw new BadRequest("Staff account. Give a reason to open it. The reason is kept.", 403);
     await log(b, w.id, "opened a staff account", `${what}: ${why}`);
+    opened.add(w);
   };
   const listed = (b: Bank, w: Who, what: string): Promise<void> => log(b, w.id, "looked at a list", what);
   const today = async (b: Bank): Promise<Day> => (await one<{ day: Day }>(b.pool, "select day from bank_day"))!.day;
@@ -184,7 +185,9 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
   });
   read("books", "all", async (b) => { const t = await trial(b.pool), gl = await many<{ code: string; name: string; group: Group }>(b.pool, 'select code, name, grp "group" from gl order by code'); return { rows: gl.map((a) => ({ ...a, amount: (t.get(a.code) ?? 0) * sign(a.group) })), totals: totals(t), proof: await proof(b.pool), sum: add([...t.values()]) }; });
   read("entries", SEE, async (b, w, { query }) => (await listed(b, w, "entries"), { rows: await many(b.pool, `select e.id, e.day, e.kind, e.memo, e.customer, e.undoes, x.made_by, x.decided_by, (select sum(l.amount)::bigint from line l where l.entry = e.id and l.amount > 0) amount, exists (select 1 from entry u where u.undoes = e.id) undone from entry e left join command x on x.key = e.command where ($1 = '' or exists (select 1 from line l join acct a on a.id = l.acct where l.entry = e.id and a.gl = $1)) order by e.id desc limit ${PAGE} offset $2`, [query["gl"] ?? "", skip(query["skip"])]) }));
-  read("entries/:id", SEE, async (b, _w, { params }) => { const id = Number(params["id"]); if (!Number.isSafeInteger(id)) throw new BadRequest("There is no such entry.", 404); return { ...need(await one(b.pool, "select e.id, e.day, e.kind, e.memo, e.undoes, e.at, x.made_by, x.decided_by from entry e left join command x on x.key = e.command where e.id = $1", [id]), "entry"), lines: await many(b.pool, "select l.acct, g.name, l.amount from line l join acct a on a.id = l.acct join gl g on g.code = a.gl where l.entry = $1 order by l.amount desc limit 200", [id]) }; });
+  read("entries/:id", SEE, async (b, w, { params, query }) => { const id = Number(params["id"]); if (!Number.isSafeInteger(id)) throw new BadRequest("There is no such entry.", 404);
+    await reasonFor(b, w, (await many<{ c: string }>(b.pool, "select customer c from entry where id = $1 and customer is not null union select d.customer from line l join deposit d on d.id = l.acct where l.entry = $1 union select o.customer from line l join deposit_owner o on o.deposit = l.acct where l.entry = $1 union select n.customer from line l join loan n on n.id = l.acct where l.entry = $1", [id])).map((x) => x.c), query, `entry ${id}`);
+    return { ...need(await one(b.pool, "select e.id, e.day, e.kind, e.memo, e.undoes, e.at, x.made_by, x.decided_by from entry e left join command x on x.key = e.command where e.id = $1", [id]), "entry"), lines: await many(b.pool, "select l.acct, g.name, l.amount from line l join acct a on a.id = l.acct join gl g on g.code = a.gl where l.entry = $1 order by l.amount desc limit 200", [id]) }; });
   read("staff", "all", async (b, w) => many(b.pool, "select id, name, role, active, off, lock_from, lock_to, not active and off is null and totp_step = 0 and password is not null waits, coalesce(active and totp_step = 0 and code_for = $1, false) fresh from staff where role <> 'system' order by id", [w.id]));
   // Only the second person, who let them start or said yes to a new phone, can see the phone code, and only until the first sign-in with it.
   read("staff/:id/code", ["manager", "admin"], async (b, w, { params }) => {
@@ -215,7 +218,7 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
     return reply.type("application/x-ndjson").header("content-disposition", `attachment; filename="${b.id}-full-copy.ndjson"`).send(Readable.from(exportAll(b.pool)));
   });
 
-  const tools: Tools = { read, log, today, need, like, skip, dates, PAGE };
+  const tools: Tools = { read, log, today, need, like, skip, dates, PAGE, staffGate: reasonFor };
   for (const a of AREAS) { a.reads?.(tools); a.routes?.(app, banks, tools); }
 
   const after = async (o: Outcome): Promise<Outcome> => { if (o.status === "done") await deliver(banks, (e, from, to) => { app.log.error(e, `a notice from ${from} to ${to} waits`); }); return o; };

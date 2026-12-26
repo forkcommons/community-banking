@@ -65,6 +65,14 @@ function Cover({ info, done }: { info: BankInfo; done: () => void }): ReactNode 
   }, [covered]);
   const back = useCallback((): void => { setCovered(false); if (!info.demo) void call(`${info.id}/logout`, {}).then(done, done); }, [info, done]);
   useEffect(() => { if (!covered) return; button.current?.focus(); if (!info.demo) return; addEventListener("keydown", back); return () => removeEventListener("keydown", back); }, [covered, info.demo, back]);
+  // Nothing behind the cover can be reached, also not with the keyboard.
+  useEffect(() => {
+    if (!covered) return;
+    const behind = [...document.querySelectorAll<HTMLElement>("header, .shell")];
+    for (const e of behind) e.inert = true;
+    button.current?.focus();
+    return () => { for (const e of behind) e.inert = false; };
+  }, [covered]);
   if (!covered) return null;
   return <div className="cover" role="dialog" aria-modal="true" aria-label="The page is covered"><p>{info.demo ? "No one used this page for five minutes. Press any key to go on." : "No one used this page for five minutes. Sign in again to go on."}</p><button ref={button} className="go" onClick={back}>{info.demo ? "Continue" : "Sign in again"}</button></div>;
 }
@@ -74,7 +82,7 @@ function Roles({ id, now, done }: { id: string; now: string; done: () => void })
 }
 function SignIn({ info, done }: { info: BankInfo; done: () => void }): ReactNode {
   const [error, setError] = useState(""), enter = (path: string, body: object): void => { setError(""); call(`${info.id}/${path}`, body).then(done, (e: ApiError) => setError(e.message)); };
-  return <><h1>{info.name}</h1><p className="lead">{info.what}</p>{info.demo && <><h2>Choose a job to enter</h2><p>Each job can do different things. You can change it at any time.</p><div className="roles">{ROLES.map((r) => <button key={r.id ?? r.role} onClick={() => enter("demo", { role: r.id ?? r.role })}><strong>Enter as {r.name.toLowerCase()}</strong><span>{r.does}</span></button>)}</div></>}
+  return <><h1>{info.name}</h1><p className="lead">{info.what}</p>{info.demo && <><h2>Choose a job to enter</h2><p>Each job can do different things. You can change it at any time.</p><div className="roles">{ROLES.filter((r) => !r.more).map((r) => <button key={r.id ?? r.role} onClick={() => enter("demo", { role: r.id ?? r.role })}><strong>Enter as {r.name.toLowerCase()}</strong><span>{r.does}</span></button>)}</div></>}
     {error && <p className="say fail" role="alert">{error}</p>}
     <details open={!info.demo}><summary>Sign in with a name, a password and a code</summary><form className="login" onSubmit={(e) => { e.preventDefault(); const f = new FormData(e.currentTarget); enter("login", { user: f.get("user"), password: f.get("password"), code: f.get("code") }); }}><label>Name<input name="user" autoComplete="username" required /></label><label>Password<input name="password" type="password" autoComplete="current-password" required /></label><label>Six-digit code from your phone<input name="code" inputMode="numeric" autoComplete="one-time-code" required /></label><button className="go">Sign in</button></form></details></>;
 }

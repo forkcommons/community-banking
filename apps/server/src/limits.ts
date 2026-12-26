@@ -1,5 +1,5 @@
 // Who may do how much, whose account is whose, and the list of what changed. The core files and the area `access` share these.
-import { ruleOn, RuleError } from "@cb/engine";
+import { AchError, readAch, ruleOn, RuleError } from "@cb/engine";
 import type { Cents } from "@cb/engine";
 import { loadRules, many, one } from "./db.ts";
 import type { Q } from "./db.ts";
@@ -23,6 +23,11 @@ export async function limitOf(c: Ctx, what: What, staff = c.staff): Promise<Cent
   if (staff === "system") return Number.MAX_SAFE_INTEGER;
   const r = await one<{ job: string; own: Cents | null; job_amount: Cents | null }>(c.q, "select s.role job, (select amount from staff_limit where staff = s.id and what = $2) own, (select amount from job_limit where job = s.role and what = $2) job_amount from staff s where s.id = $1", [staff, what]);
   return r?.own ?? r?.job_amount ?? fallback(c, r?.job ?? "", what);
+}
+/** The most that this person may say yes to. Cash and transfers have no such top until someone sets one: a manager is the one who says yes above the teller limit. */
+export async function yesLimit(c: Ctx, what: What, staff: string): Promise<Cents> {
+  if (what === "cash" || what === "transfer") return (await one<{ n: Cents | null }>(c.q, "select coalesce((select amount from staff_limit where staff = s.id and what = $2), (select amount from job_limit where job = s.role and what = $2)) n from staff s where s.id = $1", [staff, what]))?.n ?? Number.MAX_SAFE_INTEGER;
+  return limitOf(c, what, staff);
 }
 /** Money that goes from the account of one customer to another person needs a second person above a small limit. */
 export async function otherOwner(c: Ctx, from: string, owner: string | undefined, amount: Cents): Promise<string | null> {
@@ -53,10 +58,12 @@ export async function insiderBoardFrom(c: Ctx): Promise<Cents> {
 /** Why the board must vote on this loan, or null when it need not. */
 export async function needsBoard(c: Ctx, loan: { id: string; customer: string; own_part: Cents }): Promise<string | null> {
   const top = await boardAmount(c);
-  if (loan.own_part > top) return `The loan is above ${usd(top)}, so the board must say yes.`;
+  // All open loans of the borrower count together, so that two halves do not pass where the whole would not.
+  const all = (await owes(c, loan.customer, loan.id)) + loan.own_part;
+  if (all > top) return `The borrower's loans are above ${usd(top)} with this one, so the board must say yes.`;
   if (await isInsider(c, loan.customer)) {
     const from = await insiderBoardFrom(c);
-    if ((await owes(c, loan.customer, loan.id)) + loan.own_part > from) return `The borrower is an insider and owes more than ${usd(from)} with this loan, so the board must say yes first.`;
+    if (all > from) return `The borrower is an insider and owes more than ${usd(from)} with this loan, so the board must say yes first.`;
   }
   return null;
 }
@@ -64,6 +71,49 @@ export async function needsBoard(c: Ctx, loan: { id: string; customer: string; o
 export async function boardSaidYes(c: Ctx, about: string): Promise<boolean> {
   const r = (await one<{ members: number; yes: number }>(c.q, "select count(*) members, count(y.\"by\") yes from staff s left join board_yes y on y.\"by\" = s.id and y.about = $1 where s.role = 'board' and s.active", [about]))!;
   return r.yes > 0 && r.yes * 2 > r.members;
+}
+
+/** A loan above the person's limit needs a committee: two other managers who voted yes. */
+export async function committee(c: Ctx, about: string, total: Cents, askedBy: string | null): Promise<void> {
+  const top = await limitOf(c, "loan");
+  if (total <= top) return;
+  const votes = (await one<{ n: number }>(c.q, "select count(*) n from loan_vote v join staff s on s.id = v.\"by\" where v.loan = $1 and s.active and s.role = 'manager' and s.id <> $2 and s.id is distinct from $3", [about, c.staff, askedBy]))!.n;
+  if (votes < 2) throw new RuleError(`This is above your limit of ${usd(top)}. A loan committee must say yes first: two other managers. ${votes} did so far.`);
+}
+/** What the borrower of a bought part has with us in bought parts, with this one. */
+export async function boughtTotal(q: Q, b: { id: string; borrower: string; amount: Cents }): Promise<Cents> {
+  return b.amount + (await one<{ n: Cents }>(q, "select coalesce(sum(case when status = 'active' then (part->>'principal')::bigint else amount end), 0)::bigint n from bought where lower(borrower) = lower($1) and status in ('accepted','active') and id <> $2", [b.borrower, b.id]))!.n;
+}
+/** What this person did alone today: cash that left, transfers or fees given back. A second command of the same person waits its turn. */
+export async function doneToday(c: Ctx, what: "cash" | "transfer" | "waive"): Promise<Cents> {
+  await c.q.query("select pg_advisory_xact_lock(2, hashtext($1))", [c.staff]);
+  const types = { cash: ["cash.out", "loan.fund"], transfer: ["transfer.send"], waive: ["loan.waive"] }[what];
+  return (await one<{ n: Cents }>(c.q, `select coalesce(sum(case when x.type = 'loan.fund' then (select (l.terms->>'principal')::bigint from loan l where l.id = x.input->>'loan') else (x.input->>'amount')::bigint end), 0)::bigint n
+    from command x where x.made_by = $1 and x.day = $2 and x.type = any($3) and x.status = 'done' and x.decided_by is null and x.key is distinct from $4 and (x.type <> 'loan.fund' or x.input->>'to' = 'cash')`, [c.staff, c.day, types, c.command]))!.n;
+}
+/** Says why a second person is needed, when this amount with today's earlier ones is above the limit. */
+export async function overToday(c: Ctx, what: "cash" | "transfer" | "waive", amount: Cents, words: string): Promise<string | null> {
+  const top = await limitOf(c, what);
+  return (await doneToday(c, what)) + amount > top ? `More than ${usd(top)} ${words} by one person in one day needs a second person.` : null;
+}
+/** The limit that the second person needs for a waiting command, and the amount. */
+export async function neededBy(q: Q, type: string, x: Record<string, unknown>): Promise<{ what: What; amount: Cents } | null> {
+  const amount = Number(x["amount"] ?? 0);
+  if (type === "cash.out") return { what: "cash", amount };
+  if (type === "transfer.send") return { what: "transfer", amount };
+  if (type === "loan.waive") return { what: "waive", amount };
+  if (type === "move" || type === "loan.pay" || type === "deposit.open") return { what: "move", amount };
+  if (type === "loan.fund" && x["to"] === "cash") return { what: "cash", amount: (await one<{ n: Cents }>(q, "select (terms->>'principal')::bigint n from loan where id = $1", [x["loan"]]))?.n ?? 0 };
+  if (type === "part.answer") { const b = await one<{ id: string; borrower: string; amount: Cents }>(q, "select id, borrower, amount from bought where id = $1", [x["part"]]); return b ? { what: "loan", amount: await boughtTotal(q, b) } : null; }
+  return null;
+}
+/** True when a transfer file moves money on an account of this person, or of someone who counts together with them. */
+export async function ownInFile(q: Q, staff: string, content: string): Promise<boolean> {
+  let entries;
+  try { entries = readAch(content).batches.flatMap((b) => b.entries); } catch (e) { if (e instanceof AchError) return false; throw e; }
+  return !!(await one(q, `select 1 from staff s join customer k on k.id = s.customer join customer c on coalesce(c.linked_to, c.id) = coalesce(k.linked_to, k.id)
+    join deposit d on d.customer = c.id or exists (select 1 from deposit_owner o where o.deposit = d.id and o.customer = c.id)
+    where s.id = $1 and (d.number = any($2) or d.id in (select deposit from transfer where trace = any($3)))`, [staff, entries.map((e) => e.account), entries.flatMap((e) => e.returns?.trace ?? [])]));
 }
 
 /** The customer records of staff, with everyone that counts together with them. */
@@ -74,7 +124,7 @@ export async function notOwn(q: Q, staff: string, input: unknown): Promise<void>
   if (!mine) return;
   const ids: string[] = [], entries: number[] = [];
   const walk = (x: unknown, key = ""): void => {
-    if (typeof x === "string") { if (/^[CAL]-\d{4,10}$/.test(x)) ids.push(x); }
+    if (typeof x === "string") { const found = /^([CAL]-\d{4,10})(\s|$)/.exec(x); if (found) ids.push(found[1]!); }
     else if (typeof x === "number") { if (key === "entry") entries.push(x); }
     else if (x && typeof x === "object") for (const [k, v] of Object.entries(x)) walk(v, k);
   };
