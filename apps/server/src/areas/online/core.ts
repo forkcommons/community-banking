@@ -157,7 +157,7 @@ const PLAIN: RegExp[] = [
   /^One same-day transfer can be /, /^Banks do not work today/, /^That is not a good routing number\.$/, /^One bill payment can be at most /, /^Bill payments for that day would pass /, /^That payee is stopped\.$/,
   /^Read the fraud warning/, /^Only a card that is on can be locked\.$/, /^This card is (locked already|not locked|not open for changes)\.$/, /^This card has ended\./, /^These numbers overlap a checkbook/, /^A check number is only digits\.$/,
   /^You cannot add money to a certificate\.$/, /^That is more than the borrower owes\. /, /^Money in a certificate/, /^Choose two different accounts\.$/, /^The name, password or code/, /^One transfer can hold at most /,
-  /^There is no such account\.$/, /^This account is closed\.$/, /^Your business did not give you this right\.$/, /^There is no such check waiting for an answer\.$/, /^The time to answer passed\.$/,
+  /^There is no such account\.$/, /^This account is closed\.$/, /^Your business did not give you this right\.$/, /^There is no such check waiting for an answer\.$/, /^The time to answer ended at /, /^Your business lets you pay up to /,
   /^The account is closed\. Send the check back instead\.$/, /^A check cannot be paid from a certificate account\. Send it back instead\.$/, /^The customer stopped this check\. Send it back instead\.$/,
 ];
 export const FAILED = "This did not work. Please call us.";

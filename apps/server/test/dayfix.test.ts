@@ -301,9 +301,9 @@ test("2/3: owners who act together: bank checks need both, sweeps and cards are 
   assert.equal((await one<{ status: string }>(b.pool, "select status from card where id = $1", [old]))!.status, "closed");
   assert.equal(await one(b.pool, "select 1 from sweep where deposit = $1", [h.acct]), undefined);
   await refused(b, "teller", "sweep.set", { deposit: h.acct, other, target: 0 }, /act together/);
-  await refused(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 10_000, payee: "Alder Bakery", from: h.acct, customer: h.id }, /act together/);
+  await refused(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 10_000, payee: "Alder Bakery", from: h.acct, buyer: h.id }, /act together/);
   await ok(b, "teller", "account.signed", { deposit: h.acct, amount: 10_000 });
-  await ok(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 10_000, payee: "Alder Bakery", from: h.acct, customer: h.id });
+  await ok(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 10_000, payee: "Alder Bakery", from: h.acct, buyer: h.id });
   // A card that was somehow left open is refused too.
   await b.pool.query("update card set status = 'active', closed = null where id = $1", [old]);
   const before = await bal(b, h.acct);
@@ -357,7 +357,7 @@ test("7: a case about our own cash machine sends no chargeback to the network", 
   const h = await holder(b, "Case Holder", 300_000);
   const c = await card(b, h.acct);
   const own = await ok<{ auth: number }>(b, "teller", "card.pretend", { card: c, kind: "atm", merchant: "Our cash machine", amount: 4_000, place: "own" });
-  const k = (await ok<{ case: string }>(b, "teller", "card.dispute.open", { auths: [own.auth], why: "No cash came out" })).case;
+  const k = (await ok<{ dispute: string }>(b, "teller", "card.dispute.open", { auths: [own.auth], why: "No cash came out" })).dispute;
   await refused(b, "office", "card.chargeback.send", { case: k }, /our own cash machine/);
 });
 
@@ -382,10 +382,12 @@ test("8: the machine is taken for update, and a coin machine pays no card cash",
 });
 
 test("9: a picture has a size limit, the file is split, and the list carries no picture data", async () => {
-  const day = await dayOf(d);
   const h = await holder(d, "Big Pictures", 500_000);
   const big = { data: "A".repeat(1_500_000), type: "image/png" }, small = { data: PNG, type: "image/png" };
-  await refused(d, "teller", "check.picture", { deposit: h.acct, amount: 100, number: "BIG-1", routing: FAR, account: "1", front: big, back: small }, /too large/);
+  await assert.rejects(act(d, "teller", "check.picture", { deposit: h.acct, amount: 100, number: "BIG-1", routing: FAR, account: "1", front: big, back: small }), /too large/);
+  // Picture files are made on banking days only.
+  while (new Date(`${await dayOf(d)}T00:00:00Z`).getUTCDay() % 6 === 0) await ok(d, "boss", "day.close", { day: await dayOf(d) });
+  const day = await dayOf(d);
   for (let i = 0; i < 51; i++) await ok(d, "teller", "check.in", { deposit: h.acct, amount: 100, routing: FAR, account: "54321", number: `N-${i}` });
   await ok(d, "boss", "day.close", { day });
   const files = await many<{ items: number }>(d.pool, "select items from check_file where way = 'out' and day = $1 order by id", [day]);
