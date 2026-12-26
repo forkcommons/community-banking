@@ -75,6 +75,7 @@ export default area({ id: "accounts", commands: {
     title: "Close an account", who: TELLERS, input: z.strictObject({ deposit: id }), second: () => "Closing an account needs a second person.",
     run: async (c, { deposit }) => {
       const d = await getDeposit(c, deposit);
+      if (await one(c.q, "select 1 from pay_instant where deposit = $1 and direction = 'out' and status = 'notsure'", [deposit])) throw new RuleError("An instant payment from this account is not sure yet. Wait for the answer before closing it.");
       if (d.held > 0) throw new RuleError("Some money is still on hold.");
       if (d.balance < 0) throw new RuleError("This account is below zero.");
       if (await one(c.q, "select 1 from loan where autopay = $1 and status = 'active'", [deposit])) throw new RuleError("A loan is paid from this account. Change that first.");

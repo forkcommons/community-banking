@@ -9,6 +9,8 @@ export const INSTANT_MAX: Cents = 1_000_000;
 export const INSTANT_DAY_MAX: Cents = 2_500_000;
 export const PAY_MAX: Cents = 1_000_000;
 export const PAY_DAY_MAX: Cents = 2_500_000;
+/** A bank setting, not a legal number: the most one person can pay a payee added today without a second person. */
+export const NEW_PAYEE_MAX: Cents = 50_000;
 
 /** Pretend Fedwire. It sends nothing. It makes a draft pacs.008 XML message with the main fields only. */
 export interface PacsInput {

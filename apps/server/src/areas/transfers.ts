@@ -8,11 +8,18 @@ import type { Ctx, DepositRow } from "../ledger.ts";
 import { one } from "../db.ts";
 import { sha256 } from "../secrets.ts";
 import { area, guard } from "../registry.ts";
-import { limitOf } from "../limits.ts";
+import { limitOf, lockMoneyChecks, outOn } from "../limits.ts";
 export default area({ id: "transfers", commands: {
   "transfer.send": def({
-    title: "Send money to another bank", who: TELLERS, input: z.strictObject({ deposit: id, name: text, routing: z.string().refine(routingOk, "That is not a good routing number."), account: z.string().regex(/^[0-9A-Za-z-]{1,17}$/), type: z.enum(["checking", "savings"]), amount: money.max(ACH_MAX, "One transfer can hold at most $99,999,999.99.") }),
-    second: async (c, x) => { const top = await limitOf(c, "transfer"); return x.amount > top ? `A transfer above ${usd(top)} needs a second person.` : null; },
+    title: "Send money to another bank", who: TELLERS, hide: (x) => ({ ...x, account: x.account.length > 4 ? `(ends in ${x.account.slice(-4)})` : "(hidden)" }), input: z.strictObject({ deposit: id, name: text, routing: z.string().refine(routingOk, "That is not a good routing number."), account: z.string().regex(/^[0-9A-Za-z-]{1,17}$/), type: z.enum(["checking", "savings"]), amount: money.max(ACH_MAX, "One transfer can hold at most $99,999,999.99.") }),
+    second: async (c, x) => {
+      const d = await one<{ customer: string }>(c.q, "select customer from deposit where id = $1", [x.deposit]);
+      if (!d) return null;
+      await lockMoneyChecks(c, d.customer);
+      const top = await limitOf(c, "transfer"), daily = c.bank.cfg.tellerLimit;
+      if (x.amount > top) return `A transfer above ${usd(top)} needs a second person.`;
+      return (await outOn(c, d.customer, c.day)) + x.amount > daily ? `The money that leaves for this customer on this bank day would pass ${usd(daily)}. A second person must say yes.` : null;
+    },
     run: async (c, x) => {
       const d = await getDeposit(c, x.deposit); mustHave(d, x.amount);
       await guard(c, { what: "payee", name: x.name, amount: x.amount, kind: "transfer-out", customer: d.customer });

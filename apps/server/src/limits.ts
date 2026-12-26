@@ -1,6 +1,6 @@
 // Who may do how much, whose account is whose, and the list of what changed. The core files and the area `access` share these.
-import { ruleOn, RuleError } from "@cb/engine";
-import type { Cents } from "@cb/engine";
+import { GL, ruleOn, RuleError } from "@cb/engine";
+import type { Cents, Day } from "@cb/engine";
 import { loadRules, many, one } from "./db.ts";
 import type { Q } from "./db.ts";
 import { totals, trial } from "./ledger.ts";
@@ -84,6 +84,20 @@ export async function notOwn(q: Q, staff: string, input: unknown): Promise<void>
     select unnest($2::text[]) union select customer from deposit where id = any($2) union select customer from deposit_owner where deposit = any($2)
     union select customer from loan where id = any($2) union select customer from entry where id = any($3::bigint[]))`, [mine.root, ids, entries]);
   if (hit) throw new RuleError("This is your own money, or money that counts together with it. Another person must do this.");
+}
+
+/** One lock for a customer's out-money checks and one for the bank's Fed account. Always in this order. */
+export async function lockMoneyChecks(c: Ctx, customer: string): Promise<void> {
+  await c.q.query("select 1 from customer where id = $1 for update", [customer]);
+  await c.q.query("select 1 from acct where id = $1 for update", [GL.fed]);
+}
+/** Money that leaves one customer on one bank day: wires sent, instant payments, bill pay and core transfers. */
+export async function outOn(c: Ctx, customer: string, day: Day): Promise<Cents> {
+  return (await one<{ n: Cents }>(c.q, `select
+    coalesce((select sum(amount) from pay_wire where customer = $1 and sent_day = $2 and status = 'sent'), 0)::bigint
+    + coalesce((select sum(amount) from pay_instant where customer = $1 and direction = 'out' and day = $2 and status in ('sent','notsure','settled')), 0)::bigint
+    + coalesce((select sum(amount) from pay_payment where customer = $1 and go_day = $2 and status in ('sent','scheduled') and way in ('transfer','check')), 0)::bigint
+    + coalesce((select sum(l.amount) from entry e join line l on l.entry = e.id where e.customer = $1 and e.day = $2 and e.kind = 'transfer-out' and l.amount > 0 and l.acct like 'A-%'), 0)::bigint as n`, [customer, day]))!.n;
 }
 
 /** Writes one changed detail. The second person is the one who said yes to the command. */

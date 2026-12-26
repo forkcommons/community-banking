@@ -47,11 +47,13 @@ export async function day(k: PracticeKit): Promise<void> {
   }
   // Wires: one or two each week, on Monday.
   if (weekday(k.day) === 1) {
-    const a = d.pick(accts), amount = Math.max(1000, Math.min(big ? d.int(500_000, 2_000_000) : d.next() < 0.5 ? d.int(310_000, 450_000) : d.int(5_000, 120_000), Math.floor(a.free / 3)));
-    const r = await k.act("demo-teller", "wire.new", { deposit: a.id, sender: a.name, receiver: d.pick(PEOPLE), bank: "Practice Bank", routing: FAR, account: String(d.int(10_000_000, 99_999_999)), amount, reason: d.pick(REASONS), abroad: false, afterCutoff: false }, false);
-    if (r) {
-      const cb = await k.act("demo-teller", "wire.callback", { wire: r.wire, calledBy: a.name, number: a.phone ?? "303-555-0100" }, false);
-      if (cb) await k.act("demo-teller", "wire.send", { wire: r.wire }, false);
+    const withPhone = accts.filter((a) => a.phone), a = d.pick(withPhone.length ? withPhone : accts), amount = Math.max(1000, Math.min(big ? d.int(500_000, 2_000_000) : d.next() < 0.5 ? d.int(310_000, 450_000) : d.int(5_000, 120_000), Math.floor(a.free / 3)));
+    if (a.phone) {
+      const r = await k.act("demo-teller", "wire.new", { deposit: a.id, sender: a.name, receiver: d.pick(PEOPLE), bank: "Practice Bank", routing: FAR, account: String(d.int(10_000_000, 99_999_999)), amount, reason: d.pick(REASONS), abroad: false, afterCutoff: false }, false);
+      if (r) {
+        const cb = await k.act("demo-lender", "wire.callback", { wire: r.wire, calledBy: a.name, number: a.phone }, false);
+        if (cb) await k.act("demo-teller", "wire.send", { wire: r.wire }, false);
+      }
     }
     const b = d.pick(accts), inAmt = Math.max(1000, Math.min(big ? d.int(100_000, 1_000_000) : d.int(5_000, 400_000), Math.floor(b.free / 5)));
     await k.act("demo-operations", "wire.receive", { account: d.next() < 0.7 ? b.number : "9999999999", receiver: b.name, sender: d.pick(PEOPLE), bank: "Practice Bank", routing: FAR, amount: inAmt, reason: "Payment for a bill" }, false);
