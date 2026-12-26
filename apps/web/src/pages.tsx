@@ -5,6 +5,7 @@ import type { Outcome } from "./api.ts";
 import { Act, Bars, Decide, Find, ICON, Link, Load, More, Table, Tile, useApp, useBank } from "./parts.tsx";
 import type { Field } from "./parts.tsx";
 import { AREAS } from "./areas/index.ts";
+import { planFields, planShape } from "./areas/plans.tsx";
 import { ACTION as CORE } from "./words.ts";
 import type { Page } from "./words.ts";
 
@@ -58,7 +59,7 @@ function Accounts(): ReactNode {
 interface LoanLine { id: string; customer: string; borrower: string; purpose: string; status: string; rate: string; amount: number; owed: number; daysLate: number; shared: boolean; ownPart: number }
 const LOAN_STATUS: Record<string, string> = { asked: "Waits for a yes", approved: "Approved, not paid out", declined: "Not made", active: "On time", paid: "Paid in full", lost: "Written off" };
 const loanState = (l: LoanLine): ReactNode => (l.daysLate > 0 ? <span className="tag watch">{l.daysLate} days late</span> : LOAN_STATUS[l.status]);
-const askFields = (dueDay = "10"): Field[] => [{ name: "purpose", label: "What it is for" }, { name: "amount", label: "Amount", kind: "money" }, { name: "rate", label: "Rate, percent", value: "6.5" }, { name: "count", label: "Number of monthly payments", kind: "number", value: "60" }, { name: "dueDay", label: "Day of the month, 1 to 28", kind: "number", value: dueDay }];
+const askFields = (dueDay = "10"): Field[] => [{ name: "purpose", label: "What it is for" }, { name: "amount", label: "Amount", kind: "money" }, { name: "rate", label: "Rate, percent", value: "6.5" }, { name: "count", label: "Number of monthly payments", kind: "number", value: "60" }, { name: "dueDay", label: "Day of the month, 1 to 28", kind: "number", value: dueDay }, ...planFields];
 function Customer({ id }: { id: string }): ReactNode {
   const { go, me } = useApp(), { data: c, error } = useBank<{ id: string; name: string; kind: string; tax_last4: string | null; address: string | null; phone: string | null; since: string; linked_to: string | null; deposits: DepositLine[]; loans: LoanLine[] }>(`customers/${id}`);
   const partners = me.bank.partners;
@@ -67,8 +68,8 @@ function Customer({ id }: { id: string }): ReactNode {
     <dl className="facts"><div><dt>Number</dt><dd>{c.id}</dd></div><div><dt>Here since</dt><dd>{date(c.since)}</dd></div><div><dt>Tax number</dt><dd>{c.tax_last4 ? `ends in ${c.tax_last4}` : "none"}</dd></div><div><dt>Address</dt><dd>{c.address ?? "none"}</dd></div>{c.linked_to && <div><dt>Counts together with</dt><dd><Link page="people" id={c.linked_to}>{c.linked_to}</Link></dd></div>}</dl>
     <h2>Accounts</h2><Table heads={["Account", "Kind", ">Balance"]} rows={c.deposits.map((x) => [<Link page="people" id={x.id}>{x.id}</Link>, x.product_name + (x.status === "closed" ? ", closed" : ""), full(x.balance)])} />
     <h2>Loans</h2><Table heads={["Loan", "For", "State", ">Still owed"]} rows={c.loans.map((l) => [<Link page="loans" id={l.id}>{l.id}</Link>, l.purpose, loanState(l), full(l.owed)])} />
-    <Act type="loan.ask" title="Write a loan application" button="Send it" fixed={{ customer: id }} fields={askFields()} />
-    <Act type="loan.ask" title="Write an application for a shared loan" button="Send it" fixed={{ customer: id }} fields={[...askFields("15"), { name: "lender", label: "Partner", kind: "choice", options: partners.map((p) => [p.id, p.name]) }, { name: "part", label: "The partner's part", kind: "money" }]} shape={({ lender, part, ...x }) => ({ ...x, parts: [{ lender, amount: part }] })} />
+    <Act type="loan.ask" title="Write a loan application" button="Send it" fixed={{ customer: id }} fields={askFields()} shape={planShape} />
+    <Act type="loan.ask" title="Write an application for a shared loan" button="Send it" fixed={{ customer: id }} fields={[...askFields("15"), { name: "lender", label: "Partner", kind: "choice", options: partners.map((p) => [p.id, p.name]) }, { name: "part", label: "The partner's part", kind: "money" }]} shape={({ lender, part, ...x }) => planShape({ ...x, parts: [{ lender, amount: part }] })} />
     <Extra on="customer" id={id} />
   </>;
 }
@@ -101,7 +102,7 @@ const COLOR = ["s1", "s2", "s3", "s4"];
 const Share = ({ parts }: { parts: { name: string; amount: number; status?: string }[] }): ReactNode => { const all = parts.reduce((t, p) => t + p.amount, 0); return <><div className="sharebar" aria-hidden="true">{parts.map((p, i) => <i key={i} className={COLOR[i]} style={{ flex: p.amount }} />)}</div><ul className="legend">{parts.map((p, i) => <li key={i}><i className={COLOR[i]} />{p.name}<b>{short(p.amount)}, {pct(p.amount / all, 0)}{p.status === "asked" ? ", not answered yet" : p.status === "declined" ? ", said no" : ""}</b></li>)}</ul></>; };
 const Checks = ({ checks }: { checks: Finding[] | null }): ReactNode => <ul className="todo">{(checks ?? []).map((f) => <li key={f.id}><b className={f.status}>{ICON[f.status]}</b><div>{f.name}: {f.now}. The limit is {f.limit}. <a href={f.url} target="_blank" rel="noopener noreferrer">{f.cite}</a></div></li>)}</ul>;
 interface LoanData extends LoanLine { apr: string; fee: number; autopay: string | null; asked: string; checks: Finding[] | null; matures: string; interest: number; payoff: number; next: { due: string; amount: number; paid: number } | null; plan: { due: string; amount: number; left: number }[]; owners: { name: string; amount: number; now: number; status: string }[]; events: { n: number; day: string; type: string; data: { amount?: number; rate?: string }; undone: boolean; entry: number | null }[]; state: { fees: number; stopped: boolean; interestPaid: number; recovered: number; lost: number } | null }
-const EVENT: Record<string, string> = { pay: "Payment", rate: "New rate", waive: "Fee taken off", resume: "Interest counts again", lose: "Written off", undo: "Undo" };
+const EVENT: Record<string, string> = { pay: "Payment", rate: "New rate", waive: "Fee taken off", resume: "Interest counts again", lose: "Written off", undo: "Undo", draw: "Step paid out", sell: "Part sold" };
 function OneLoan({ id }: { id: string }): ReactNode {
   const { go } = useApp(), { data: l, error } = useBank<LoanData>(`loans/${id}`);
   if (!l) return <Load error={error} />;
