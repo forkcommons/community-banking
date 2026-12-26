@@ -7,7 +7,7 @@ import { BOSSES, date, def, money, rate, text } from "../../define.ts";
 import type { Ctx } from "../../ledger.ts";
 import { many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
-import { addLetter } from "../../shared.ts";
+import { langOf, write } from "../letters/core.ts";
 import { feeNow, FEE_NAMES } from "../../fees.ts";
 import { infoOf, ruleNumber } from "./common.ts";
 
@@ -51,13 +51,17 @@ const product = async (c: Ctx, id: string): Promise<ProductRow> => { const p = a
 const holders = (c: Ctx, id: string): Promise<{ deposit: string; customer: string; name: string }[]> =>
   many(c.q, "select d.id deposit, d.customer, x.name from deposit d join customer x on x.id = d.customer where d.product = $1 and d.status = 'open' and x.kind = 'person' order by d.id", [id]);
 /** A change that hurts the customer starts 30 days after the letters, or later (12 CFR 1030.5(a)). Gives the number of letters. */
-async function noticeFirst(c: Ctx, id: string, from: Day, what: string): Promise<number> {
+const FEE_ES: Record<string, string> = { monthly: "cargo mensual", returned: "cargo por cheque o pago devuelto", overdraft: "cargo por sobregiro", statement: "cargo por estado en papel", copy: "cargo por copias", analysis: "cargo de cuenta de negocio", stop: "cargo por orden de no pagar", checkbook: "cargo por chequeras", wire: "cargo por transferencia por cable", atm: "cargo por cajero automático", box: "cargo por atraso de la caja de seguridad" };
+async function noticeFirst(c: Ctx, id: string, from: Day, what: { en: string; es: string }): Promise<number> {
   const all = await holders(c, id);
   if (!all.length) return 0;
   const days = await ruleNumber(c.q, c.bank.cfg.kind, "change-notice", c.day), first = addDays(c.day, days);
   if (from < first) throw new RuleError(`This change costs customers more or gives them less. They must get a letter ${days} days before. It can start on ${first} or later.`);
-  for (const h of all) await addLetter(c, { customer: h.customer, about: h.deposit, kind: "change-in-terms", title: "A change to your account",
-    body: [`Dear ${h.name},`, `On ${from} a term of your account ${h.deposit} changes.`, what, "If you do not want the new term, you can close the account before that day."] });
+  for (const h of all) {
+    const lang = await langOf(c.q, h.customer);
+    await write(c, ({ T, lang }) => ({ customer: h.customer, about: h.deposit, kind: "change-in-terms", title: T("A change to your account", "Un cambio en su cuenta"),
+      body: [T(`Dear ${h.name},`, `Estimado/a ${h.name}:`), T(`On ${from} a term of your account ${h.deposit} changes.`, `El ${from} cambia una condición de su cuenta ${h.deposit}.`), lang === "es" ? what.es : what.en, T("If you do not want the new term, you can close the account before that day.", "Si no quiere la nueva condición, puede cerrar la cuenta antes de ese día.")] }), lang);
+  }
   return all.length;
 }
 
@@ -95,11 +99,10 @@ export const commands = {
       const p = await product(c, id);
       if (!Object.values(x).some((v) => v !== undefined)) throw new RuleError("Choose at least one term to change.");
       if (from < c.day) throw new RuleError("A change cannot start in the past.");
-      const worse = [
-        ...(x.minKeep !== undefined && x.minKeep > p.min_balance ? [`The smallest balance that must stay in the account goes from ${usd(p.min_balance)} to ${usd(x.minKeep)}.`] : []),
-        ...(x.penaltyDays !== undefined && x.penaltyDays > p.penalty_days ? [`The penalty for taking money out early goes from ${p.penalty_days} to ${x.penaltyDays} days of interest.`] : []),
-      ];
-      const letters = worse.length ? await noticeFirst(c, id, from, worse.join(" ")) : 0;
+      const worseEn: string[] = [], worseEs: string[] = [];
+      if (x.minKeep !== undefined && x.minKeep > p.min_balance) { worseEn.push(`The smallest balance that must stay in the account goes from ${usd(p.min_balance)} to ${usd(x.minKeep)}.`); worseEs.push(`El saldo mínimo que debe quedarse en la cuenta pasa de ${usd(p.min_balance)} a ${usd(x.minKeep)}.`); }
+      if (x.penaltyDays !== undefined && x.penaltyDays > p.penalty_days) { worseEn.push(`The penalty for taking money out early goes from ${p.penalty_days} to ${x.penaltyDays} days of interest.`); worseEs.push(`La multa por sacar dinero antes de tiempo pasa de ${p.penalty_days} a ${x.penaltyDays} días de interés.`); }
+      const letters = worseEn.length ? await noticeFirst(c, id, from, { en: worseEn.join(" "), es: worseEs.join(" ") }) : 0;
       if (from === c.day) await applyChange(c, id, x);
       else await c.q.query("insert into product_change (product, from_day, data) values ($1,$2,$3)", [id, from, x]);
       return { product: id, letters };
@@ -127,7 +130,7 @@ export const commands = {
       const old = await feeNow(c.q, x.product, x.kind, x.from);
       const stricter = (now: number | null, next: number | undefined): boolean => now !== null && (next === undefined || next > now);
       const worse = x.amount > (old?.amount ?? 0) || (!!old && x.amount > 0 && (stricter(old.min_balance, x.minBalance) || stricter(old.avg_balance, x.avgBalance) || (old.direct_deposit && !x.directDeposit) || (old.students && !x.students) || (old.under_age !== null && (x.underAge ?? 0) < old.under_age) || (old.per_day !== null && (x.perDay === undefined || x.perDay > old.per_day))));
-      const letters = worse ? await noticeFirst(c, x.product, x.from, `The ${FEE_NAMES[x.kind]!.toLowerCase()} will be ${usd(x.amount)}${old ? ` in place of ${usd(old.amount)}, or the ways to avoid it change` : ". This fee is new"}.`) : 0;
+      const letters = worse ? await noticeFirst(c, x.product, x.from, { en: `The ${FEE_NAMES[x.kind]!.toLowerCase()} will be ${usd(x.amount)}${old ? ` in place of ${usd(old.amount)}, or the ways to avoid it change` : ". This fee is new"}.`, es: `El ${FEE_ES[x.kind] ?? "cargo"} será ${usd(x.amount)}${old ? ` en lugar de ${usd(old.amount)}, o cambian las formas de evitarlo` : ". Este cargo es nuevo"}.` }) : 0;
       const shown = (f: { amount: number; min: number | null | undefined; avg: number | null | undefined; direct: boolean; age: number | null | undefined; students: boolean; perDay: number | null | undefined } | null): string | null => f === null ? null
         : [usd(f.amount), f.min != null && `free above ${usd(f.min)} lowest balance`, f.avg != null && `free above ${usd(f.avg)} average balance`, f.direct && "free with pay sent in", f.age != null && `free under age ${f.age}`, f.students && "free for students", f.perDay != null && `at most ${f.perDay} a day`].filter(Boolean).join(", ");
       await noteChange(c, "fee", `${x.product} ${x.kind}`, `from ${x.from}`, shown(old ? { amount: old.amount, min: old.min_balance, avg: old.avg_balance, direct: old.direct_deposit, age: old.under_age, students: old.students, perDay: old.per_day } : null),

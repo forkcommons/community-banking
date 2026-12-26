@@ -104,7 +104,8 @@ async function make(c: Ctx, year: number): Promise<{ made: number; corrected: nu
   for (const f of todo) {
     // A retirement form is about an account: the code after ":" is only for the program.
     const account = f.type === "1099-R" || f.type === "5498", about = f.about.split(":")[0];
-    const lang = await langOf(c.q, f.customer), es = lang === "es";
+    const lang = await langOf(c.q, f.customer);
+    const letter = await write(c, ({ es }) => {
     const title = es ? `${f.version > 1 ? "CORREGIDO " : ""}Formulario ${f.type} de ${year} (copia para usted)` : `${f.version > 1 ? "CORRECTED " : ""}Form ${f.type} for ${year} (copy for you)`;
     const body = es ? [
       `De ${c.bank.cfg.name}, ${s.address}. Número de contribuyente del pagador: ${s.tin} (inventado).${about ? ` ${account ? "Cuenta" : "Préstamo"} ${about}.` : ""}`,
@@ -117,7 +118,8 @@ async function make(c: Ctx, year: number): Promise<{ made: number; corrected: nu
       ...boxText(f.type, f.boxes).map((r) => `| ${r.join(" | ")} |`),
       "This is important tax information. It goes to the IRS. This copy is a draft of a practice program, not an official form.",
     ];
-    const letter = await write(c, { customer: f.customer, kind: "tax-form", about: `${f.type}:${year}`, title, body }, lang);
+    return { customer: f.customer, kind: "tax-form", about: `${f.type}:${year}`, title, body };
+    }, lang);
     await c.q.query("insert into tax_form (id, year, type, customer, about, version, boxes, letter, made, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [await next(c.q, "tax_form_no"), year, f.type, f.customer, f.about, f.version, f.boxes, letter, c.day, by(c)]);
   }
   if (todo.length) {
@@ -182,8 +184,8 @@ async function forgive(c: Ctx, x: { loan: string; amount: Cents; code: string; w
   const before = (await one<{ n: Cents }>(c.q, "select coalesce(sum(amount), 0)::bigint n from forgiven_debt where loan = $1", [x.loan]))!.n, most = l.state.lost - l.state.recovered - before;
   if (x.amount > most) throw new RuleError(`At most ${usd(most)} is still owed on this loan.`);
   await c.q.query("insert into forgiven_debt (id, loan, customer, day, amount, code, what, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8)", [await next(c.q, "forgiven_no"), x.loan, l.customer, c.day, x.amount, x.code, x.what, by(c)]);
-  const lang = await langOf(c.q, l.customer), es = lang === "es";
-  await write(c, { customer: l.customer, kind: "debt-forgiven", about: x.loan, title: es ? "Perdonamos una deuda" : "We forgave a debt", body: es ? [`El ${c.day} perdonamos ${usd(x.amount)} del préstamo ${x.loan}. Ya no debe esta parte.`, `Si es ${usd(await num(c, "form-1099c"))} o más, lo informamos al IRS en el formulario 1099-C. Una deuda perdonada puede contar como ingreso en sus impuestos.`] : [`On ${c.day} we forgave ${usd(x.amount)} of loan ${x.loan}. You no longer owe this part.`, `If it is ${usd(await num(c, "form-1099c"))} or more, we report it to the IRS on form 1099-C. A forgiven debt can count as income on your taxes.`] }, lang);
+  const lang = await langOf(c.q, l.customer);
+  await write(c, async ({ es }) => ({ customer: l.customer, kind: "debt-forgiven", about: x.loan, title: es ? "Perdonamos una deuda" : "We forgave a debt", body: es ? [`El ${c.day} perdonamos ${usd(x.amount)} del préstamo ${x.loan}. Ya no debe esta parte.`, `Si es ${usd(await num(c, "form-1099c"))} o más, lo informamos al IRS en el formulario 1099-C. Una deuda perdonada puede contar como ingreso en sus impuestos.`] : [`On ${c.day} we forgave ${usd(x.amount)} of loan ${x.loan}. You no longer owe this part.`, `If it is ${usd(await num(c, "form-1099c"))} or more, we report it to the IRS on form 1099-C. A forgiven debt can count as income on your taxes.`] }), lang);
   return { loan: x.loan, forgiven: x.amount };
 }
 

@@ -46,3 +46,18 @@ export const REASONS: Record<string, string> = {
   "no-file": "No credit file", "history-short": "Little credit experience", "bad-with-us": "Poor payment record with us", "late-others": "Late on debts to others, now or before", collection: "Collection or court judgment",
   garnish: "Wages or property taken by a court", foreclosure: "Foreclosure or repossession", bankruptcy: "Bankruptcy", inquiries: "Many recent requests on the credit report", collateral: "Value or type of what protects the loan is not enough", other: "Other",
 };
+
+/** The same reasons and score factors in Spanish, for a customer who chose Spanish. Same keys, same order. */
+export const REASONS_ES: Record<string, string> = {
+  incomplete: "Solicitud de crédito incompleta", "few-refs": "No hay suficientes referencias de crédito", "bad-refs": "Tipo de referencias de crédito no aceptado", "refs-unknown": "No pudimos verificar las referencias de crédito",
+  "job-irregular": "Trabajo temporal o irregular", "job-unknown": "No pudimos verificar el empleo", "job-short": "Tiempo en el empleo", "income-low": "Ingreso demasiado bajo para la cantidad pedida",
+  "debts-high": "Deudas demasiado altas para el ingreso", "income-unknown": "No pudimos verificar el ingreso", "home-short": "Tiempo de residencia", "home-temporary": "Residencia temporal", "home-unknown": "No pudimos verificar la residencia",
+  "no-file": "No hay expediente de crédito", "history-short": "Poca experiencia de crédito", "bad-with-us": "Historial de pagos malo con nosotros", "late-others": "Atrasos en deudas con otros, ahora o antes", collection: "Cobro o sentencia judicial",
+  garnish: "Salarios o propiedad embargados por un tribunal", foreclosure: "Ejecución hipotecaria o recuperación de garantía", bankruptcy: "Bancarrota", inquiries: "Muchas consultas recientes en el informe de crédito", collateral: "El valor o tipo de lo que garantiza el préstamo no es suficiente", other: "Otra",
+};
+const FACTOR_ES: Record<string, string> = {
+  "Length of credit history": "Largo del historial de crédito", "Few credit accounts": "Pocas cuentas de crédito", "A recent request for credit": "Una solicitud de crédito reciente", "High balances compared to limits": "Saldos altos comparados con los límites",
+  "Many recent requests for credit": "Muchas solicitudes de crédito recientes", "A late payment in the past": "Un pago atrasado en el pasado", "Short credit history": "Historial de crédito corto", "A collection or court judgment": "Un cobro o una sentencia judicial",
+};
+export const PAPERS_ES: Record<string, string> = { id: "prueba de quién es el deudor", income: "prueba de ingreso", debts: "lista de otras deudas", statements: "estados de negocio de dos años", tax: "declaraciones de impuestos del negocio", appraisal: "informe de valor de la casa", title: "papeles de propiedad de lo que se compra" };
+export const factorsForEs = (score: number): string[] => factorsFor(score).map((x) => FACTOR_ES[x] ?? x);

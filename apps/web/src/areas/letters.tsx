@@ -26,7 +26,7 @@ function Paragraphs({ body }: { body: string[] }): ReactNode {
     const rows: string[][] = [];
     for (; i < body.length && body[i]!.startsWith("|"); i++) rows.push(body[i]!.split("|").slice(1, -1).map((c) => c.trim()));
     i--;
-    out.push(<table key={i}><thead><tr>{rows[0]!.map((h, k) => <th key={k} scope="col">{h}</th>)}</tr></thead><tbody>{rows.slice(1).map((r, k) => <tr key={k}>{r.map((c, j) => (j === 0 ? <th key={j} scope="row">{c}</th> : <td key={j}>{c}</td>))}</tr>)}</tbody></table>);
+    out.push(<table key={i} aria-label={rows[0]!.join(", ")}><thead><tr>{rows[0]!.map((h, k) => <th key={k} scope="col">{h}</th>)}</tr></thead><tbody>{rows.slice(1).map((r, k) => <tr key={k}>{r.map((c, j) => (j === 0 ? <th key={j} scope="row">{c}</th> : <td key={j}>{c}</td>))}</tr>)}</tbody></table>);
   }
   return out;
 }
@@ -35,7 +35,7 @@ function PrintBar({ back, large, setLarge }: { back: () => void; large: boolean;
 }
 
 interface LetterLine { id: number; kind: string; title: string; day: string; sent: string | null; way: string | null; customer: string | null; name: string | null; total: number }
-interface LetterPage { id: number; kind: string; title: string; day: string; sent: string | null; way: string | null; customer: string | null; lang: string; large: boolean; bank: string; bankAddress: string; name: string; address: string; opening: string; body: string[]; closing: string; sign: string; insured: string; sha256: string | null; version: number | null }
+interface LetterPage { id: number; kind: string; title: string; day: string; sent: string | null; way: string | null; customer: string | null; lang: string; large: boolean; bank: string; bankAddress: string; name: string; address: string; opening: string; body: string[]; closing: string; sign: string; insured: string; sha256: string | null; version: number | null; english: { title: string; opening: string; body: string[]; closing: string } | null }
 function Letters({ id }: { id: string }): ReactNode { return id ? <OneLetter key={id} id={id} /> : <LetterList />; }
 function LetterList(): ReactNode {
   const [show, setShow] = useState(""), l = useList<{ rows: LetterLine[]; waiting: number }>("letters", `&show=${show}`);
@@ -58,15 +58,16 @@ function Templates(): ReactNode {
     <Act type="letter.settings" title="Change the address, the telephone, or what we share" fields={[{ name: "address", label: `Address for errors, now ${d.settings["address"]}`, optional: true }, { name: "phone", label: `Telephone, now ${d.settings["phone"]}`, optional: true }, { name: "marketing", label: `Share for our own marketing, now ${d.settings["marketing"]}`, kind: "choice", options: [["", "Leave as it is"], ...YES], optional: true }, { name: "joint", label: `Share for joint marketing, now ${d.settings["joint"]}`, kind: "choice", options: [["", "Leave as it is"], ...YES], optional: true }]} /></>;
 }
 function OneLetter({ id }: { id: string }): ReactNode {
-  const { go } = useApp(), { data: p, error } = useBank<LetterPage>(`letters/${id}`), [large, setLarge] = useState<boolean | null>(null);
+  const { go } = useApp(), { data: p, error } = useBank<LetterPage>(`letters/${id}`), [large, setLarge] = useState<boolean | null>(null), [english, setEnglish] = useState(false);
   if (!p) return <Load error={error} />;
-  const big = large ?? p.large;
+  const big = large ?? p.large, inEnglish = english && !!p.english, t = inEnglish ? p.english! : p;
   return <><PrintBar back={() => go("letters")} large={big} setLarge={setLarge} />
-    <article className={big ? "paper large" : "paper"} lang={p.lang}>
+    {p.english && <p className="noprint"><button type="button" className="no" aria-pressed={english} onClick={() => setEnglish(!english)}>In English</button></p>}
+    <article className={big ? "paper large" : "paper"} lang={inEnglish ? "en" : p.lang}>
       <strong>{p.bank}</strong><br /><small>{p.bankAddress}</small>
       <p>{date(p.day)}</p><address>{`${p.name}\n${p.address.replace(", ", "\n")}`}</address>
-      <h2>{p.title}</h2><p>{p.opening}</p><Paragraphs body={p.body} /><p>{p.closing}</p>
-      <p className="sign">{p.sign}</p><p><small>{p.insured}</small></p>
+      <h2>{t.title}</h2><p>{t.opening}</p><Paragraphs body={t.body} /><p>{t.closing}</p>
+      <p className="sign">{p.sign}</p><p><small lang={p.lang}>{p.insured}</small></p>
     </article>
     <p className="note noprint">{p.sent ? `Sent ${date(p.sent)}, ${way(p.way)}. Proof: fingerprint ${p.sha256?.slice(0, 16) ?? ""}… of the words and the address as they went out${p.version ? `, wording version ${p.version}` : ""}.` : "It has not gone out yet."}</p>
     <div className="noprint">{!p.sent && <Act type="letter.send" title="Send this letter" fixed={{ letter: p.id }} fields={[{ name: "way", label: "How", kind: "choice", options: WAYS }]} />}
@@ -97,10 +98,10 @@ function OneStatement({ id }: { id: string }): ReactNode {
       <h2>{w.title}</h2><p>{w.from} {date(f.from)} {w.to} {date(f.to)}, {f.days} {w.days}.</p>
       {f.accounts.map((a) => <section key={a.id}><h2>{w.account} {a.number}, {a.product}</h2>
         <p>{w.opening}: <b>{full(a.opening)}</b>. {w.closing}: <b>{full(a.closing)}</b>.</p>
-        {a.lines.length ? <table><thead><tr><th scope="col">{w.day}</th><th scope="col">{w.what}</th><th scope="col" className="n">{w.amount}</th><th scope="col" className="n">{w.balance}</th></tr></thead><tbody>{a.lines.map((l) => <tr key={l.entry}><td>{date(l.day)}</td><td>{l.memo}</td><td className="n">{full(l.amount)}</td><td className="n">{full(l.balance)}</td></tr>)}</tbody></table> : <p>{w.none}</p>}
+        {a.lines.length ? <table aria-label={`${w.account} ${a.number}`}><thead><tr><th scope="col">{w.day}</th><th scope="col">{w.what}</th><th scope="col" className="n">{w.amount}</th><th scope="col" className="n">{w.balance}</th></tr></thead><tbody>{a.lines.map((l) => <tr key={l.entry}><td>{date(l.day)}</td><td>{l.memo}</td><td className="n">{full(l.amount)}</td><td className="n">{full(l.balance)}</td></tr>)}</tbody></table> : <p>{w.none}</p>}
         <p>{w.interest}: {full(a.interest)}. {w.apy}: {a.apy}%. {w.average}: {full(a.average)}.</p>
         <p>{w.fees}: {a.fees.length ? a.fees.map((x) => `${x.name} ${full(x.amount)}`).join(", ") : w.noFees}</p>
-        <table><thead><tr><th scope="col">{w.fee}</th><th scope="col" className="n">{w.period}</th><th scope="col" className="n">{w.year}</th></tr></thead><tbody><tr><th scope="row">{w.od}</th><td className="n">{full(a.overdraft.period)}</td><td className="n">{full(a.overdraft.year)}</td></tr><tr><th scope="row">{w.back}</th><td className="n">{full(a.returned.period)}</td><td className="n">{full(a.returned.year)}</td></tr></tbody></table>
+        <table aria-label={w.fees}><thead><tr><th scope="col">{w.fee}</th><th scope="col" className="n">{w.period}</th><th scope="col" className="n">{w.year}</th></tr></thead><tbody><tr><th scope="row">{w.od}</th><td className="n">{full(a.overdraft.period)}</td><td className="n">{full(a.overdraft.year)}</td></tr><tr><th scope="row">{w.back}</th><td className="n">{full(a.returned.period)}</td><td className="n">{full(a.returned.year)}</td></tr></tbody></table>
       </section>)}
       <p><b>{w.errors}:</b> {f.address}. {f.phone}.</p>
       {f.lang === "es" && <p><small>{s.unchecked}</small></p>}

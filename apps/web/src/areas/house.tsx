@@ -21,7 +21,7 @@ const firstPlace = (xs: { name: string }[]): string => xs[0]?.name ?? "Main offi
 export function InsuranceSign({ kind, demo, where = "screen" }: { kind: Kind; demo?: boolean; where?: "screen" | "window" }): ReactNode {
   const s = insuranceSign(kind, demo, where);
   if (!s) return null;
-  return <div className="law" role="note" aria-label={s.aria}><span>{s.top}</span><p><b className={`agency ${s.agency.toLowerCase()}`}>{s.agency}</b></p>{s.lines.map((l, i) => l.italic ? <p key={i}><i>{l.text}</i></p> : <p key={i}>{l.text}</p>)}{s.pretend && <p><b>Pretend: this is a prototype.</b></p>}</div>;
+  return <div className="law" role="note" lang="en" aria-label={s.aria}><span>{s.top}</span><p><b className={`agency ${s.agency.toLowerCase()}`}>{s.agency}</b></p>{s.lines.map((l, i) => l.italic ? <p key={i}><i>{l.text}</i></p> : <p key={i}>{l.text}</p>)}{s.pretend && <p><b>Pretend: this is a prototype.</b></p>}</div>;
 }
 
 interface BuildingData {
