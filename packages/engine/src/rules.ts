@@ -30,6 +30,10 @@ export const RULES: readonly Rule[] = [
   r("check-first", ALL, "First part of a check", "The customer can use this much on the next business day.", "cents", "27500", "12 CFR 229.10(c)(1)(vii)", cfr("229.10")),
   r("check-days", ALL, "The rest of a check", "The customer can use the rest after this many business days.", "days", "2", "12 CFR 229.12(b)", cfr("229.12")),
   r("cash-report", ALL, "Large cash report", "Report a person who uses more than this much cash in one day.", "cents", "1000000", "31 CFR 1010.311", "https://www.ecfr.gov/current/title-31/section-1010.311"),
+  r("cash-instrument-log", ALL, "Log of bank checks bought with cash", "A bank check or money order bought with $3,000 or more in cash needs a log with the buyer and the check numbers.", "cents", "300000", "31 CFR 1010.415", "https://www.ecfr.gov/current/title-31/section-1010.415"),
+  r("lost-check-days", ALL, "Wait after a lost bank check", "A lost bank check claim is enforceable on this day after the date of the check, or later if claimed later.", "days", "90", "C.R.S. 4-3-312(b)(1)", "https://colorado.public.law/statutes/crs_4-3-312"),
+  r("unclaimed-check-days", ALL, "Old bank check goes to the unclaimed list", "An unpaid bank check is presumed abandoned about three years after it was issued.", "days", "1096", "C.R.S. 38-13-201(1)(m)", "https://colorado.public.law/statutes/crs_38-13-201"),
+  r("unclaimed-order-days", ALL, "Old money order goes to the unclaimed list", "An unpaid money order is presumed abandoned about seven years after it was issued.", "days", "2557", "C.R.S. 38-13-201(1)(b)", "https://colorado.public.law/statutes/crs_38-13-201"),
   r("tax-form", ALL, "Interest tax form", "Send a form 1099-INT for this much interest or more in a year.", "cents", "1000", "IRS instructions for Form 1099-INT", "https://www.irs.gov/instructions/i1099int"),
 ];
 export const ruleOn = (rules: readonly Rule[], id: string, kind: Kind, day: Day): Rule | undefined =>
