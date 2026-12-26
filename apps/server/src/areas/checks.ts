@@ -39,7 +39,7 @@ interface FileCheck { checkNo: string; account: string; amount: Cents; payee: st
 interface Portion { amount: Cents; until: Day; why: string }
 
 const WINDOW: Role[] = ["teller", "operations", "manager"];
-const ROUTE_DEFAULT = routingNumber("99000099");
+export const ROUTE_DEFAULT = routingNumber("99000099");
 const TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const hourText = (h: number): string => `${h % 12 === 0 ? 12 : h % 12}:00 ${h < 12 ? "AM" : "PM"}`;
 const settingOf = async (q: Q): Promise<Setting> => { await q.query("insert into check_setting default values on conflict (one) do nothing"); return (await one<Setting>(q, "select * from check_setting where one"))!; };
@@ -50,6 +50,9 @@ const checkNumber = async (c: Ctx): Promise<string> => String(1_000_000 + (await
 // Check numbers compare as numbers when they are all digits, so 0555 is the same check as 555.
 const normCheckNo = (s: string): string => { const t = s.trim(); return /^\d+$/.test(t) ? t.replace(/^0+(?=\d)/, "") : t; };
 const NORM = (col: string): string => `(case when ${col} ~ '^[0-9]+$' then coalesce(nullif(ltrim(${col}, '0'), ''), '0') else btrim(${col}) end)`;
+/** A routing or account number as it is compared: digits only, no leading zeros. The window, the file and online banking all use this. */
+export const bare = (s: string): string => s.replace(/\D/g, "").replace(/^0+/, "");
+const BARE = (col: string): string => `ltrim(regexp_replace(${col}, '\\D', '', 'g'), '0')`;
 const intOrNull = (s: string): number | null => { const t = s.trim(); if (!/^\d+$/.test(t)) return null; const n = BigInt(t); return n <= 2_147_483_647n ? Number(n) : null; };
 
 /** A new account is an account opened in the last 30 calendar days, unless each owner had another account in the bank for 30 days up to within 30 days before it opened (12 CFR 229.13(a)(2)). */
@@ -196,7 +199,7 @@ const ownLine = (c: Ctx, number: string, account: string, amount: Cents): FileCh
 
 /** An own-bank check put in at the window waits on a business list or for money, like a check in the daily file. */
 async function queueOwnCheck(c: Ctx, checkId: number, x: TakeInput): Promise<void> {
-  const drawer = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [x.account]);
+  const drawer = await one<DepositRow>(c.q, `${DEPOSIT} where ${BARE("d.number")} = $1`, [bare(x.account)]);
   if (!drawer || drawer.status !== "open" || drawer.type === "certificate") return;
   if (await stopped(c, drawer.id, { check: x.number })) return;
   if (await blockOn(c, drawer.id, "out")) return;
@@ -219,11 +222,11 @@ async function takeCheck(c: Ctx, x: TakeInput): Promise<{ entry: number; check: 
   const rows = await many<{ id: number; customer: string; state: string; redeposited: boolean; return_reason: string | null; routing: string; account: string; number_key: string | null; undone: boolean }>(c.q,
     "select id, customer, state, redeposited, return_reason, routing, account, number_key, (state = 'taken' and entry is not null and exists (select 1 from entry u where u.undoes = check_item.entry)) undone from check_item where amount = $1 order by id", [x.amount]);
   // A blank field is unknown, so it matches the same check even when only one deposit had it. Unknown fields only match for one customer.
-  const knownR = (r: string | null): string | null => (!r || r === ROUTE_DEFAULT ? null : r), knownA = (a: string | null): string | null => (!a || a === "00000000" ? null : a);
+  const knownR = (r: string | null): string | null => (!r || r === ROUTE_DEFAULT ? null : bare(r)), knownA = (a: string | null): string | null => (!a ? null : bare(a) || null);
   const wild = (a: string | null, b: string | null): boolean => a === null || b === null || a === b;
-  const nr = knownR(x.routing), na = knownA(x.account), nk = x.numberKey ?? null;
+  const nr = knownR(x.routing), na = knownA(x.account), knownN = (k: string | null | undefined): string | null => (k ? bare(k) || k : null), nk = knownN(x.numberKey);
   const real = rows.filter((p) => {
-    const pr = knownR(p.routing), pa = knownA(p.account), pk = p.number_key;
+    const pr = knownR(p.routing), pa = knownA(p.account), pk = knownN(p.number_key);
     if (!wild(pr, nr) || !wild(pa, na) || !wild(pk, nk)) return false;
     const allKnown = pr !== null && nr !== null && pa !== null && na !== null && pk !== null && nk !== null;
     if (p.customer !== d.customer && !allKnown) return false;
@@ -232,7 +235,7 @@ async function takeCheck(c: Ctx, x: TakeInput): Promise<{ entry: number; check: 
   if (real.some((p) => p.state !== "returned")) throw new RuleError("This check was deposited before.");
   if (real.length >= 2) throw new RuleError("A check can be deposited a second time only once.");
   if (x.kind === "own") {
-    const on = await one(c.q, `select 1 from on_us where account = $1 and amount = $2 and ${NORM("check_no")} = $3 and state in ('paid', 'decision', 'match', 'unclear') limit 1`, [x.account, x.amount, normCheckNo(x.number)]);
+    const on = await one(c.q, `select 1 from on_us where ${BARE("account")} = $1 and amount = $2 and ${NORM("check_no")} = $3 and state in ('paid', 'decision', 'match', 'unclear') limit 1`, [bare(x.account), x.amount, normCheckNo(x.number)]);
     if (on) throw new RuleError("This check was deposited before.");
   }
   const old = real[0] ?? null;
@@ -448,6 +451,11 @@ export default area({
       run: async (c, x) => {
         const r = await c.q.query("update check_item set reviewed = $2, reviewed_by = $3 where id = $1 and picture and reviewed is null", [x.check, c.day, c.staff]);
         if (!r.rowCount) throw new RuleError("There is no picture deposit with that number waiting for review.");
+        // An online deposit waits on a hold until this look at its pictures.
+        // Then the normal holds of the check count again.
+        await c.q.query(`with gone as (delete from hold where id in (select hold from online_deposit where check_item = $1) returning id)
+          insert into hold (deposit, amount, until, why, entry) select h.deposit, h.amount, h.until, h.why, h.entry from online_deposit o, jsonb_to_recordset(o.later) h(deposit text, amount bigint, until date, why text, entry bigint) where o.check_item = $1 and exists (select 1 from gone)`, [x.check]);
+        await finishTask(c, "online", `picture-${x.check}`);
         return { check: x.check };
       },
     }),
@@ -483,8 +491,8 @@ export default area({
             if (why) returned++; else paid++;
             continue;
           }
-          const dup = await one(c.q, `select 1 from on_us where account = $1 and ${NORM("check_no")} = $2 and amount = $3 and state in ('paid', 'decision', 'match', 'unclear') limit 1`, [line.account, normCheckNo(line.checkNo), line.amount]);
-          const ownDup = await one(c.q, "select 1 from check_item where kind = 'own' and account = $1 and amount = $2 and (number_key = $3 or number_key is null) and state in ('taken', 'paid') and not (state = 'taken' and entry is not null and exists (select 1 from entry u where u.undoes = check_item.entry)) limit 1", [line.account, line.amount, normCheckNo(line.checkNo)]);
+          const dup = await one(c.q, `select 1 from on_us where ${BARE("account")} = $1 and ${NORM("check_no")} = $2 and amount = $3 and state in ('paid', 'decision', 'match', 'unclear') limit 1`, [bare(line.account), normCheckNo(line.checkNo), line.amount]);
+          const ownDup = await one(c.q, `select 1 from check_item where kind = 'own' and ${BARE("account")} = $1 and amount = $2 and (number_key = $3 or number_key is null) and state in ('taken', 'paid') and not (state = 'taken' and entry is not null and exists (select 1 from entry u where u.undoes = check_item.entry)) limit 1`, [bare(line.account), line.amount, normCheckNo(line.checkNo)]);
           if (dup || ownDup) { await addOnUs(c, file.id, n, line, "returned", { reason: "Same check twice" }); returned++; continue; }
           const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [line.account]);
           if (!d) {

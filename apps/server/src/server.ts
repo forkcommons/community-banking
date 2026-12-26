@@ -234,7 +234,7 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
     return reply.type("application/x-ndjson").header("content-disposition", `attachment; filename="${b.id}-full-copy.ndjson"`).send(Readable.from(exportAll(b.pool)));
   });
 
-  const tools: Tools = { read, log, today, need, like, skip, dates, PAGE, staffGate: reasonFor };
+  const tools: Tools = { read, log, today, need, like, skip, dates, PAGE, staffGate: reasonFor, secure: !!(options.tls || options.secureCookies) };
   for (const a of AREAS) { a.reads?.(tools); a.routes?.(app, banks, tools); }
 
   const after = async (o: Outcome): Promise<Outcome> => { if (o.status === "done") await deliver(banks, (e, from, to) => { app.log.error(e, `a notice from ${from} to ${to} waits`); }); return o; };

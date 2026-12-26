@@ -37,7 +37,7 @@ async function beforeSend(c: Ctx, id: number): Promise<void> {
   await c.q.query("update letter set body = $2 where id = $1", [id, l.body.includes(phrase) ? l.body.replace(phrase, `on ${takeOn}`) : l.body.replace(esPhrase, `el ${takeOn}`)]);
   if (!d.take_on) await c.q.query("update dispute set take_on = $2 where id = $1", [d.id, takeOn]);
 }
-async function send(c: Ctx, letter: number, how: z.infer<typeof way>): Promise<void> {
+export async function send(c: Ctx, letter: number, how: z.infer<typeof way>): Promise<void> {
   await beforeSend(c, letter);
   const row = await one<{ kind: string; about: string | null }>(c.q, "select kind, about from letter where id = $1", [letter]);
   await sendLetter(c, letter, how);
