@@ -59,7 +59,16 @@ export default area({ id: "accounts", commands: {
   }),
   "cash.in": def({
     title: "Cash deposit", who: TELLERS, input: z.strictObject({ deposit: id, amount: money }),
-    run: async (c, x) => { const d = await getDeposit(c, x.deposit); if (d.type === "certificate") throw new RuleError("You cannot add money to a certificate."); return { entry: await into(c, d, x.amount, "cash-in", "Cash deposit") }; },
+    run: async (c, x) => {
+      const d = await getDeposit(c, x.deposit, true);
+      if (d.type === "certificate") throw new RuleError("You cannot add money to a certificate.");
+      if (d.status !== "open") {
+        const owed = -d.balance;
+        if (owed <= 0) throw new RuleError(`Account ${d.id} is closed.`);
+        if (x.amount > owed) throw new RuleError(`Account ${d.id} is closed. Only ${usd(owed)} is owed.`);
+      }
+      return { entry: await into(c, d, x.amount, "cash-in", "Cash deposit") };
+    },
   }),
   "cash.out": def({
     title: "Cash withdrawal", who: TELLERS, input: z.strictObject({ deposit: id, amount: money }),

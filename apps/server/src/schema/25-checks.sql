@@ -21,6 +21,8 @@ create table check_item (
   routing text not null,
   account text not null,
   number text not null,
+  -- The check number as given, without leading zeros. Null when the number was not given.
+  number_key text,
   amount bigint not null check (amount > 0),
   kind text not null check (kind in ('government', 'bank', 'own', 'other')),
   day date not null,
@@ -46,6 +48,9 @@ create table check_item (
 create index on check_item (deposit, day);
 create index on check_item (routing, account, number);
 create index on check_item (state);
+-- One copy of a check can be waiting or paid at a time, even when two people take it at the same moment.
+-- Only checks with a given routing, account and number use this; a blank field is worked out in the command.
+create unique index check_item_once on check_item (routing, account, number_key, amount) where number_key is not null and routing <> '990000990' and account <> '00000000' and state in ('taken', 'sent', 'cleared', 'paid');
 
 -- A stop on one check, a range of checks, or a company that takes money by ACH.
 create table check_stop (
@@ -83,7 +88,7 @@ create index on check_match (deposit, day);
 -- Checks drawn on us that come in the daily file.
 create table on_us (
   id bigint generated always as identity primary key,
-  file bigint not null references check_file,
+  file bigint references check_file,
   n int not null,
   check_no text not null,
   account text not null,
@@ -100,7 +105,9 @@ create table on_us (
   match_id bigint references check_match,
   bank_check boolean not null default false,
   decided_by text references staff,
-  decided date
+  decided date,
+  -- Set when the check was put in at the window from our own bank, not from the daily file.
+  check_item bigint references check_item
 );
 create index on on_us (account, check_no);
 create index on on_us (state);

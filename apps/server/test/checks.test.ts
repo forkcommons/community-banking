@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { after, before, test } from "node:test";
-import { addBusinessDays, addDays, addMonths, GL, ruleOn, RULES } from "@cb/engine";
+import { fileURLToPath } from "node:url";
+import { addBusinessDays, addDays, addMonths, GL, routing, ruleOn, RULES } from "@cb/engine";
 import { many, one, tx } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import type { Ctx } from "../src/ledger.ts";
 import { clearItem } from "../src/unclear.ts";
-import { depositByPicture, stopped } from "../src/areas/checks.ts";
+import checksArea, { depositByPicture, stopped } from "../src/areas/checks.ts";
+import { buildServer } from "../src/server.ts";
+import { sha256 } from "../src/secrets.ts";
 import { act, answer, bal, bank, clean, customer, dayOf, ok, open, refused, until } from "./helpers.ts";
 
 let b: Bank;
+const hasCash = existsSync(fileURLToPath(new URL("../src/areas/cash.ts", import.meta.url)));
+const R2 = routing("99000020");
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const old = async (id: string): Promise<void> => { await b.pool.query("update deposit set opened = $2 where id = $1", [id, "2026-01-02"]); };
 const acctNo = async (id: string): Promise<string> => (await one<{ number: string }>(b.pool, "select number from deposit where id = $1", [id]))!.number;
@@ -177,6 +183,8 @@ test("E3: the daily file pays, holds for a decision, returns for stop/block/stal
   const cb = await ok<{ checkbook: number; fee: number }>(b, "teller", "checkbook.order", { deposit: grace.id, first: 100, last: 110 });
   assert.equal(cb.fee, 1_500);
   await ok(b, "teller", "match.file", { deposit: ken.id, items: [{ number: "1700", amount: 100_000, payee: "Alder Bakery" }] });
+  const seller = await makeAcct("Bank Check Seller", 100_000);
+  const bankNo = hasCash ? (await ok<{ check: string }>(b, "teller", "bankcheck.sell", { amount: 25_000, from: seller.id, payee: "Cashier check", buyerName: "Bank Check Buyer" })).check : "900";
   const lines = [
     `101|${grace.no}|100000|Alder Bakery|${day}`,
     `150|${grace.no}|15000|Alder Bakery|${day}`,
@@ -188,7 +196,7 @@ test("E3: the daily file pays, holds for a decision, returns for stop/block/stal
     `103|${grace.no}|15000|Alder Bakery|${day}`,
     `103|${grace.no}|15000|Alder Bakery|${day}`,
     `401|7999999999|30000|Mystery|${day}`,
-    `900|BANK|25000|Cashier check|${day}|bank`,
+    `${bankNo}|BANK|25000|Cashier check|${day}|bank`,
     `1700|${ken.no}|100000|alder bakery|${day}`,
     `1701|${ken.no}|100000|Wrong Payee|${day}`,
     `1702|${ken.no}|60000|Wrong Payee|${day}`,
@@ -209,8 +217,8 @@ test("E3: the daily file pays, holds for a decision, returns for stop/block/stal
   assert.equal(by("102").state, "returned"); assert.match(by("102").reason ?? "", /six months old/);
   assert.equal(rows.filter((r) => r.check_no === "103").map((r) => r.state).join(","), "paid,returned");
   assert.equal(by("401").state, "unclear"); assert.match(by("401").reason ?? "", /No account/);
-  assert.equal(by("900").state, "paid"); assert.equal(by("900").bank_check, true);
-  assert.equal(await bal(b, GL.bankChecks), 25_000, "the bank check was paid from GL.bankChecks because the cash area is not here");
+  assert.equal(by(bankNo).state, "paid"); assert.equal(by(bankNo).bank_check, true);
+  assert.equal(await bal(b, GL.bankChecks), hasCash ? 0 : 25_000, "a bank check sold by the cash area is paid from its balance; without the cash area it comes from GL.bankChecks");
   assert.equal(by("1700").state, "paid"); assert.equal(by("1701").state, "match"); assert.equal(by("1702").state, "match");
   assert.equal(await bal(b, grace.id), -353_500);
   assert.equal(await bal(b, henry.id), -50_000);
@@ -372,4 +380,277 @@ test("E7/C12: a business list matches by number, amount and payee; no answer sen
   const warn = await one<{ state: string; warning: string }>(b.pool, "select state, warning from on_us where check_no = '1234'");
   assert.equal(warn!.state, "paid"); assert.match(warn!.warning, /No checkbook was ordered/);
   await until(b, next);
+});
+
+test("Fix 1: a long check number in a deposit or the check file does not stop the day close", async () => {
+  const day = await dayOf(b);
+  const maker = await makeAcct("Long Number Maker", 500_000), holder = await makeAcct("Long Number Holder", 100_000);
+  const dep = await ok<{ check: number }>(b, "teller", "check.in", { deposit: holder.id, amount: 10_000, kind: "own", account: maker.no, number: "12345678901" });
+  assert.ok(dep.check > 0);
+  await ok(b, "office", "check.file", { content: `CHECKFILE 1 ${day}\n99999999999|${maker.no}|5000|Alder Bakery|${day}\n` });
+  await ok(b, "boss", "day.close", { day });
+  assert.equal(await bal(b, maker.id), -485_000, "the maker paid the $50 file check and the $100 check inside once each");
+  assert.equal(await bal(b, holder.id), -110_000);
+});
+
+test("Fix 2: a large deposit keeps the $275 next-day part and delays only the rest", async () => {
+  const day = await dayOf(b), next = addBusinessDays(day, 1), day2 = addBusinessDays(day, 2), day7 = addBusinessDays(day, 7);
+  const frank = await makeAcct("Large One Check", 500_000);
+  await ok(b, "teller", "check.in", { deposit: frank.id, amount: 1_000_000, number: "L10" });
+  const holds = await many<{ until: string; amount: number; why: string }>(b.pool, "select until, sum(amount)::bigint amount, why from hold where deposit = $1 group by until, why order by until, why", [frank.id]);
+  assert.deepEqual(holds, [
+    { until: next, amount: 27_500, why: "Check deposit" },
+    { until: day2, amount: 645_000, why: "Check deposit" },
+    { until: day7, amount: 327_500, why: "Large deposit hold" },
+  ]);
+});
+
+test("Fix 12: the hold notice says how much of this check is delayed, not the sum of the reasons", async () => {
+  const day = await dayOf(b), day7 = addBusinessDays(day, 7);
+  const eve = await one<{ id: string }>(b.pool, "select d.id from deposit d join customer c on c.id = d.customer where c.name = 'Eve Over' limit 1");
+  assert.ok(eve);
+  await ok(b, "teller", "check.in", { deposit: eve!.id, amount: 2_000_000, number: "R12" });
+  const item = await one<{ id: number }>(b.pool, "select id from check_item where number = 'R12'"), letter = await one<{ body: string }>(b.pool, "select body from letter where kind = 'hold' and about = $1", [`check-${item!.id}`]);
+  assert.ok(letter);
+  assert.match(letter!.body, /Repeated overdrafts/); assert.match(letter!.body, /Large deposit/);
+  assert.match(letter!.body, /\$20,000\.00 of that money is not ready/);
+  assert.ok(!letter!.body.includes("33,275.00"), "does not add the large part and the whole check together");
+  assert.deepEqual(await many(b.pool, "select until, sum(amount)::bigint amount from hold where entry = (select entry from check_item where number = 'R12') group by until", []), [{ until: day7, amount: 2_000_000 }]);
+});
+
+test("Fix 3: a stop and the same-check-twice test ignore leading zeros", async () => {
+  const day = await dayOf(b);
+  const judy = await makeAcct("Zero Stop", 500_000);
+  await ok(b, "teller", "stop.add", { deposit: judy.id, kind: "check", check: "0555", reason: "Lost", written: true });
+  assert.equal((await withCtx((c) => stopped(c, judy.id, { check: "555" })))?.check_no, "555");
+  assert.ok(await withCtx((c) => stopped(c, judy.id, { check: "0555" })), "0555 finds the stop on 555");
+  const content = `CHECKFILE 1 ${day}\n0555|${judy.no}|20000|Alder Bakery|${day}\n103|${judy.no}|15000|Alder Bakery|${day}\n0103|${judy.no}|15000|Alder Bakery|${day}\n`;
+  await ok(b, "office", "check.file", { content });
+  const rows = await many<{ check_no: string; state: string; reason: string | null }>(b.pool, "select check_no, state, reason from on_us where file = (select max(id) from check_file where way = 'in') order by id");
+  assert.equal(rows.find((r) => r.check_no === "0555")!.state, "returned");
+  assert.equal(rows.find((r) => r.check_no === "0555")!.reason, "Stop payment");
+  assert.deepEqual(rows.filter((r) => /^0?103$/.test(r.check_no)).map((r) => r.state), ["paid", "returned"]);
+});
+
+test("Fix 4: check-docs opens only pictures that belong to a check, and business settings read works on a new bank", async () => {
+  const picItem = await one<{ id: number; front_doc: number }>(b.pool, "select id, front_doc from check_item where picture and front_doc is not null order by id limit 1");
+  assert.ok(picItem);
+  const bytes = Buffer.from(PNG, "base64");
+  const foreign = await one<{ id: number }>(b.pool, "insert into document (customer, about, name, type, size, sha256, data, day) values (null, 'loan-9', 'ID paper', 'image/png', $1, $2, $3, $4) returning id", [bytes.length, sha256(bytes), bytes, await dayOf(b)]);
+  const app = buildServer(new Map([["checks", b]]), { web: "/nowhere" });
+  const token = randomUUID();
+  await b.pool.query("insert into session (token_hash, staff, expires) values ($1, 'teller', now() + interval '5 minutes')", [sha256(token)]);
+  const headers = { cookie: `cb_checks=${token}` };
+  try {
+    const mine = await app.inject({ method: "GET", url: `/api/checks/check-docs/${picItem!.front_doc}`, headers });
+    assert.equal(mine.statusCode, 200); assert.match(String(mine.headers["content-type"]), /image\/png/);
+    const other = await app.inject({ method: "GET", url: `/api/checks/check-docs/${foreign!.id}`, headers });
+    assert.equal(other.statusCode, 404, "a document that is not a check picture is not shown");
+    const looked = await one<{ about: string }>(b.pool, "select about from log where staff = 'teller' and what like 'looked at a check picture%' order by id desc limit 1");
+    assert.equal(looked!.about, `check-${picItem!.id}`);
+  } finally { await app.close(); }
+  const fresh = await bank("checksmatch", "bank", "2026-09-01");
+  try {
+    const app2 = buildServer(new Map([["checksmatch", fresh]]), { web: "/nowhere" });
+    const tok2 = randomUUID();
+    await fresh.pool.query("insert into session (token_hash, staff, expires) values ($1, 'teller', now() + interval '5 minutes')", [sha256(tok2)]);
+    const r = await app2.inject({ method: "GET", url: "/api/checksmatch/checks-match", headers: { cookie: `cb_checksmatch=${tok2}` } });
+    assert.equal(r.statusCode, 200); assert.equal(r.json().setting.match_hour, 14);
+    await app2.close();
+  } finally { await clean(fresh); await fresh.pool.end(); }
+});
+
+test("Fix 5/6/13: an own-bank check waits on a business list or for money, and is never paid from a certificate", async () => {
+  const day = await dayOf(b);
+  const biz = await makeAcct("Own Check Business", 1_000_000), holder = await makeAcct("Own Check Holder", 200_000);
+  await ok(b, "teller", "match.file", { deposit: biz.id, items: [{ number: "800", amount: 50_000, payee: "Alder Bakery" }] });
+  await ok(b, "teller", "check.in", { deposit: holder.id, amount: 50_000, kind: "own", account: biz.no, number: "OW1" });
+  const w801 = await one<{ id: number; state: string; reason: string }>(b.pool, "select id, state, reason from on_us where check_no = 'OW1'");
+  assert.ok(w801, "the check waits on the decision list");
+  assert.equal(w801!.state, "match"); assert.match(w801!.reason ?? "", /business/i);
+  assert.ok(await one(b.pool, "select 1 from task where area = 'checks' and about = $1 and done is null", [`on_us-${w801!.id}`]));
+  await ok(b, "office", "check.decide", { item: w801!.id, pay: true });
+  assert.equal(await bal(b, biz.id), -950_000, "the drawer paid the check once");
+  assert.equal((await one<{ state: string }>(b.pool, "select state from check_item where number = 'OW1' and kind = 'own'"))!.state, "paid");
+  // Not enough money: waits on the decision list; the close returns it, charges the drawer and writes to the drawer.
+  const short = await makeAcct("Own Check Short", 10_000);
+  const beforeFee = await bal(b, GL.inAccountFees), shortBefore = await bal(b, short.id), holderBefore = await bal(b, holder.id);
+  await ok(b, "teller", "check.in", { deposit: holder.id, amount: 50_000, kind: "own", account: short.no, number: "OW2" });
+  const w802 = await one<{ id: number; state: string; reason: string }>(b.pool, "select id, state, reason from on_us where check_no = 'OW2'");
+  assert.ok(w802); assert.equal(w802!.state, "decision"); assert.equal(w802!.reason, "Not enough money");
+  assert.ok(await one(b.pool, "select 1 from task where area = 'checks' and about = $1 and done is null", [`on_us-${w802!.id}`]));
+  await ok(b, "boss", "day.close", { day });
+  const r802 = await one<{ state: string; fee: number }>(b.pool, "select state, fee from on_us where id = $1", [w802!.id]);
+  assert.equal(r802!.state, "returned"); assert.equal(r802!.fee, 3_000);
+  assert.equal(await bal(b, short.id), shortBefore + 3_000, "the drawer paid the returned item fee only");
+  assert.equal(await bal(b, GL.inAccountFees), beforeFee - 6_000, "one returned item fee for the drawer, one for the depositor");
+  assert.ok(await one(b.pool, "select 1 from letter where kind = 'return-out' and about = $1", [`on_us-${w802!.id}`]), "the drawer gets a letter");
+  const back802 = await one<{ id: number; state: string; return_reason: string; fee: number }>(b.pool, "select id, state, return_reason, fee from check_item where number = 'OW2' and kind = 'own'");
+  assert.equal(back802!.state, "returned"); assert.match(back802!.return_reason ?? "", /Not enough money/); assert.equal(back802!.fee, 3_000);
+  assert.equal(await bal(b, holder.id), holderBefore + 3_000, "the deposited check came back out of the holder account");
+  assert.ok(await one(b.pool, "select 1 from task where area = 'checks' and about = $1", [`return-${back802!.id}`]));
+  assert.ok((await one<{ done: string | null }>(b.pool, "select done from task where about = $1", [`on_us-${w802!.id}`]))!.done);
+  // A certificate account is never taken by a check, at the window or in the file.
+  const certCustomer = await customer(b, "Own Cert Holder"), cert = await ok<{ deposit: string }>(b, "teller", "deposit.open", { customer: certCustomer, product: "cd12", amount: 100_000 });
+  const certNo = await acctNo(cert.deposit), certBefore = await bal(b, cert.deposit), day2 = await dayOf(b);
+  await ok(b, "teller", "check.in", { deposit: holder.id, amount: 10_000, kind: "own", account: certNo, number: "OWC" });
+  await ok(b, "office", "check.file", { content: `CHECKFILE 1 ${day2}\nOW777|${certNo}|20000|Alder Bakery|${day2}\n` });
+  const r777 = await one<{ state: string; reason: string }>(b.pool, "select state, reason from on_us where check_no = 'OW777'");
+  assert.equal(r777!.state, "returned"); assert.match(r777!.reason ?? "", /certificate/i);
+  await ok(b, "boss", "day.close", { day: day2 });
+  const c6After = await one<{ state: string; return_reason: string | null }>(b.pool, "select state, return_reason from check_item where number = 'OWC'");
+  assert.equal(c6After!.state, "returned"); assert.match(c6After!.return_reason ?? "", /certificate/i);
+  assert.equal(await bal(b, cert.deposit), certBefore, "the certificate was not touched");
+});
+
+test("Fix 5: the same check at the window and in the file is paid only once", async () => {
+  const day = await dayOf(b);
+  const biz = await makeAcct("Own Duplicate Business", 500_000), holder = await makeAcct("Own Duplicate Holder", 100_000);
+  await ok(b, "teller", "check.in", { deposit: holder.id, amount: 40_000, kind: "own", account: biz.no, number: "OD1" });
+  await ok(b, "office", "check.file", { content: `CHECKFILE 1 ${day}\nOD1|${biz.no}|40000|Alder Bakery|${day}\n` });
+  const row = await one<{ state: string; reason: string }>(b.pool, "select state, reason from on_us where check_no = 'OD1'");
+  assert.equal(row!.state, "returned"); assert.equal(row!.reason, "Same check twice");
+  await ok(b, "boss", "day.close", { day });
+  assert.equal(await bal(b, biz.id), -460_000, "the drawer paid the check once, inside our bank");
+  const biz2 = await makeAcct("Own Duplicate Business 2", 500_000), day2 = await dayOf(b);
+  await ok(b, "office", "check.file", { content: `CHECKFILE 1 ${day2}\nOD2|${biz2.no}|30000|Alder Bakery|${day2}\n` });
+  await refused(b, "teller", "check.in", { deposit: holder.id, amount: 30_000, kind: "own", account: biz2.no, number: "OD2" }, /deposited before/);
+});
+
+test("Fix 8: a newer business list does not throw away earlier lists", async () => {
+  const day = await dayOf(b);
+  const biz = await makeAcct("List Keeper Business", 500_000);
+  await ok(b, "teller", "match.file", { deposit: biz.id, items: [{ number: "5001", amount: 20_000, payee: "Alder Bakery" }] });
+  await ok(b, "teller", "match.file", { deposit: biz.id, items: [{ number: "5002", amount: 25_000, payee: "Dry Creek Hardware" }] });
+  await ok(b, "office", "check.file", { content: `CHECKFILE 1 ${day}\n5001|${biz.no}|20000|Alder Bakery|${day}\n5002|${biz.no}|25000|Dry Creek Hardware|${day}\n5003|${biz.no}|30000|Someone Else|${day}\n` });
+  const rows = await many<{ check_no: string; state: string }>(b.pool, "select check_no, state from on_us where check_no in ('5001','5002','5003') order by check_no");
+  assert.deepEqual(rows, [{ check_no: "5001", state: "paid" }, { check_no: "5002", state: "paid" }, { check_no: "5003", state: "match" }]);
+  const w = await one<{ id: number }>(b.pool, "select id from on_us where check_no = '5003'");
+  await ok(b, "office", "check.decide", { item: w!.id, pay: false });
+});
+
+test("Fix 9/10: the same check twice at the window works with skipped fields, and an undone deposit can be redone the same day", async () => {
+  const day = await dayOf(b), next = addBusinessDays(day, 1), day2 = addBusinessDays(day, 2);
+  const pat = await customer(b, "Pat Window"), p1 = await open(b, pat, "checking", 500_000), p2 = await open(b, pat, "savings", 500_000);
+  await old(p1); await old(p2);
+  await ok(b, "teller", "check.in", { deposit: p1, amount: 12_345, routing: R2, account: "123456", number: "W1" });
+  await refused(b, "teller", "check.in", { deposit: p1, amount: 12_345, routing: R2, number: "W1" }, /deposited before/);
+  await ok(b, "teller", "check.in", { deposit: p1, amount: 20_000, routing: R2, account: "123456" });
+  await refused(b, "teller", "check.in", { deposit: p1, amount: 20_000, routing: R2, account: "123456" }, /deposited before/);
+  const q1 = await makeAcct("Quinn One", 100_000), q2 = await makeAcct("Quinn Two", 100_000);
+  await ok(b, "teller", "check.in", { deposit: q1.id, amount: 33_333, number: "S2" });
+  await ok(b, "teller", "check.in", { deposit: q2.id, amount: 33_333, number: "S2" });
+  await ok(b, "teller", "check.in", { deposit: q1.id, amount: 44_444, routing: R2, account: "777", number: "103" });
+  await refused(b, "teller", "check.in", { deposit: q1.id, amount: 44_444, routing: R2, account: "777", number: "0103" }, /deposited before/);
+  const uma = await customer(b, "Uma Undo"), u = await open(b, uma, "checking", 500_000);
+  await old(u);
+  const first = await ok<{ check: number; entry: number }>(b, "teller", "check.in", { deposit: u, amount: 100_000, routing: R2, account: "999", number: "U1" });
+  await ok(b, "teller", "entry.undo", { entry: first.entry, why: "Wrong account" });
+  const again = await ok<{ check: number }>(b, "teller", "check.in", { deposit: u, amount: 100_000, routing: R2, account: "999", number: "U1" });
+  const holds = await many<{ until: string; amount: number; why: string }>(b.pool, "select until, sum(amount)::bigint amount, why from hold where deposit = $1 group by until, why order by until", [u]);
+  assert.deepEqual(holds, [{ until: next, amount: 27_500, why: "Check deposit" }, { until: day2, amount: 72_500, why: "Check deposit" }]);
+  assert.notEqual(again.check, first.check);
+});
+
+test("Fix 11: a new account keeps the next-day amount for a government check", async () => {
+  const day = await dayOf(b), next = addBusinessDays(day, 1), day9 = addBusinessDays(day, 9);
+  const nina = await customer(b, "Nina New Gov"), acct = await open(b, nina, "checking", 100_000);
+  await ok(b, "teller", "check.in", { deposit: acct, amount: 672_500, number: "NG1" });
+  await ok(b, "teller", "check.in", { deposit: acct, amount: 100_000, kind: "government", number: "NG2" });
+  const holds = await many<{ until: string; amount: number; why: string }>(b.pool, "select until, sum(amount)::bigint amount, why from hold where deposit = $1 group by until, why order by until, why", [acct]);
+  assert.deepEqual(holds, [
+    { until: next, amount: 100_000, why: "Check deposit" },
+    { until: day9, amount: 672_500, why: "New account hold" },
+  ]);
+});
+
+test("Law: a check redeposited after a missing signature gets the normal hold; an account closed long ago does not make a new account old", async () => {
+  const today = await dayOf(b);
+  const sig = await makeAcct("Sig Return", 100_000);
+  const dep = await ok<{ check: number }>(b, "teller", "check.in", { deposit: sig.id, amount: 200_000, number: "SG1" });
+  await until(b, addBusinessDays(addBusinessDays(today, 1), 1));
+  await ok(b, "office", "check.return", { check: dep.check, reason: "The signature is missing" });
+  const row = await one<{ routing: string; account: string; number: string }>(b.pool, "select routing, account, number from check_item where id = $1", [dep.check]);
+  const dayR = await dayOf(b), nextR = addBusinessDays(dayR, 1), day2R = addBusinessDays(dayR, 2);
+  const redep = await ok<{ check: number }>(b, "teller", "check.in", { deposit: sig.id, amount: 200_000, routing: row!.routing, account: row!.account, number: row!.number });
+  const holds = await many<{ until: string; amount: number; why: string }>(b.pool, "select until, sum(amount)::bigint amount, why from hold where deposit = $1 and entry = (select entry from check_item where id = $2) group by until, why order by until", [sig.id, redep.check]);
+  assert.deepEqual(holds, [{ until: nextR, amount: 27_500, why: "Check deposit" }, { until: day2R, amount: 172_500, why: "Check deposit" }]);
+  const oldCust = await customer(b, "Old Closed"), oldAcct = await open(b, oldCust, "checking", 100_000);
+  await b.pool.query("update deposit set opened = '2025-01-02', closed = '2025-06-01', status = 'closed' where id = $1", [oldAcct]);
+  const freshAcct = await open(b, oldCust, "checking", 100_000);
+  await ok(b, "teller", "check.in", { deposit: freshAcct, amount: 100_000, number: "OC1" });
+  assert.deepEqual(await many<{ until: string; amount: number; why: string }>(b.pool, "select until, sum(amount)::bigint amount, why from hold where deposit = $1 group by until, why", [freshAcct]), [{ until: addBusinessDays(dayR, 9), amount: 100_000, why: "New account hold" }]);
+});
+
+test("Fix 14: tasks finish when the debt is paid or an unclear item is cleared, and an unclear task is not called a returned check", async () => {
+  const day = await dayOf(b);
+  const deb = await makeAcct("Debt Payer", 100_000);
+  const dep = await ok<{ check: number }>(b, "teller", "check.in", { deposit: deb.id, amount: 200_000, number: "T14" });
+  await until(b, addBusinessDays(day, 1));
+  await until(b, addBusinessDays(await dayOf(b), 1));
+  const cur = -(await bal(b, deb.id));
+  await ok(b, "teller", "cash.out", { deposit: deb.id, amount: cur });
+  const today = await dayOf(b);
+  await ok(b, "office", "check.return", { check: dep.check, reason: "Not enough money" });
+  assert.ok(await one(b.pool, "select 1 from task where about = $1 and done is null", [`return-${dep.check}`]));
+  await ok(b, "teller", "cash.in", { deposit: deb.id, amount: 100_000 });
+  assert.ok(await one(b.pool, "select 1 from task where about = $1 and done is null", [`return-${dep.check}`]), "a part payment keeps the task");
+  await ok(b, "teller", "cash.in", { deposit: deb.id, amount: 103_000 });
+  assert.equal((await one<{ done: string }>(b.pool, "select done from task where about = $1", [`return-${dep.check}`]))!.done, today, "paying the debt finishes the collection task");
+  // Wrong account: clearing the unclear item finishes its task.
+  await ok(b, "office", "check.file", { content: `CHECKFILE 1 ${today}\n451|7999999999|30000|Mystery|${today}\n` });
+  const u1 = await one<{ id: number }>(b.pool, "select id from on_us where check_no = '451'"), x1 = await one<{ id: string }>(b.pool, "select id from unclear where about = $1", [`on_us-${u1!.id}`]);
+  assert.ok(await one(b.pool, "select 1 from task where about = $1 and done is null", [`on_us-${u1!.id}`]));
+  await withCtx((c) => clearItem(c, x1!.id, deb.id, "Found the account"));
+  assert.ok((await one<{ done: string | null }>(b.pool, "select done from task where about = $1", [`on_us-${u1!.id}`]))!.done, "clearing the unclear item finishes its task");
+  // An open unclear task past its due day is not counted as a returned check for collection.
+  await ok(b, "office", "check.file", { content: `CHECKFILE 1 ${today}\n452|7999999999|30000|Mystery|${today}\n` });
+  const u2 = await one<{ id: number }>(b.pool, "select id from on_us where check_no = '452'");
+  await b.pool.query("update task set due = $2 where about = $1", [`on_us-${u2!.id}`, addDays(today, -6)]);
+  const out = (await checksArea.todo?.(b.pool, today)) ?? [], line = out.find((x) => x.text.includes("returned check"));
+  const expected = (await one<{ n: number }>(b.pool, "select count(*) n from task where area = 'checks' and done is null and due < $1 and about like 'return-%'", [today]))!.n;
+  if (expected) assert.match(line?.text ?? "", new RegExp(`^${expected} returned check`)); else assert.equal(line, undefined);
+});
+
+test("Fix 15: a returned check on a closed account leaves a debt that can be paid back in", async () => {
+  const day = await dayOf(b);
+  const cl = await makeAcct("Closed Return", 100_000);
+  const dep = await ok<{ check: number }>(b, "teller", "check.in", { deposit: cl.id, amount: 200_000, number: "CL1" });
+  await until(b, addBusinessDays(day, 1));
+  await until(b, addBusinessDays(await dayOf(b), 1));
+  const cur = -(await bal(b, cl.id));
+  await ok(b, "teller", "cash.out", { deposit: cl.id, amount: cur });
+  await ok(b, "teller", "deposit.close", { deposit: cl.id });
+  await ok(b, "office", "check.return", { check: dep.check, reason: "Not enough money" });
+  assert.equal(await bal(b, cl.id), 203_000);
+  await ok(b, "teller", "cash.in", { deposit: cl.id, amount: 203_000 });
+  assert.equal(await bal(b, cl.id), 0);
+  await refused(b, "teller", "cash.in", { deposit: cl.id, amount: 100 }, /closed/);
+});
+
+test("Fix 16/17: a bank check from the file is paid once; a repeated line goes back as the same check twice", async () => {
+  const day = await dayOf(b);
+  const seller = await makeAcct("Bank Check Seller 2", 200_000);
+  const bankNo = hasCash ? (await ok<{ check: string }>(b, "teller", "bankcheck.sell", { amount: 25_000, from: seller.id, payee: "Cashier check", buyerName: "Bank Check Buyer" })).check : "777001";
+  const beforeFed = await bal(b, GL.fed), beforeBankChecks = await bal(b, GL.bankChecks);
+  await ok(b, "office", "check.file", { content: `CHECKFILE 1 ${day}\n${bankNo}|BANK|25000|Cashier check|${day}|bank\n${bankNo}|BANK|25000|Cashier check|${day}|bank\n` });
+  const rows = await many<{ state: string; reason: string | null }>(b.pool, "select state, reason from on_us where check_no = $1 order by id", [bankNo]);
+  assert.deepEqual(rows.map((r) => r.state), ["paid", "returned"]);
+  assert.equal(rows[1]!.reason, "Same check twice");
+  assert.equal(await bal(b, GL.fed), beforeFed - 25_000);
+  assert.equal(await bal(b, GL.bankChecks), beforeBankChecks + 25_000);
+  await ok(b, "office", "check.file", { content: `CHECKFILE 1 ${day}\n${bankNo}|BANK|25000|Cashier check|${day}|bank\n` });
+  assert.equal(await bal(b, GL.fed), beforeFed - 25_000, "a later file cannot pay the same bank check again");
+});
+
+test("Low: a mismatched check with not enough money warns and records the overdraft", async () => {
+  const day = await dayOf(b);
+  const biz = await makeAcct("Short Match Business", 10_000);
+  await ok(b, "teller", "match.file", { deposit: biz.id, items: [{ number: "6001", amount: 5_000, payee: "Alder Bakery" }] });
+  await ok(b, "office", "check.file", { content: `CHECKFILE 1 ${day}\n6002|${biz.no}|50000|Someone Else|${day}\n` });
+  const row = await one<{ id: number; state: string; warning: string | null }>(b.pool, "select id, state, warning from on_us where check_no = '6002'");
+  assert.equal(row!.state, "match"); assert.match(row!.warning ?? "", /not enough money/i);
+  await ok(b, "office", "check.decide", { item: row!.id, pay: true });
+  assert.match((await one<{ reason: string }>(b.pool, "select reason from on_us where id = $1", [row!.id]))!.reason, /overdraft/i);
+  assert.equal(await bal(b, biz.id), 40_000);
 });

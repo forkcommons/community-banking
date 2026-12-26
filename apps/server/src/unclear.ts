@@ -30,5 +30,6 @@ export async function clearItem(c: Ctx, id: string, to: string, memo: string): P
   if (bal !== want) throw new RuleError(`Unclear item ${id} holds ${bal} cents, but the item says ${u.amount}. A person must look at it.`);
   const entry = await post(c, { kind: "unclear", memo: memo || `Cleared ${id}` }, [[to, bal], [id, -bal]]);
   await c.q.query("update unclear set cleared = $2, cleared_entry = $3 where id = $1", [id, c.day, entry]);
+  if (u.about) await c.q.query("update task set done = $2, done_by = $3 where about = $1 and done is null", [u.about, c.day, c.staff === "system" ? null : c.staff]);
   return entry;
 }
