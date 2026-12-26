@@ -11,9 +11,9 @@ import type { LoanRow } from "../loans.ts";
 import { area } from "../registry.ts";
 import { addLetter, addTask, finishTask, sendLetter } from "../shared.ts";
 import { aprOf, change, usd } from "../work.ts";
-import { AREA, aprMoved, asked, atNo, atWithdraw, beforeFunding, beforeYes, borrower, breaches, consumer, ensureEstimate, fileOf, firstStart, floodNeed, giveBack, homeSecured, isFlood, keepCopy, missingPapers, olderLoans, otherOwed, owedOn, paymentOf, payoutTerms, productKey, received, refreshMilitary, releaseDeposits, rule, tellNow, zoneOf } from "./origination/core.ts";
+import { AREA, aprMoved, asked, atNo, atWithdraw, beforeFunding, beforeYes, borrower, breaches, consumer, ensureEstimate, fileOf, firstStart, floodNeed, giveBack, homeSecured, isFlood, keepCopy, missingPapers, olderLoans, otherOwed, owedOn, paymentOf, payoutTerms, productKey, received, refreshMilitary, heldEnough, releaseDeposits, rule, tellNow, zoneOf } from "./origination/core.ts";
 import { getLine, protectLine } from "./plans/lines.ts";
-import { cancelPaper, consumerHome } from "./plans/linepapers.ts";
+import { consumerHome, startRight } from "./plans/linepapers.ts";
 import type { LineRow } from "./plans/lines.ts";
 import type { Collateral } from "./origination/core.ts";
 import { BREACH, isHome, PAPERS, PAPERS_ES, REASONS, REASONS_ES, scoreOf, specificDays, USES } from "./origination/math.ts";
@@ -28,11 +28,19 @@ const cents = z.number().int().min(0).max(100_000_000_000), reasons = z.array(z.
 const PAPER_KINDS = ["loan-estimate", "closing-disclosure", "right-to-cancel", "truth-in-lending", "note", "no-letter", "counteroffer", "incomplete", "flood-notice", "release", "flood-short", "flood-forced", "line-application", "line-opening", "line-agreement"];
 const stillAsked = async (c: Ctx, loan: string): Promise<LoanRow> => { const l = await getLoan(c, loan); if (l.status !== "asked") throw new RuleError("This loan was decided before."); return l; };
 /** A loan or a credit line that a person can still add to: the same words for both. A line that is open counts as "active". */
-interface Target { id: string; customer: string; status: string; asked: Day }
+interface Target { id: string; customer: string; status: string; asked: Day; line?: LineRow }
 async function target(c: Ctx, idText: string): Promise<Target> {
   if (!idText.startsWith("R-")) return getLoan(c, idText);
   const l = await getLine(c, idText);
-  return { id: l.id, customer: l.customer, asked: l.asked, status: l.status === "open" ? "active" : l.status };
+  return { id: l.id, customer: l.customer, asked: l.asked, status: l.status === "open" ? "active" : l.status, line: l };
+}
+/** A person's home can protect only a home equity line, which has the papers and the time to cancel. An overdraft line of a person cannot take it. */
+function homeAllowed(l: Target, kind: string): void {
+  if ((kind === "house" || kind === "land") && l.line?.kind === "overdraft" && l.line.person) throw new RuleError("A person's overdraft line cannot be protected by a home or land. Ask for a home equity line, which has the papers and the time to cancel.");
+}
+/** A claim on a home added after the signature has its own notice and three business days (12 CFR 1026.15(a)(1)). */
+async function newHomeClaim(c: Ctx, l: Target, kind: string, collateral: number): Promise<void> {
+  if ((kind === "house" || kind === "land") && l.line && l.line.status === "open" && (await fileOf(c.q, l.id))?.signed) await startRight(c, l.line, "house", { collateral });
 }
 /** The loan or line must still wait for its answer. */
 async function stillOpen(c: Ctx, idText: string): Promise<Target> {
@@ -209,7 +217,8 @@ export default area({
         if (l.kind === "loan-estimate") await finishTask(c, AREA, `le-${l.about}`);
         if (l.kind === "closing-disclosure") await finishTask(c, AREA, `cd-${l.about}`);
         if (l.kind === "truth-in-lending") await finishTask(c, AREA, `til-${l.about}`);
-        if (l.about.startsWith("R-")) await finishTask(c, AREA, `${l.kind}-${l.about}`);
+        // The task for the notices of the right to cancel stays until every copy went out.
+        if (l.about.startsWith("R-") && !(l.kind === "right-to-cancel" && (await one(c.q, "select 1 from letter where about = $1 and kind = 'right-to-cancel' and sent is null limit 1", [l.about])))) await finishTask(c, AREA, `${l.kind}-${l.about}`);
         if (["no-letter", "counteroffer", "incomplete"].includes(l.kind)) for (const about of [l.about, `file-${l.about}`, `send-${l.about}`]) await finishTask(c, AREA, about);
         return { letter: x.letter };
       },
@@ -221,10 +230,11 @@ export default area({
           const line = await getLine(c, x.loan);
           if (line.status !== "open" || !consumerHome(line)) throw new RuleError("Only an open home equity line of a person has an agreement to sign here.");
           if ((await fileOf(c.q, line.id))?.signed) throw new RuleError("It was signed before.");
+          if (!(await received(c.q, line.id, "line-application"))) throw new RuleError("Give the application papers of the line first.");
           if (!(await received(c.q, line.id, "line-opening"))) throw new RuleError("Give the paper with the costs of the line first.");
           await c.q.query("update app_file set signed = $2 where loan = $1", [line.id, c.day]);
           await finishTask(c, AREA, `line-agreement-${line.id}`);
-          await cancelPaper(c, line, "open", line.terms.limit);
+          await startRight(c, line, "open");
           return { loan: line.id };
         }
         const l = await getLoan(c, x.loan), f = await fileOf(c.q, x.loan);
@@ -291,6 +301,7 @@ export default area({
         const l = await target(c, x.loan), owner = x.owner ?? l.customer, line = l.id.startsWith("R-");
         if (!["asked", "approved", "active"].includes(l.status)) throw new RuleError(`This ${line ? "line" : "loan"} is closed.`);
         if (!(await onFile(c, l)).includes(owner)) throw new RuleError("The owner must be a borrower or a guarantor of this loan.");
+        homeAllowed(l, x.kind);
         if ((x.kind === "house" || x.kind === "land") && x.building === undefined) throw new RuleError("Say whether there is a building on it and what it is worth. Enter 0 if there is no building.");
         if ((x.kind === "deposit") !== !!x.deposit) throw new RuleError("Name an account only, and always, for a deposit.");
         let hold: number | null = null;
@@ -300,6 +311,7 @@ export default area({
           [owner, x.kind, x.what, x.value, x.valuedBy, c.day, x.claimNo ?? null, x.claimNo ? c.day : null, x.claimNo && ucc ? addMonths(c.day, await rule(c, "claim-years")) : null, x.insuredBy ?? null, x.insuredUntil ?? null, x.insured ?? null, x.deposit ?? null, hold, zone, x.building ?? null]))!.id;
         await c.q.query("insert into pledge values ($1, $2, $3)", [row, l.id, c.day]);
         if (zone === "AE") await floodNotice(c, row, l.customer, x.what, line);
+        await newHomeClaim(c, l, x.kind, row);
         if (!line) await ensureEstimate(c, l as LoanRow);
         return { collateral: row, floodZone: zone };
       },
@@ -310,7 +322,11 @@ export default area({
         const t = await things(c, x.collateral), l = await target(c, x.loan);
         if (!["asked", "approved", "active"].includes(l.status)) throw new RuleError("This loan is closed.");
         if (!(await onFile(c, l)).includes(t.owner)) throw new RuleError("The owner of this thing is not on that loan.");
+        homeAllowed(l, t.kind);
         if (!(await c.q.query("insert into pledge values ($1,$2,$3) on conflict do nothing", [t.id, l.id, c.day])).rowCount) throw new RuleError("It protects that loan already.");
+        // A held deposit must cover everything that it now secures.
+        if (t.deposit) await heldEnough(c.q, l.id, (await one<{ n: Cents }>(c.q, "select amount n from debt where id = $1", [l.id]))!.n);
+        await newHomeClaim(c, l, t.kind, t.id);
         return { collateral: t.id };
       },
     }),

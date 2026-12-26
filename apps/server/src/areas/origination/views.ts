@@ -8,7 +8,7 @@ import type { Tools } from "../../registry.ts";
 import type { Report } from "../../reports.ts";
 import type { Ctx } from "../../ledger.ts";
 import { getLine } from "../plans/lines.ts";
-import { readyToDraw } from "../plans/linepapers.ts";
+import { mayDraw } from "../plans/linepapers.ts";
 import { breaches, fileOf, missingPapers, owedOn } from "./core.ts";
 import type { AppFile, Collateral } from "./core.ts";
 import { hmdaFileText, hmdaReport as buildHmda } from "./hmda.ts";
@@ -106,8 +106,8 @@ async function drawStops(b: Bank, line: string): Promise<string | null> {
   try {
     await q.query("begin");
     const c: Ctx = { q, bank: b, day: (await one<{ day: Day }>(q, "select day from bank_day"))!.day, staff: "system", command: null }, l = await getLine(c, line);
-    if (l.kind !== "home" || l.status !== "open") return null;
-    await readyToDraw(c, l, 1);
+    if (l.status !== "open") return null;
+    await mayDraw(c, l, 1);
     return null;
   } catch (e) { if (e instanceof RuleError) return e.message; throw e; }
   finally { await q.query("rollback"); q.release(); }

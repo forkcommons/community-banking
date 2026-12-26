@@ -12,7 +12,7 @@ import { loadRules, many, one } from "../db.ts";
 import { area, AREAS, guard } from "../registry.ts";
 import { mustKeepCap } from "./origination/core.ts";
 import { giveBackSecond } from "./products/money.ts";
-import { boardAmount, boardSaidYes, boughtTotal, committee, isInsider, mayApprove, noPeer, noteChange, otherOwner, overToday, reasonAndBoard } from "../limits.ts";
+import { boardAmount, boardSaidYes, boughtTotal, committee, insidersOn, mayApprove, noPeer, noteChange, otherOwner, overToday, reasonAndBoard } from "../limits.ts";
 import { usd } from "../work.ts";
 import { windowReceipt } from "./cash/helpers.ts";
 import { lead } from "./plans/rates.ts";
@@ -126,9 +126,9 @@ export default area({ id: "lending", commands: {
       if (top && Number(x.rate) > Number(top.value)) throw new RuleError(`The law does not allow this. The highest rate is ${top.value}%.`);
       const l = await getLoan(c, x.loan);
       await mustKeepCap(c, l.id, x.rate);
-      if (await isInsider(c, l.customer)) {
+      if ((await insidersOn(c, l.customer, l.id)).length) {
         // The new rate must pass the same test as the first one.
-        const terms = (await testLoan(c, { customer: l.customer, ownPart: 0, rate: x.rate, id: l.id })).filter((f) => f.id === "insider-terms");
+        const terms = (await testLoan(c, { customer: l.customer, ownPart: 0, rate: x.rate, id: l.id, rateOnly: true })).filter((f) => f.id === "insider-terms");
         mustPass(terms);
         if (noPeer(terms)) await reasonAndBoard(c, l.id, `${l.id} rate ${Number(x.rate)}`, x.why);
       }

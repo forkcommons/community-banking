@@ -158,15 +158,26 @@ export async function otherOwed(q: Q, collateral: number, notLoan: string): Prom
   return (await one<{ n: Cents }>(q, "select coalesce(sum(l.amount), 0)::bigint n from pledge p join debt l on l.id = p.loan where p.collateral = $1 and l.id <> $2 and l.status in ('asked','approved','active')", [collateral, notLoan]))!.n;
 }
 
+/** True when things protect this loan or line and they are not worth enough for `amount` after all the other debts that they secure. */
+export async function tooLittleCover(q: Q, debt: string, amount: Cents): Promise<boolean> {
+  const things = await many<{ id: number; kind: Collateral["kind"]; value: Cents }>(q, "select c.id, c.kind, c.value from pledge p join collateral c on c.id = p.collateral where p.loan = $1 and c.released is null", [debt]);
+  let room = 0;
+  for (const x of things) room += Math.max(0, (x.value * POLICY.ltv[x.kind]) / 100 - (await otherOwed(q, x.id, debt)));
+  return things.length > 0 && amount > room;
+}
+/** A deposit that protects something must hold all the debts that it secures, with `amount` for this one. */
+export async function heldEnough(q: Q, debt: string, amount: Cents): Promise<void> {
+  for (const x of await many<{ id: number; value: Cents }>(q, "select c.id, c.value from pledge p join collateral c on c.id = p.collateral where p.loan = $1 and c.released is null and c.deposit is not null", [debt])) {
+    const all = (await otherOwed(q, x.id, debt)) + amount;
+    if (all > x.value) throw new RuleError(`The hold on the deposit is ${usd(x.value)}. It must be at least ${usd(all)}, all that it protects.`);
+  }
+}
 export async function breaches(q: Q, l: LoanRow, f: AppFile, person: boolean): Promise<Breach[]> {
   const out: Breach[] = [];
   if (f.score !== null && f.score < POLICY.score) out.push("score");
   if (person && consumer(person, f.use) && (f.dti === null || Number(f.dti) > POLICY.dti)) out.push("debt");
   if (f.dscr !== null && Number(f.dscr) < POLICY.dscr) out.push("cash");
-  const things = await many<{ id: number; kind: Collateral["kind"]; value: Cents }>(q, "select c.id, c.kind, c.value from pledge p join collateral c on c.id = p.collateral where p.loan = $1 and c.released is null", [l.id]);
-  let room = 0;
-  for (const x of things) room += Math.max(0, (x.value * POLICY.ltv[x.kind]) / 100 - (await otherOwed(q, x.id, l.id)));
-  if (things.length && l.terms.principal > room) out.push("value");
+  if (await tooLittleCover(q, l.id, l.terms.principal)) out.push("value");
   return out;
 }
 export const missingPapers = (f: AppFile, person: boolean): string[] => needed(f.use ?? "personal", person).filter((p) => !f.papers.includes(p));

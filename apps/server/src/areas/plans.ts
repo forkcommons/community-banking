@@ -18,7 +18,7 @@ const lineLine = (l: LineRow): object => { const s = l.state; return { id: l.id,
 export default area({
   id: "plans",
   commands: { ...lineCommands, ...rateCommands, ...partnerCommands, ...buildCommands, ...govCommands },
-  tables: [["rate_index", "id"], ["index_value", "idx, day"], ["loan_float", "loan"], ["credit_line", "id"], ["line_event", "line, n"], ["line_service", "line"], ["build_item", "loan, n"], ["build_check", "loan, n"], ["outside_lender", "name"], ["outside_payment", "id"], ["rate_ask", "id"], ["rate_offer", "id"], ["gov_loan", "loan"], ["gov_report", "month, loan"]],
+  tables: [["rate_index", "id"], ["index_value", "idx, day"], ["loan_float", "loan"], ["credit_line", "id"], ["line_event", "line, n"], ["line_service", "line"], ["line_right", "line, n"], ["line_right_notice", "letter"], ["build_item", "loan, n"], ["build_check", "loan, n"], ["outside_lender", "name"], ["outside_payment", "id"], ["rate_ask", "id"], ["rate_offer", "id"], ["gov_loan", "loan"], ["gov_report", "month, loan"]],
   sequences: ["line_no", "index_no", "rate_offer_no", "outside_payment_id_seq", "rate_ask_id_seq"],
   secrets: { outside_lender: { account_secret: "account_number" } },
   fixed: ["line_event"],

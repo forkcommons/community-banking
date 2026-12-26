@@ -14,7 +14,7 @@ import { hashPassword, hide, newTotpSecret, passwordOk, sha256 } from "../secret
 import { area } from "../registry.ts";
 import type { LoanLook, PracticeKit } from "../registry.ts";
 import { addLetter } from "../shared.ts";
-import { allInsidersOwe, boardAmount, boardSaidYes, boughtTotal, notOwn, insiderBoardFrom, INSIDER, isInsider, needsBoard, noteChange, staffAccounts, WHAT } from "../limits.ts";
+import { allInsidersOwe, boardAmount, boardSaidYes, boughtTotal, notOwn, insiderBoardFrom, insiderOwes, insidersOn, INSIDER, isInsider, needsBoard, noteChange, staffAccounts, WHAT } from "../limits.ts";
 
 export { needsBoard };
 const job = z.enum(ROLES as [Role, ...Role[]]), what = z.enum(["cash", "move", "transfer", "loan", "waive"]), sign = z.string().regex(/^[a-z][a-z0-9.-]{1,30}$/);
@@ -60,11 +60,14 @@ export async function rightsHash(q: Ctx["q"] | Bank["pool"]): Promise<string> {
 
 /** Loans to insiders: how much to one, how much to all, and no better terms than others get. 12 CFR 215 and 701.21(d). */
 async function insiderChecks(c: Ctx, x: LoanLook): Promise<Finding[]> {
-  if (!(await isInsider(c, x.customer))) return [];
+  const insiders = await insidersOn(c, x.customer, x.id);
+  if (!insiders.length) return [];
   const kind = c.bank.cfg.kind, rules = await loadRules(c.q, kind), capital = totals(await trial(c.q)).ownersMoney, out: Finding[] = [];
   const add = (rid: string, ok: boolean, now: string, limit: string): void => { const r = ruleOn(rules, rid, kind, c.day)!; out.push({ id: rid, name: r.name, plain: r.plain, now, limit, status: ok ? "pass" : "fail", cite: r.cite, url: r.url }); };
   if (kind !== "cu") {
-    const one_ = (await owes(c, x.customer, x.id)) + x.ownPart, all = (await allInsidersOwe(c, x.id)) + x.ownPart;
+    let most = 0;
+    for (const who of insiders) most = Math.max(most, await insiderOwes(c, who, x.id));
+    const one_ = most + x.ownPart, all = (await allInsidersOwe(c, x.id)) + x.ownPart;
     const top = (rid: string): Cents => Math.floor((capital * Number(ruleOn(rules, rid, kind, c.day)!.value)) / 100);
     add("insider-one", one_ <= top("insider-one"), usd(one_), usd(top("insider-one")));
     add("insider-all", all <= top("insider-all"), usd(all), usd(top("insider-all")));
@@ -87,7 +90,8 @@ async function insiderChecks(c: Ctx, x: LoanLook): Promise<Finding[]> {
     out.at(-1)!.status = "watch";
     return out;
   }
-  const feeOk = best.fee === null || fee / amount >= Number(best.fee) - 1e-9, lateOk = best.late === null || lateFee === undefined || lateFee >= best.late;
+  // A change of the rate is tested on the rate only: it does not touch the fee or the late charge.
+  const feeOk = x.rateOnly || best.fee === null || fee / amount >= Number(best.fee) - 1e-9, lateOk = x.rateOnly || best.late === null || lateFee === undefined || lateFee >= best.late;
   const now = [`${x.rate}%`, ...(line ? [] : [`fee ${usd(fee)}`]), ...(lateFee === undefined ? [] : [`late charge ${usd(lateFee)}`])].join(", ");
   const limit = [`not below ${Number(best.rate)}%`, ...(best.fee === null ? [] : [`a fee of ${(Number(best.fee) * 100).toFixed(2)}% of the loan`]), ...(best.late === null ? [] : [`a late charge of ${usd(best.late)}`])].join(", ");
   add("insider-terms", Number(x.rate) >= Number(best.rate) && feeOk && lateOk, now, `${limit}: the lowest of ${peers}`);
@@ -264,9 +268,10 @@ export default area({ id: "access",
       run: async (c, x) => {
         const rate = /^(L-\d+) rate \d+(\.\d+)?$/.exec(x.about)?.[1];
         if (/^L-/.test(x.about) && !(await one(c.q, "select 1 from loan where id = $1 and status = any($2)", [rate ?? x.about, rate ? ["asked", "approved", "active"] : ["asked"]]))) throw new RuleError("There is no application that waits with that number.");
+        // A new yes for an open line renews the board's approval, which lasts 14 months for an insider.
         const line = /^(R-\d+)( limit \d+)?$/.exec(x.about);
-        if (/^R-/.test(x.about) && !(line && (await one(c.q, "select 1 from credit_line where id = $1 and status = $2", [line[1], line[2] ? "open" : "asked"])))) throw new RuleError("There is no application that waits with that number.");
-        await c.q.query("insert into board_yes values ($1,$2,$3) on conflict do nothing", [x.about, c.day, c.staff]);
+        if (/^R-/.test(x.about) && !(line && (await one(c.q, "select 1 from credit_line where id = $1 and status = any($2)", [line[1], line[2] ? ["open"] : ["asked", "open"]])))) throw new RuleError("There is no application that waits with that number.");
+        await c.q.query("insert into board_yes values ($1,$2,$3) on conflict (about, \"by\") do update set day = excluded.day", [x.about, c.day, c.staff]);
         return { about: x.about };
       },
     }),
@@ -362,8 +367,8 @@ export default area({ id: "access",
   },
   reports: {
     "insider-loans": { title: "Loans to insiders", who: ["manager", "compliance", "auditor", "board"], run: async (q) => {
-      const rows = await many<{ id: string; name: string; purpose: string; status: string; rate: string; amount: Cents; asked: Day; board: number }>(q, `select l.id, c.name, l.purpose, l.status, l.terms->>'rate' rate, l.own_part amount, l.asked, (select count(*) from board_yes y where y.about = l.id) board from loan l join customer c on c.id = l.customer where l.status in ('asked','approved','active') and ${INSIDER}
-        union all select l.id, c.name, l.purpose, l.status, l.terms->>'rate', coalesce(l.state->>'limit', l.terms->>'limit')::bigint, l.asked, (select count(*) from board_yes y where y.about = l.id) from credit_line l join customer c on c.id = l.customer where l.status in ('asked','open') and ${INSIDER} order by 2, 1`);
+      const rows = await many<{ id: string; name: string; purpose: string; status: string; rate: string; amount: Cents; asked: Day; board: number }>(q, `select l.id, c.name, l.purpose, l.status, l.terms->>'rate' rate, l.own_part amount, l.asked, (select count(*) from board_yes y where y.about = l.id) board from loan l join customer c on c.id = l.customer where l.status in ('asked','approved','active') and (${INSIDER} or exists (select 1 from app_party a join customer c on c.id = a.customer where a.loan = l.id and ${INSIDER}))
+        union all select l.id, c.name, l.purpose, l.status, l.terms->>'rate', coalesce(l.state->>'limit', l.terms->>'limit')::bigint, l.asked, (select count(*) from board_yes y where y.about = l.id) from credit_line l join customer c on c.id = l.customer where l.status in ('asked','open') and (${INSIDER} or exists (select 1 from app_party a join customer c on c.id = a.customer where a.loan = l.id and ${INSIDER})) order by 2, 1`);
       return { title: "Loans to insiders", note: "Insiders are directors, officers and large owners, and everyone who counts together with them. The amount is our part of the loan when it was made, or the limit of a credit line.", heads: ["Loan", "Borrower", "For", "State", "Rate", "$Our part", "Asked on", "Board yes votes"], rows: rows.map((r) => [r.id, r.name, r.purpose, r.status, `${r.rate}%`, r.amount, r.asked, r.board]) };
     } },
     "insider-activity": { title: "Activity on staff and insider accounts", who: ["manager", "compliance", "auditor"], run: async (q, _b, from, to) => {

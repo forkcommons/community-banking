@@ -453,7 +453,8 @@ test("credit lines in use land on their loan line, and every data check passes",
         if ((ask as { kind: string }).kind === "home") {
           // A home line needs the house, the signed agreement and the three business days to cancel.
           await ok(x, "lender", "col.add", { loan: line, kind: "house", what: "3 Dry Hill Road", value: 30_000_000, valuedBy: "Pretend Appraisers", claimNo: "DT-9", insuredBy: "Pretend Mutual", insuredUntil: "2027-12-28", insured: 20_000_000, building: 20_000_000 });
-          const give = async (kind: string): Promise<unknown> => ok(x, "lender", "papers.give", { letter: (await one<{ id: number }>(x.pool, "select id from letter where about = $1 and kind = $2", [line, kind]))!.id, way: "window" });
+          const give = async (kind: string): Promise<void> => { for (const l of await many<{ id: number }>(x.pool, "select id from letter where about = $1 and kind = $2 order by id", [line, kind])) await ok(x, "lender", "papers.give", { letter: l.id, way: "window" }); };
+          await give("line-application");
           await give("line-opening");
           await ok(x, "lender", "papers.sign", { loan: line });
           await give("right-to-cancel");

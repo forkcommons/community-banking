@@ -17,12 +17,14 @@ import { writeBankCheck } from "../cash/helpers.ts";
 import { giveBackSecond } from "../products/money.ts";
 import { rule } from "../origination/core.ts";
 import { creditLine } from "../products/moves.ts";
-import { atNo, floodReady, releaseDeposits } from "../origination/core.ts";
-import { mayApprove, noPeer, reasonAndBoard, isInsider } from "../../limits.ts";
-import { applicationPaper, asApplication, cancelPaper, consumerHome, lastCancelDay, lineMonths, openingPapers, readyToDraw, startLineFile } from "./linepapers.ts";
+import { atNo, fileOf, floodReady, releaseDeposits } from "../origination/core.ts";
+import { heldEnough, tooLittleCover } from "../origination/core.ts";
+import { BREACH } from "../origination/math.ts";
+import { insidersOn, mayApprove, noPeer, reasonAndBoard } from "../../limits.ts";
+import { applicationPaper, asApplication, consumerHome, dropClaim, homeOwners, lastDayOf, mayDraw, openingPapers, rightsOf, startLineFile, startRight } from "./linepapers.ts";
 import { finishTask } from "../../shared.ts";
 
-export interface LineRow { id: string; customer: string; borrower: string; person: boolean; kind: "business" | "home" | "overdraft"; purpose: string; status: string; terms: LineTerms; state: LineState | null; idx: string | null; margin: string | null; max_rate: string | null; deposit: string | null; asked_by: string | null; asked: Day; checks: unknown; raised: { from: Cents; day: Day } | null }
+export interface LineRow { id: string; customer: string; borrower: string; person: boolean; kind: "business" | "home" | "overdraft"; purpose: string; status: string; terms: LineTerms; state: LineState | null; idx: string | null; margin: string | null; max_rate: string | null; deposit: string | null; asked_by: string | null; asked: Day; checks: unknown }
 export const LINE = "select l.*, c.name borrower, c.kind = 'person' person from credit_line l join customer c on c.id = l.customer";
 export const KIND_WORD = { business: "Business line", home: "Home equity line", overdraft: "Overdraft line" } as const;
 export async function getLine(c: Ctx, line: string): Promise<LineRow> {
@@ -56,7 +58,10 @@ async function lineGap(c: Ctx, acct: string, amount: Cents): Promise<{ line: Lin
   if (await blockOn(c, acct, "in") || await blockOn(c, acct, "out")) return null;
   // Money that the account is below zero, or must keep, counts in the gap too.
   const gap = short + Math.max(0, d.held + d.min_balance - d.balance);
-  return gap > lineFree(l.terms, l.state) ? null : { line: l, gap };
+  if (gap > lineFree(l.terms, l.state)) return null;
+  // The same test as at the window: a line that may not pay out does not cover a payment either.
+  try { await mayDraw(c, l, gap); } catch (e) { if (e instanceof RuleError) return null; throw e; }
+  return { line: l, gap };
 }
 /** True when the line has room for this payment. Nothing is drawn. */
 export const lineRoom = async (c: Ctx, acct: string, amount: Cents): Promise<boolean> => (await lineGap(c, acct, amount)) !== null;
@@ -226,12 +231,12 @@ export const HOME_REASONS: Record<string, string> = {
   "max-rate": "The rate reached the highest rate in the agreement.",
 };
 export const HOME_REASONS_ES: Record<string, string> = {
-  value: "El valor de la casa bajÃ³ mucho por debajo del valor usado para la lÃ­nea.",
+  value: "El valor de la casa bajó mucho por debajo del valor usado para la línea.",
   finances: "Un gran cambio en su dinero hace probable que no pueda pagar.",
-  default: "No se cumpliÃ³ un deber importante del contrato.",
-  government: "Una acciÃ³n del gobierno nos impide cobrar la tasa acordada o daÃ±a nuestro gravamen sobre la casa.",
-  regulator: "Nuestro regulador nos dijo que prestar mÃ¡s no serÃ­a seguro.",
-  "max-rate": "La tasa llegÃ³ a la tasa mÃ¡s alta del contrato.",
+  default: "No se cumplió un deber importante del contrato.",
+  government: "Una acción del gobierno nos impide cobrar la tasa acordada o daña nuestro gravamen sobre la casa.",
+  regulator: "Nuestro regulador nos dijo que prestar más no sería seguro.",
+  "max-rate": "La tasa llegó a la tasa más alta del contrato.",
 };
 const why = (l: LineRow, reason: string | undefined): string => {
   if (l.kind !== "home") return reason ?? "Our review of the line.";
@@ -240,6 +245,14 @@ const why = (l: LineRow, reason: string | undefined): string => {
   return say;
 };
 const state = (l: LineRow): LineState => { if (!l.state || l.state.status !== "open" && l.state.status !== "lost") throw new RuleError(`Credit line ${l.id} is not open.`); return l.state; };
+
+/** What protects a line must be worth enough for all that it secures; less needs a written exception, as for a loan. A deposit must hold all of it. */
+async function coveredEnough(c: Ctx, line: string, limit: Cents, exception: string | undefined): Promise<void> {
+  await heldEnough(c.q, line, limit);
+  if (!(await tooLittleCover(c.q, line, limit))) return;
+  if (!exception) throw new RuleError(`This is outside our policy. ${BREACH.value}. Write an exception with a reason, or say no.`);
+  await c.q.query("update app_file set exceptions = exceptions || $2::jsonb where loan = $1", [line, JSON.stringify([{ what: "value", why: exception }])]);
+}
 
 export const lineCommands: Commands = {
   "line.ask": def({
@@ -277,7 +290,7 @@ export const lineCommands: Commands = {
     },
   }),
   "line.decide": def({
-    title: "Say yes or no to a credit line", who: BOSSES, input: z.strictObject({ line: id, yes: z.boolean(), why: text.optional(), reasons: z.array(z.string().max(40)).min(1).max(4).optional() }),
+    title: "Say yes or no to a credit line", who: BOSSES, input: z.strictObject({ line: id, yes: z.boolean(), why: text.optional(), exception: text.optional(), reasons: z.array(z.string().max(40)).min(1).max(4).optional() }),
     run: async (c, x) => {
       const l = await getLine(c, x.line);
       if (l.status !== "asked") throw new RuleError("This line was decided before.");
@@ -295,6 +308,7 @@ export const lineCommands: Commands = {
       mustPass(checks);
       await mayApprove(c, { id: l.id, customer: l.customer, own_part: terms.limit, asked_by: l.asked_by });
       if (noPeer(checks)) await reasonAndBoard(c, l.id, l.id, x.why);
+      await coveredEnough(c, l.id, terms.limit, x.exception);
       if (l.kind === "overdraft" && (await one(c.q, "select 1 from credit_line where deposit = $1 and status = 'open' and kind = 'overdraft'", [l.deposit]))) throw new RuleError("That account has an overdraft line already.");
       await c.q.query("update credit_line set terms = $2, checks = $3 where id = $1", [l.id, terms, JSON.stringify(checks)]);
       await save(c, l, openLine(terms));
@@ -309,7 +323,7 @@ export const lineCommands: Commands = {
     title: "Take money from a credit line", who: TELLERS, input: z.strictObject({ line: id, amount: amountIn, to: from }),
     run: async (c, x) => {
       const l = await getLine(c, x.line), s = state(l);
-      await readyToDraw(c, l, x.amount);
+      await mayDraw(c, l, x.amount);
       let dest: string;
       if (x.to === "cash") dest = await cashOf(c);
       else { const d = await getDeposit(c, x.to); if (d.customer !== l.customer || d.type === "certificate") throw new RuleError("Choose a checking or savings account of the borrower."); dest = x.to; }
@@ -340,7 +354,7 @@ export const lineCommands: Commands = {
     },
   }),
   "line.limit": def({
-    title: "Change the limit of a line", who: LENDERS, input: z.strictObject({ line: id, limit: amountIn, reason: text.optional() }), second: () => "A new limit needs a second person.",
+    title: "Change the limit of a line", who: LENDERS, input: z.strictObject({ line: id, limit: amountIn, reason: text.optional(), exception: text.optional() }), second: () => "A new limit needs a second person.",
     run: async (c, x) => {
       const l = await getLine(c, x.line), s = state(l);
       if (x.limit > s.limit) {
@@ -350,14 +364,14 @@ export const lineCommands: Commands = {
         // The one who says yes is the second person, so that person's limit counts. The command waits until then, so nothing is asked of the maker.
         const by = (await one<{ decided_by: string | null }>(c.q, "select decided_by from command where key = $1", [c.command]))?.decided_by;
         if (by) await mayApprove({ ...c, staff: by }, { id: l.id, customer: l.customer, own_part: x.limit, asked_by: c.staff }, `${l.id} limit ${x.limit}`);
-        if (l.kind === "home") await floodReady(c, l.id, x.limit - s.limit);
+        // A higher limit of a home line waits for the signature, so that its own time to cancel cannot stand in for the line's.
+        if (consumerHome(l) && !(await fileOf(c.q, l.id))?.signed) throw new RuleError("Record the signed agreement of this home line before its limit goes up.");
+        await floodReady(c, l.id, x.limit - s.limit);
+        await coveredEnough(c, l.id, x.limit, x.exception);
       }
-      const reason = x.limit < s.limit ? why(l, x.reason) : "";
+      const was = s.limit, reason = x.limit < was ? why(l, x.reason) : "";
       await move(c, l, { type: "limit", day: s.day, limit: x.limit }, GL.fed, { kind: "loan-change", memo: `Line ${l.id}` });
-      if (x.limit > s.limit && consumerHome(l)) {
-        await c.q.query("update credit_line set raised = $2 where id = $1", [l.id, { from: l.raised ? Math.min(l.raised.from, s.limit) : s.limit, day: c.day }]);
-        await cancelPaper(c, l, "raise", x.limit);
-      }
+      if (x.limit > was) await startRight(c, l, "raise", { limit: x.limit, limitFrom: was });
       const lang = await langOf(c.q, l.customer);
       await write(c, ({ es }) => ({ customer: l.customer, kind: "line", about: l.id, title: es ? `Nuevo límite de la línea ${l.id}` : `New limit for line ${l.id}`, body: [es ? `Desde el ${c.day} el límite es ${money(x.limit)}. ${reason}` : `From ${c.day} the limit is ${money(x.limit)}. ${reason}`] }), lang);
       return { line: l.id };
@@ -371,7 +385,7 @@ export const lineCommands: Commands = {
       const top = ruleOn(await loadRules(c.q, c.bank.cfg.kind), "top-rate", c.bank.cfg.kind, c.day);
       if (top && Number(x.rate) > Number(top.value)) throw new RuleError(`The law does not allow this. The highest rate is ${top.value}%.`);
       // A new rate for an insider must pass the same test as the first one.
-      if (await isInsider(c, l.customer)) mustPass((await testLoan(c, { customer: l.customer, ownPart: 0, rate: x.rate, id: l.id })).filter((f) => f.id === "insider-terms"));
+      if ((await insidersOn(c, l.customer, l.id)).length) mustPass((await testLoan(c, { customer: l.customer, ownPart: 0, rate: x.rate, id: l.id, rateOnly: true })).filter((f) => f.id === "insider-terms"));
       const military = await lineCap(c, l.id);
       if (military !== null && Number(x.rate) > Number(military)) throw new RuleError(`The law does not allow this. This borrower is protected for military service, so the rate can be at most ${military}% (50 USC 3937).`);
       await move(c, l, { type: "rate", day: s.day, rate: x.rate }, GL.fed, { kind: "loan-change", memo: `New rate, line ${l.id}` });
@@ -379,19 +393,38 @@ export const lineCommands: Commands = {
     },
   }),
   "line.cancel": def({
-    title: "Cancel a home equity line in the time to cancel", who: LENDERS, input: z.strictObject({ line: id, why: text }),
+    title: "A borrower or owner cancels in the time to cancel", who: LENDERS, input: z.strictObject({ line: id, why: text, by: id.optional() }),
     run: async (c, x) => {
       const l = await getLine(c, x.line), s = state(l);
       if (!consumerHome(l)) throw new RuleError("Only a home equity line of a person has a right to cancel.");
-      if (s.principal > 0 || (await one(c.q, "select 1 from line_event where line = $1 and type = 'draw'", [l.id]))) throw new RuleError("Money was taken from this line, so it cannot be canceled here. Close it instead.");
-      // The time has not started while a paper is missing or the agreement is not signed.
-      const last = await lastCancelDay(c, l).catch((e: unknown) => { if (e instanceof RuleError) return null; throw e; });
-      if (last !== null && c.day > last) throw new RuleError(`The time to cancel ended on ${last}. Close the line instead.`);
-      await move(c, l, { type: "close", day: s.day }, GL.fed, { kind: "loan-change", memo: `Line ${l.id} canceled by the borrower` });
-      await c.q.query("update app_file set cancel_by = 'customer', cancel_note = $2, canceled = $3 where loan = $1", [l.id, x.why, c.day]);
-      await releaseDeposits(c, l.id);
-      for (const kind of ["line-application", "line-opening", "line-agreement", "right-to-cancel"]) await finishTask(c, "origination", `${kind}-${l.id}`);
-      return { line: l.id, status: "closed" };
+      // One owner who cancels stops it for all (12 CFR 1026.15(a)(4)).
+      if (x.by && !(await homeOwners(c, l)).includes(x.by)) throw new RuleError("Only the borrower or an owner of the home can cancel.");
+      const signed = !!(await fileOf(c.q, l.id))?.signed, open: Awaited<ReturnType<typeof rightsOf>> = [];
+      // The time has not started while a paper is missing, so the right is still open then.
+      for (const r of await rightsOf(c, l.id)) {
+        const last = await lastDayOf(c, l, r).catch((e: unknown) => { if (e instanceof RuleError) return null; throw e; });
+        if (last === null || c.day <= last) open.push(r);
+      }
+      const done = (n: number | null): Promise<unknown> => c.q.query("update line_right set canceled = $3, canceled_by = $4 where line = $1 and ($2::int is null or n = $2) and canceled is null", [l.id, n, c.day, x.by ?? l.customer]);
+      const tasks = (kinds: string[]): Promise<unknown> => Promise.all(kinds.map((kind) => finishTask(c, "origination", `${kind}-${l.id}`)));
+      if (!signed || open.some((r) => r.what === "open")) {
+        if (s.principal > 0 || (await one(c.q, "select 1 from line_event where line = $1 and type = 'draw'", [l.id]))) throw new RuleError("Money was taken from this line, so it cannot be canceled here. Close it instead.");
+        await move(c, l, { type: "close", day: s.day }, GL.fed, { kind: "loan-change", memo: `Line ${l.id} canceled by the borrower` });
+        await done(null);
+        await c.q.query("update app_file set cancel_by = 'customer', cancel_note = $2, canceled = $3 where loan = $1", [l.id, x.why, c.day]);
+        await releaseDeposits(c, l.id);
+        for (const t of await many<{ id: number }>(c.q, "select co.id from pledge p join collateral co on co.id = p.collateral where p.loan = $1 and co.kind in ('house','land') and co.released is null", [l.id])) await dropClaim(c, t.id, l.id);
+        await tasks(["line-application", "line-opening", "line-agreement", "right-to-cancel"]);
+        return { line: l.id, status: "closed" };
+      }
+      const r = open.at(-1);
+      if (!r) throw new RuleError("The time to cancel has ended. Close the line or change its limit instead.");
+      // Only what is new is canceled: the higher limit goes back, or the new claim on a home ends. No reason of ours is written.
+      if (r.what === "raise" && s.limit > r.limit_from!) await move(c, l, { type: "limit", day: s.day, limit: r.limit_from! }, GL.fed, { kind: "loan-change", memo: `Higher limit of line ${l.id} canceled by the borrower` });
+      if (r.what === "house") await dropClaim(c, r.collateral!, l.id);
+      await done(r.n);
+      if (open.length === 1) await tasks(["right-to-cancel"]);
+      return { line: l.id, status: "open", canceled: r.what };
     },
   }),
   "line.waive": def({

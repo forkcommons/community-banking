@@ -147,7 +147,7 @@ create function still_customer(p text) returns boolean language plpgsql stable a
   return exists (select 1 from deposit where customer = p and status = 'open')
     or exists (select 1 from deposit_owner o join deposit d on d.id = o.deposit where o.customer = p and d.status = 'open')
     or exists (select 1 from loan where customer = p and status in ('asked','approved','active'))
-    or exists (select 1 from app_party a join loan l on l.id = a.loan where a.customer = p and l.status in ('asked','approved','active'))
+    or exists (select 1 from app_party a join debt l on l.id = a.loan where a.customer = p and l.status in ('asked','approved','active'))
     or exists (select 1 from credit_line where customer = p and status in ('asked','open'))
     or exists (select 1 from cust_actor where (agent = p or customer = p) and ended is null and (until is null or until >= (select day from bank_day)))
     or exists (select 1 from box where renter = p and status = 'rented')
