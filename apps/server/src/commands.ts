@@ -74,7 +74,7 @@ async function finish(c: Ctx, d: Def<object>, input: object, key: string, type: 
   await q.query("savepoint work");
   let status: Outcome["status"] = "done", result: object | null = null, error: string | null = null;
   try {
-    await notOwn(q, c.staff, input);
+    await notOwn(q, c.staff, input, type);
     const changed = await watch(c, type, input);
     result = await d.run(c, input);
     await changed();
@@ -114,7 +114,7 @@ export async function decide(bank: Bank, staff: { id: string; role: Role }, key:
     if (r.made_by === "online") delete full["online"];
     const c: Ctx = { q, bank, day, staff: r.made_by, command: key };
     if (yes) {
-      try { await notOwn(q, staff.id, r.input); } catch (e) { if (e instanceof RuleError) throw new BadRequest(e.message, 403); throw e; }
+      try { await notOwn(q, staff.id, r.input, r.type); } catch (e) { if (e instanceof RuleError) throw new BadRequest(e.message, 403); throw e; }
       if (r.type === "ach.receive" && (await ownInFile(q, staff.id, String(full["content"])))) throw new BadRequest("The file moves money on your own account. Another person must say yes.", 403);
       // A yes is worth only as much as the limit of the person who says it.
       const need = await neededBy(q, r.type, full);

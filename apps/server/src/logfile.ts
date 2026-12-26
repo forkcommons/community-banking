@@ -1,12 +1,15 @@
 // A second copy of the action log and the look log, outside the database. Each line holds the fingerprint of the line before it,
 // so a line that someone changes or takes out in the middle is found. The folder comes from CB_LOG_DIR. Without it, nothing is written.
-// Names and addresses stay out: the database has them. Numbers of customers, accounts and amounts are in.
+// Names, addresses and words that people type stay out: the database has them. Numbers of customers, accounts and amounts are in.
 import { appendFileSync, chmodSync, closeSync, fstatSync, mkdirSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { sha256 } from "./secrets.ts";
 
 const TAIL = 65_536, KEPT_OUT = /^(name|holder|borrower|address|phone|email|born|why|memo|note|title|body|content|data|password|old)$/;
-const scrub = (x: unknown): unknown => Array.isArray(x) ? x.map(scrub) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, KEPT_OUT.test(k) && v !== null ? "(kept out)" : scrub(v)]))
+/** Fields where people type, in which a name or an address can stand. A number of a record or a short code in them stays. */
+const TYPED = /^(text|subject|summary|reason|answer|what|executor|payee|lawyer|calledBy|people|narrative|who|with|visitor|lender|by|insuredBy|valuedBy|propertyStreet|propertyCity|propertyZip|toldTo|happened|earlier|fairWhy|exitPlan)$/;
+const CODE = /^([A-Z]{1,3}-\d+|R\d\d|\d+(\.\d+)?)$/;
+const scrub = (x: unknown): unknown => Array.isArray(x) ? x.map(scrub) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, KEPT_OUT.test(k) && v !== null || TYPED.test(k) && typeof v === "string" && v !== "" && !CODE.test(v) ? "(kept out)" : scrub(v)]))
   // A reason for a look is typed by hand and may name a person. Only the number before it stays.
   : typeof x === "string" ? x.replace(/^((?:[A-Z]-\d+|(?:entry|certificate) \S+)): .*$/s, "$1") : x;
 const parses = (line: string): { prev?: unknown; after_half?: boolean } | null => { try { return JSON.parse(line) as { prev?: unknown }; } catch { return null; } };

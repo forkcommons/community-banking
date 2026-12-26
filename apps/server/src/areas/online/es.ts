@@ -213,7 +213,9 @@ const WORDS: [string, string][] = [
 ];
 
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const ROWS = WORDS.map(([en, es]) => ({ re: new RegExp(`^${en.split(/\{\d\}/).map(esc).join("([\\s\\S]*?)")}$`), slots: [...en.matchAll(/\{(\d)\}/g)].map((m) => Number(m[1])), es, fixed: en.replace(/\{\d\}/g, "").length }))
+/** Only these sentences hold another sentence of the program in a part. In all others a part is a name, a number or typed words, and stays. */
+const HOLDS_A_SENTENCE = new Set(["Saved. {0}", "Line {0}: {1}"]);
+const ROWS = WORDS.map(([en, es]) => ({ nested: HOLDS_A_SENTENCE.has(en), re: new RegExp(`^${en.split(/\{\d\}/).map(esc).join("([\\s\\S]*?)")}$`), slots: [...en.matchAll(/\{(\d)\}/g)].map((m) => Number(m[1])), es, fixed: en.replace(/\{\d\}/g, "").length }))
   // The sentence with the most fixed words is tried first, so that "Pay loan {0}" comes before "Pay {0}".
   .sort((a, b) => b.fixed - a.fixed);
 
@@ -223,8 +225,7 @@ export function known(lang: Lang, english: string): string | null {
   for (const r of ROWS) {
     const m = r.re.exec(english);
     if (!m) continue;
-    // A part that is itself a known sentence is turned into Spanish too.
-    return r.es.replace(/\{(\d)\}/g, (_, n: string) => { const part = m[r.slots.indexOf(Number(n)) + 1] ?? ""; return known("es", part) ?? part; });
+    return r.es.replace(/\{(\d)\}/g, (_, n: string) => { const part = m[r.slots.indexOf(Number(n)) + 1] ?? ""; return r.nested ? known("es", part) ?? part : part; });
   }
   return null;
 }
@@ -234,12 +235,20 @@ export const UNKNOWN_ERROR = "Esto no funcionó. Por favor, llámenos.";
 export const sayError = (lang: Lang, english: string): string => known(lang, english) ?? UNKNOWN_ERROR;
 
 // The fields of an answer that hold words of the program. `status` is a code that the screen reads, so it is not here.
-const FIELDS = new Set(["error", "message", "notice", "state", "phone", "subject", "text", "memo", "disclosure", "what", "name"]);
-/** An answer of an online route, with its words in the language. What people typed is not in the dictionary and stays. */
+const FIELDS = new Set(["error", "message", "notice", "state", "phone", "subject", "text", "memo", "disclosure", "what"]);
+/** A memo is often typed by staff, so only a whole fixed sentence is turned into Spanish there. */
+const FIXED = new Map(WORDS.filter(([en]) => !en.includes("{")));
+/** An answer of an online route, with its words in the language. What people typed stays as they typed it. */
 export function translate(lang: Lang, value: unknown, field = ""): unknown {
   if (lang !== "es") return value;
-  if (typeof value === "string") return field === "error" ? sayError(lang, value) : FIELDS.has(field) ? say(lang, value) : value;
+  if (typeof value === "string") return field === "error" ? sayError(lang, value) : field === "memo" ? FIXED.get(value) ?? value : FIELDS.has(field) ? say(lang, value) : value;
   if (Array.isArray(value)) return value.map((x) => translate(lang, x, field));
-  if (value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, translate(lang, v, k)]));
+  if (value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype) {
+    const o = value as Record<string, unknown>;
+    // A message that a person wrote, from the customer or from the bank, stays as written.
+    if (o["kind"] === "message") return o;
+    // The one name that the program writes: the label of a loan.
+    return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, k === "name" && typeof v === "string" && String(o["id"]).startsWith("L-") ? say(lang, v) : translate(lang, v, k)]));
+  }
   return value;
 }

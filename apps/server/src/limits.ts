@@ -124,21 +124,67 @@ export async function ownInFile(q: Q, staff: string, content: string): Promise<b
 
 /** The customer records of staff, with everyone that counts together with them. */
 export const staffAccounts = async (q: Q): Promise<{ id: string; name: string }[]> => many(q, "select c.id, c.name from customer c where coalesce(c.linked_to, c.id) in (select coalesce(k.linked_to, k.id) from staff s join customer k on k.id = s.customer)");
-/** Stops a person from working on their own money. It looks for customer, account, loan and entry numbers in the input. */
-export async function notOwn(q: Q, staff: string, input: unknown): Promise<void> {
+/** Every table whose own number is written like X-00012, with the customers it belongs to. $2 is the list of numbers in the input. */
+const OWNED_BY_NUMBER = [
+  "select unnest($2::text[])",
+  ...["deposit", "loan", "credit_line", "escrow", "taken", "dispute", "complaint", "card_dispute", "card_credit_app", "pay_payee", "pay_plan", "pay_wire", "pay_instant", "pay_payment", "online_user"].map((t) => `select customer from ${t} where id = any($2)`),
+  "select customer from deposit_owner where deposit = any($2)",
+  "select d.customer from card k join deposit d on d.id = k.deposit where k.id = any($2)",
+  "select o.customer from card k join deposit_owner o on o.deposit = k.deposit where k.id = any($2)",
+  "select renter from box where id = any($2)", "select customer from box_renter where box = any($2)",
+  "select l.customer from rate_offer r join loan l on l.id = r.loan where r.id = any($2)",
+];
+/** The customers of the accounts that a query names: the holder and the other owners. */
+const owners = (accounts: string): string => `select customer from deposit where id in (${accounts}) union select customer from deposit_owner where deposit in (${accounts})`;
+const ofLoan = (loans: string): string => `select customer from loan where id in (${loans}) union select customer from credit_line where id in (${loans})`;
+const byAccount = (table: string): string => owners(`select deposit from ${table} where id = any($1)`);
+const column = (table: string): string => `select customer from ${table} where id = any($1)`;
+/** Inputs that name a thing by a plain number: the name of the field, or "command:field" where one name means several things. $1 is the numbers. */
+const OWNED_BY_FIELD: Record<string, string> = {
+  entry: column("entry"),
+  collateral: `select owner from collateral where id = any($1) union ${ofLoan("select loan from pledge where collateral = any($1)")}`,
+  client: byAccount("trust_client"), signer: byAccount("signer"), repeat: byAccount("ach_repeat"), permission: byAccount("ach_auth"), stop: byAccount("check_stop"),
+  transfer: byAccount("transfer"), auth: byAccount("card_auth"), auths: byAccount("card_auth"), final: byAccount("card_auth"),
+  apply: column("online_apply"), company: column("ach_company"), letter: column("letter"), paper: column("document"), check: column("check_item"), alert: column("alert"), ctr: column("ctr"), sar: column("sar"),
+  fraud: `${column("fraud")} union ${byAccount("fraud")}`,
+  drop: `${column("night_drop")} union ${byAccount("night_drop")}`,
+  actor: `${column("cust_actor")} union select agent from cust_actor where id = any($1)`,
+  "check.decide:item": byAccount("on_us"), "payment.decide:item": byAccount("ach_decision"),
+  "escrow.item.edit:item": "select e.customer from escrow_item i join escrow e on e.id = i.escrow where i.id = any($1)",
+  "escrow.item.end:item": "select e.customer from escrow_item i join escrow e on e.id = i.escrow where i.id = any($1)",
+  "paper.get:paper": ofLoan("select loan from loan_paper where id = any($1)"),
+  "bureau.resolve:dispute": ofLoan("select loan from bureau_dispute where id = any($1)"),
+  "case.decide:case": column("case_file"),
+  "hold.release:hold": byAccount("hold"), "block.release:block": byAccount("block"), "order.lift:order": byAccount("cust_order"), "order.notice:order": byAccount("cust_order"), "order.pay:order": byAccount("cust_order"),
+  "statement.send:statement": column("statement"), "batch.send:batch": "select c.customer from ach_batch b join ach_company c on c.id = b.company where b.id = any($1)",
+  "batch.cancel:batch": "select c.customer from ach_batch b join ach_company c on c.id = b.company where b.id = any($1)",
+};
+/** Stops a person from working on their own money. It looks for every number in the input that belongs to a customer. */
+export async function notOwn(q: Q, staff: string, input: unknown, type = ""): Promise<void> {
   const mine = await one<{ root: string }>(q, "select coalesce(k.linked_to, k.id) root from staff s join customer k on k.id = s.customer where s.id = $1", [staff]);
   if (!mine) return;
-  const ids: string[] = [], entries: number[] = [];
+  const ids: string[] = [], accounts: string[] = [], numbers = new Map<string, number[]>(), inFile: [number, number][] = [];
   const walk = (x: unknown, key = ""): void => {
-    if (typeof x === "string") { const found = /^([CAL]-\d{4,10})(\s|$)/.exec(x); if (found) ids.push(found[1]!); }
-    else if (typeof x === "number") { if (key === "entry") entries.push(x); }
-    else if (x && typeof x === "object") for (const [k, v] of Object.entries(x)) walk(v, k);
+    if (typeof x === "string") {
+      const found = /^([A-Z]{1,3}-\d{1,10})(\s|$)/.exec(x); if (found) ids.push(found[1]!);
+      // The number of an account, and the number of a bank check.
+      if (key === "account" || key === "number") accounts.push(x);
+    } else if (typeof x === "number") {
+      const sql = OWNED_BY_FIELD[`${type}:${key}`] ?? OWNED_BY_FIELD[key];
+      if (sql) numbers.set(sql, [...(numbers.get(sql) ?? []), x]);
+    } else if (Array.isArray(x)) { for (const v of x) walk(v, key); } else if (x && typeof x === "object") {
+      const o = x as Record<string, unknown>;
+      if (typeof o["file"] === "number" && typeof o["n"] === "number") inFile.push([o["file"], o["n"]]);
+      for (const [k, v] of Object.entries(o)) walk(v, k);
+    }
   };
   walk(input);
-  if (!ids.length && !entries.length) return;
-  const hit = await one(q, `select 1 from customer c where coalesce(c.linked_to, c.id) = $1 and c.id in (
-    select unnest($2::text[]) union select customer from deposit where id = any($2) union select customer from deposit_owner where deposit = any($2)
-    union select customer from loan where id = any($2) union select customer from entry where id = any($3::bigint[]))`, [mine.root, ids, entries]);
+  const own = async (sql: string, list: unknown[]): Promise<boolean> => !!(await one(q, `select 1 from customer c where coalesce(c.linked_to, c.id) = $2 and c.id in (${sql}) limit 1`, [list, mine.root]));
+  let hit = false;
+  if (ids.length) hit = !!(await one(q, `select 1 from customer c where coalesce(c.linked_to, c.id) = $1 and c.id in (${OWNED_BY_NUMBER.join(" union ")}) limit 1`, [mine.root, ids]));
+  for (const [sql, list] of numbers) hit ||= await own(sql, list);
+  if (accounts.length) hit ||= await own(`${owners("select id from deposit where number = any($1)")} union select buyer from bank_check where number = any($1) union ${owners("select from_account from bank_check where number = any($1)")}`, accounts);
+  for (const [file, n] of inFile) hit ||= !!(await one(q, `select 1 from customer c where coalesce(c.linked_to, c.id) = $1 and c.id in (${owners("select d.id from ach_item i join deposit d on d.number = i.account where i.file = $2 and i.n = $3")}) limit 1`, [mine.root, file, n]));
   if (hit) throw new RuleError("This is your own money, or money that counts together with it. Another person must do this.");
 }
 
