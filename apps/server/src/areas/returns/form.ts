@@ -81,6 +81,14 @@ class Calc {
   }
   /** Those of them that still need a place written down. */
   noPlace(): NoPlace[] { return this.homeItems().filter((l) => l.principal > 0 && !this.first.has(l.id) && !this.junior.has(l.id)).map(({ id, purpose }) => ({ id, purpose })); }
+  /** Late or stopped home loans of one place, or null when one of those that count has no place written down. A part of a partner's loan never counts as stopped. */
+  homeLate(junior: boolean, a: number, b: number, stopped?: boolean): { cents: Cents; count: number } | null {
+    const own = this.active().filter((l) => { const n = daysLate(l.state!); return loanGroup(l.purpose) === "home" && n >= a && n <= b && (stopped === undefined || l.state!.stopped === stopped); }).map((l) => ({ id: l.id, principal: this.own(l) }));
+    const all = [...own, ...(stopped === true ? [] : this.bought.filter((x) => loanGroup(x.purpose) === "home" && x.days_late >= a && x.days_late <= b).map((x) => ({ id: x.id, principal: x.part.principal })))].filter((l) => l.principal > 0);
+    if (all.some((l) => !this.first.has(l.id) && !this.junior.has(l.id))) return null;
+    const ours = all.filter((l) => this.junior.has(l.id) === junior);
+    return { cents: add(ours.map((l) => l.principal)), count: ours.length };
+  }
   /** Home loans by their place on the house, or null when a place is not known. */
   homeLoans(junior: boolean): Cents | null { return this.noPlace().length ? null : add(this.homeItems().filter((l) => this.junior.has(l.id) === junior).map((l) => l.principal)); }
   memberCount = 0; chargeOffs: Cents = 0; recoveries: Cents = 0; chargeOffsGroup = new Map<LoanGroup, Cents>();
@@ -316,15 +324,24 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   otherBorrowDueShort: (c) => borrowDueShort(c.q, "other", at(c)),
 };
 const SPECIAL_SAVINGS = new Set(["club", "youth", "hsa", "ira-traditional", "ira-roth"]);
-const GROUPS: [string, LoanGroup[]][] = [["Farm", ["farm"]], ["HomeFirst", ["home"]], ["Commercial", ["commercial"]], ["Vehicle", ["vehicle"]], ["Consumer", ["personal"]], ["Other", ["other", "otherRE"]]];
+const GROUPS: [string, LoanGroup[]][] = [["Farm", ["farm"]], ["Commercial", ["commercial"]], ["Vehicle", ["vehicle"]], ["Consumer", ["personal"]], ["Other", ["other", "otherRE"]]];
 for (const [name, gs] of GROUPS) {
-  // The books do not keep which lien a home loan has, nor which real estate line a building loan belongs on. A late one is not placed.
-  const unplaced: LoanGroup | null = name === "HomeFirst" ? "home" : name === "Other" ? "otherRE" : null;
+  // The books do not keep which real estate line a building loan belongs on. A late one is not placed.
+  const unplaced: LoanGroup | null = name === "Other" ? "otherRE" : null;
   const stoppedOf = (c: Calc, g: LoanGroup): Cents => add(c.active().filter((l) => loanGroup(l.purpose) === g && l.state!.stopped).map((l) => c.own(l)));
   const placed = (c: Calc, f: (g: LoanGroup) => Cents): Cents | null => (unplaced && f(unplaced) > 0 ? null : add(gs.map(f)));
   F[`late30${name}`] = (c) => placed(c, (g) => c.lateGroup(g, 30, 89, false));
   F[`late90${name}`] = (c) => placed(c, (g) => c.lateGroup(g, 90, 99999, false));
   F[`nonaccrual${name}`] = (c) => placed(c, (g) => stoppedOf(c, g));
+}
+// Home loans are split by their place on the house: still accruing and stopped on the 051, days late on the 5300.
+for (const [place, junior] of [["First", false], ["Junior", true]] as const) {
+  F[`late30Home${place}`] = (c) => c.homeLate(junior, 30, 89, false)?.cents ?? null;
+  F[`late90Home${place}`] = (c) => c.homeLate(junior, 90, 99999, false)?.cents ?? null;
+  F[`nonaccrualHome${place}`] = (c) => c.homeLate(junior, 0, 99999, true)?.cents ?? null;
+  for (const [a, b] of [[30, 59], [60, 89], [90, 179], [180, 359], [360, 99999]] as const) F[`dlHome${place}${a}`] = (c) => c.homeLate(junior, a, b)?.cents ?? null;
+  F[`dlHome${place}Amount`] = (c) => c.homeLate(junior, 30, 99999)?.cents ?? null;
+  F[`dlHome${place}Count`] = (c) => c.homeLate(junior, 30, 99999)?.count ?? null;
 }
 const at = (c: Calc): Day => (c.period < c.day ? c.period : c.day);
 async function curveOf(q: Q): Promise<CurvePoint[]> {
@@ -611,7 +628,7 @@ export function checksFor(form: FormId, map: Record<string, LineResult>, c: Pick
     same("rc-e-checking", "RC-13 checking parts add to total checking", sumRc(["B549","2202","2203"]), rc("2215"), "the checking parts and RC-13 7 column A");
     same("rc-e-savings", "RC-13 savings parts add to total savings and time", sumRc(["B550","2520","2530"]), rc("2385"), "the savings parts and RC-13 7 column C");
     const sumNs = (codes: string[]): number | null => { const xs = codes.map(rc); return xs.some((x) => x === null) ? null : xs.reduce<number>((t, x) => t + x!, 0); };
-    const s30 = sumNs(["3493","C236","1606","K213","K216","5459"]), s90 = sumNs(["3494","C237","1607","K214","K217","5460"]), sNa = sumNs(["3495","C229","1608","K215","K218","5461"]), t30 = rc("1406"), t90 = rc("1407"), tNa = rc("1403");
+    const s30 = sumNs(["3493","C236","C238","1606","K213","K216","5459"]), s90 = sumNs(["3494","C237","C239","1607","K214","K217","5460"]), sNa = sumNs(["3495","C229","C230","1608","K215","K218","5461"]), t30 = rc("1406"), t90 = rc("1407"), tNa = rc("1403");
     out.push({ id: "rc-n", name: "RC-N past due parts fit inside the total loans line", pass: s30 === null || s90 === null || sNa === null || t30 === null || t90 === null || tNa === null ? null : s30 <= t30 && s90 <= t90 && sNa <= tNa, text: `30 to 89 days ${money(s30)} of ${money(t30)}; 90 days or more ${money(s90)} of ${money(t90)}; nonaccrual ${money(sNa)} of ${money(tNa)}.` });
     const oDep = rc("F236"), oUn = rc("5597");
     out.push({ id: "rc-o", name: "Estimated uninsured deposits are not more than total deposits", pass: oDep === null || oUn === null ? null : oUn <= oDep, text: `Uninsured ${money(oUn)} of ${money(oDep)} deposits.` });
@@ -760,7 +777,7 @@ export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, peri
     if (l.how.startsWith("gl:")) v = c.t.get(l.how.slice(3)) ?? 0;
     else if (l.how.startsWith("fn:")) { const fn = F[l.how.slice(3)]; if (!fn) throw new Error(`There is no way to work out ${l.code}: ${l.how}`); v = await fn(c); }
     else throw new Error(`There is no way to work out ${l.code}: ${l.how}`);
-    const ask = v === null && /^fn:(rcHome|cuLoansHome)/.test(l.how) ? c.noPlace() : [];
+    const ask = v === null && /^fn:(rcHome|cuLoansHome|dlHome|late30Home|late90Home|nonaccrualHome)/.test(l.how) ? c.noPlace() : [];
     if (ask.length) lines.push({ ...base, why: `write down the place for these loans: ${ask.slice(0, 8).map((x) => x.id).join(", ")}${ask.length > 8 ? ` and ${ask.length - 8} more` : ""}`, state: "unknown", value: null });
     else if (v === null) lines.push({ ...base, why: l.why ?? "we do not have this", state: "unknown", value: null });
     else {

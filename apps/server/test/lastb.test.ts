@@ -585,3 +585,34 @@ test("a credit union with a farm loan can finish the 5300 loan check", async () 
     await clean(x);
   } finally { await x.pool.end(); }
 });
+
+test("late and stopped home loans land on the first or junior line that was written down", async () => {
+  const x = await bank("pll", "bank", "2026-12-28");
+  try {
+    const who = await customer(x, "Late Person", "person"), acct = await open(x, who, "checking", 100_000);
+    const home = async (amount: number, dueDay: number, place: string): Promise<string> => {
+      const l = await loan(x, who, { purpose: "Home", amount, dueDay });
+      await ok(x, "lender", "loan.fund", { loan: l, to: acct });
+      await ok(x, "lender", "home.place", { loan: l, place });
+      return l;
+    };
+    const oldFirst = await home(1_000_000, 1, "first");
+    await home(2_000_000, 1, "junior");
+    await until(x, "2027-04-15");
+    await home(400_000, 20, "first");
+    await home(800_000, 20, "junior");
+    await until(x, "2027-07-01");
+    const made = async (f: "051" | "5300") => buildReport(x.pool, x, await dayOf(x), f, "2027-06-30");
+    const bankRep = await made("051"), cuRep = await made("5300");
+    const v = (codes: string[], rep = bankRep): (number | null)[] => codes.map((c) => lineOf(rep, c).value);
+    assert.deepEqual(v(["RCON C236", "RCON C237", "RCON C229"]), [400_000, 0, 1_000_000], "first: 30 to 89, 90 and more, stopped");
+    assert.deepEqual(v(["RCON C238", "RCON C239", "RCON C230"]), [800_000, 0, 2_000_000], "junior");
+    assert.deepEqual(v(["DL0057", "DL0058", "DL0059", "DL0062", "DL0063"], cuRep), [400_000, 0, 1_000_000, 1_400_000, 2]);
+    assert.deepEqual(v(["DL0064", "DL0065", "DL0066", "DL0069", "DL0070"], cuRep), [800_000, 0, 2_000_000, 2_800_000, 2]);
+    assert.notEqual(bankRep.checks.find((c) => c.id === "rc-n")!.pass, false);
+    await x.pool.query("delete from home_place where id = $1", [oldFirst]);
+    const without = await made("051");
+    assert.deepEqual(v(["RCON C229", "RCON C230", "RCON C236"], without), [null, null, 400_000], "only the lines that a loan without a place could belong to are unknown");
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
