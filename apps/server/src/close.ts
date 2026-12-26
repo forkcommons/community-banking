@@ -10,10 +10,13 @@ import { addEvent, guaranteed, LOAN, moveLoan, payPartners, saveLoan } from "./l
 import { coverFromLine } from "./areas/plans/lines.ts";
 import type { LoanRow } from "./loans.ts";
 import { AREAS } from "./registry.ts";
+import { holdBack, noteHeld } from "./areas/letters/backup.ts";
 import { addTask, blockOn } from "./shared.ts";
 
+/** Kinds of account whose interest does not go on a Form 1099-INT: clients' money, retirement and health savings. */
+export const NOT_ON_1099 = "select i.product from product_info i where i.trust or i.ira is not null or i.template = 'hsa'";
 export async function notePaid(c: Ctx, deposits: string[], amounts: Cents[]): Promise<void> {
-  await c.q.query("insert into interest_paid select d, $1, a from unnest($2::text[], $3::bigint[]) x(d, a) where a <> 0 on conflict (deposit, year) do update set amount = interest_paid.amount + excluded.amount", [yearOf(c.day), deposits, amounts]);
+  await c.q.query(`insert into interest_paid select x.d, $1, x.a from unnest($2::text[], $3::bigint[]) x(d, a) join deposit k on k.id = x.d where x.a <> 0 and k.product not in (${NOT_ON_1099}) on conflict (deposit, year) do update set amount = interest_paid.amount + excluded.amount`, [yearOf(c.day), deposits, amounts]);
 }
 
 export async function closeDay(c: Ctx): Promise<object> {
@@ -86,9 +89,9 @@ async function nightOnLoans(c: Ctx, next: Day): Promise<number> {
   return late;
 }
 async function nightOnDeposits(c: Ctx, monthEnd: boolean): Promise<void> {
-  const rows = await many<{ id: string; product: string; balance: Cents; accrued: string; rate: string | null; trust: boolean; ira: string | null; template: string }>(c.q, `select d.id, d.product, -a.balance balance, d.accrued, d.rate, coalesce(i.trust, false) trust, i.ira, coalesce(i.template, '') template
+  const rows = await many<{ id: string; product: string; balance: Cents; accrued: string; rate: string | null; trust: boolean }>(c.q, `select d.id, d.product, -a.balance balance, d.accrued, d.rate, coalesce(i.trust, false) trust
     from deposit d join acct a on a.id = d.id left join product_info i on i.product = d.product where d.status = 'open' order by d.id`);
-  const rates = await ratesByProduct(c.q), ids: string[] = [], left: string[] = [], paid: Cents[] = [], theirs: boolean[] = [], reportable: boolean[] = [];
+  const rates = await ratesByProduct(c.q), ids: string[] = [], left: string[] = [], paid: Cents[] = [], theirs: boolean[] = [];
   let more = 0;
   for (const r of rows) {
     const old = dec(r.accrued), now = old.plus(r.rate === null ? rates.get(r.product)?.night(c.day, r.balance) ?? dec(0) : nightInterest(r.balance, r.rate));
@@ -96,8 +99,6 @@ async function nightOnDeposits(c: Ctx, monthEnd: boolean): Promise<void> {
     const out = monthEnd ? Math.max(0, toCents(now)) : 0;
     // The part of a cent that is left goes with the payment. It does not carry over.
     ids.push(r.id); left.push(out > 0 ? "0" : now.toString()); paid.push(out); theirs.push(!r.trust);
-    // Interest of a retirement account or a health savings account does not go on a Form 1099-INT.
-    reportable.push(!r.trust && r.ira === null && r.template !== "hsa");
   }
   if (more !== 0) await post(c, { kind: "deposit-interest", memo: "One night of deposit interest" }, [[GL.coDeposits, more], [GL.depositInterest, -more]]);
   await c.q.query("update deposit set accrued = x.a from unnest($1::text[], $2::numeric[]) x(id, a) where deposit.id = x.id and deposit.accrued <> x.a", [ids, left]);
@@ -107,7 +108,7 @@ async function nightOnDeposits(c: Ctx, monthEnd: boolean): Promise<void> {
     const away = ids.flatMap((id, i) => (!theirs[i] && paid[i] ? [{ id, amount: paid[i]! }] : [])), sent = add(away.map((x) => x.amount));
     await post(c, { kind: "interest", memo: "Interest for the month" }, [[GL.depositInterest, total], [GL.fed, -sent], ...ids.map((id, i): [string, Cents] => [id, theirs[i] ? -paid[i]! : 0])]);
     for (const x of away) await c.q.query("insert into coltaf_interest values ($1,$2,$3)", [x.id, c.day, x.amount]);
-    await notePaid(c, ids, paid.map((v, i) => (reportable[i] ? v : 0)));
+    await notePaid(c, ids, paid);
   }
 }
 async function nightOnBonds(c: Ctx, monthEnd: boolean, next: Day): Promise<void> {
@@ -149,8 +150,11 @@ async function moveAtEnd(c: Ctx, r: { id: string; customer: string; end_to: stri
   if (!(await one(c.q, "select 1 from deposit d join product p on p.id = d.product where d.id = $1 and d.customer = $2 and d.status = 'open' and p.type <> 'certificate'", [r.end_to, r.customer]))) return false;
   const interest = toCents(dec(r.accrued)), pay = Math.max(0, interest);
   await c.q.query("savepoint move_at_end");
+  let tax = 0;
   try {
-    if (r.balance + pay > 0 || interest !== 0) await post(c, { kind: "close", memo: `Certificate ${r.id} ended. Money moved to ${r.end_to}`, customer: r.customer }, [[r.id, r.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [r.end_to!, -(r.balance + pay)]]);
+    tax = await holdBack(c, r, pay);
+    if (r.balance + pay > 0 || interest !== 0) await post(c, { kind: "close", memo: `Certificate ${r.id} ended. Money moved to ${r.end_to}`, customer: r.customer }, [[r.id, r.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.taxHeld, -tax], [r.end_to!, -(r.balance + pay - tax)]]);
+    await noteHeld(c, r, pay, tax);
   } catch (e) {
     if (!(e instanceof RuleError)) throw e;
     await c.q.query("rollback to savepoint move_at_end");

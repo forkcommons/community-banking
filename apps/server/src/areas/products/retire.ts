@@ -9,6 +9,7 @@ import { many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
 import { openDeposit, source } from "../../work.ts";
 import { addTask, blockOn, finishTask } from "../../shared.ts";
+import { noteTaxDue } from "../letters/backup.ts";
 import { infoOf, ruleNumber, tryMove } from "./common.ts";
 
 export interface IraRow { deposit: string; kind: "traditional" | "roth"; withhold: number; payout_to: string | null; prior_year: number | null; prior_value: Cents | null; customer: string; born: Day | null; holder: string; balance: Cents; opened: Day }
@@ -88,6 +89,7 @@ async function payout(c: Ctx, x: IraRow, amount: Cents, code: string, to: string
   if (to !== "cash") await payoutTarget(c, d.customer, to);
   const entry = await post(c, { kind: "ira-out", memo, customer: d.customer }, [[d.id, amount], [GL.taxHeld, -tax], [to === "cash" ? await cashOf(c) : to, -net]]);
   await record(c, d.id, "out", yearOf(c.day), amount, entry, code, tax);
+  if (tax > 0) await noteTaxDue(c);
   await applyDue(c, x, amount);
   const f = await forced(c.q, x, yearOf(c.day));
   if (!f || f.taken >= f.must) await finishTask(c, "products", x.deposit);

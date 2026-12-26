@@ -80,3 +80,8 @@ export function mustHave(d: DepositRow, amount: Cents, overdraft = false): void 
   if (d.type === "certificate") throw new RuleError("Money in a certificate must stay until it ends. You can close it early for a penalty.");
   if (!canPay(d, amount, overdraft)) throw new RuleError(`Not enough money. ${(available(d) / 100).toFixed(2)} can leave this account today.`);
 }
+/** Tax that is held and not yet sent to the IRS: the part from pay, and the part from interest and retirement money. */
+export async function taxHeld(q: Q): Promise<{ pay: Cents; customers: Cents }> {
+  const r = (await one<{ pay: Cents; all: Cents }>(q, "select coalesce(-sum(l.amount) filter (where e.kind in ('payroll', 'payroll-tax')), 0)::bigint pay, coalesce(-sum(l.amount), 0)::bigint \"all\" from line l join entry e on e.id = l.entry where l.acct = $1", [GL.taxHeld]))!;
+  return { pay: r.pay, customers: r.all - r.pay };
+}

@@ -7,6 +7,7 @@ import { many, one } from "../db.ts";
 import { area } from "../registry.ts";
 import type { PracticeKit } from "../registry.ts";
 import { finishTask, sendLetter } from "../shared.ts";
+import { taxHeld } from "../ledger.ts";
 import type { Ctx } from "../ledger.ts";
 import { askForNumber, nightHold } from "./letters/backup.ts";
 import { complaintCommands, complaintReport } from "./letters/complaints.ts";
@@ -96,7 +97,7 @@ const letterCommands = {
       return { customer: x.customer };
     },
   }),
-  "papers.give": def({
+  "opening.give": def({
     title: "Make an opening paper for a customer", who: [...TELLERS, "operations"], input: z.strictObject({ customer: id, paper: z.enum(PAPERS), product: text.optional() }),
     run: async (c, x) => {
       await needCustomer(c, x.customer);
@@ -126,7 +127,7 @@ const fileKey = z.string().uuid();
 export default area({
   id: "letters",
   commands: { ...letterCommands, ...disputeCommands, ...complaintCommands, ...taxCommands },
-  tables: [["letter_pref", "customer"], ["letter_setting", "key"], ["letter_template", "kind, lang, version"], ["letter_info", "letter"], ["letter_proof", "letter"], ["statement", "id"], ["statement_account", "statement, deposit"], ["statement_sent", "statement"], ["dispute", "id"], ["complaint", "id"], ["tax_form", "id"], ["forgiven_debt", "id"], ["withholding", "id"], ["backup_tax", "id"], ["loan_year", "loan, year"]],
+  tables: [["letter_pref", "customer"], ["letter_setting", "key"], ["letter_template", "kind, lang, version"], ["letter_info", "letter"], ["letter_proof", "letter"], ["statement", "id"], ["statement_account", "statement, deposit"], ["statement_sent", "statement"], ["dispute", "id"], ["complaint", "id"], ["tax_form", "id"], ["forgiven_debt", "id"], ["withholding", "id"], ["backup_tax", "id"], ["home_year", "loan, year"]],
   sequences: ["statement_no", "dispute_no", "complaint_no", "tax_form_no", "forgiven_no", "withhold_no", "backup_no"],
   // A new account of a person: the opening papers. Accounts brought over from an old system got theirs there.
   look: async (c, x) => {
@@ -187,7 +188,7 @@ export default area({
         year, today: day, preview: now.slice(0, 100).map((f) => ({ type: f.type, customer: f.customer, name: f.name, about: f.about, boxes: boxText(f.type, f.boxes) })), counts: TYPES.map((type) => ({ type, n: now.filter((f) => f.type === type).length })),
         made: await many(b.pool, "select f.id, f.type, f.customer, c.name, f.about, f.version, f.letter, f.made from tax_form f join customer c on c.id = f.customer where f.year = $1 order by f.id desc limit 100", [year]),
         held: await many(b.pool, "select w.customer, c.name, w.reason, w.notice_day, w.starts, w.stopped, coalesce((select sum(tax) from backup_tax x where x.customer = w.customer), 0)::bigint tax from withholding w join customer c on c.id = w.customer order by w.stopped is not null, w.id desc limit 100"),
-        unpaid: (await one<{ n: number }>(b.pool, "select coalesce(sum(tax), 0)::bigint n from backup_tax where paid is null"))!.n,
+        unpaid: (await taxHeld(b.pool)).customers,
         forgiven: await many(b.pool, "select f.loan, f.customer, c.name, f.day, f.amount, f.code from forgiven_debt f join customer c on c.id = f.customer order by f.id desc limit 50"),
         files: await many(b.pool, "select key, input->>'type' \"type\", input->>'year' \"year\", coalesce(input->>'corrected', 'false') corrected, made_by from command where type = 'tax.file' and status = 'done' order by made_at desc limit 5"),
       };

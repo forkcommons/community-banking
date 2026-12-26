@@ -290,7 +290,7 @@ test("moving: the sample load shows every mistake, a fixed load works, and the m
 
   // Fix the rows in memory and load into another new empty database.
   const fixed: Record<string, string> = {
-    customers: "id,name,kind,address,tax_last4,since\nC-90001,Ada Oldfield,person,12 Aspen Street Vista Verde,1111,2020-03-04\nC-90002,Ben Oldfield,person,44 River Road Vista Verde,2222,2021-05-06\nC-90003,Cora Main,person,9 Main Street Vista Verde,3333,2022-01-02\nC-90004,Cora Oldfield,person,77 Mesa Lane Vista Verde,4444,2023-07-08\n",
+    customers: "id,name,kind,address,tax_last4,since,tax_number\nC-90001,Ada Oldfield,person,12 Aspen Street Vista Verde,1111,2020-03-04,900001111\nC-90002,Ben Oldfield,person,44 River Road Vista Verde,2222,2021-05-06,900002222\nC-90003,Cora Main,person,9 Main Street Vista Verde,3333,2022-01-02,900003333\nC-90004,Cora Oldfield,person,77 Mesa Lane Vista Verde,4444,2023-07-08,900004444\n",
     accounts: "account_id,customer_id,product,opened\nA-90001,C-90001,checking,2020-03-04\nA-90002,C-90002,savings,2021-05-06\nA-90003,C-90003,checking,2022-01-02\nA-90004,C-90004,savings,2023-07-08\n",
     balances: "account_id,balance,accrued_interest,as_of\nA-90001,2500.00,0.00,2026-10-01\nA-90002,10000.00,0.00,2026-10-01\nA-90003,300.00,0.00,2026-10-01\nA-90004,20.00,0.00,2026-10-01\n",
     loans: "loan_id,customer_id,purpose,principal,rate,payments_left,next_due,due_day,autopay_account\nL-90001,C-90001,Car,5000.00,6,24,2026-11-15,15,A-90001\nL-90002,C-90002,Personal,1200.00,8,12,2026-11-10,10,\nL-90003,C-90001,Personal,1200.00,8,12,2026-11-10,10,\n",

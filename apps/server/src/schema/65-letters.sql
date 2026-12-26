@@ -93,4 +93,4 @@ create sequence backup_no;
 create table backup_tax (id bigint primary key, customer text not null references customer, deposit text not null references deposit, day date not null, interest bigint not null, tax bigint not null check (tax > 0), entry bigint not null references entry, paid date, paid_entry bigint references entry);
 create index on backup_tax (customer, day);
 -- Interest paid on each home loan up to the end of each year, for form 1098.
-create table loan_year (loan text not null references loan, year int not null, interest bigint not null, principal bigint not null, primary key (loan, year));
+create table home_year (loan text not null references loan, year int not null, interest bigint not null, principal bigint not null, primary key (loan, year));

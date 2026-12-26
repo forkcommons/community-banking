@@ -2,7 +2,7 @@
 import { addDays, dayOfMonth, isMonthEnd, routing, writeStatement } from "@cb/engine";
 import type { Kind } from "@cb/engine";
 import { many, one, tx } from "../../db.ts";
-import { post } from "../../ledger.ts";
+import { post, taxHeld } from "../../ledger.ts";
 import type { PracticeKit } from "../../registry.ts";
 import { ourOpen } from "./match.ts";
 import { DUE_DAYS, STEPS } from "./year.ts";
@@ -87,7 +87,7 @@ async function people(k: PracticeKit): Promise<void> {
     if (r?.["request"]) await k.act("demo-manager", "payroll.run.ok", { request: r["request"] }, false);
   }
   if (d === 3) {
-    const held = -(await one<{ balance: number }>(q, "select balance from acct where id = '2340'"))!.balance;
+    const held = (await taxHeld(q)).pay;
     if (held > 0) await k.act("demo-operations", "payroll.taxpay", { amount: held }, false);
   }
 }
