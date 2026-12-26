@@ -10,7 +10,8 @@ import { hide, sha256, show } from "../../secrets.ts";
 import { addDocument, addLetter, addTask, finishTask } from "../../shared.ts";
 import { passed } from "../customers/identity.ts";
 import { code } from "./auth.ts";
-import { commandOf, notify, today, watchers } from "./core.ts";
+import { commandOf, mine, notify, today, userRow, watchers } from "./core.ts";
+import { notOwn } from "../../limits.ts";
 import type { User } from "./core.ts";
 
 const picture = z.strictObject({ data: z.string().min(8).max(2_800_000), type: z.enum(["image/png", "image/jpeg"]) });
@@ -60,7 +61,7 @@ export async function addPapers(b: Bank, apply: number, papers: { name: string; 
 }
 
 /** Takes in a form from a new person, or from a signed-in customer. */
-export async function applyFor(b: Bank, x: Application, u: User | null, address?: string): Promise<{ application: number; ticket?: string }> {
+export async function applyFor(b: Bank, x: Application, u: User | null, address?: string, key?: string): Promise<{ application: number; ticket?: string }> {
   const words = await signWords(b, { kind: x.kind, product: x.product, amount: x.amount, months: x.months, purpose: x.purpose, fromAccount: x.fromAccount, signName: x.signName });
   if (words.sha !== x.signSha) throw new BadRequest("The words changed since you read them. Read them again and sign.");
   const me = u ? await one<{ name: string; born: string | null; address: string | null; phone: string | null; email: string | null }>(b.pool, "select name, born, address, phone, email from customer where id = $1", [u.customer]) : null;
@@ -68,19 +69,23 @@ export async function applyFor(b: Bank, x: Application, u: User | null, address?
   if (!me && (!x.name || !x.born || !x.address || !x.phone || !x.taxId)) throw new BadRequest("Give your name, birth date, address, telephone and made-up tax number.");
   if (!u && x.fromAccount) throw new BadRequest("Sign in to use money of your account.");
   if (x.fromAccount && !(await one(b.pool, "select 1 from deposit where id = $1 and customer = $2 and status = 'open'", [x.fromAccount, u!.customer]))) throw new BadRequest("There is no such account.", 404);
+  // Money of an account is asked for only by a person who may pay from it.
+  if (x.fromAccount) await mine(b.pool, u!, x.fromAccount, "pay");
   const papers = x.papers.map((p) => ({ ...p, data: paperOk(p) }));
   const day = await today(b.pool), ticket = u ? null : code(10), tax = u ? null : x.taxId!.replace(/-/g, "");
   return tx(b.pool, async (q) => {
     await q.query("lock table online_apply in exclusive mode");
+    const sent = key && u ? await one<{ id: number }>(q, 'select id from online_apply where asked = $1 and "user" = $2', [key, u.id]) : undefined;
+    if (sent) return { application: sent.id };
     const fromHash = !u && address ? sha256(address) : null;
     if (fromHash) {
       const n = (await one<{ open: number; today: number }>(q, "select count(*) filter (where state in ('sent','more','identity'))::int open, count(*) filter (where at > now() - interval '1 day')::int today from online_apply where from_hash = $1", [fromHash]))!;
       if (n.open >= 3 || n.today >= 5) throw new BadRequest("There are forms from here that wait already. Please call us.", 429);
     }
     if ((await one<{ n: number }>(q, "select count(*) n from online_apply where state in ('sent','more') and ($1::text is null or customer = $1)", [u?.customer ?? null]))!.n >= (u ? 3 : 200)) throw new BadRequest("There are forms that wait already. Please call us.", 429);
-    const row = await one<{ id: number }>(q, `insert into online_apply (kind, customer, "user", name, born, address, phone, email, tax_secret, tax_last4, product, amount, months, purpose, from_account, sign_name, sign_day, sign_text, sign_sha, ticket_hash, day, from_hash)
-      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$17,$21) returning id`,
-    [x.kind, u?.customer ?? null, u?.id ?? null, who.name, who.born ?? null, who.address ?? null, who.phone ?? null, who.email ?? null, tax && hide(tax), tax?.slice(-4) ?? null, x.product ?? null, x.amount, x.months ?? null, x.purpose ?? null, x.fromAccount ?? null, x.signName, day, words.text, words.sha, ticket && sha256(ticket), fromHash]);
+    const row = await one<{ id: number }>(q, `insert into online_apply (kind, customer, "user", name, born, address, phone, email, tax_secret, tax_last4, product, amount, months, purpose, from_account, sign_name, sign_day, sign_text, sign_sha, ticket_hash, day, from_hash, asked)
+      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$17,$21,$22) returning id`,
+    [x.kind, u?.customer ?? null, u?.id ?? null, who.name, who.born ?? null, who.address ?? null, who.phone ?? null, who.email ?? null, tax && hide(tax), tax?.slice(-4) ?? null, x.product ?? null, x.amount, x.months ?? null, x.purpose ?? null, x.fromAccount ?? null, x.signName, day, words.text, words.sha, ticket && sha256(ticket), fromHash, key ?? null]);
     for (const p of papers) await q.query("insert into online_apply_paper (apply, name, type, data) values ($1,$2,$3,$4)", [row!.id, p.name, p.type, p.data]);
     await addTask({ q, bank: b, day, staff: "system", command: null }, { area: "online", text: `Look at online application ${row!.id} of ${who.name}`, due: day, who: x.kind === "loan" ? "lender" : "teller", page: "online", about: `apply-${row!.id}` });
     return { application: row!.id, ...(ticket ? { ticket } : {}) };
@@ -103,6 +108,7 @@ async function other(c: Ctx, type: string, input: object): Promise<Record<string
   if (!d) throw new RuleError("This bank cannot do that here.");
   const role = (await one<{ role: Role }>(c.q, "select role from staff where id = $1", [c.staff]))!.role;
   if (!d.who.includes(role)) throw new RuleError("Your job does not let you do this part.");
+  await notOwn(c.q, c.staff, input);
   return await d.run(c, d.input.parse(input)) as Record<string, unknown>;
 }
 async function tell(c: Ctx, r: Row, words: string): Promise<void> {
@@ -145,6 +151,13 @@ export const applyCommands = {
       if (r.kind !== "account") throw new RuleError("This is a loan application.");
       if (!r.customer) throw new RuleError("Take up the application first.");
       if (!(await passed(c, r.customer))) throw new RuleError("Check who this person is first, on the page New customers to check.");
+      await notOwn(c.q, c.staff, { customer: r.customer, from: r.from_account });
+      // The right to use the money is looked at again at the yes.
+      if (r.from_account) {
+        const asker = r.user ? await userRow(c.q, r.user) : undefined;
+        try { if (!asker) throw new BadRequest(""); await mine(c.q, asker, r.from_account, "pay"); }
+        catch (e) { if (e instanceof BadRequest) throw new RuleError("The person may not pay from that account now."); throw e; }
+      }
       let deposit: string | null = null;
       if (r.from_account) deposit = (await other(c, "deposit.open", { customer: r.customer, product: r.product, amount: r.amount, from: r.from_account }))["deposit"] as string;
       await c.q.query("update online_apply set state = 'approved', deposit = $2, decided_by = $3, decided = $4 where id = $1", [r.id, deposit, c.staff, c.day]);

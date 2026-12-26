@@ -1,6 +1,9 @@
 -- Online banking: the customer's own side. Another sign-in, other sessions, other rights.
 create sequence online_user_no;
 
+-- Who a sign-in of a business really is. Two sign-ins with one row here are one person.
+create table online_person (id bigint generated always as identity primary key, name text not null, born date, customer text references customer);
+
 -- A person who may sign in. `customer` is the customer record that the person is (a person) or works for (a business).
 create table online_user (
   id text primary key, customer text not null references customer, name text not null,
@@ -13,8 +16,12 @@ create table online_user (
   invite_hash text, invite_until date, code_hash text, code_until timestamptz,
   day_limit bigint not null default 250000 check (day_limit >= 0),
   -- A higher limit that the person asked for. It counts from the next bank day.
-  limit_next bigint, limit_from date, made date not null, made_by text
+  limit_next bigint, limit_from date, made date not null, made_by text,
+  -- The person, for a business. `checked`: bank staff said yes to who it is, so the person may say yes to others and sign.
+  person bigint references online_person, checked boolean not null default false
 );
+-- The first answer of each online order, so that the same key never does anything twice.
+create table online_key ("user" text not null references online_user, key uuid not null, hash text not null, result jsonb not null, at timestamptz not null default now(), primary key ("user", key));
 -- Tries at a password or code, for each person and place (a known device, or else an address).
 create table online_try (key text primary key, n int not null, until timestamptz not null);
 create index on online_user (customer);
@@ -29,11 +36,11 @@ create table online_request (
   id bigint generated always as identity primary key, customer text not null references customer, "user" text not null references online_user,
   type text not null, input jsonb not null, amount bigint not null, account text not null, what text not null,
   state text not null default 'waiting' check (state in ('waiting','sent','declined')),
-  second text references online_user, command uuid references command, spent bigint, asked uuid unique, day date not null
+  second text references online_user, command uuid references command, spent bigint, asked uuid unique, run uuid, day date not null
 );
 create index on online_request (customer, state);
 -- Money that left to others, for the daily limit of a person.
-create table online_spent (id bigint generated always as identity primary key, "user" text not null references online_user, day date not null, amount bigint not null, command uuid references command);
+create table online_spent (id bigint generated always as identity primary key, "user" text not null references online_user, day date not null, amount bigint not null, command uuid references command, key uuid, unique ("user", key));
 create index on online_spent ("user", day);
 -- A picture deposit that was made online. The money waits on a hold until a staff member looked at the pictures.
 create table online_deposit (check_item bigint primary key references check_item, "user" text not null references online_user, hold bigint, later jsonb not null, day date not null);
@@ -64,7 +71,7 @@ create table online_apply (
   sign_name text not null, sign_day date not null, sign_text text not null, sign_sha text not null,
   state text not null default 'sent' check (state in ('sent','more','identity','approved','declined','loan')),
   -- The fingerprint of the address that a public form came from, for the limit for each address.
-  note text, ticket_hash text, from_hash text, at timestamptz not null default now(), loan text references loan, deposit text references deposit, day date not null, decided_by text references staff, decided date
+  note text, ticket_hash text, asked uuid unique, from_hash text, at timestamptz not null default now(), loan text references loan, deposit text references deposit, day date not null, decided_by text references staff, decided date
 );
 create index on online_apply (state);
 create index on online_apply (customer);

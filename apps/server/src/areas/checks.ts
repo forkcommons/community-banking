@@ -1,5 +1,6 @@
 // Checks: checks that customers put in and hold letters, checks that customers write, returned checks,
 // stops, picture deposits, business check lists and checkbooks.
+import { notOwn } from "../limits.ts";
 import { add, addBusinessDays, addDays, addMonths, day as asDay, GL, isBusinessDay, routing as routingNumber, routingOk, RuleError, ruleOn, usd } from "@cb/engine";
 import type { Cents, Day, Rule } from "@cb/engine";
 import { z } from "zod";
@@ -449,6 +450,8 @@ export default area({
     "check.review": def({
       title: "Say that a picture deposit was reviewed", who: WINDOW, input: z.strictObject({ check: z.number().int().positive() }),
       run: async (c, x) => {
+        const at = await one<{ deposit: string }>(c.q, "select deposit from check_item where id = $1", [x.check]);
+        if (at) await notOwn(c.q, c.staff, { deposit: at.deposit });
         const r = await c.q.query("update check_item set reviewed = $2, reviewed_by = $3 where id = $1 and picture and reviewed is null", [x.check, c.day, c.staff]);
         if (!r.rowCount) throw new RuleError("There is no picture deposit with that number waiting for review.");
         // An online deposit waits on a hold until this look at its pictures.

@@ -4,6 +4,7 @@ import type { Day } from "@cb/engine";
 import { one } from "../../db.ts";
 import type { Ctx, DepositRow } from "../../ledger.ts";
 import type { Look } from "../../registry.ts";
+import { signedOnline } from "../online/core.ts";
 import { commandType, infoOf } from "./common.ts";
 import { freeToTake } from "./moves.ts";
 
@@ -55,6 +56,7 @@ export async function look(c: Ctx, x: Look): Promise<void> {
   if (x.kind === "loan-pay" && (await commandType(c)) === "day.close") return;
   // A sweep needs a slip, or a second person who set it.
   if (x.kind === "sweep" && (await sweepBySecond(c, x.deposit.id))) return;
+  if (await signedOnline(c, x.deposit.id, x.amount, x.kind)) return;
   const used = await c.q.query("update slip set used = $3 where id = (select id from slip where deposit = $1 and amount = $2 and used is null and day = $3 order by id limit 1)", [x.deposit.id, x.amount, c.day]);
   if (!used.rowCount) throw new RuleError(`This account has signers. First record who signed for ${usd(x.amount)} today.`);
 }
