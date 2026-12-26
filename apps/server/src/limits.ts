@@ -35,7 +35,18 @@ export async function otherOwner(c: Ctx, from: string, owner: string | undefined
   const d = await one<{ customer: string }>(c.q, "select customer from deposit where id = $1", [from]);
   if (!d || d.customer === owner) return null;
   const top = await limitOf(c, "move");
-  return amount > top ? `The money comes from the account of another customer. Above ${usd(top)} this needs a second person.` : null;
+  return amount + (await movedToday(c)) > top ? `The money comes from the account of another customer. Above ${usd(top)} by one person in one day this needs a second person.` : null;
+}
+/** What this person moved alone today from one customer's account to another customer, so that two halves do not pass where the whole would not. */
+async function movedToday(c: Ctx): Promise<Cents> {
+  if (c.staff === "online" || c.staff === "system") return 0;
+  await c.q.query("select pg_advisory_xact_lock(2, hashtext($1))", [c.staff]);
+  return (await one<{ n: Cents }>(c.q, `with done as (select type, input from command where made_by = $1 and day = $2 and status = 'done' and decided_by is null and key is distinct from $3),
+    moves as (select type, input from done where type in ('move','loan.pay','line.pay','deposit.open')
+      union all select s->>'type', s from done, jsonb_array_elements(done.input->'steps') s where done.type = 'visit.do' and s->>'type' = 'loan.pay')
+    select coalesce(sum((m.input->>'amount')::bigint), 0)::bigint n from moves m join deposit d on d.id = m.input->>'from'
+    where d.customer <> case m.type when 'move' then (select customer from deposit where id = m.input->>'to') when 'loan.pay' then (select customer from loan where id = m.input->>'loan')
+      when 'line.pay' then (select customer from credit_line where id = m.input->>'line') else m.input->>'customer' end`, [c.staff, c.day, c.command]))!.n;
 }
 export async function boardAmount(c: Ctx): Promise<Cents> { return (await one<{ amount: Cents }>(c.q, "select amount from job_limit where job = 'board' and what = 'loan'"))?.amount ?? fallback(c, "board", "loan"); }
 
@@ -108,7 +119,7 @@ export async function neededBy(q: Q, type: string, x: Record<string, unknown>): 
   }
   if (type === "transfer.send") return { what: "transfer", amount };
   if (type === "loan.waive") return { what: "waive", amount };
-  if (type === "move" || type === "loan.pay" || type === "deposit.open") return { what: "move", amount };
+  if (type === "move" || type === "loan.pay" || type === "line.pay" || type === "deposit.open") return { what: "move", amount };
   if (type === "loan.fund" && x["to"] === "cash") return { what: "cash", amount: (await one<{ n: Cents }>(q, "select (terms->>'principal')::bigint n from loan where id = $1", [x["loan"]]))?.n ?? 0 };
   if (type === "part.answer") { const b = await one<{ id: string; borrower: string; amount: Cents }>(q, "select id, borrower, amount from bought where id = $1", [x["part"]]); return b ? { what: "loan", amount: await boughtTotal(q, b) } : null; }
   return null;

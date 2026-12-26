@@ -77,8 +77,44 @@ create table online_apply (
   sign_text_en text,
   state text not null default 'sent' check (state in ('sent','more','identity','approved','declined','loan')),
   -- The fingerprint of the address that a public form came from, for the limit for each address.
-  note text, ticket_hash text, asked uuid unique, from_hash text, at timestamptz not null default now(), loan text references loan, deposit text references deposit, day date not null, decided_by text references staff, decided date
+  note text, ticket_hash text, asked uuid unique, from_hash text, at timestamptz not null default now(), loan text references loan, deposit text references deposit, day date not null, decided_by text references staff, decided date,
+  -- The day after which the personal data of the form may go, and the day when it went.
+  keep_until date, emptied date
 );
+-- How long a form and its pictures are kept. A credit form: the ECOA time from the answer, or from the day it came in
+-- when nobody answered it (12 CFR 1002.12(b)). A form that became a loan waits while the loan runs. Account forms are not
+-- credit: they get the time of other papers, which is our own setting.
+create function apply_keep(r online_apply) returns date language plpgsql stable as $$
+declare v_kind text; v_from date := coalesce(r.decided, r.day); v_status text; k house_keep;
+  v_ecoa text := case when coalesce((select kind from customer where id = r.customer), 'person') = 'person' then 'Consumer loan applications (ECOA)' else 'Business loan applications (ECOA)' end;
+begin
+  if r.state = 'loan' then
+    select status into v_status from loan where id = r.loan;
+    if v_status in ('asked','approved','active') then return null; end if;
+    v_kind := case when v_status in ('paid','lost') then 'Loan files' else v_ecoa end;
+    v_from := coalesce((select max(day) from loan_event where loan = r.loan),
+      (select max(day) from command where type in ('loan.decide','loan.cancel') and status = 'done' and input->>'loan' = r.loan), v_from);
+  elsif r.kind = 'loan' then v_kind := v_ecoa;
+  else v_kind := 'Other letters and papers';
+  end if;
+  select * into k from house_keep where kind = v_kind;
+  if not found then return null; end if;
+  return (v_from + make_interval(years => coalesce(k.years, 0), months => coalesce(k.months, 0)))::date;
+end $$;
+create function apply_dated() returns trigger language plpgsql as $$ begin
+  if new.emptied is null then new.keep_until := apply_keep(new); end if;
+  return new;
+end $$;
+create trigger apply_date before insert or update on online_apply for each row execute function apply_dated();
+-- The copies of the pictures among the customer's papers follow the form while it was refused or never finished.
+create function apply_papers() returns trigger language plpgsql as $$ begin
+  if new.emptied is null then
+    update document set keep_auto = true, keep_until = case when form_over(about) then new.keep_until end
+      where about = 'apply-' || new.id and name <> 'deleted' and (keep_auto or keep_until is null);
+  end if;
+  return null;
+end $$;
+create trigger apply_paper_date after update on online_apply for each row execute function apply_papers();
 create index on online_apply (state);
 create index on online_apply (customer);
 -- Pictures that came with a form. They become papers of the customer when staff take the form up.

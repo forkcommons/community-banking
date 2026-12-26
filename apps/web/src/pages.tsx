@@ -64,9 +64,9 @@ const LOAN_STATUS: Record<string, string> = { asked: "Waits for a yes", approved
 const loanState = (l: LoanLine): ReactNode => (l.daysLate > 0 ? <span className="tag watch">{l.daysLate} days late</span> : LOAN_STATUS[l.status]);
 const askFields = (dueDay = "10"): Field[] => [{ name: "purpose", label: "What it is for" }, { name: "amount", label: "Amount", kind: "money" }, { name: "rate", label: "Rate, percent", value: "6.5" }, { name: "count", label: "Number of monthly payments", kind: "number", value: "60" }, { name: "dueDay", label: "Day of the month, 1 to 28", kind: "number", value: dueDay }, ...planFields];
 function Customer({ id }: { id: string }): ReactNode {
-  const { go, me } = useApp(), [why, setWhy] = useState(""), { data: c, error } = useBank<{ id: string; name: string; kind: string; tax_last4: string | null; born: string | null; email: string | null; naics: string | null; insider: boolean; address: string | null; phone: string | null; since: string; linked_to: string | null; deposits: DepositLine[]; loans: LoanLine[] }>(`customers/${id}${because(why)}`);
+  const { go, me } = useApp(), { data: c, ask } = useReasoned<{ id: string; name: string; kind: string; tax_last4: string | null; born: string | null; email: string | null; naics: string | null; insider: boolean; address: string | null; phone: string | null; since: string; linked_to: string | null; deposits: DepositLine[]; loans: LoanLine[] }>(`customers/${id}`, id);
   const partners = me.bank.partners;
-  if (!c) return <AskReason error={error} set={setWhy} />;
+  if (!c) return ask;
   return <><button className="back" onClick={() => go("people")}>Back to the list</button><h2>{c.name}</h2>
     <dl className="facts"><div><dt>Number</dt><dd>{c.id}</dd></div><div><dt>Here since</dt><dd>{date(c.since)}</dd></div><div><dt>Tax number</dt><dd>{c.tax_last4 ? `ends in ${c.tax_last4}` : "none"}</dd></div><div><dt>Address</dt><dd>{c.address ?? "none"}</dd></div><div><dt>Phone</dt><dd>{c.phone ?? "none"}</dd></div><div><dt>Email</dt><dd>{c.email ?? "none"}</dd></div><div><dt>Born</dt><dd>{c.born ? date(c.born) : "none"}</dd></div>{c.kind === "business" && <div><dt>Kind of business (NAICS)</dt><dd>{naicsLabel(c.naics)}</dd></div>}{c.insider && <div><dt>Insider</dt><dd>Yes</dd></div>}{c.linked_to && <div><dt>Counts together with</dt><dd><Link page="people" id={c.linked_to}>{c.linked_to}</Link></dd></div>}</dl>
     <h2>Accounts</h2><Table heads={["Account", "Kind", ">Balance"]} rows={c.deposits.map((x) => [<Link page="people" id={x.id}>{x.id}</Link>, x.product_name + (x.status === "closed" ? ", closed" : ""), full(x.balance)])} />
@@ -78,8 +78,8 @@ function Customer({ id }: { id: string }): ReactNode {
 }
 interface Line { entry: number; day: string; memo: string; kind: string; amount: number; balance: number }
 function Account({ id }: { id: string }): ReactNode {
-  const { go, me } = useApp(), [from, setFrom] = useState(""), [why, setWhy] = useState(""), { data: d, error } = useBank<DepositLine & { customer: string; type: string; opened: string; matures: string | null; available: number; held: number; statement: { from: string; to: string; opening: number; closing: number; lines: Line[] }; fees: { overdraft: { period: number; year: number }; returned: { period: number; year: number } }; holds: { amount: number; until: string }[]; owners: { id: string; name: string; role: string }[] }>(`deposits/${id}${because(why)}${from ? `${why ? "&" : "?"}from=${from}` : ""}`);
-  if (!d) return <AskReason error={error} set={setWhy} />;
+  const { go, me } = useApp(), [from, setFrom] = useState(""), { data: d, ask } = useReasoned<DepositLine & { customer: string; type: string; opened: string; matures: string | null; available: number; held: number; statement: { from: string; to: string; opening: number; closing: number; lines: Line[] }; fees: { overdraft: { period: number; year: number }; returned: { period: number; year: number } }; holds: { amount: number; until: string }[]; owners: { id: string; name: string; role: string }[] }>(`deposits/${id}${from ? `?from=${from}` : ""}`, id);
+  if (!d) return ask;
   const fixed = { deposit: id }, amount: Field = { name: "amount", label: "Amount", kind: "money" }, open = d.status === "open", cert = d.type === "certificate", first = `${me.day.slice(0, 4)}-01-01`;
   return <><button className="back" onClick={() => go("people")}>Back to the list</button><h2>{d.holder}, {d.product_name}</h2>
     <div className="tiles"><Tile label="Balance" value={full(d.balance)} /><Tile label="Can leave today" value={full(d.available)} note={cert ? `It ends on ${date(d.matures)}` : d.held ? `${full(d.held)} is on hold` : undefined} /><Tile label="Account number" value={d.number} /><Tile label="Opened" value={date(d.opened)} note={open ? undefined : "Closed"} /></div>
@@ -108,8 +108,8 @@ const Checks = ({ checks }: { checks: Finding[] | null }): ReactNode => <ul clas
 interface LoanData extends LoanLine { apr: string; fee: number; autopay: string | null; asked: string; checks: Finding[] | null; matures: string; interest: number; payoff: number; next: { due: string; amount: number; paid: number } | null; plan: { due: string; amount: number; left: number }[]; owners: { name: string; amount: number; now: number; status: string }[]; events: { n: number; day: string; type: string; data: { amount?: number; rate?: string }; undone: boolean; entry: number | null }[]; state: { fees: number; stopped: boolean; interestPaid: number; recovered: number; lost: number } | null }
 const EVENT: Record<string, string> = { pay: "Payment", rate: "New rate", waive: "Fee taken off", resume: "Interest counts again", lose: "Written off", undo: "Undo", draw: "Step paid out", sell: "Part sold" };
 function OneLoan({ id }: { id: string }): ReactNode {
-  const { go } = useApp(), [why, setWhy] = useState(""), { data: l, error } = useBank<LoanData>(`loans/${id}${because(why)}`);
-  if (!l) return <AskReason error={error} set={setWhy} />;
+  const { go } = useApp(), { data: l, ask } = useReasoned<LoanData>(`loans/${id}`, id);
+  if (!l) return ask;
   const fixed = { loan: id }, live = l.status === "active";
   return <><button className="back" onClick={() => go("loans")}>Back to all loans</button><h2>{l.borrower}, {l.purpose}</h2>
     <p>{live ? (l.daysLate ? `The payment is ${l.daysLate} days late.` : "Payments are on time.") : LOAN_STATUS[l.status]} The borrower is <Link page="people" id={l.customer}>{l.customer}</Link>.{l.autopay && <> Payments come from <Link page="people" id={l.autopay}>{l.autopay}</Link>.</>}</p>
@@ -212,17 +212,26 @@ export function Leave(): ReactNode {
 }
 /** The reason goes with the request, and the server keeps it. */
 export const because = (why: string): string => (why ? `?reason=${encodeURIComponent(why)}` : "");
+/** A reason given for one record also opens the other parts of the same page. */
+const reasons = new Map<string, string>();
+/** The kept reason of a record, for a link to one of its files. */
+export const reasonOf = (id: string): string => because(reasons.get(id) ?? "");
+export function useReasoned<T>(path: string, id: string): { data: T | null; error: ApiError | null; ask: ReactNode } {
+  const [why, setWhy] = useState(() => reasons.get(id) ?? ""), { data, error } = useBank<T>(`${path}${why ? `${path.includes("?") ? "&" : "?"}reason=${encodeURIComponent(why)}` : ""}`);
+  return { data, error, ask: <AskReason error={error} set={(w) => { reasons.set(id, w); setWhy(w); }} /> };
+}
 export function AskReason({ error, set }: { error: ApiError | null; set: (why: string) => void }): ReactNode {
   if (!error || !error.message.startsWith("Staff account")) return <Load error={error} />;
   return <><h2>Staff account</h2><p className="say wait">{error.message}</p><form className="login" onSubmit={(e) => { e.preventDefault(); set(String(new FormData(e.currentTarget).get("why") ?? "")); }}><label>Why do you need to open it?<input name="why" minLength={5} required /></label><button className="go">Open it</button></form></>;
 }
 export function Staff(): ReactNode {
-  const app = useApp(), { data: d, error } = useBank<{ id: string; name: string; role: string; off: string | null; fresh: boolean; waits: boolean }[]>("staff"), [code, setCode] = useState("");
+  const app = useApp(), { data: d, error } = useBank<{ id: string; name: string; role: string; off: string | null; fresh: boolean; waits: boolean; branch: string | null }[]>("staff"), [code, setCode] = useState(""), branches = useBank<{ id: string; name: string }[]>("branches");
   const see = (id: string): void => { call<{ code: string }>(app.url(`staff/${id}/code`)).then((x) => setCode(`${id}: ${x.code}`), (e: Error) => setCode(e.message)); };
-  return <>{d ? <Table heads={["Sign-in name", "Name", "Job", ""]} rows={d.map((s) => [s.id, s.name, s.role, s.fresh ? <button className="link" onClick={() => see(s.id)}>Show the phone code</button> : s.off ? "Turned off" : s.waits ? "Waits for a second person" : ""])} /> : <Load error={error} />}
+  return <>{d ? <Table heads={["Sign-in name", "Name", "Job", "Branch", ""]} rows={d.map((s) => [s.id, s.name, s.role, s.branch ?? "", s.fresh ? <button className="link" onClick={() => see(s.id)}>Show the phone code</button> : s.off ? "Turned off" : s.waits ? "Waits for a second person" : ""])} /> : <Load error={error} />}
     {code && <p className="say" role="status">Type this code into the phone app. It is shown only until the first sign-in. {code}</p>}
     {d?.some((s) => s.waits) && <Act type="staff.start" title="Let a new staff member start" fields={[{ name: "staff", label: "New person", kind: "choice", options: d.filter((s) => s.waits).map((s) => [s.id, s.name]) }]} />}
-    <Act type="staff.add" title="Add a staff member" fields={[{ name: "id", label: "Sign-in name, small letters" }, { name: "name", label: "Name" }, { name: "role", label: "Job", kind: "choice", options: [["teller", "Teller"], ["lender", "Lender"], ["manager", "Manager"], ["operations", "Back office"], ["compliance", "Rules officer"], ["board", "Board member"], ["auditor", "Auditor"], ["admin", "Admin"]] }, { name: "password", label: "First password, at least 12 letters", kind: "password" }]} />
+    <Act type="staff.add" title="Add a staff member" fields={[{ name: "id", label: "Sign-in name, small letters" }, { name: "name", label: "Name" }, { name: "role", label: "Job", kind: "choice", options: [["teller", "Teller"], ["lender", "Lender"], ["manager", "Manager"], ["operations", "Back office"], ["compliance", "Rules officer"], ["board", "Board member"], ["auditor", "Auditor"], ["admin", "Admin"]] }, { name: "password", label: "First password, at least 12 letters", kind: "password" }, { name: "branch", label: "Branch", kind: "choice", optional: true, options: [["", "The same as mine"], ...(branches.data ?? []).map((b): [string, string] => [b.id, `${b.id}, ${b.name}`])] }]} />
+    {branches.data?.length && d?.some((s) => !s.branch && !s.off) ? <><h2>Staff with no branch</h2><p>{d.filter((s) => !s.branch && !s.off).map((s) => s.name).join(", ")}. Give each one a branch on the page <Link page="cash">Cash and branches</Link>.</p></> : null}
     <p>Turn a person off, change a job or give a new phone code on the page <Link page="access">Staff rights</Link>.</p><Password /></>;
 }
 export { useData };

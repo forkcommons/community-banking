@@ -165,18 +165,23 @@ export default area({
         waiting: (await one<{ n: number }>(b.pool, "select count(*) n from letter where sent is null"))!.n,
       };
     });
-    t.read("letters/:id", SEE, async (b, w, { params }) => {
+    t.read("letters/:id", SEE, async (b, w, { params, query }) => {
       const p = t.need(await page(b.pool, b, t.skip(params["id"])), "letter");
+      if (p.customer) await t.staffGate(b, w, [p.customer], query, `letter ${params["id"]}`);
       await t.log(b, w.id, "opened a letter", p.customer);
       return p;
     });
     t.read("letter-setup", SEE, async (b) => ({ settings: await settings(b.pool), defaults: DEFAULTS, templates: await many(b.pool, "select distinct on (kind, lang) kind, lang, version, opening, closing, made_by, day from letter_template order by kind, lang, version desc"), kinds: (await many<{ kind: string }>(b.pool, "select distinct kind from letter order by kind")).map((r) => r.kind), products: await many(b.pool, "select id, name from product where active order by id") }));
-    t.read("letter-prefs/:id", SEE, async (b, _w, { params }) => (await one(b.pool, "select language, large, combined from letter_pref where customer = $1", [params["id"]])) ?? { language: "en", large: false, combined: false });
+    t.read("letter-prefs/:id", SEE, async (b, w, { params, query }) => {
+      await t.staffGate(b, w, [params["id"]!], query, `letter choices of ${params["id"]}`);
+      return (await one(b.pool, "select language, large, combined from letter_pref where customer = $1", [params["id"]])) ?? { language: "en", large: false, combined: false };
+    });
     t.read("statements", SEE, async (b, _w, { query }) => ({ rows: await many(b.pool, `select s.id, s.customer, c.name, s.from_day, s.to_day, s.facts->'accounts'->0->>'id' account, jsonb_array_length(s.facts->'accounts') accounts, x.day sent, x.way, count(*) over () total
       from statement s join customer c on c.id = s.customer left join statement_sent x on x.statement = s.id
       where c.name ilike $1 or s.customer ilike $1 or exists (select 1 from statement_account a where a.statement = s.id and a.deposit ilike $1) order by s.id desc limit ${t.PAGE} offset $2`, [t.like(query["find"]), t.skip(query["skip"])]) }));
-    t.read("statements/:id", SEE, async (b, w, { params }) => {
+    t.read("statements/:id", SEE, async (b, w, { params, query }) => {
       const s = t.need(await one<{ customer: string }>(b.pool, "select s.id, s.customer, s.facts, x.day sent, x.way, coalesce(p.large, false) large from statement s left join statement_sent x on x.statement = s.id left join letter_pref p on p.customer = s.customer where s.id = $1", [t.skip(params["id"])]), "statement");
+      await t.staffGate(b, w, [s.customer], query, `statement ${params["id"]}`);
       await t.log(b, w.id, "opened a statement", s.customer);
       return { ...s, unchecked: DEFAULTS.es.unchecked };
     });

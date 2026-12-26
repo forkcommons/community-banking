@@ -29,6 +29,7 @@ import { months, REPORTS, statement, toCsv } from "./reports.ts";
 import { hashPassword, passwordOk, sha256, show, totpStep, fingerprint } from "./secrets.ts";
 import { standing } from "./standing.ts";
 import { staffAccounts } from "./limits.ts";
+import { lookForSignals } from "./areas/house.ts";
 import { writeLog } from "./logfile.ts";
 
 /** The jobs that may see customers and their money. The board and the admin work without names. */
@@ -51,7 +52,7 @@ export const READS = new Map<string, Role[] | "all">();
  * The screens that show no name, address, account number or note about a person. Every other screen writes in the record of looks,
  * so a new screen is recorded until someone puts it here on purpose. A test walks over all screens.
  */
-export const NO_PERSONAL: ReadonlySet<string> = new Set(["me", "products", "books", "book-lines", "closed", "reports", "kinds", "sar-count", "returns/home-place/:id"]);
+export const NO_PERSONAL: ReadonlySet<string> = new Set(["me", "branches", "products", "books", "book-lines", "closed", "reports", "kinds", "sar-count", "returns/home-place/:id"]);
 /** Lines that only say "someone looked at this list". A page that asks again by itself writes them once in ten minutes. */
 const LIST_LINES: ReadonlySet<string> = new Set(["looked at the loan desk", "looked at what protects the loans", "looked at the fair-treatment figures", "looked at home loan data", "looked at a list", "looked at the list of looks", "looked at changed details", "opened the meetings page", "opened the owners and members page", "opened the audit page", "opened their findings page", "opened the secret cases page", "looked at customers to check", "looked at frozen accounts and court orders", "looked at deposit insurance", "looked at a list of papers", "looked at accounts below zero", "looked at sleeping accounts", "opened the tax forms", "looked at returned transfers", "looked at company payments"]);
 /** Choices that the screens make themselves. Everything else in a filter may be words that a person typed. */
@@ -128,6 +129,7 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
     const ok = s && good && s.password && step !== null && (await b.pool.query("update staff set failed = 0, locked_until = null, totp_step = $2 where id = $1 and totp_step < $2", [s.id, step])).rowCount === 1;
     if (!s || !ok) {
       await log(b, s?.id ?? null, "sign-in failed");
+      await lookForSignals(b).catch((e: unknown) => console.error("The look for attack signals failed.", e));
       throw new BadRequest("The name, password or code is wrong. After five mistakes, wait 15 minutes.", 401);
     }
     await log(b, s.id, "signed in");
@@ -229,7 +231,7 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
   read("entries/:id", SEE, async (b, w, { params, query }) => { const id = Number(params["id"]); if (!Number.isSafeInteger(id)) throw new BadRequest("There is no such entry.", 404);
     await reasonFor(b, w, (await many<{ c: string }>(b.pool, "select customer c from entry where id = $1 and customer is not null union select d.customer from line l join deposit d on d.id = l.acct where l.entry = $1 union select o.customer from line l join deposit_owner o on o.deposit = l.acct where l.entry = $1 union select n.customer from line l join loan n on n.id = l.acct where l.entry = $1", [id])).map((x) => x.c), query, `entry ${id}`);
     return { ...need(await one(b.pool, "select e.id, e.day, e.kind, e.memo, e.undoes, e.at, x.made_by, x.decided_by from entry e left join command x on x.key = e.command where e.id = $1", [id]), "entry"), lines: await many(b.pool, "select l.acct, g.name, l.amount from line l join acct a on a.id = l.acct join gl g on g.code = a.gl where l.entry = $1 order by l.amount desc limit 200", [id]) }; });
-  read("staff", "all", async (b, w) => many(b.pool, "select id, name, role, active, off, lock_from, lock_to, not active and off is null and totp_step = 0 and password is not null waits, coalesce(active and totp_step = 0 and code_for = $1, false) fresh from staff where role <> 'system' order by id", [w.id]));
+  read("staff", "all", async (b, w) => many(b.pool, "select s.id, name, role, active, off, lock_from, lock_to, not active and off is null and totp_step = 0 and password is not null waits, coalesce(active and totp_step = 0 and code_for = $1, false) fresh, sb.branch from staff s left join staff_branch sb on sb.staff = s.id where role <> 'system' order by s.id", [w.id]));
   // Only the second person, who let them start or said yes to a new phone, can see the phone code, and only until the first sign-in with it.
   read("staff/:id/code", ["manager", "admin"], async (b, w, { params }) => {
     const s = need(await one<{ totp: string }>(b.pool, "select totp from staff where id = $1 and active and totp is not null and totp_step = 0 and code_for = $2", [params["id"], w.id]), "new staff member for you");

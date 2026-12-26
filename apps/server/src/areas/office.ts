@@ -35,12 +35,19 @@ export default area({ id: "office", commands: {
     },
   }),
   "staff.add": def({
-    title: "Add a staff member", who: ADMIN, hide: (x) => ({ ...x, password: "(hidden)" }), input: z.strictObject({ id: z.string().regex(/^[a-z][a-z0-9.-]{1,30}$/), name: text, role: z.enum(["teller", "lender", "manager", "operations", "compliance", "auditor", "board", "admin"]), password: z.string().min(12, "Use at least 12 letters.").max(200) }),
+    title: "Add a staff member", who: ADMIN, hide: (x) => ({ ...x, password: "(hidden)" }), input: z.strictObject({ id: z.string().regex(/^[a-z][a-z0-9.-]{1,30}$/), name: text, role: z.enum(["teller", "lender", "manager", "operations", "compliance", "auditor", "board", "admin"]), password: z.string().min(12, "Use at least 12 letters.").max(200), branch: z.string().max(10).optional() }),
     run: async (c, x) => {
       const secret = newTotpSecret();
       const r = await c.q.query("insert into staff (id, name, role, password, totp, active, must_change) values ($1,$2,$3,$4,$5,false,true) on conflict do nothing", [x.id, x.name, x.role, hashPassword(x.password), hide(secret)]);
       if (!r.rowCount) throw new RuleError("That name is taken.");
       await noteChange(c, "staff", x.id, "added as", null, x.role);
+      // The branch that was asked for on the form, else the branch of the person who adds them. A bank with neither leaves it empty, and the staff page lists them.
+      if (x.branch && !(await one(c.q, "select 1 from branch where id = $1", [x.branch]))) throw new RuleError("There is no branch with that number.");
+      const branch = x.branch ?? (await one<{ branch: string }>(c.q, "select branch from staff_branch where staff = $1", [c.staff]))?.branch;
+      if (branch) {
+        await c.q.query("insert into staff_branch (staff, branch) values ($1,$2)", [x.id, branch]);
+        await noteChange(c, "branch of a staff member", x.id, "branch", null, branch);
+      }
       return { staff: x.id };
     },
   }),

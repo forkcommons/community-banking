@@ -25,10 +25,14 @@ for db in ${CB_BACKUP_DBS:-cb_bank cb_cu cb_npo cb_city}; do
     && check "$tmp" \
     && mv "$tmp" "$dir/$f" && (cd "$dir" && sha256sum "$f" > "$f.sha256"); then
     echo "$dir/$f"
-    if [ -n "${CB_COPY_TO:-}" ]; then bash "$(dirname "$0")/copy.sh" "$dir/$f" || failed+=("$db (the copy to the second machine)"); fi
+    if [ -n "${CB_COPY_TO:-}" ] && ! bash "$(dirname "$0")/copy.sh" "$dir/$f"; then
+      failed+=("$db (the copy to the second machine)")
+      bash "$(dirname "$0")/note.sh" "$db" backup false "the copy of $db to the second machine did not work"
+    else bash "$(dirname "$0")/note.sh" "$db" backup true; fi
   else
     rm -f "$tmp"
     failed+=("$db")
+    bash "$(dirname "$0")/note.sh" "$db" backup false "the backup of $db did not finish"
   fi
 done
 # Old backups of this script only.

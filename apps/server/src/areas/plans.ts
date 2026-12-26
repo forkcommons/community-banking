@@ -35,6 +35,7 @@ export default area({
     });
     t.read("lines/:id", SEE, async (b, w, { params, query }) => {
       const l = t.need(await one<LineRow>(b.pool, `${LINE} where l.id = $1`, [params["id"]]), "credit line"), s = l.state;
+      await t.staffGate(b, w, [l.customer], query, `credit line ${l.id}`);
       await t.log(b, w.id, "looked at a credit line", l.id);
       const events = await many(b.pool, "select n, day, type, data, entry from line_event where line = $1 order by n desc limit 100", [l.id]);
       const month = query["month"] ?? (s ? addDays(`${s.day.slice(0, 7)}-01`, -1).slice(0, 7) : "");
@@ -51,8 +52,9 @@ export default area({
       return { indexes, floats, offers: await many(b.pool, "select o.* from rate_offer o order by o.id desc limit 50"), outside: await many(b.pool, "select name, routing, account_last4 from outside_lender order by name"),
         reports: await many(b.pool, "select month, count(*) loans, sum(fee)::bigint fee, min(sent) sent from gov_report group by month order by month desc limit 12") };
     });
-    t.read("plans/loan/:id", SEE, async (b, w, { params }) => {
-      const l = t.need(await one<{ id: string; status: string; terms: import("@cb/engine").LoanTerms; state: import("@cb/engine").LoanState | null; weights: number[] }>(b.pool, "select l.id, l.status, l.terms, l.state || jsonb_build_object('owed', l.owed) state, l.weights from loan l where l.id = $1", [params["id"]]), "loan");
+    t.read("plans/loan/:id", SEE, async (b, w, { params, query }) => {
+      const l = t.need(await one<{ id: string; customer: string; status: string; terms: import("@cb/engine").LoanTerms; state: import("@cb/engine").LoanState | null; weights: number[] }>(b.pool, "select l.id, l.customer, l.status, l.terms, l.state || jsonb_build_object('owed', l.owed) state, l.weights from loan l where l.id = $1", [params["id"]]), "loan");
+      await t.staffGate(b, w, [l.customer], query, `loan plan ${l.id}`);
       await t.log(b, w.id, "looked at a loan plan", l.id);
       const s = l.state;
       return { status: l.status, plan: l.terms.plan ?? null, amount: l.terms.principal, dates: l.terms.plan ? planDates(l.terms).slice(0, 12) : [], lent: s?.lent ?? 0, daysLate: s ? daysLate(s) : 0, shared: l.weights.length > 1,

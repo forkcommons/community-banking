@@ -1,4 +1,5 @@
 // The screens of transfers between banks: the list, what came back, company files, and the forms on an account.
+import { useReasoned } from "../pages.tsx";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { date, full, toCents } from "../api.ts";
@@ -136,8 +137,8 @@ function OpenByPull({ id }: { id: string }): ReactNode {
     <Act type="deposit.open-pull" title="Open an account with money from another bank" fixed={{ customer: id }} fields={[{ name: "product", label: "Kind of account", kind: "choice", options: kinds }, ...where, { name: "amount", label: "First deposit", kind: "money" }, ...yes]} /></>;
 }
 function OnAccount({ id }: { id: string }): ReactNode {
-  const { me } = useApp(), { data: d, error } = useBank<Mine>(`account-transfers/${id}`);
-  if (!d) return <Load error={error} />;
+  const { me } = useApp(), { data: d, ask } = useReasoned<Mine>(`account-transfers/${id}`, id);
+  if (!d) return ask;
   const fixed = { deposit: id };
   return <><h2>Repeat payments to other banks</h2>
     <Table heads={["To", "How often", "Next", ">Amount", ""]} rows={d.repeats.map((r) => [`${r.name}, ends in ${r.last4}`, `${EVERY[r.every]}${r.end_day ? `, until ${date(r.end_day)}` : ""}`, r.status === "on" ? `${date(r.next_due)}${r.skips?.includes(r.next_due) ? " (stopped for this day)" : ""}` : r.status === "done" ? "Finished" : "Stopped", full(r.amount), r.status === "on" ? <Act type="repeat.stop" title="Stop" fixed={{ repeat: r.id }} fields={[{ name: "date", label: "Only the payment of this day (skip to stop all)", kind: "date", optional: true }]} /> : ""])} />

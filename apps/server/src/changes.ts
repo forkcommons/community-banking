@@ -14,6 +14,8 @@ interface Watch {
   what: string;
   /** Whose setting it is: an account, a card, a kind of account. */
   id: (x: Input) => string;
+  /** The same, for a command that names a row and not the account or customer it belongs to. */
+  who?: (c: Ctx, x: Input) => Promise<string>;
   /** Reads the setting now, as one JSON object in a column `r`. */
   read?: (c: Ctx, x: Input) => Promise<Row | null>;
   /** For a change that does not show in the tables yet, such as one for a later day: the lines to write when the command works. */
@@ -37,6 +39,15 @@ const settingValue = (key: string, label: string): Watch["read"] => (c) => row(c
 const assumption = (name: string): Watch => ({ what: "assumption", id: () => name, read: (c) => row(c, "select value r from risk_assumption where name = $1 order by id desc limit 1", name) });
 const lineState = (what: string): Watch => ({ what, id: (x) => String(x["line"]), read: (c, x) => row(c, "select jsonb_build_object('limit', state->'limit', 'rate', state->'rate', 'frozen', state->'frozen') r from credit_line where id = $1", x["line"]) });
 const loanRate = async (c: Ctx, loan: unknown): Promise<Row | null> => row(c, "select jsonb_build_object('rate', state->>'rate') r from loan where id = $1 union all select jsonb_build_object('rate', state->>'rate') from credit_line where id = $1", loan);
+
+// Who may act for a customer, or open, or decide. Each reader gives one line of text, so the list shows old and new.
+const list = (what: string, field: string, id: (x: Input) => string, sql: string, key: string): Watch => ({ what, id, read: (c, x) => row(c, `select jsonb_build_object('${field}', (${sql})) r`, x[key]) });
+const OWNERS = "select string_agg(customer || ' ' || role, ', ' order by customer) from deposit_owner where deposit = $1";
+const ownersOf = list("owners of an account", "owners", (x) => String(x["deposit"]), OWNERS, "deposit");
+const SIGNERS = "select string_agg(name || ' up to ' || to_char(limit_amount / 100.0, 'FM999999999990.00'), ', ' order by id) from signer where active and deposit = ";
+const ACTORS = "select string_agg(agent || ' as ' || role || ', may ' || may, ', ' order by id) from cust_actor where ended is null and customer = ";
+const actors: Watch = list("people who act for a customer", "who may act", (x) => String(x["customer"]), `${ACTORS}$1`, "customer");
+const onlineUser: Watch = list("may act online", "online banking", (x) => String(x["user"]), "select case when status = 'closed' then 'closed' when locked is not null then 'locked' else status end from online_user where id = $1", "user");
 
 const escrowBill: Watch = { what: "escrow bill", id: (x) => `bill ${String(x["item"])}`, read: (c, x) => row(c, "select jsonb_build_object('what', what, 'payee', payee, 'amount', amount, 'due', due, 'on', active) r from escrow_item where id = $1", x["item"]) };
 const exempt: Watch = { what: "excused from large cash reports", id: (x) => String(x["customer"]), read: (c, x) => row(c, "select jsonb_build_object('excused', active) r from exempt where customer = $1", x["customer"]) };
@@ -74,7 +85,29 @@ export const WATCHED: Record<string, Watch> = {
   "company.stop": { what: "company that sends files", id: (x) => `company ${String(x["company"])}`, read: (c, x) => row(c, "select jsonb_build_object('stopped', stopped) r from ach_company where id = $1", x["company"]) },
   "account.flag": { what: "account setting", id: (x) => String(x["deposit"]), read: (c, x) => row(c, "select jsonb_build_object('paper statements', paper, 'student', student) r from account_flag where deposit = $1", x["deposit"]) },
   "signer.two": { what: "when two must sign", id: (x) => String(x["deposit"]), read: (c, x) => row(c, "select jsonb_build_object('two_above', two_above) r from sign_rule where deposit = $1", x["deposit"]) },
-  "signer.add": { what: "signer", id: (x) => String(x["deposit"]), plan: async (_c, x) => [["signer limit", null, show("signer limit", x["limit"])]] },
+  "signer.add": list("signers of an account", "signers", (x) => String(x["deposit"]), `${SIGNERS}$1`, "deposit"),
+  "signer.remove": {
+    ...list("signers of an account", "signers", (x) => `signer ${String(x["signer"])}`, `${SIGNERS}(select deposit from signer where id = $1)`, "signer"),
+    who: async (c, x) => (await one<{ deposit: string }>(c.q, "select deposit from signer where id = $1", [x["signer"]]))?.deposit ?? `signer ${String(x["signer"])}`,
+  },
+  "deposit.owner": ownersOf, "owner.remove": ownersOf,
+  "death.joint": list("owners of an account", "owner and other names", (x) => String(x["deposit"]), `select d.customer || ' first' || coalesce(', ' || (${OWNERS}), '') from deposit d where d.id = $1`, "deposit"),
+  "death.estate": list("owners of an account", "accounts held", (x) => String(x["customer"]), "select string_agg(id, ', ' order by id) from deposit where customer = $1", "customer"),
+  "actor.add": actors, "death.report": actors, "death.undo": actors,
+  "actor.end": {
+    ...list("people who act for a customer", "who may act", (x) => `actor ${String(x["actor"])}`, `${ACTORS}(select customer from cust_actor where id = $1)`, "actor"),
+    who: async (c, x) => (await one<{ customer: string }>(c.q, "select customer from cust_actor where id = $1", [x["actor"]]))?.customer ?? `actor ${String(x["actor"])}`,
+  },
+  "account.card": list("signature card", "paper number", (x) => String(x["deposit"]), "select card::text from cust_account where deposit = $1", "deposit"),
+  "company.owners": list("owners of a company", "owners and control person", (x) => String(x["customer"]), "select string_agg(o.name || ' ' || o.percent || '%' || case when o.control then ', runs it' else '' end, '; ' order by o.n) from cust_owner o where o.cert = (select max(id) from cust_cert where customer = $1)", "customer"),
+  "box.rentout": list("safe box", "who may open", (x) => String(x["box"]), "select string_agg(customer, ', ' order by customer) from box_renter where box = $1", "box"),
+  "online.invite": { what: "may act online", id: (x) => String(x["customer"]), plan: async (_c, x) => [["online banking given to", null, x["name"] ?? "the customer"]] },
+  "online.lock": onlineUser, "online.unlock": onlineUser, "online.close": onlineUser,
+  "key.give": { what: "keys and codes", id: (x) => String(x["holder"]), plan: async (_c, x) => [[`${String(x["kind"])} ${String(x["name"])}`, null, "given"]] },
+  "key.back": { what: "keys and codes", id: (x) => `key ${String(x["id"])}`, read: (c, x) => row(c, "select jsonb_build_object(kind || ' ' || name, case when returned is null then 'held by ' || holder else 'given back' end) r from house_key where id = $1", x["id"]) },
+  "member.add": { what: "board or committee", id: (x) => String(x["body"]), plan: async (_c, x) => [["member", null, x["staff"] ?? x["name"]]] },
+  "volunteer.add": { what: "volunteer", id: (x) => String(x["name"]), plan: async (_c, x) => [["role", null, x["role"]]] },
+  "volunteer.end": { what: "volunteer", id: (x) => `volunteer ${String(x["volunteer"])}`, plan: async (_c, x) => [["last day", null, x["until"]]] },
   "sweep.set": { what: "nightly move", id: (x) => String(x["deposit"]), read: (c, x) => row(c, "select to_jsonb(s) r from sweep s where deposit = $1", x["deposit"]) },
   "sweep.off": { what: "nightly move", id: (x) => String(x["deposit"]), read: (c, x) => row(c, "select to_jsonb(s) r from sweep s where deposit = $1", x["deposit"]) },
   "club.target": { what: "club account payout", id: (x) => String(x["deposit"]), read: (c, x) => row(c, "select to_jsonb(l) r from club_link l where deposit = $1", x["deposit"]) },
@@ -134,7 +167,7 @@ export const onlineChange = async (q: Q, id: string, field: string, old: string 
 export async function watch(c: Ctx, type: string, input: object): Promise<() => Promise<void>> {
   const w = Object.hasOwn(WATCHED, type) ? WATCHED[type]! : null;
   if (!w) return async () => {};
-  const x = input as Input, id = w.id(x);
+  const x = input as Input, id = w.who ? await w.who(c, x) : w.id(x);
   if (w.plan) { const lines = await w.plan(c, x); return async () => { for (const [field, old, next] of lines) await noteChange(c, w.what, id, field, old, next); }; }
   const before = await w.read!(c, x);
   return async () => {

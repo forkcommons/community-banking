@@ -16,6 +16,9 @@ import { latestValue } from "./rates.ts";
 import { writeBankCheck } from "../cash/helpers.ts";
 import { giveBackSecond } from "../products/money.ts";
 import { rule } from "../origination/core.ts";
+import { otherOwner } from "../../limits.ts";
+import { militaryOf } from "../origination/math.ts";
+import { show } from "../../secrets.ts";
 import { creditLine } from "../products/moves.ts";
 
 export interface LineRow { id: string; customer: string; borrower: string; person: boolean; kind: "business" | "home" | "overdraft"; purpose: string; status: string; terms: LineTerms; state: LineState | null; idx: string | null; margin: string | null; max_rate: string | null; deposit: string | null; asked_by: string | null; asked: Day; checks: unknown }
@@ -229,6 +232,18 @@ const why = (l: LineRow, reason: string | undefined): string => {
 };
 const state = (l: LineRow): LineState => { if (!l.state || l.state.status !== "open" && l.state.status !== "lost") throw new RuleError(`Credit line ${l.id} is not open.`); return l.state; };
 
+/** A personal overdraft line is consumer credit: a borrower in the military pays at most the total cost rate of 32 CFR 232.4(b).
+ * A home equity line is secured by a dwelling and a business line is not for a household, so the rule leaves them out (32 CFR 232.3(f)). */
+async function militaryLine(c: Ctx, customer: string, kind: string, rate: string): Promise<void> {
+  if (kind !== "overdraft") return;
+  const who = await one<{ tax_secret: string | null }>(c.q, "select tax_secret from customer where id = $1 and kind = 'person'", [customer]);
+  if (!who?.tax_secret || !militaryOf(show(who.tax_secret))) return;
+  const cap = await rule(c, "military-cap");
+  if (Number(rate) > cap) throw new RuleError(`The law does not allow this. The borrower is in the military. The rate can be at most ${cap}% (32 CFR 232.4(b)).`);
+}
+/** The highest rate that a line can reach: its own top when it follows a public rate. */
+const mostRate = (rate: string, max: string | null | undefined): string => (Number(max ?? 0) > Number(rate) ? max! : rate);
+
 export const lineCommands: Commands = {
   "line.ask": def({
     title: "Application for a credit line", who: LENDERS,
@@ -253,6 +268,7 @@ export const lineCommands: Commands = {
       }
       if (start === undefined) throw new RuleError("Give a rate, or a public rate to follow.");
       if ((x.drawMonths ?? x.months) > x.months) throw new RuleError("The time for taking money cannot be longer than the line.");
+      await militaryLine(c, x.customer, x.kind, mostRate(start, x.maxRate));
       const terms: LineTerms = { limit: x.limit, rate: start, start: c.day, drawUntil: addMonths(c.day, x.drawMonths ?? x.months), ends: addMonths(c.day, x.months), dueDay: x.dueDay, minPercent: x.minPercent, minAmount: x.minAmount, lateFee: x.lateFee, graceDays: x.graceDays };
       const lid = no((await one<{ n: number }>(c.q, "select nextval('line_no') n"))!.n, "R", 5);
       const checks = await testLoan(c, { customer: x.customer, ownPart: x.limit, rate: start });
@@ -272,6 +288,7 @@ export const lineCommands: Commands = {
       const terms: LineTerms = { ...l.terms, start: c.day };
       const checks = await testLoan(c, { customer: l.customer, ownPart: terms.limit, rate: terms.rate, id: l.id });
       mustPass(checks);
+      await militaryLine(c, l.customer, l.kind, mostRate(terms.rate, l.max_rate));
       if (l.kind === "overdraft" && (await one(c.q, "select 1 from credit_line where deposit = $1 and status = 'open' and kind = 'overdraft'", [l.deposit]))) throw new RuleError("That account has an overdraft line already.");
       await c.q.query("update credit_line set terms = $2, checks = $3 where id = $1", [l.id, terms, JSON.stringify(checks)]);
       await save(c, l, openLine(terms));
@@ -290,6 +307,7 @@ export const lineCommands: Commands = {
   }),
   "line.pay": def({
     title: "Payment on a credit line", who: TELLERS, input: z.strictObject({ line: id, amount: amountIn, from }),
+    second: async (c, x) => otherOwner(c, x.from, (await one<{ customer: string }>(c.q, "select customer from credit_line where id = $1", [x.line]))?.customer, x.amount),
     run: async (c, x) => {
       const l = await getLine(c, x.line), s = state(l), cash = await source(c, x.from, x.amount);
       return { line: l.id, entry: await move(c, l, { type: "pay", day: s.day, amount: x.amount }, cash, { kind: x.from === "cash" ? "loan-cash" : "line-pay", memo: `Payment, credit line ${l.id}` }) };
@@ -315,7 +333,10 @@ export const lineCommands: Commands = {
     title: "Change the limit of a line", who: LENDERS, input: z.strictObject({ line: id, limit: amountIn, reason: text.optional() }), second: () => "A new limit needs a second person.",
     run: async (c, x) => {
       const l = await getLine(c, x.line), s = state(l);
-      if (x.limit > s.limit) mustPass(await testLoan(c, { customer: l.customer, ownPart: x.limit, rate: s.rate, id: l.id }));
+      if (x.limit > s.limit) {
+        mustPass(await testLoan(c, { customer: l.customer, ownPart: x.limit, rate: s.rate, id: l.id }));
+        await militaryLine(c, l.customer, l.kind, mostRate(s.rate, l.max_rate));
+      }
       const reason = x.limit < s.limit ? why(l, x.reason) : "";
       await move(c, l, { type: "limit", day: s.day, limit: x.limit }, GL.fed, { kind: "loan-change", memo: `Line ${l.id}` });
       const lang = await langOf(c.q, l.customer);
@@ -332,6 +353,7 @@ export const lineCommands: Commands = {
       if (top && Number(x.rate) > Number(top.value)) throw new RuleError(`The law does not allow this. The highest rate is ${top.value}%.`);
       const military = await lineCap(c, l.id);
       if (military !== null && Number(x.rate) > Number(military)) throw new RuleError(`The law does not allow this. This borrower is protected for military service, so the rate can be at most ${military}% (50 USC 3937).`);
+      await militaryLine(c, l.customer, l.kind, x.rate);
       await move(c, l, { type: "rate", day: s.day, rate: x.rate }, GL.fed, { kind: "loan-change", memo: `New rate, line ${l.id}` });
       return { line: l.id };
     },

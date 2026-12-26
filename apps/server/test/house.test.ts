@@ -31,6 +31,9 @@ test("open and close: two different people, times, missing check makes a task, a
   await refused(b, "teller", "building.check", { place: "Main office", kind: "open", steps: ["alarm"], atTime: "08:16" }, /done already/);
   await refused(b, "teller", "building.check", { place: "Main office", kind: "close", steps: STEPS, atTime: "17:30" }, /person who opened/);
   await ok(b, "boss", "building.check", { place: "Main office", kind: "close", steps: STEPS, atTime: "17:30" });
+  await refused(b, "teller", "building.confirm", { place: "Main office", kind: "open" }, /second person/);
+  await ok(b, "office", "building.confirm", { place: "Main office", kind: "open" });
+  await ok(b, "office", "building.confirm", { place: "Main office", kind: "close" });
   await ok(b, "boss", "building.test", { place: "Main office", kind: "alarm", ok: true });
   await ok(b, "boss", "building.test", { place: "Main office", kind: "vault_light", ok: false, note: "Bulb out" });
   await ok(b, "boss", "building.test", { place: "Main office", kind: "locks", ok: true });
@@ -44,6 +47,7 @@ test("open and close: two different people, times, missing check makes a task, a
   // The next bank day can still finish yesterday's checklist task.
   await ok(b, "teller", "building.check", { place: "North branch", kind: "open", steps: STEPS, atTime: "08:20", day: "2026-10-01" });
   await ok(b, "boss", "building.check", { place: "North branch", kind: "close", steps: STEPS, atTime: "17:40", day: "2026-10-01" });
+  for (const kind of ["open", "close"]) await ok(b, "office", "building.confirm", { place: "North branch", kind, day: "2026-10-01" });
   assert.equal((await many(b.pool, "select 1 from task where area = 'house' and about like 'check:North branch:2026-10-01:%' and done is null")).length, 0);
   await refused(b, "teller", "building.check", { place: "Main office", kind: "open", steps: ["alarm"], atTime: "08:00", day: "2026-10-03" }, /future/);
 });

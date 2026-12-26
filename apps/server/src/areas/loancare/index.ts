@@ -57,9 +57,10 @@ function reads(t: Tools): void {
       rules: { realYears: ruleNum(rules, "taken-real-years", b.cfg.kind, d, 10), otherYears: ruleNum(rules, "taken-other-years", b.cfg.kind, d, 2) },
     };
   });
-  t.read("loancare/loan/:id", SEE, async (b, w, { params }) => {
+  t.read("loancare/loan/:id", SEE, async (b, w, { params, query }) => {
     const id = params["id"] ?? "";
     const l = t.need(await one<LoanRow>(b.pool, `${LOAN} where l.id = $1`, [id]), "loan");
+    await t.staffGate(b, w, [l.customer], query, `loan care of ${id}`);
     await t.log(b, w.id, "looked at a loan care panel", id);
     const d = await t.today(b), rules = await loadRules(b.pool, b.cfg.kind), state = l.state as (LoanState & { owed: LoanState["owed"] }) | null;
     const opt = await one<{ bill_days: number; bill_on: boolean }>(b.pool, "select bill_days, bill_on from loan_opt where loan = $1", [id]);

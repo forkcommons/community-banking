@@ -1,0 +1,10 @@
+[Unit]
+Description=Load test of a backup each day
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+# A run that the machine slept or was off through is made up when it is on again.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

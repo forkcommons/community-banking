@@ -826,8 +826,9 @@ export default area({
   },
 
   reads: (t) => {
+    t.read("branches", "all", async (b) => many(b.pool, "select id, name from branch order by id"));
     // The home branch of a customer and of each account, for the customer page and the account page.
-    t.read("branch-of/:id", VIEWERS, async (b, _w, { params }) => ({
+    t.read("branch-of/:id", VIEWERS, async (b, w, { params, query }) => (await t.staffGate(b, w, (await many<{ c: string }>(b.pool, "select $1::text c union select customer from deposit where id = $1 union select customer from deposit_owner where deposit = $1 union select customer from loan where id = $1 union select customer from credit_line where id = $1", [params["id"]])).map((x) => x.c), query, `branch of ${params["id"]}`), {
       customer: (await one<{ name: string }>(b.pool, "select br.name from customer_branch x join branch br on br.id = x.branch where x.customer = $1", [params["id"]]))?.name ?? null,
       accounts: await many(b.pool, "select d.id, br.name from deposit d left join deposit_branch x on x.deposit = d.id left join branch br on br.id = x.branch where d.id = $1 or d.customer = $1 order by d.id", [params["id"]]),
       loans: await many(b.pool, "select l.id, br.name from (select id, customer from loan union all select id, customer from credit_line) l left join loan_branch x on x.acct = l.id left join branch br on br.id = x.branch where l.id = $1 or l.customer = $1 order by l.id", [params["id"]]),
@@ -841,12 +842,13 @@ export default area({
         from receipt r left join branch br on br.id = r.branch join staff st on st.id = r.teller order by r.id desc limit 50`);
       return { day, bank: b.cfg.name, branch: branch ?? null, drawer: drawer ?? null, receipts };
     });
-    t.read("window/receipt/:id", VIEWERS, async (b, w, { params }) => {
+    t.read("window/receipt/:id", VIEWERS, async (b, w, { params, query }) => {
       const id = Number(params["id"]);
       if (!Number.isSafeInteger(id)) throw new BadRequest("There is no such receipt.", 404);
       const r = t.need(await one(b.pool, `select r.id, r.day, r.at, r.what, r.kind, r.amount, r.last4, r.holds, r.lines, r.customer, r.command,
           br.name branch_name, st.name teller_name, c.name customer_name
         from receipt r left join branch br on br.id = r.branch join staff st on st.id = r.teller left join customer c on c.id = r.customer where r.id = $1`, [id]), "receipt");
+        if (r["customer"]) await t.staffGate(b, w, [r["customer"] as string], query, `receipt ${id}`);
       await t.log(b, w.id, "looked at a receipt", String(id));
       return { ...r, bank: b.cfg.name };
     });
@@ -897,11 +899,12 @@ export default area({
         from instrument_log l left join staff s on s.id = l.made_by order by l.id desc limit 100`);
       return { day, bank: b.cfg.name, unpaid, all, unclaimed, log };
     });
-    t.read("bank-checks/:number", VIEWERS, async (b, w, { params }) => {
+    t.read("bank-checks/:number", VIEWERS, async (b, w, { params, query }) => {
       const number = params["number"] ?? "";
       if (!/^\d{6,12}$/.test(number)) throw new BadRequest("There is no such bank check.", 404);
       const bc = t.need(await one(b.pool, `select bc.*, br.name branch_name, st.name teller_name, c.name buyer_full, c.address buyer_address
         from bank_check bc left join branch br on br.id = bc.branch left join staff st on st.id = bc.teller left join customer c on c.id = bc.buyer where bc.number = $1`, [number]), "bank check");
+        if (bc["buyer"]) await t.staffGate(b, w, [bc["buyer"] as string], query, `bank check ${number}`);
       await t.log(b, w.id, "looked at a bank check", number);
       return { ...bc, bank: b.cfg.name };
     });

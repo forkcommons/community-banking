@@ -27,6 +27,7 @@ export function InsuranceSign({ kind, demo, where = "screen" }: { kind: Kind; de
 interface BuildingData {
   day: string; steps: string[]; testKinds: string[]; places: { name: string }[];
   checks: { place: string; kind: string; step: string; by_staff: string; by_name: string; at_time: string }[];
+  confirms: { place: string; kind: string; by_name: string }[];
   tests: { id: number; day: string; place: string; kind: string; ok: boolean; note: string | null; by_name: string }[];
   keys: { id: number; kind: string; name: string; holder: string; holder_name: string; given: string; returned: string | null; holder_active: boolean }[];
   codes: { id: number; day: string; kind: string; name: string; why: string; by_name: string; second_name: string | null }[];
@@ -55,11 +56,12 @@ function Building(): ReactNode {
       <Table heads={["Place", "Window", "Checked", "OK", "By", "Note"]} rows={d.windows.map((w) => [w.place, w.name, date(w.checked), <b className={w.ok ? "pass" : "fail"}>{w.ok ? ICON.pass : ICON.fail}</b>, w.by_name, w.note ?? ""])} />
     </section>
     <section><h2>Open and close the building</h2>
-      <p className="note">The bank day is {date(d.day)}. One person opens and a different person closes. Each step has a time. A missing step makes a task for the manager.</p>
+      <p className="note">The bank day is {date(d.day)}. One person opens and a different person closes. Each step has a time. When a list is finished, a second person who did none of its steps confirms it. A missing step or confirmation makes a task for the manager.</p>
       <Act type="building.place" title="Add a place" fields={[{ name: "name", label: "Name of the place, like Main office" }]} />
       <Act type="building.check" title="Record open or close steps" fields={[{ name: "place", label: "Place", kind: "choice", options: placeChoices }, { name: "kind", label: "Open or close", kind: "choice", options: [["open", "Open"], ["close", "Close"]] }, { name: "day", label: "Day of the check", kind: "date", value: d.day }, { name: "atTime", label: "Time, like 08:15", value: "08:15" }, ...STEPS.map((s): Field => ({ name: s, label: s, kind: "check" }))]} shape={({ place, kind, day, atTime, ...rest }) => ({ place, kind, day, atTime, steps: STEPS.filter((s) => rest[s] === true) }) } />
+      <Act type="building.confirm" title="Confirm a finished list" fields={[{ name: "place", label: "Place", kind: "choice", options: placeChoices }, { name: "kind", label: "Open or close", kind: "choice", options: [["open", "Open"], ["close", "Close"]] }, { name: "day", label: "Day of the check", kind: "date", value: d.day }]} />
       <Act type="building.test" title="Record a monthly test" fields={[{ name: "place", label: "Place", kind: "choice", options: placeChoices }, { name: "kind", label: "Test", kind: "choice", options: [["alarm", "Alarm"], ["vault_light", "Vault light"], ["locks", "Locks"]] }, { name: "ok", label: "It works", kind: "check" }, { name: "note", label: "Note", optional: true }]} />
-      {d.places.map((p) => <div key={p.name} className="stack"><h3>{p.name}</h3><Table heads={["Step", "Open", "By", "Time", "Close", "By", "Time"]} rows={STEPS.map((s) => { const o = check(p.name, "open", s), c = check(p.name, "close", s); return [s, o ? <b className="pass">{ICON.pass}</b> : <b className="fail">{ICON.fail}</b>, o?.by_name ?? "", o?.at_time ?? "", c ? <b className="pass">{ICON.pass}</b> : <b className="fail">{ICON.fail}</b>, c?.by_name ?? "", c?.at_time ?? ""]; })} /></div>)}
+      {d.places.map((p) => <div key={p.name} className="stack"><h3>{p.name}</h3><p>{["open", "close"].map((k) => `${k === "open" ? "Opening" : "Closing"} confirmed by ${d.confirms.find((x) => x.place === p.name && x.kind === k)?.by_name ?? "nobody yet"}`).join(". ")}.</p><Table heads={["Step", "Open", "By", "Time", "Close", "By", "Time"]} rows={STEPS.map((s) => { const o = check(p.name, "open", s), c = check(p.name, "close", s); return [s, o ? <b className="pass">{ICON.pass}</b> : <b className="fail">{ICON.fail}</b>, o?.by_name ?? "", o?.at_time ?? "", c ? <b className="pass">{ICON.pass}</b> : <b className="fail">{ICON.fail}</b>, c?.by_name ?? "", c?.at_time ?? ""]; })} /></div>)}
       <Table heads={["Day", "Place", "Test", "OK", "By", "Note"]} rows={d.tests.map((x) => [date(x.day), x.place, x.kind === "vault_light" ? "vault light" : x.kind, <b className={x.ok ? "pass" : "fail"}>{x.ok ? ICON.pass : ICON.fail}</b>, x.by_name, x.note ?? ""])} />
     </section>
     <section><h2>Keys and codes</h2>
@@ -192,7 +194,7 @@ interface RecordsData {
   day: string;
   keep: { kind: string; years: number | null; months: number | null; from_event: string; source: string; url: string }[];
   holds: { id: number; why: string; scope: string; from_day: string; released: string | null; made_by_name: string }[];
-  purges: { id: number; day: string; papers: number; letters: number; paper_from: string | null; paper_to: string | null; logs: number; log_from: string | null; log_to: string | null; made_by_name: string }[];
+  purges: { id: number; day: string; papers: number; letters: number; forms: number; paper_from: string | null; paper_to: string | null; logs: number; log_from: string | null; log_to: string | null; made_by_name: string }[];
   documents: { id: number; about: string | null; name: string; day: string; type: string; size: number; sha256: string; keep_until: string | null; deleted: boolean }[];
   counts: { entries: number; lines: number; days: number };
   deleted: { purge: number; letter: number; kind: string; customer: string | null; day: string; sent: string; keep_until: string }[];
@@ -219,7 +221,7 @@ function Records(): ReactNode {
     <section><h2>Delete records past their date</h2>
       <p>This deletes the data of old papers, the words of old letters, and old look logs. It needs two people. It keeps only the count and the oldest and newest day of what was deleted.</p>
       <Act type="records.purge" title="Delete papers, letters and old look logs past their date" fields={[]} button="Ask a second person" />
-      <Table heads={["Number", "Day", "Asked by", ">Papers", "Oldest paper", "Newest paper", ">Letters", ">Logs", "Oldest log", "Newest log"]} rows={d.purges.map((p) => [p.id, date(p.day), p.made_by_name, p.papers, p.paper_from ? date(p.paper_from) : "", p.paper_to ? date(p.paper_to) : "", p.letters, p.logs, p.log_from ? date(p.log_from) : "", p.log_to ? date(p.log_to) : ""])} />
+      <Table heads={["Number", "Day", "Asked by", ">Papers", "Oldest paper", "Newest paper", ">Letters", ">Online forms", ">Logs", "Oldest log", "Newest log"]} rows={d.purges.map((p) => [p.id, date(p.day), p.made_by_name, p.papers, p.paper_from ? date(p.paper_from) : "", p.paper_to ? date(p.paper_to) : "", p.letters, p.forms, p.logs, p.log_from ? date(p.log_from) : "", p.log_to ? date(p.log_to) : ""])} />
       <h3>Letters whose words were deleted</h3>
       <Table heads={["In deletion", "Letter", "Kind", "Whose", "Written", "Sent", "Kept until"]} rows={d.deleted.map((x) => [x.purge, x.letter, x.kind, x.customer ?? "", date(x.day), date(x.sent), date(x.keep_until)])} />
     </section>
@@ -231,6 +233,7 @@ function Records(): ReactNode {
 
 interface SafetyData {
   day: string;
+  backups: { lastGood: string | null; lastTest: string | null; problems: { about: string; say: string }[] };
   settings: { key: string; value: string; what: string }[];
   thresholds: { look: number; refused: number; nightStart: number; nightEnd: number };
   failed: { id: number; at: string; staff: string | null; who: string }[];
@@ -254,6 +257,10 @@ function Safety(): ReactNode {
   const setChoices: [string, string][] = d.settings.map((s) => [s.key, s.what]);
   const defaultRegulator = me.bank.kind === "cu" ? "NCUA" : "FDIC";
   return <>
+    <section><h2>Backups</h2>
+      {d.backups.problems.map((p) => <p key={p.about} className="say fail" role="alert">Look at this: {p.say}.</p>)}
+      <p>Last good backup: {d.backups.lastGood ? stamp(d.backups.lastGood) : "none written down"}. Last good load test: {d.backups.lastTest ? stamp(d.backups.lastTest) : "none written down"}.</p>
+    </section>
     <section><h2>Signals from the database</h2>
       <p>These lists come from the action log and the look log. Times use the real clock.</p>
       <h3>Failed sign-ins in the last 7 days</h3>
@@ -360,7 +367,7 @@ const pageWhoSafety = ["manager", "compliance", "auditor", "admin", "board"];
 export default webArea({
   id: "house",
   actions: {
-    "building.place": "Add a place to open and close", "building.check": "Do a step to open or close a place", "building.test": "Record a monthly safety test",
+    "building.place": "Add a place to open and close", "building.check": "Do a step to open or close a place", "building.confirm": "Confirm a finished opening or closing list", "building.test": "Record a monthly safety test",
     "key.give": "Give out a key or a code", "key.back": "Take back a key or a code", "code.changed": "Write down a changed code or combination", "visitor.in": "Sign a visitor in", "visitor.out": "Sign a visitor out",
     "shred.log": "Write in the shredding log", "desk.check": "Do the weekly clean desk check",
     "plan.write": "Write a new version of a safety plan", "plan.yes": "Say yes to a safety plan this year", "drill.log": "Record a drill", "call.add": "Add a person to the call list", "call.drop": "Take a person off the call list", "robbery.form": "Give a teller a robbery form",

@@ -404,8 +404,9 @@ export default area({
         notices: await many(b.pool, "select o.id, o.way, o.change, o.day, o.sent, o.used, o.target, o.old_account, o.old_routing, o.old_code, o.new_account, o.new_routing, o.new_code, o.applied, i.name from ach_noc o join ach_item i on i.file = o.file and i.n = o.n order by o.id desc limit 50"),
       };
     });
-    t.read("account-transfers/:id", SEE, async (b, w, { params }) => {
+    t.read("account-transfers/:id", SEE, async (b, w, { params, query }) => {
       const d = t.need(await one<{ id: string }>(b.pool, "select id from deposit where id = $1", [params["id"]]), "account");
+      await t.staffGate(b, w, (await many<{ c: string }>(b.pool, "select customer c from deposit where id = $1 union select customer from deposit_owner where deposit = $1", [d.id])).map((x) => x.c), query, `transfers of ${d.id}`);
       await t.log(b, w.id, "looked at the transfers of an account", d.id);
       return {
         reasons: RETURN_REASONS, plain: PLAIN,

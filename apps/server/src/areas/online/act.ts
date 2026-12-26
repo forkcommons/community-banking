@@ -296,6 +296,7 @@ export const ACTIONS = {
         await sendCode(c, u);
         return u;
       });
+      await onlineChange(e.b.pool, user, "person of the business", null, `added to ${e.u.customer}`, "may act online");
       await note(e.b, e.u.id, "added a person to the business");
       return done("Added. A letter with a code goes to the business address.", { user });
     },
@@ -328,6 +329,7 @@ export const ACTIONS = {
       if (e.u.role !== "owner") throw no("Only the owner of the business can do this.");
       await memberOf(e, x.user);
       await closeUser(e.b.pool, x.user);
+      await onlineChange(e.b.pool, x.user, "person of the business", `of ${e.u.customer}`, "removed", "may act online");
       await note(e.b, e.u.id, "removed a person of the business");
       return done("That person cannot sign in any more.");
     },

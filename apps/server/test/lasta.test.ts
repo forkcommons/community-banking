@@ -13,9 +13,12 @@ import { writeLog } from "../src/logfile.ts";
 import { translate } from "../src/areas/online/es.ts";
 import { buildServer, NO_PERSONAL, READS, ROUTES } from "../src/server.ts";
 import { WATCHED } from "../src/changes.ts";
+import { applyFor, signWords } from "../src/areas/online/apply.ts";
+import { lookForSignals } from "../src/areas/house.ts";
+import { militaryOf } from "../src/areas/origination/math.ts";
 import { hmdaReport } from "../src/areas/origination/hmda.ts";
 import { insuranceSign } from "../../web/src/areas/houseText.ts";
-import { act, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
+import { act, answer, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
 
 const HOST = { host: "bank.test", origin: "http://bank.test" };
 const session = async (b: Bank, staff: string): Promise<string> => {
@@ -403,4 +406,192 @@ test("joined 6: a language chosen in online banking is in the daily change list"
     assert.equal(r.statusCode, 200, r.body);
     assert.deepEqual(await one(b.pool, "select what, id, field, old, new from change where what = 'letter choice' and field = 'language'"), { what: "letter choice", id: who, field: "language", old: "en", new: "es" });
   } finally { await app.close(); await b.pool.end(); }
+});
+
+test("D4: a new staff member gets the branch on the form, or the adder's, and staff without one can be seen", async () => {
+  const b = await bank("lasta_staffbr", "bank", "2026-10-05");
+  try {
+    const add = (id: string, more: object = {}): Promise<unknown> => ok(b, "admin", "staff.add", { id, name: id, role: "teller", password: "a long password 1", ...more });
+    const branch = async (id: string): Promise<string | null> => (await one<{ branch: string | null }>(b.pool, "select x.branch from staff s left join staff_branch x on x.staff = s.id where s.id = $1", [id]))!.branch;
+    await add("early.bird");
+    assert.equal(await branch("early.bird"), null, "a bank with no branch yet");
+    await ok(b, "office", "branch.add", { name: "Main" });
+    await ok(b, "office", "branch.add", { name: "North" });
+    await ok(b, "boss", "branch.staff", { staff: "admin", branch: "BR-02" });
+    await add("new.one");
+    assert.equal(await branch("new.one"), "BR-02", "the adder's branch");
+    await add("new.two", { branch: "BR-01" });
+    assert.equal(await branch("new.two"), "BR-01", "the branch asked for on the form");
+    await refused(b, "admin", "staff.add", { id: "new.three", name: "x", role: "teller", password: "a long password 1", branch: "BR-09" }, /no branch/);
+    const app = buildServer(new Map([[b.id, b]]));
+    const rows = (await app.inject({ url: `/api/${b.id}/staff`, headers: { ...HOST, cookie: await session(b, "admin") } })).json() as { id: string; branch: string | null }[];
+    assert.equal(rows.find((r) => r.id === "early.bird")?.branch, null);
+    assert.equal(rows.find((r) => r.id === "new.two")?.branch, "BR-01");
+    await app.close();
+  } finally { await b.pool.end(); }
+});
+
+test("P3: owners, signers, people who act and other rights are in the daily change list", async () => {
+  const b = await bank("lasta_rights", "bank", "2026-10-05");
+  try {
+    const ann = await customer(b, "Ann Owner"), bo = await customer(b, "Bo Helper"), acct = await open(b, ann, "checking", 100_000);
+    const lines = async (what: string): Promise<{ id: string; old: string | null; new: string | null }[]> => many(b.pool, "select id, old, new from change where what = $1 order by n", [what]);
+    const second = async (who: "teller" | "office" | "boss", type: string, input: object): Promise<void> => {
+      const key = randomUUID(), o = await act(b, who, type, input, key);
+      if (o.status === "waiting") assert.equal((await answer(b, "boss2", key)).status, "done", type);
+      else assert.equal(o.status, "done", `${type}: ${o.error}`);
+    };
+    await second("teller", "deposit.owner", { deposit: acct, customer: bo, role: "joint" });
+    await second("teller", "owner.remove", { deposit: acct, customer: bo, why: "Asked to be taken off" });
+    assert.deepEqual((await lines("owners of an account")).map((l) => [l.id, l.old, l.new]), [[acct, null, `${bo} joint`], [acct, `${bo} joint`, null]]);
+    const biz = await customer(b, "Biz Shop", "business"), bacct = await open(b, biz, "business", 100_000);
+    await second("teller", "signer.add", { deposit: bacct, name: "Sam Signer", limit: 50_000 });
+    const signer = (await one<{ id: number }>(b.pool, "select id::int id from signer where deposit = $1", [bacct]))!.id;
+    await second("teller", "signer.remove", { signer });
+    assert.deepEqual((await lines("signers of an account")).map((l) => [l.id, l.old, l.new]), [[bacct, null, "Sam Signer up to 500.00"], [bacct, "Sam Signer up to 500.00", null]]);
+    const paper = (await ok<{ paper: number }>(b, "teller", "document.add", { customer: ann, name: "Power of attorney", type: "text/plain", data: Buffer.from("made up").toString("base64") })).paper;
+    await second("teller", "actor.add", { customer: ann, agent: bo, role: "attorney", may: "money", paper });
+    const actor = (await one<{ id: number }>(b.pool, "select id::int id from cust_actor where customer = $1", [ann]))!.id;
+    await second("teller", "actor.end", { actor, why: "Taken back" });
+    assert.deepEqual((await lines("people who act for a customer")).map((l) => [l.id, l.old, l.new]), [[ann, null, `${bo} as attorney, may money`], [ann, `${bo} as attorney, may money`, null]]);
+    for (const type of ["deposit.owner", "owner.remove", "signer.add", "signer.remove", "actor.add", "actor.end", "death.joint", "death.estate", "death.report", "death.undo", "company.owners", "box.rentout", "online.invite", "online.close", "online.lock", "online.unlock", "key.give", "key.back", "member.add", "volunteer.add", "volunteer.end", "account.card"]) assert.ok(WATCHED[type] && COMMANDS[type], type);
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+test("R7: a refused online application is dated, and the purge empties it and its pictures with two people", async () => {
+  const b = await bank("lasta_apply", "bank", "2026-10-05");
+  try {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]).toString("base64");
+    const terms = { kind: "loan" as const, amount: 500_000, months: 12, purpose: "A used boat", signName: "Fern Stranger" };
+    const sent = await applyFor(b, { ...terms, name: "Fern Stranger", born: "1980-02-03", address: "1 Pretend Road", phone: "555-0100", taxId: "900-55-6677", signSha: (await signWords(b, terms)).sha, papers: [{ name: "pay slip", type: "image/png", data: png }] }, null, "10.0.0.1");
+    const row = async (): Promise<{ name: string; tax_secret: string | null; sign_text: string; keep_until: string | null; emptied: string | null; state: string }> => (await one(b.pool, "select * from online_apply where id = $1", [sent.application]))!;
+    assert.equal((await row()).keep_until, "2028-11-05", "25 months from the day it came in, while nobody has answered");
+    await ok(b, "lender", "apply.take", { apply: sent.application });
+    const copy = async (): Promise<{ name: string; keep_until: string | null }> => (await one(b.pool, "select name, keep_until from document where about = $1", [`apply-${sent.application}`]))!;
+    assert.equal((await copy()).keep_until, "2028-11-05");
+    await until(b, "2026-10-07");
+    assert.equal((await copy()).keep_until, "2028-11-05", "the night work keeps the day");
+    const run = async (): Promise<void> => { const key = randomUUID(); assert.equal((await act(b, "boss", "records.purge", {}, key)).status, "waiting"); assert.equal((await answer(b, "boss2", key)).status, "done"); };
+    await run();
+    assert.equal((await row()).name, "Fern Stranger", "not yet");
+    await b.pool.query("update online_apply set day = '2023-01-05' where id = $1", [sent.application]);
+    assert.equal((await copy()).keep_until, "2025-02-05");
+    await run();
+    const gone = await row();
+    assert.deepEqual([gone.name, gone.tax_secret, gone.sign_text, gone.state], ["deleted", null, "deleted", "declined"]);
+    assert.ok(gone.emptied);
+    assert.equal(await n(b, "online_apply_paper"), 0);
+    assert.equal((await copy()).name, "deleted");
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+test("O6: a failed or missing backup becomes one task and a line on the safety page, and the timer files are there", async () => {
+  const b = await bank("lasta_backup", "bank", "2026-10-05");
+  try {
+    const tasks = async (): Promise<number> => n(b, "task where about like 'signal:backup-%'");
+    await lookForSignals(b);
+    assert.equal(await tasks(), 0, "a program that never saw a backup is not told, unless it is set to expect one");
+    await b.pool.query("insert into house_backup (kind, ok, what) values ('backup', true, ''), ('load test', true, '')");
+    await lookForSignals(b);
+    assert.equal(await tasks(), 0);
+    await b.pool.query("insert into house_backup (kind, ok, what) values ('backup', false, 'the backup of cb_bank did not finish')");
+    await lookForSignals(b); await lookForSignals(b);
+    assert.equal(await tasks(), 1, "failed, and only once");
+    await b.pool.query("update house_backup set at = now() - interval '3 days'");
+    await lookForSignals(b);
+    assert.equal(await tasks(), 3, "failed, missing backup and missing load test");
+    const app = buildServer(new Map([[b.id, b]]));
+    const safety = (await app.inject({ url: `/api/${b.id}/house/safety`, headers: { ...HOST, cookie: await session(b, "admin") } })).json() as { backups: { problems: { say: string }[] } };
+    assert.ok(safety.backups.problems.some((p) => p.say.includes("did not finish")));
+    await app.close();
+    const ops = (f: string): string => readFileSync(new URL(`../../../scripts/ops/${f}`, import.meta.url), "utf8");
+    assert.match(ops("cb-backup.timer"), /OnCalendar=.*\*:05:00/);
+    assert.match(ops("cb-verify.timer"), /OnCalendar=.*02:30/);
+    for (const f of ["cb-backup", "cb-verify"]) assert.match(ops(`${f}.service`), /ExecStart=.*@REPO@.*\.sh/);
+    assert.match(ops("install-timers.sh"), /systemctl --user enable --now cb-backup\.timer cb-verify\.timer/);
+  } finally { await b.pool.end(); }
+});
+
+test("O8: failed sign-ins raise one task at once, without a day close", async () => {
+  const b = await bank("lasta_signals", "bank", "2026-10-05");
+  try {
+    const app = buildServer(new Map([[b.id, b]]));
+    const fail = (): Promise<unknown> => app.inject({ method: "POST", url: `/api/${b.id}/login`, headers: HOST, payload: { user: "teller", password: "wrong", code: "000000" } });
+    for (let i = 0; i < 4; i++) await fail();
+    assert.equal(await n(b, "task where about like 'signal:failed:%'"), 0);
+    for (let i = 0; i < 4; i++) await fail();
+    await lookForSignals(b);
+    assert.equal(await n(b, "task where about like 'signal:failed:teller:%' and who = 'admin' and done is null"), 1);
+    await app.close();
+  } finally { await b.pool.end(); }
+});
+
+test("H9: a personal overdraft line of a military borrower is held to 36% when asked for and when approved", async () => {
+  const b = await bank("lasta_military", "bank", "2026-10-05");
+  try {
+    let t = 900_000_000; while (!militaryOf(String(t))) t++;
+    let u = 900_100_000; while (militaryOf(String(u))) u++;
+    const soldier = await customer(b, "Sol Dier", "person", { taxId: String(t) }), civil = await customer(b, "Civ Il", "person", { taxId: String(u) });
+    const a = await open(b, soldier, "checking", 100_000), c = await open(b, civil, "checking", 100_000);
+    const ask = (who: string, deposit: string, rate: string): object => ({ customer: who, kind: "overdraft", purpose: "Overdrafts", limit: 50_000, rate, months: 12, deposit });
+    await refused(b, "lender", "line.ask", ask(soldier, a, "37"), /military/);
+    await ok(b, "lender", "line.ask", ask(civil, c, "37"));
+    const line = (await ok<{ line: string }>(b, "lender", "line.ask", ask(soldier, a, "36"))).line;
+    await b.pool.query("update credit_line set terms = terms || '{\"rate\": \"40\"}' where id = $1", [line]);
+    await refused(b, "boss", "line.decide", { line, yes: true }, /military/);
+    await b.pool.query("update credit_line set terms = terms || '{\"rate\": \"36\"}' where id = $1", [line]);
+    await ok(b, "boss", "line.decide", { line, yes: true });
+  } finally { await b.pool.end(); }
+});
+
+test("O3: a teller or lender needs a reason for every page of a colleague's accounts", async () => {
+  const b = await bank("lasta_staffgate", "bank", "2026-10-05");
+  try {
+    const col = await customer(b, "Col League"), acct = await open(b, col, "checking", 500_000);
+    await b.pool.query("update staff set customer = $1 where id = 'office'", [col]);
+    const l = await loan(b, col, { amount: 100_000, count: 6 });
+    const line = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: col, kind: "overdraft", purpose: "Cover", limit: 50_000, rate: "12", months: 12, deposit: acct })).line;
+    const app = buildServer(new Map([[b.id, b]])), cookie = await session(b, "lender");
+    const get = async (path: string): Promise<number> => (await app.inject({ url: `/api/${b.id}/${path}`, headers: { ...HOST, cookie } })).statusCode;
+    for (const path of [`lines/${line}`, `plans/loan/${l}`, `loancare/loan/${l}`, `loan-file/${l}`, `cust/customer/${col}`, `cust/account/${acct}`, `cust/papers?about=${col}`, `letter-prefs/${col}`, `account-more/${acct}`, `account-transfers/${acct}`, `branch-of/${col}`]) {
+      assert.equal(await get(path), 403, path);
+      assert.equal(await get(`${path}${path.includes("?") ? "&" : "?"}reason=Helping at the window`), 200, path);
+    }
+    const letter = (await one<{ id: number }>(b.pool, "select id::int id from letter where customer = $1 order by id limit 1", [col]))?.id;
+    if (letter) assert.equal(await get(`letters/${letter}`), 403, "letter");
+    await app.close();
+  } finally { await b.pool.end(); }
+});
+
+test("O5: a line paid from another customer's account, and split moves between owners, need a second person", async () => {
+  const b = await bank("lasta_split", "bank", "2026-10-05");
+  try {
+    const ann = await customer(b, "Ann Borrower"), bo = await customer(b, "Bo Other");
+    const a = await open(b, ann, "checking", 100_000), o = await open(b, bo, "checking", 500_000);
+    const line = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: ann, kind: "business", purpose: "Stock", limit: 500_000, rate: "9", months: 12 })).line;
+    await ok(b, "boss", "line.decide", { line, yes: true });
+    await ok(b, "teller", "line.draw", { line, amount: 300_000, to: a });
+    const status = async (type: string, input: object): Promise<string> => (await act(b, "teller", type, input)).status;
+    assert.equal(await status("line.pay", { line, amount: 150_000, from: o }), "waiting");
+    assert.equal(await status("line.pay", { line, amount: 60_000, from: o }), "done");
+    assert.equal(await status("move", { from: o, to: a, amount: 60_000 }), "waiting", "the first 600 of today counts");
+    assert.equal(await status("move", { from: o, to: a, amount: 40_000 }), "done");
+    assert.equal(await status("move", { from: o, to: a, amount: 1 }), "waiting");
+    assert.equal(await status("line.pay", { line, amount: 100, from: a }), "done", "the borrower's own money");
+  } finally { await b.pool.end(); }
+});
+
+test("R1: a finished opening list needs a second person to confirm it", async () => {
+  const b = await bank("lasta_confirm", "bank", "2026-10-05");
+  try {
+    const steps = ["outside look", "all-clear sign", "alarm", "vault", "lights", "cameras"];
+    await ok(b, "office", "building.place", { name: "Main office" });
+    await refused(b, "boss", "building.confirm", { place: "Main office", kind: "open" }, /not finished/);
+    await ok(b, "teller", "building.check", { place: "Main office", kind: "open", steps, atTime: "08:00" });
+    await refused(b, "teller", "building.confirm", { place: "Main office", kind: "open" }, /second person/);
+    await ok(b, "boss", "building.confirm", { place: "Main office", kind: "open" });
+    await refused(b, "boss2", "building.confirm", { place: "Main office", kind: "open" }, /already/);
+  } finally { await b.pool.end(); }
 });

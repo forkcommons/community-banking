@@ -43,9 +43,10 @@ async function collateralList(b: Bank, loan?: string): Promise<object[]> {
   return out;
 }
 
-export function fairReads({ read, log, today, need }: Tools): void {
-  read("loan-file/:id", SEE, async (b, w, { params }) => {
+export function fairReads({ read, log, today, need, staffGate }: Tools): void {
+  read("loan-file/:id", SEE, async (b, w, { params, query }) => {
     const l = need(await one<Open & { customer: string }>(b.pool, `${OPEN.replace("select l.id,", "select l.customer, l.id,")} where l.id = $1`, [params["id"]]), "loan");
+    await staffGate(b, w, [l.customer, ...(await many<{ customer: string }>(b.pool, "select customer from app_party where loan = $1", [l.id])).map((x) => x.customer)], query, `loan file ${l.id}`);
     await log(b, w.id, "looked at a loan file", l.id);
     const f = await fileOf(b.pool, l.id), teller = w.role === "teller";
     const parties = await many(b.pool, "select p.customer, c.name, p.role, p.share, p.benefit, p.common, p.spouse, p.joint from app_party p join customer c on c.id = p.customer where p.loan = $1 order by c.name", [l.id]);

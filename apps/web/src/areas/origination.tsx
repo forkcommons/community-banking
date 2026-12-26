@@ -1,4 +1,5 @@
 // Lending papers: the loan desk, what protects the loans, fair treatment, home loan data, and the panel on the loan page.
+import { useReasoned } from "../pages.tsx";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { date, full } from "../api.ts";
@@ -44,8 +45,8 @@ function Papers({ letters }: { letters: Letter[] }): ReactNode {
   </details>)}</>;
 }
 function Panel({ id }: { id: string }): ReactNode {
-  const { data: d, error } = useBank<LoanFile>(`loan-file/${id}`);
-  if (!d) return error?.status === 403 ? null : <Load error={error} />;
+  const { data: d, error, ask } = useReasoned<LoanFile>(`loan-file/${id}`, id);
+  if (!d) return error?.status === 403 && !error.message.startsWith("Staff account") ? null : ask;
   const f = d.file, asked = d.status === "asked", open = asked || d.status === "approved", person = d.kind === "person", L = { loan: id };
   return <>
     {(d.missing.length > 0 || d.clocks.length > 0) && <><h2>Still to do</h2><ul>{d.missing.map((m) => <li key={m}>{m}</li>)}{d.clocks.map((c) => <li key={c.text}>{c.text}{c.due ? `, by ${date(c.due)}` : ""}</li>)}</ul></>}

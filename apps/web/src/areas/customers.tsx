@@ -1,4 +1,5 @@
 // Screens of the customers area: identity, court orders, insurance, and parts of the customer, account and loan pages.
+import { reasonOf, useReasoned } from "../pages.tsx";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { call, date, full, newKey } from "../api.ts";
@@ -14,9 +15,9 @@ const num = (x: Record<string, unknown>, ...names: string[]): Record<string, unk
 const C: Field = { name: "customer", label: "Customer number, like C-00012" };
 
 interface Paper { id: number; name: string; type: string; size: number; day: string; keep_until: string | null }
-const PaperTable = ({ rows }: { rows: Paper[] }): ReactNode => {
+const PaperTable = ({ rows, of }: { rows: Paper[]; of: string }): ReactNode => {
   const { url } = useApp();
-  return <Table heads={["Number", "Name", "Added", "Keep until", ""]} rows={rows.map((p) => [p.id, p.name, date(p.day), p.keep_until ? date(p.keep_until) : "Not set", <a href={`/api/${url(`cust/paper/${p.id}`)}`}>Open</a>])} />;
+  return <Table heads={["Number", "Name", "Added", "Keep until", ""]} rows={rows.map((p) => [p.id, p.name, date(p.day), p.keep_until ? date(p.keep_until) : "Not set", <a href={`/api/${url(`cust/paper/${p.id}${reasonOf(of)}`)}`}>Open</a>])} />;
 };
 /** A form that sends one file. The browser turns the file into text (base64) first. */
 function Upload({ owner }: { owner: { customer: string } | { about: string } }): ReactNode {
@@ -41,8 +42,8 @@ function Upload({ owner }: { owner: { customer: string } | { about: string } }):
 }
 /** The papers of a customer, an account or a loan. Other areas can use this part. */
 export function Papers({ id }: { id: string }): ReactNode {
-  const { data, error } = useBank<{ rows: Paper[] }>(`cust/papers?about=${id}`);
-  return <><h2>Papers</h2>{data ? <PaperTable rows={data.rows} /> : <Load error={error} />}<Upload owner={/^[AL]-/.test(id) ? { about: id } : { customer: id }} /></>;
+  const { data, ask } = useReasoned<{ rows: Paper[] }>(`cust/papers?about=${id}`, id);
+  return <><h2>Papers</h2>{data ? <PaperTable rows={data.rows} of={id} /> : ask}<Upload owner={/^[AL]-/.test(id) ? { about: id } : { customer: id }} /></>;
 }
 
 interface Order { id: number; deposit: string; customer: string; name: string; kind: string; word: string; why: string; reference: string | null; day: string; status: string; amount: number | null; protected: number | null; held: number | null; pay_after: string | null; ended: string | null; ended_why: string | null; letter: number | null; letter_sent: string | null }
@@ -94,8 +95,8 @@ interface File_ {
 const MAY: Record<string, string> = { look: "may look", money: "may move money", all: "may do everything" };
 
 function CustomerFile({ id }: { id: string }): ReactNode {
-  const { data: d, error } = useBank<File_>(`cust/customer/${id}`);
-  if (!d) return <Load error={error} />;
+  const { data: d, ask } = useReasoned<File_>(`cust/customer/${id}`, id);
+  if (!d) return ask;
   const business = d.kind === "business" || d.kind === "nonprofit", last = d.checks[0];
   return <>
     {d.death && <p className="say fail">This customer died on {date(d.death.died)}.{d.death.estate && <> The estate is <Link page="people" id={d.death.estate}>{d.death.estate}</Link>.</>}</p>}
@@ -130,14 +131,14 @@ function CustomerFile({ id }: { id: string }): ReactNode {
     <h2>Notes and contacts</h2><Table heads={["Day", "Kind", "Text", "By"]} rows={d.notes.map((n) => [date(n.day), n.kind, n.text, n.by_staff])} />
     <Act type="note.add" title="Write a note" fixed={{ customer: id }} fields={[{ name: "kind", label: "Kind", kind: "choice", options: [["note", "Note"], ["call", "Phone call"], ["visit", "Visit"], ["complaint", "Complaint"]] }, { name: "text", label: "What happened" }]} />
     <h2>Letters</h2><Table heads={["Letter", "Made", "Sent"]} rows={d.letters.map((l) => [l.title, date(l.day), l.sent ? date(l.sent) : "Waits"])} />
-    <h2>Papers</h2><PaperTable rows={d.papers} /><Upload owner={{ customer: id }} />
+    <h2>Papers</h2><PaperTable rows={d.papers} of={id} /><Upload owner={{ customer: id }} />
   </>;
 }
 
 interface AccountFile { settings: { together: boolean; card: number | null; retirement: boolean }; owners: { id: string; name: string; role: string; died: string | null }[]; helpers: { agent: string; name: string; word: string; may: string; until: string | null; for_whom: string }[]; orders: Order[] }
 function AccountPart({ id }: { id: string }): ReactNode {
-  const { url } = useApp(), { data: d, error } = useBank<AccountFile>(`cust/account/${id}`);
-  if (!d) return <Load error={error} />;
+  const { url } = useApp(), { data: d, ask } = useReasoned<AccountFile>(`cust/account/${id}`, id);
+  if (!d) return ask;
   const fixed = { deposit: id }, ROLE: Record<string, string> = { main: "Main owner", joint: "Second owner", beneficiary: "Gets the money if the owners die" };
   return <>
     <h2>Who may act</h2>
