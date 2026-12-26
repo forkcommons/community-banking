@@ -9,7 +9,7 @@ export type Kind = "bank" | "cu" | "npo" | "city";
 export const KINDS: readonly Kind[] = ["bank", "cu", "npo", "city"];
 export const KIND_NAME: Record<Kind, string> = { bank: "Community bank", cu: "Credit union", npo: "Nonprofit-owned bank", city: "City bank (extra)" };
 
-export interface Rule { id: string; kinds: Kind[]; name: string; plain: string; unit: "percent" | "cents" | "days" | "yes"; value: string; from: Day; to: Day | null; cite: string; url: string }
+export interface Rule { id: string; kinds: Kind[]; name: string; plain: string; unit: "percent" | "cents" | "days" | "years" | "yes"; value: string; from: Day; to: Day | null; cite: string; url: string }
 const cfr = (s: string): string => `https://www.ecfr.gov/current/title-12/section-${s}`;
 const START = "2026-01-01", BANKS: Kind[] = ["bank", "npo", "city"], ALL: Kind[] = [...KINDS];
 const r = (id: string, kinds: Kind[], name: string, plain: string, unit: Rule["unit"], value: string, cite: string, url: string, from: Day = START, to: Day | null = null): Rule => ({ id, kinds, name, plain, unit, value, from, to, cite, url });
@@ -31,6 +31,8 @@ export const RULES: readonly Rule[] = [
   r("check-days", ALL, "The rest of a check", "The customer can use the rest after this many business days.", "days", "2", "12 CFR 229.12(b)", cfr("229.12")),
   r("cash-report", ALL, "Large cash report", "Report a person who uses more than this much cash in one day.", "cents", "1000000", "31 CFR 1010.311", "https://www.ecfr.gov/current/title-31/section-1010.311"),
   r("tax-form", ALL, "Interest tax form", "Send a form 1099-INT for this much interest or more in a year.", "cents", "1000", "IRS instructions for Form 1099-INT", "https://www.irs.gov/instructions/i1099int"),
+  r("wire-record", ALL, "Wire records", "Keep a record of each wire of this amount or more, with the sender, the receiver and the bank.", "cents", "300000", "31 CFR 1020.410(a)", "https://www.ecfr.gov/current/title-31/section-1020.410"),
+  r("wire-keep", ALL, "How long to keep wire records", "Keep each wire record for this many years.", "years", "5", "31 CFR 1010.430(d)", "https://www.ecfr.gov/current/title-31/section-1010.430"),
 ];
 export const ruleOn = (rules: readonly Rule[], id: string, kind: Kind, day: Day): Rule | undefined =>
   rules.filter((x) => x.id === id && x.kinds.includes(kind) && x.from <= day && (x.to === null || day <= x.to)).sort((a, b) => (a.from < b.from ? 1 : -1))[0];

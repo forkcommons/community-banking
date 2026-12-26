@@ -68,7 +68,7 @@ function note(o: Outcome): string {
   const r = o.result ?? {}, free = r["free"] as { on: string; amount: number }[] | undefined;
   if (free) return ` ${free.filter((f) => f.amount > 0).map((f) => `${full(f.amount)} is free on ${f.on}`).join(", and ")}.`;
   if (typeof r["paid"] === "number") return ` Pay the customer ${full(r["paid"])}.`;
-  for (const [k, w] of [["customer", "The customer number"], ["deposit", "The account number"], ["loan", "The loan number"]] as const) if (typeof r[k] === "string") return ` ${w} is ${r[k]}.`;
+  for (const [k, w] of [["customer", "The customer number"], ["deposit", "The account number"], ["loan", "The loan number"], ["wire", "The wire number"], ["instant", "The instant payment number"], ["payment", "The payment number"], ["payee", "The payee number"], ["plan", "The repeat payment number"]] as const) if (typeof r[k] === "string") return ` ${w} is ${r[k]}.`;
   if (typeof r["posted"] === "number") return ` ${r["posted"]} transfers used, ${String(r["sentBack"])} not used.`;
   return "";
 }
