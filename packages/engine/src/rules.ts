@@ -1,5 +1,5 @@
 // Legal limits. Each number is a setting with dates, so a law can change without new code.
-// We read each source on December 25, 2026. `from` is the first day that this program uses the number,
+// We read each source on December 25 or 26, 2026. `from` is the first day that this program uses the number,
 // not the day that the law began.
 import { add } from "./money.ts";
 import type { Cents } from "./money.ts";
@@ -9,7 +9,7 @@ export type Kind = "bank" | "cu" | "npo" | "city";
 export const KINDS: readonly Kind[] = ["bank", "cu", "npo", "city"];
 export const KIND_NAME: Record<Kind, string> = { bank: "Community bank", cu: "Credit union", npo: "Nonprofit-owned bank", city: "City bank (extra)" };
 
-export interface Rule { id: string; kinds: Kind[]; name: string; plain: string; unit: "percent" | "cents" | "days" | "yes"; value: string; from: Day; to: Day | null; cite: string; url: string }
+export interface Rule { id: string; kinds: Kind[]; name: string; plain: string; unit: "percent" | "cents" | "days" | "calendar-days" | "yes"; value: string; from: Day; to: Day | null; cite: string; url: string }
 const cfr = (s: string): string => `https://www.ecfr.gov/current/title-12/section-${s}`;
 const START = "2026-01-01", BANKS: Kind[] = ["bank", "npo", "city"], ALL: Kind[] = [...KINDS];
 const r = (id: string, kinds: Kind[], name: string, plain: string, unit: Rule["unit"], value: string, cite: string, url: string, from: Day = START, to: Day | null = null): Rule => ({ id, kinds, name, plain, unit, value, from, to, cite, url });
@@ -30,6 +30,26 @@ export const RULES: readonly Rule[] = [
   r("check-first", ALL, "First part of a check", "The customer can use this much on the next business day.", "cents", "27500", "12 CFR 229.10(c)(1)(vii)", cfr("229.10")),
   r("check-days", ALL, "The rest of a check", "The customer can use the rest after this many business days.", "days", "2", "12 CFR 229.12(b)", cfr("229.12")),
   r("cash-report", ALL, "Large cash report", "Report a person who uses more than this much cash in one day.", "cents", "1000000", "31 CFR 1010.311", "https://www.ecfr.gov/current/title-31/section-1010.311"),
+  r("backup-withholding", ALL, "Tax held back from interest", "Without a good tax number, this part of each interest payment goes to the IRS.", "percent", "24", "26 USC 3406 and IRS Publication 1281", "https://www.irs.gov/pub/irs-pdf/p1281.pdf"),
+  r("b-notice-start", ALL, "Start holding tax back after a notice from the IRS", "Holding back starts at the latest this many business days after the notice about a wrong tax number.", "days", "30", "IRS Publication 1281", "https://www.irs.gov/pub/irs-pdf/p1281.pdf"),
+  r("form-1098", ALL, "Home loan interest form", "Send a form 1098 for this much home loan interest or more in a year.", "cents", "60000", "IRS instructions for Form 1098", "https://www.irs.gov/instructions/i1098"),
+  r("form-1099c", ALL, "Forgiven debt form", "Send a form 1099-C when we forgive this much debt or more.", "cents", "60000", "IRS instructions for Forms 1099-A and 1099-C", "https://www.irs.gov/instructions/i1099ac"),
+  r("error-days", ALL, "Time to decide an electronic payment case", "Decide in this time, or give the money back for now.", "days", "10", "12 CFR 1005.11(c)(1)", cfr("1005.11")),
+  r("error-days-new", ALL, "The same for a new account", "For a payment in the first 30 days after the first deposit.", "days", "20", "12 CFR 1005.11(c)(3)(i)", cfr("1005.11")),
+  r("error-long", ALL, "Longest time for a case", "Only with the money given back for now.", "calendar-days", "45", "12 CFR 1005.11(c)(2)", cfr("1005.11")),
+  r("error-long-new", ALL, "Longest time for a new account or a card payment", "Also for payments that started outside the country.", "calendar-days", "90", "12 CFR 1005.11(c)(3)(ii)", cfr("1005.11")),
+  r("error-tell", ALL, "Tell the customer about money given back for now", "After we put the money back.", "days", "2", "12 CFR 1005.11(c)(2)(ii)", cfr("1005.11")),
+  r("error-answer", ALL, "Send the result", "After we finish looking into it.", "days", "3", "12 CFR 1005.11(c)(1)", cfr("1005.11")),
+  r("error-honor", ALL, "Payments we still make after we take money back", "The customer gets this long after the notice.", "days", "5", "12 CFR 1005.11(d)(2)(ii)", cfr("1005.11")),
+  r("error-notice", ALL, "Time for the customer to report", "After we send the first statement that shows the payment.", "calendar-days", "60", "12 CFR 1005.11(b)(1)(i)", cfr("1005.11")),
+  r("large-check", ALL, "A large check deposit", "The part of one day's check deposits above this may be held longer.", "cents", "672500", "12 CFR 229.13(b)", cfr("229.13")),
+  r("loss-soon", ALL, "Most the customer loses after a quick report", "A lost card or code, reported soon.", "cents", "5000", "12 CFR 1005.6(b)(1)", cfr("1005.6")),
+  r("loss-soon-days", ALL, "What a quick report is", "Business days after the customer learns of the loss.", "days", "2", "12 CFR 1005.6(b)(1)", cfr("1005.6")),
+  r("loss-late", ALL, "Most the customer loses after a late report", "A lost card or code, reported later.", "cents", "50000", "12 CFR 1005.6(b)(2)", cfr("1005.6")),
+  r("complaint-days", ALL, "Answer a complaint", "The time that the consumer bureau's website names.", "calendar-days", "15", "CFPB complaint process", "https://www.consumerfinance.gov/complaint/process/"),
+  r("complaint-long", ALL, "Longest time for a complaint", "When the answer needs more time.", "calendar-days", "60", "CFPB complaint process", "https://www.consumerfinance.gov/complaint/process/"),
+  r("loan-error-ack", ALL, "Say that we got a home loan error notice", "Business days.", "days", "5", "12 CFR 1024.35(d)", cfr("1024.35")),
+  r("loan-error-answer", ALL, "Answer a home loan error notice", "Business days.", "days", "30", "12 CFR 1024.35(e)(3)", cfr("1024.35")),
   r("tax-form", ALL, "Interest tax form", "Send a form 1099-INT for this much interest or more in a year.", "cents", "1000", "IRS instructions for Form 1099-INT", "https://www.irs.gov/instructions/i1099int"),
 ];
 export const ruleOn = (rules: readonly Rule[], id: string, kind: Kind, day: Day): Rule | undefined =>

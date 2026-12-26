@@ -10,6 +10,11 @@ export interface Report { title: string; note: string; heads: string[]; rows: (s
 /** Names of money columns start with "$". Their numbers are in cents. */
 /** `who` is for reports that show customers. */
 const NAMES: Role[] = ["manager", "operations", "compliance", "auditor"];
+/** Interest paid to each person in a year, for those who get a form. `also` are people who get one at any amount. */
+export async function interestFor(q: Q, bank: Bank, year: number, also: string[] = []): Promise<{ id: string; name: string; last4: string | null; amount: Cents }[]> {
+  const min = Number(ruleOn(await loadRules(q, bank.cfg.kind), "tax-form", bank.cfg.kind, `${year}-12-31`)?.value ?? 1000);
+  return many(q, "select c.id, c.name, c.tax_last4 last4, sum(p.amount)::bigint amount from interest_paid p join deposit d on d.id = p.deposit join customer c on c.id = d.customer where p.year = $1 and c.kind = 'person' group by c.id having sum(p.amount) >= $2 or c.id = any($3) order by c.id", [year, min, also]);
+}
 export const REPORTS: Record<string, { title: string; who?: Role[]; run: (q: Q, bank: Bank, from: Day, to: Day) => Promise<Report> }> = {
   "trial-balance": { title: "All lines of the books", run: async (q) => {
     const t = await trial(q), gl = await many<{ code: string; name: string }>(q, "select code, name from gl order by code");
@@ -39,8 +44,7 @@ export const REPORTS: Record<string, { title: string; who?: Role[]; run: (q: Q, 
     return { title: "Large cash", note: "People with more than $10,000 in cash in one day. All cash in counts together, and all cash out counts together. A person must file the real report.", heads: ["Day", "Customer", "Name", "Way", "$Amount"], rows };
   } },
   "interest-forms": { title: "Interest tax forms (1099-INT)", who: NAMES, run: async (q, bank, _from, to) => {
-    const min = Number(ruleOn(await loadRules(q, bank.cfg.kind), "tax-form", bank.cfg.kind, to)?.value ?? 1000);
-    const rows = await many<{ id: string; name: string; last4: string | null; amount: Cents }>(q, "select c.id, c.name, c.tax_last4 last4, sum(p.amount)::bigint amount from interest_paid p join deposit d on d.id = p.deposit join customer c on c.id = d.customer where p.year = $1 and c.kind = 'person' group by c.id having sum(p.amount) >= $2 order by c.id", [yearOf(to), min]);
+    const rows = await interestFor(q, bank, yearOf(to));
     return { title: `Interest tax forms for ${yearOf(to)}`, note: "Only people get this form. We show the last four digits of the tax number.", heads: ["Customer", "Name", "Tax number ends in", "$Interest"], rows: rows.map((r) => [r.id, r.name, r.last4, r.amount]) };
   } },
   "closed-days": { title: "Closed days", run: async (q, _b, from, to) => {

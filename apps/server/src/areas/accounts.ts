@@ -8,6 +8,7 @@ import { cashOf, getDeposit, mustHave, post } from "../ledger.ts";
 import { loadRules, many, one } from "../db.ts";
 import { notePaid } from "../close.ts";
 import { hide } from "../secrets.ts";
+import { holdBack, noteHeld } from "./letters/backup.ts";
 import { area, guard } from "../registry.ts";
 
 const UNDO = new Set(["cash-in", "cash-out", "check-in", "move"]);
@@ -50,8 +51,9 @@ export default area({ id: "accounts", commands: {
       if (d.product === "share" && (await one(c.q, "select 1 from deposit where customer = $1 and id <> $2 and status = 'open' union all select 1 from loan where customer = $1 and status in ('approved','active')", [d.customer, deposit]))) throw new RuleError("This is the membership account. Close the member's other accounts and loans first.");
       const interest = toCents(dec(d.accrued)), pay = Math.max(0, interest);
       const kept = d.type === "certificate" && d.matures && d.rate ? Math.min(d.balance + pay, earlyPenalty(d.balance, d.rate, d.penalty_days, d.opened, c.day, d.matures)) : 0;
-      const out = d.balance + pay - kept;
-      if (d.balance !== 0 || interest !== 0) await post(c, { kind: "close", memo: `Account ${deposit} closed${kept ? `, early penalty ${usd(kept)}` : ""}`, customer: d.customer }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.inFees, -kept], [await cashOf(c), -out]]);
+      const tax = await holdBack(c, d, pay), out = d.balance + pay - kept - tax;
+      if (d.balance !== 0 || interest !== 0) await post(c, { kind: "close", memo: `Account ${deposit} closed${kept ? `, early penalty ${usd(kept)}` : ""}`, customer: d.customer }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.inFees, -kept], [GL.taxHeld, -tax], [await cashOf(c), -out]]);
+      await noteHeld(c, d, pay, tax);
       await c.q.query("update deposit set status = 'closed', closed = $2, accrued = 0 where id = $1", [deposit, c.day]);
       await notePaid(c, [deposit], [pay]);
       return { paid: out, interest: pay, penalty: kept };
