@@ -6,7 +6,7 @@ import type { Day } from "@cb/engine";
 import "./areas/index.ts";
 import { one, tx } from "./db.ts";
 import type { Bank } from "./db.ts";
-import { BadRequest, yesFrom } from "./define.ts";
+import { BadRequest, Hold, yesFrom } from "./define.ts";
 import type { Commands, Def, Role } from "./define.ts";
 import type { Ctx } from "./ledger.ts";
 import { AREAS } from "./registry.ts";
@@ -52,6 +52,7 @@ async function finish(c: Ctx, d: Def<object>, input: object, key: string, type: 
   } catch (e) {
     if (!(e instanceof RuleError)) throw e;
     await q.query("rollback to savepoint work"); status = "refused"; error = e.message;
+    if (e instanceof Hold) for (const a of AREAS) await a.held?.(c, e.data);
   }
   const { rows } = await q.query<CommandRow>("update command set status = $2, why = $3, result = $4, error = $5 where key = $1 returning *", [key, status, wait, result, error]);
   return { ...outcome(rows[0]!), type };

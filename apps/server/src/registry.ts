@@ -51,6 +51,8 @@ export interface Area {
   routes?: (app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools) => void;
   reports?: Record<string, { title: string; who?: Role[]; run: (q: Q, bank: Bank, from: Day, to: Day) => Promise<Report> }>;
   look?: (c: Ctx, x: Look) => Promise<void>;
+  /** Runs after a refusal that carried a Hold, outside the rolled-back part of the action. */
+  held?: (c: Ctx, data: unknown) => Promise<void>;
   /** More tests of a loan before anyone can approve it. */
   loanChecks?: (c: Ctx, x: LoanLook) => Promise<Finding[]>;
   /** The ledger account for paper money that this staff member uses now, if the area knows it. */

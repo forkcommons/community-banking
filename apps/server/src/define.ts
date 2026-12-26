@@ -22,3 +22,5 @@ export const TELLERS: Role[] = ["teller", "lender", "manager"], LENDERS: Role[] 
 export const yesFrom = (d: Pick<Def<never>, "who" | "yes">): Role[] => d.yes ?? (d.who.includes("admin") ? ["manager", "admin"] : ["manager"]);
 export class BadRequest extends Error { code: number; constructor(message: string, code = 400) { super(message); this.code = code; } }
 export { RuleError };
+/** A stop that needs the rules officer. The data is kept in the action record even though the action is refused. */
+export class Hold extends RuleError { data: unknown; constructor(message: string, data?: unknown) { super(message); this.data = data; } }
