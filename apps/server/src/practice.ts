@@ -166,6 +166,8 @@ export class Practice {
     if (!who) return;
     const r = await this.act(b, "demo-lender", "loan.ask", { customer: who.customer, purpose: kind === "cu" ? "Car" : "Business", amount: kind === "cu" ? d.int(800_000, 4_000_000) : d.int(3_000_000, 30_000_000), rate: (PLANS[kind].loanRate + d.next()).toFixed(2), count: kind === "cu" ? 60 : 120, dueDay: d.int(1, 28), fee: kind === "cu" ? 0 : 25_000 });
     const loan = r!["loan"];
+    // A person's loan needs the numbers first. With a low score it stays open for a visitor.
+    await this.act(b, "demo-lender", "app.numbers", { loan, use: kind === "cu" ? "car" : "personal", income: 2_500_000, debts: 40_000, summary: "Steady income. The payment fits.", papers: ["id", "income", "debts"] }, false);
     if (!(await this.act(b, "demo-manager", "loan.decide", { loan, yes: true }, false))) return;
     await this.act(b, "demo-lender", "loan.fund", { loan, to: who.id });
     if (who.id !== "cash") await this.act(b, "demo-teller", "loan.autopay", { loan, deposit: who.id });

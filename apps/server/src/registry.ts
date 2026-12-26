@@ -53,6 +53,12 @@ export interface Area {
   look?: (c: Ctx, x: Look) => Promise<void>;
   /** More tests of a loan before anyone can approve it. */
   loanChecks?: (c: Ctx, x: LoanLook) => Promise<Finding[]>;
+  /** Runs after an application is written, before anyone decides. A RuleError refuses the application. */
+  loanAsked?: (c: Ctx, loanId: string) => Promise<void>;
+  /** Runs at the yes (before the loan is approved) and at a no. */
+  loanDecided?: (c: Ctx, loanId: string, d: { yes: boolean; why?: string | undefined; reasons?: string[] | undefined }) => Promise<void>;
+  /** Runs before the money of a loan goes out. */
+  loanFunding?: (c: Ctx, loanId: string) => Promise<void>;
   /** The ledger account for paper money that this staff member uses now, if the area knows it. */
   cash?: (c: Ctx) => Promise<string | null>;
   /** Runs when the day closes: `early` before interest is counted, `night` after it. What `night` gives back goes into the facts of the day. */

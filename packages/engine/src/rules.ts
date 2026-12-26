@@ -9,7 +9,7 @@ export type Kind = "bank" | "cu" | "npo" | "city";
 export const KINDS: readonly Kind[] = ["bank", "cu", "npo", "city"];
 export const KIND_NAME: Record<Kind, string> = { bank: "Community bank", cu: "Credit union", npo: "Nonprofit-owned bank", city: "City bank (extra)" };
 
-export interface Rule { id: string; kinds: Kind[]; name: string; plain: string; unit: "percent" | "cents" | "days" | "yes"; value: string; from: Day; to: Day | null; cite: string; url: string }
+export interface Rule { id: string; kinds: Kind[]; name: string; plain: string; unit: "percent" | "cents" | "days" | "calendar-days" | "months" | "count" | "yes"; value: string; from: Day; to: Day | null; cite: string; url: string }
 const cfr = (s: string): string => `https://www.ecfr.gov/current/title-12/section-${s}`;
 const START = "2026-01-01", BANKS: Kind[] = ["bank", "npo", "city"], ALL: Kind[] = [...KINDS];
 const r = (id: string, kinds: Kind[], name: string, plain: string, unit: Rule["unit"], value: string, cite: string, url: string, from: Day = START, to: Day | null = null): Rule => ({ id, kinds, name, plain, unit, value, from, to, cite, url });
@@ -31,6 +31,25 @@ export const RULES: readonly Rule[] = [
   r("check-days", ALL, "The rest of a check", "The customer can use the rest after this many business days.", "days", "2", "12 CFR 229.12(b)", cfr("229.12")),
   r("cash-report", ALL, "Large cash report", "Report a person who uses more than this much cash in one day.", "cents", "1000000", "31 CFR 1010.311", "https://www.ecfr.gov/current/title-31/section-1010.311"),
   r("tax-form", ALL, "Interest tax form", "Send a form 1099-INT for this much interest or more in a year.", "cents", "1000", "IRS instructions for Form 1099-INT", "https://www.irs.gov/instructions/i1099int"),
+  // Lending papers and protection (area "origination").
+  r("answer-days", ALL, "Answer to a loan application", "A lender must answer a full application in this many days.", "calendar-days", "30", "12 CFR 1002.9(a)(1)", cfr("1002.9")),
+  r("counter-days", ALL, "Answer to our counteroffer", "If the borrower does not accept a counteroffer, the no letter is due in this many days.", "calendar-days", "90", "12 CFR 1002.9(a)(1)(iv)", cfr("1002.9")),
+  r("keep-person", ALL, "Keep a person's application", "Keep the papers this long after the answer.", "months", "25", "12 CFR 1002.12(b)(1)", cfr("1002.12")),
+  r("keep-business", ALL, "Keep a business application", "Keep the papers this long after the answer.", "months", "12", "12 CFR 1002.12(b)(1)", cfr("1002.12")),
+  r("estimate-days", ALL, "Loan Estimate", "A home loan estimate goes out this soon after the application.", "days", "3", "12 CFR 1026.19(e)(1)(iii)(A)", cfr("1026.19")),
+  r("estimate-before", ALL, "Loan Estimate before signing", "The estimate goes out at least this many days (all days but Sundays and holidays) before signing.", "calendar-days", "7", "12 CFR 1026.19(e)(1)(iii)(B)", cfr("1026.19")),
+  r("closing-before", ALL, "Closing Disclosure before signing", "The borrower gets it at least this many days (all days but Sundays and holidays) before signing.", "calendar-days", "3", "12 CFR 1026.19(f)(1)(ii)", cfr("1026.19")),
+  r("cancel-days", ALL, "Right to cancel a loan on your home", "The borrower may cancel for this many days (all days but Sundays and holidays). No money goes out before.", "calendar-days", "3", "12 CFR 1026.23(a)(3)", cfr("1026.23")),
+  r("military-cap", ALL, "Highest total cost for military borrowers", "The military annual percentage rate, with fees, cannot be higher.", "percent", "36", "32 CFR 232.4(b)", "https://www.ecfr.gov/current/title-32/section-232.4"),
+  r("service-rate", ALL, "Rate on older debts in military service", "A debt made before service cannot bear more than this rate during service.", "percent", "6", "50 USC 3937(a)", "https://www.law.cornell.edu/uscode/text/50/3937"),
+  r("flood-max-home", ALL, "Most federal flood insurance for a home", "For a building of one to four homes.", "cents", "25000000", "42 USC 4013(b)(2)", "https://www.law.cornell.edu/uscode/text/42/4013"),
+  r("flood-max-other", ALL, "Most federal flood insurance for other buildings", "For a building that is not a home.", "cents", "50000000", "42 USC 4013(b)(4)", "https://www.law.cornell.edu/uscode/text/42/4013"),
+  r("flood-force", ["bank", "npo", "city"], "Forced flood insurance", "If the borrower does not buy it this long after our notice, the lender buys it.", "calendar-days", "45", "12 CFR 339.7(a)", cfr("339.7")),
+  r("flood-force", ["cu"], "Forced flood insurance", "If the borrower does not buy it this long after our notice, the lender buys it.", "calendar-days", "45", "12 CFR 760.7(a)", cfr("760.7")),
+  r("claim-years", ALL, "A filed claim on goods lasts", "A UCC-1 filing ends after five years unless it is continued.", "months", "60", "UCC 9-515(a), Colorado 4-9-515", "https://colorado.public.law/statutes/crs_4-9-515"),
+  r("release-days", ALL, "Release of a claim on a house or land", "After payoff, record the release within this many days.", "calendar-days", "90", "C.R.S. 38-35-124(1)", "https://colorado.public.law/statutes/crs_38-35-124"),
+  r("hmda-assets", ALL, "Home loan data: asset limit", "A lender with this much or less does not collect home loan data for 2026.", "cents", "5900000000", "12 CFR 1003, comment 2(g)-2", cfr("1003.2")),
+  r("hmda-loans", ALL, "Home loan data: number of loans", "Report only with at least this many home loans in each of the two years before.", "count", "25", "12 CFR 1003.2(g)(1)(v)", cfr("1003.2")),
 ];
 export const ruleOn = (rules: readonly Rule[], id: string, kind: Kind, day: Day): Rule | undefined =>
   rules.filter((x) => x.id === id && x.kinds.includes(kind) && x.from <= day && (x.to === null || day <= x.to)).sort((a, b) => (a.from < b.from ? 1 : -1))[0];

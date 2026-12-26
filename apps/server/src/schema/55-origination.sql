@@ -1,0 +1,26 @@
+-- What the lender knows and keeps about a loan application: people, numbers, protection and papers.
+create table app_file (
+  loan text primary key references loan, use text, asked date not null, numbers_day date, complete date,
+  income bigint, debts bigint, business_cash bigint, payment bigint, add_ons bigint not null default 0,
+  score int, dti numeric, dscr numeric, mapr numeric, military boolean not null default false,
+  summary text, exceptions jsonb not null default '[]', papers jsonb not null default '[]', warnings jsonb not null default '[]',
+  outcome text check (outcome in ('yes','no','counter','incomplete')), decided date, reasons jsonb, signed date, service_from date
+);
+create table app_party (
+  loan text not null references loan, customer text not null references customer, role text not null check (role in ('co','guarantor')),
+  share numeric not null check (share > 0 and share <= 100), benefit boolean not null default false, common boolean not null default false,
+  spouse boolean not null default false, joint boolean not null default false, added date not null, primary key (loan, customer)
+);
+create index on app_party (customer);
+-- Answers for fair treatment. They are apart from the application, so that the person who decides does not see them.
+create table app_fair (loan text primary key references loan, ethnicity text not null, race text not null, sex text not null, marital text not null, age int, day date not null);
+create table collateral (
+  id bigint generated always as identity primary key, owner text not null references customer,
+  kind text not null check (kind in ('house','land','car','machine','stock','deposit')), what text not null,
+  value bigint not null check (value > 0), valued_by text not null, valued date not null,
+  claim_no text, claim_from date, claim_until date, insured_by text, insured_until date, insured bigint,
+  deposit text references deposit, hold bigint references hold,
+  flood_zone text, building bigint, flood_told date, short_told date, forced date, released date, made date not null
+);
+create table pledge (collateral bigint not null references collateral, loan text not null references loan, made date not null, primary key (collateral, loan));
+create index on pledge (loan);
