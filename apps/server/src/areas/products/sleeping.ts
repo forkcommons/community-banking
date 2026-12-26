@@ -7,7 +7,8 @@ import { post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
-import { addBlock, addLetter, blockOn, liftBlock } from "../../shared.ts";
+import { addBlock, blockOn, liftBlock } from "../../shared.ts";
+import { langOf, write } from "../letters/core.ts";
 import { notePaid } from "../../close.ts";
 import { hide, show } from "../../secrets.ts";
 import { depositRow, ruleNumber } from "./common.ts";
@@ -56,7 +57,8 @@ export async function markSleeping(c: Ctx, next: Day): Promise<void> {
     where x.last_day <= $2 and p.type <> 'certificate' and not coalesce(i.trust, false) and i.ira is null and a.balance < 0 and not exists (select 1 from sleeping s where s.deposit = d.id) order by x.id`, [NOT_THE_CUSTOMER, addMonths(next, -SLEEP_MONTHS)]);
   for (const r of rows) {
     const block = await addBlock(c, { deposit: r.id, way: "out", kind: "sleeping", why: "Nothing happened here for a long time. Two people must wake it first." });
-    const letter = await addLetter(c, { customer: r.customer, about: r.id, kind: "sleeping", title: "We have not heard from you", body: [`Dear ${r.holder},`, `We saw nothing from you on account ${r.id} since ${r.last_day}. To keep your money safe, no money can leave it now.`, "Come to the window, or call or write to us, and we will open it again. If we hear nothing for years, the law makes us give the money to the State of Colorado."] });
+    const lang = await langOf(c.q, r.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
+    const letter = await write(c, { customer: r.customer, about: r.id, kind: "sleeping", title: T("We have not heard from you", "No hemos sabido de usted"), body: [T(`Dear ${r.holder},`, `Estimado/a ${r.holder}:`), T(`We saw nothing from you on account ${r.id} since ${r.last_day}. To keep your money safe, no money can leave it now.`, `No hemos visto ninguna actividad suya en la cuenta ${r.id} desde el ${r.last_day}. Para proteger su dinero, ahora no puede salir dinero de ella.`), T("Come to the window, or call or write to us, and we will open it again. If we hear nothing for years, the law makes us give the money to the State of Colorado.", "Venga a la ventanilla, o llámenos o escríbanos, y la volveremos a abrir. Si no sabemos nada de usted durante años, la ley nos obliga a dar el dinero al Estado de Colorado.")] }, lang);
     await c.q.query("insert into sleeping values ($1,$2,$3,$4)", [r.id, c.day, letter, block]);
   }
 }
@@ -81,10 +83,11 @@ export async function candidates(q: Q, kind: Kind, today: Day): Promise<Candidat
 }
 
 async function ownerLetter(c: Ctx, x: Candidate): Promise<void> {
-  const letter = await addLetter(c, { customer: x.customer, about: x.deposit, kind: "unclaimed", title: "Your money may go to the State of Colorado", body: [`Dear ${x.holder},`,
-    `We have heard nothing from you since ${x.last_day}. Your account ${x.deposit} holds ${usd(x.balance)}.`,
-    `If we hear nothing, we must report it to the State Treasurer before November 1, ${x.year}, and give the money to the state. You can still claim it from the state after that.`,
-    "To keep your account, come to the window, or call or write to us now."] });
+  const lang = await langOf(c.q, x.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
+  const letter = await write(c, { customer: x.customer, about: x.deposit, kind: "unclaimed", title: T("Your money may go to the State of Colorado", "Su dinero podría pasar al Estado de Colorado"), body: [T(`Dear ${x.holder},`, `Estimado/a ${x.holder}:`),
+    T(`We have heard nothing from you since ${x.last_day}. Your account ${x.deposit} holds ${usd(x.balance)}.`, `No hemos sabido nada de usted desde el ${x.last_day}. Su cuenta ${x.deposit} tiene ${usd(x.balance)}.`),
+    T(`If we hear nothing, we must report it to the State Treasurer before November 1, ${x.year}, and give the money to the state. You can still claim it from the state after that.`, `Si no sabemos nada de usted, debemos informarlo al Tesorero del Estado antes del 1 de noviembre de ${x.year}, y entregar el dinero al estado. Aun después, puede reclamarlo al estado.`),
+    T("To keep your account, come to the window, or call or write to us now.", "Para mantener su cuenta, venga a la ventanilla, o llámenos o escríbanos ahora.")] }, lang);
   await c.q.query("insert into unclaimed_notice values ($1,$2,$3) on conflict (deposit) do update set day = excluded.day, letter = excluded.letter", [x.deposit, c.day, letter]);
 }
 async function window_(q: Q, kind: Kind, day: Day): Promise<{ least: number; most: number; small: Cents }> {
