@@ -4451,21 +4451,21 @@
      "code": "RCON 5398",
      "line": "RC-23 1.c.(1) column A",
      "name": "LOANS SECURED BY 1-4 FAMILY RESIDENTIAL PROPERTIES: REVOLVING; OPEN-END LOANS SECURED BY 1-4 FAMILY RESIDENTIAL PROPERTIES AND EXTENDED UNDER LINES OF CREDIT - PAST DUE 30 THROUGH 89 DAYS AND STILL ACCRUING",
-     "how": "typed",
+     "how": "fn:late30HomeLines",
      "unit": "cents"
     },
     {
      "code": "RCON 5399",
      "line": "RC-23 1.c.(1) column B",
      "name": "LOANS SECURED BY 1-4 FAMILY RESIDENTIAL PROPERTIES: REVOLVING; OPEN-END LOANS SECURED BY 1-4 FAMILY RESIDENTIAL PROPERTIES AND EXTENDED UNDER LINES OF CREDIT - PAST DUE 90 DAYS OR MORE AND STILL ACCRUING",
-     "how": "typed",
+     "how": "fn:late90HomeLines",
      "unit": "cents"
     },
     {
      "code": "RCON 5400",
      "line": "RC-23 1.c.(1) column C",
      "name": "LOANS SECURED BY 1-4 FAMILY RESIDENTIAL PROPERTIES: REVOLVING; OPEN-END LOANS SECURED BY 1-4 FAMILY RESIDENTIAL PROPERTIES AND EXTENDED UNDER LINES OF CREDIT - NONACCRUAL",
-     "how": "typed",
+     "how": "fn:nonaccrualHomeLines",
      "unit": "cents"
     },
     {

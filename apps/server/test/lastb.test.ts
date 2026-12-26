@@ -658,3 +658,31 @@ test("N7: shareholders, insiders and Y-10 events are separate entries, and a sen
     await clean(x);
   } finally { await x.pool.end(); }
 });
+
+test("credit lines that are late are in the late lines of both reports", async () => {
+  const x = await bank("late_lines", "bank", "2026-12-28");
+  try {
+    const who = await customer(x, "Line Person", "person"), shop = await customer(x, "Line Shop", "business");
+    const acct = await open(x, who, "checking", 100_000), to = await open(x, shop, "checking", 100_000);
+    const index = (await ok<{ index: string }>(x, "lender", "index.add", { name: "Home rate", source: "Made up" })).index;
+    await ok(x, "office", "index.value", { index, day: "2026-12-28", value: "6" });
+    const use = async (ask: object, amount: number, into: string): Promise<void> => {
+      const line = (await ok<{ line: string }>(x, "lender", "line.ask", ask)).line;
+      await ok(x, "boss", "line.decide", { line, yes: true });
+      await ok(x, "teller", "line.draw", { line, amount, to: into });
+    };
+    await use({ customer: who, kind: "home", purpose: "Repairs", limit: 1_000_000, index, margin: "0.5", maxRate: "12", months: 120, drawMonths: 60 }, 300_000, acct);
+    await use({ customer: shop, kind: "business", purpose: "Stock", limit: 1_000_000, rate: "7.3", months: 24 }, 200_000, to);
+    await until(x, "2027-04-01");
+    const lines = await many<{ kind: string; principal: number }>(x.pool, "select kind, (state->>'principal')::bigint principal from credit_line order by kind");
+    const [business, home] = [lines[0]!.principal, lines[1]!.principal];
+    const made = async (f: "051" | "5300") => buildReport(x.pool, x, await dayOf(x), f, "2027-03-31");
+    const a = await made("051"), b = await made("5300"), v = (rep: typeof a, c: string): number => lineOf(rep, c).value!;
+    assert.equal(v(a, "RCON 5398") + v(a, "RCON 5399") + v(a, "RCON 5400"), home, "the home line is late in one bucket");
+    assert.equal(v(a, "RCON 1606") + v(a, "RCON 1607") + v(a, "RCON 1608"), business);
+    assert.equal(v(a, "RCON 1406") + v(a, "RCON 1407") + v(a, "RCON 1403"), home + business);
+    assert.deepEqual([v(b, "041B"), v(b, "041A"), v(b, "DL0069"), v(b, "DL0070"), v(b, "DL0062")], [home + business, 2, home, 1, 0]);
+    assert.notEqual(a.checks.find((c) => c.id === "rc-n")!.pass, false);
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
