@@ -7,7 +7,11 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { one } from "../src/db.ts";
+import { UNCHECKED } from "../src/areas/letters/core.ts";
 import { ONLINE_WORDS } from "../../web/src/areas/onlineWords.ts";
+import { bank, customer, loan, ok, open, until } from "./helpers.ts";
+import { SAME, spanishLetters, wrong } from "./spanish.ts";
 
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
 
@@ -104,9 +108,10 @@ test("every customer letter is written with the customer's language", () => {
     const src = readFileSync(f, "utf8");
     for (const c of callsOf(src, /write|writeBy/)) {
       if (!/^write(By)?\(c,/.test(c.text)) continue;
-      const ok = /,\s*(lang|es \? "es" : "en")\)$/.test(c.text.replace(/\s+/g, " "));
+      // The letter is built from the language, so that its English words can be kept too.
+      const good = /,\s*lang\)$/.test(c.text.replace(/\s+/g, " ")) && /^(async )?\(/.test(c.args[1] ?? "");
       inventory.push(`${r} ${c.text.slice(0, 40).replace(/\s+/g, " ")}`);
-      if (!ok && !EXEMPT_ENGLISH.has(r)) bad.push(`${r}: ${c.text.slice(0, 60).replace(/\s+/g, " ")}`);
+      if (!good && !EXEMPT_ENGLISH.has(r)) bad.push(`${r}: ${c.text.slice(0, 60).replace(/\s+/g, " ")}`);
     }
     for (const c of callsOf(src, /addLetter/)) if (!/addLetter\(c, \{ customer: null/.test(c.text)) bad.push(`${r}: addLetter without a language: ${c.text.slice(0, 60)}`);
   }
@@ -143,4 +148,41 @@ test("every online banking word is in both English and Spanish, and none is empt
   }
   assert.ok(Object.keys(ONLINE_WORDS).length > 60, "the word file is too short");
   assert.deepEqual(missing, []);
+});
+
+test("each Spanish letter keeps its English words: they differ, no English is left, and the numbers are the same", async () => {
+  const b = await bank("lastces", "bank", "2026-11-02");
+  try {
+    // Every customer of this bank chose Spanish.
+    await b.pool.query("create function all_es() returns trigger language plpgsql as $$ begin insert into letter_pref (customer, language) values (new.id, 'es'); return null; end $$");
+    await b.pool.query("create trigger all_es after insert on customer for each row execute function all_es()");
+    const person = async (name: string, tax: string): Promise<string> => {
+      const c = await customer(b, name, "person", { taxId: tax, born: "1980-02-03", address: "5 Elm Street", phone: "303-555-0111" });
+      await ok(b, "teller", "id.check", { customer: c, kind: "license", number: "D1234567", place: "Colorado", method: "saw the paper", result: "passed", expires: "2031-01-01" });
+      return c;
+    };
+    const ann = await person("Ann Applegate", "900111111"), acct = await open(b, ann, "checking", 5_000_000);
+    await open(b, ann, "cd12", 100_000);
+    const late = await loan(b, ann); await ok(b, "lender", "loan.fund", { loan: late, to: acct });
+    const paper = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: ann, purpose: "Truck", amount: 2_000_000, rate: "7", count: 48, dueDay: 1 })).loan;
+    await ok(b, "lender", "app.incomplete", { loan: paper, need: ["income", "debts"], days: 30 });
+    const counter = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: ann, purpose: "Boat", amount: 2_000_000, rate: "7", count: 48, dueDay: 1 })).loan;
+    await ok(b, "boss", "app.counter", { loan: counter, amount: 1_000_000, rate: "8", count: 36, reasons: ["income-low"] });
+    const no = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: ann, purpose: "Barn", amount: 2_000_000, rate: "7", count: 48, dueDay: 1 })).loan;
+    await ok(b, "boss", "loan.decide", { loan: no, yes: false, why: "Not enough income", reasons: ["income-low"] });
+    await ok(b, "teller", "loan.payoffLetter", { loan: late, on: "2026-11-09" });
+    await ok(b, "teller", "online.invite", { customer: ann });
+    await ok(b, "teller", "stop.add", { deposit: acct, kind: "ach", company: "Water Works", amount: 5_000, reason: "Stopped", written: false });
+    await ok(b, "teller", "checkbook.order", { deposit: acct, first: 1001, last: 1100 });
+    await ok(b, "teller", "check.in", { deposit: acct, amount: 900_000 });
+    await until(b, "2027-02-05");
+    await ok(b, "lender", "collect.cure", { loan: late });
+    const all = await spanishLetters(b.pool), kinds = [...new Set(all.map((l) => l.kind))].sort();
+    assert.deepEqual(all.flatMap((p) => wrong(p, UNCHECKED, [...SAME, b.cfg.name])), []);
+    for (const k of ["no-letter", "counteroffer", "incomplete", "note", "payoff", "online-code", "stop", "checkbook", "collect", "cure", "bill"]) assert.ok(kinds.includes(k), `no ${k} letter in ${kinds.join(", ")}`);
+    // No Spanish letter is without its English words, and the English letters of denial are as before: no draft line.
+    assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from letter_info where lang = 'es' and en_body is null and letter in (select id from letter where kind <> 'general')"))!.n, 0);
+    assert.ok(!all.some((l) => (l.kind === "no-letter" || l.kind === "counteroffer") && /PRACTICE DRAFT/.test(l.en_body)));
+    console.log(`Spanish letters compared: ${all.length}, kinds: ${kinds.join(", ")}`);
+  } finally { await b.pool.end(); }
 });
