@@ -29,18 +29,36 @@ export function jaroWinkler(a: string, b: string): number {
   return jaro + p * 0.1 * (1 - jaro);
 }
 
-/** Compares the shorter name with the longer one word by word, so that extra middle names do not lower the score. */
-const tokenScore = (wa: readonly string[], wb: readonly string[], min = 0): number => {
+/** Compares the shorter name with the longer one word by word, so that extra middle names do not lower the score.
+ *  Each word of the shorter name must match a different word of the longer name. */
+const tokenScore = (wa: readonly string[], wb: readonly string[], min = 0, jw: (a: string, b: string) => number = jaroWinkler): number => {
   if (!wa.length || !wb.length) return 0;
   const [short, long] = wa.length <= wb.length ? [wa, wb] : [wb, wa];
-  let total = 0;
+  // One short word against a longer name is not enough: it is too easy to find one similar word in three.
+  const coverage = short.length === 1 && long.length > 1 ? 1 / long.length : 1;
+  let upper = 0, distinct = true;
+  const used = new Set<number>();
   for (let i = 0; i < short.length; i++) {
-    let best = 0;
-    for (const y of long) { const s = jaroWinkler(short[i]!, y); if (s > best) best = s; }
-    total += best;
-    if (min > 0 && (total + (short.length - 1 - i)) / short.length < min) return 0;
+    let best = 0, at = -1;
+    for (let j = 0; j < long.length; j++) { const s = jw(short[i]!, long[j]!); if (s > best) { best = s; at = j; } }
+    upper += best;
+    if (used.has(at)) distinct = false; else used.add(at);
+    if (min > 0 && ((upper + (short.length - 1 - i)) / short.length) * coverage < min) return 0;
   }
-  return total / short.length;
+  if ((upper / short.length) * coverage < min) return 0;
+  if (short.length === 1 || distinct) return (upper / short.length) * coverage;
+  // Two words of one name found the same best word in the other: match each word to a different one.
+  const pairs: { i: number; j: number; s: number }[] = [];
+  for (let i = 0; i < short.length; i++) for (let j = 0; j < long.length; j++) pairs.push({ i, j, s: jw(short[i]!, long[j]!) });
+  pairs.sort((a, b) => b.s - a.s);
+  const usedI = new Set<number>(), usedJ = new Set<number>();
+  let total = 0;
+  for (const p of pairs) {
+    if (usedI.has(p.i) || usedJ.has(p.j)) continue;
+    usedI.add(p.i); usedJ.add(p.j); total += p.s;
+    if (usedI.size === short.length) break;
+  }
+  return (total / short.length) * coverage;
 };
 
 /** Score of two names, from 0 to 1. Equal normal forms give 1. */
@@ -117,9 +135,12 @@ export class NameMatcher {
     const cand = new Set<number>();
     for (const k of keys) for (const i of this.index.get(k) ?? []) cand.add(i);
     let best: { entry: SdnEntry; score: number } | null = null;
+    // Many list names share the same words. Score each pair of words once for this check.
+    const memo = new Map<string, number>();
+    const jw = (a: string, b: string): number => { const k = `${a}\u0000${b}`, old = memo.get(k); if (old !== undefined) return old; const s = jaroWinkler(a, b); memo.set(k, s); return s; };
     for (const i of cand) {
       const x = this.list[i]!;
-      const score = tokenScore(tokens, x.tokens, threshold);
+      const score = tokenScore(tokens, x.tokens, threshold, jw);
       if (score >= threshold && (!best || score > best.score)) best = { entry: x.e, score };
     }
     return best;

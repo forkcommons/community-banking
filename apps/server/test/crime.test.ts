@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
-import { addBusinessDays, addDays, addMonths, GL, routing } from "@cb/engine";
+import { addBusinessDays, addDays, addMonths, GL, RULES, routing, writeAch } from "@cb/engine";
 import crimeArea from "../src/areas/crime/index.ts";
 import { ctrDraft, sarDraft } from "../src/areas/crime/xml.ts";
-import { act, answer, bal, bank, clean, customer, dayOf, ok, open, refused, until } from "./helpers.ts";
+import { act, answer, bal, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
 import { many, one, tx } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import { available, DEPOSIT, post } from "../src/ledger.ts";
@@ -13,6 +13,7 @@ import type { Ctx, DepositRow } from "../src/ledger.ts";
 import { exportAll } from "../src/portable.ts";
 import { sha256, show } from "../src/secrets.ts";
 import { buildServer } from "../src/server.ts";
+import { addBlock } from "../src/shared.ts";
 
 let b: Bank, baseCsv = "", ada = "", acctAda = "", viktor = "", bianca = "", tobin = "", ctrId = 0, blockCase = 0, sarId = 0, reqId = 0, sela = "";
 before(async () => { b = await bank("crime", "bank", "2026-10-01"); baseCsv = readFileSync(new URL("../../../data/pretend-sanctions.csv", import.meta.url), "utf8"); });
@@ -20,6 +21,13 @@ after(async () => { await clean(b); await b.pool.end(); });
 
 const pastCashIn = async (acct: string, customerId: string, day: string, amount: number): Promise<void> => {
   await tx(b.pool, async (q) => { const c: Ctx = { q, bank: b, day, staff: "system", command: null }; await post(c, { kind: "cash-in", memo: "Past test cash", customer: customerId }, [[GL.cash, amount], [acct, -amount]]); });
+};
+const cookieFor = async (bankObj: Bank, staff: string): Promise<string> => { const t = randomUUID(); await bankObj.pool.query("insert into session (token_hash, staff, expires) values ($1,$2,now() + interval '5 minutes')", [sha256(t), staff]); return `cb_${bankObj.id}=${t}`; };
+/** Opens an account and puts money in from the Fed account, so the test does not make a cash report. */
+const funded = async (bankObj: Bank, customerId: string, product: string, amount: number): Promise<string> => {
+  const acct = await open(bankObj, customerId, product, 100);
+  if (amount > 100) await tx(bankObj.pool, async (q) => { const c: Ctx = { q, bank: bankObj, day: await dayOf(bankObj), staff: "system", command: null }; await post(c, { kind: "move", memo: "Test funding", customer: customerId }, [[GL.fed, amount - 100], [acct, -(amount - 100)]]); });
+  return acct;
 };
 
 test("the made-up list loads and every name check is kept with the day and list version", async () => {
@@ -67,6 +75,9 @@ test("a new list checks all customers and joint owners again; a block makes bloc
   const v2 = baseCsv + '201,"Ada Farrow","individual","PRETEND-A",-0-,-0-,-0-,-0-,-0-,-0-,-0-,"Made-up test entry."\r\n202,"Bianca Haddad","individual","PRETEND-A",-0-,-0-,-0-,-0-,-0-,-0-,-0-,"Made-up test entry."\r\n';
   const r = await ok<{ version: number; count: number; matches: number }>(b, "watch", "sanctions.load", { csv: v2, source: "test v2" });
   assert.equal(r.version, 2); assert.equal(r.count, 202); assert.equal(r.matches, 3);
+  // A strong match is held at once, before the officer decides. A joint owner's match blocks the joint account too.
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from block where deposit = $1 and lifted is null and kind = 'sanctions'", [acctAda]))!.n, 2);
+  await refused(b, "teller", "cash.out", { deposit: acctAda, amount: 1000 }, /blocked/);
   const checks = await many<{ what: string; result: string }>(b.pool, "select what, result from sanctions_check where version = 2");
   assert.equal(checks.length, 4);
   assert.equal(checks.filter((c) => c.result === "match").length, 4);
@@ -134,7 +145,7 @@ test("large cash: moves in one day count together, a task is due in 15 days, the
 
 test("an excused customer is left out of large cash reports and is reviewed each year", async () => {
   const day = await dayOf(b);
-  const gov = await customer(b, "Gov Office", "business");
+  const gov = await customer(b, "Gov Office", "government");
   const acct = await open(b, gov, "checking", 100_000);
   await ok(b, "watch", "exempt.add", { customer: gov, reason: "Government" });
   await ok(b, "teller", "cash.in", { deposit: acct, amount: 2_000_000 });
@@ -220,14 +231,14 @@ test("SAR: secret case, 30/60-day clock, decision, filing, 5-year storage, 90-da
   const opened = await ok<{ sar: number; due: string }>(b, "watch", "sar.open", { customer: sela, detected: D, hasSuspect: true, category: "structuring", narrative: "SECRET NARRATIVE: cash was split many times.", amount: 950_000, people: "Sela Test" });
   sarId = opened.sar; assert.equal(opened.due, addDays(D, 30));
   const cmd = await one<{ input: Record<string, string> }>(b.pool, "select input from command where type = 'sar.open' order by made_at desc limit 1");
-  assert.ok(!JSON.stringify(cmd!.input).includes("SECRET NARRATIVE")); assert.ok(!JSON.stringify(cmd!.input).includes("Sela Test")); assert.equal(cmd!.input["narrative"], "(secret)");
+  assert.ok(!JSON.stringify(cmd!.input).includes("SECRET NARRATIVE")); assert.ok(!JSON.stringify(cmd!.input).includes("Sela Test")); assert.deepEqual(cmd!.input, { work: "secret case work" });
   const task = await one<{ due: string; page: string }>(b.pool, "select due, page from task where area = 'crime' and text = 'Suspicious activity report' and about = $1", [`sar-${sarId}`]);
   assert.equal(task!.due, addDays(D, 30)); assert.equal(task!.page, "cases");
   // No suspect gives 60 days, and adding a suspect brings it back to 30.
   const second = await ok<{ sar: number; due: string }>(b, "watch", "sar.open", { customer: sela, detected: D, hasSuspect: false, category: "other", narrative: "Second secret text.", amount: 100_000, people: "Sela Test" });
   assert.equal(second.due, addDays(D, 60));
   const upd = await ok<{ sar: number; due: string }>(b, "watch", "sar.update", { sar: second.sar, hasSuspect: true });
-  assert.equal(upd.due, addDays(D, 30));
+  assert.equal(upd.due, addDays(D, 60));
   const no = await ok<{ status: string }>(b, "watch", "sar.decide", { sar: second.sar, file: false, reason: "The customer explained it." });
   assert.equal(no.status, "closed-no-file");
   await ok(b, "watch", "sar.update", { sar: sarId, narrative: "UPDATED SECRET NARRATIVE.", amount: 980_000, people: "Sela Test, and one other person" });
@@ -360,4 +371,349 @@ test("secret cases get 404 for other jobs, only the board gets a count, drafts a
   assert.ok(text.includes('"id_number":"D9981234"') && !text.includes("id_secret"));
   assert.ok(text.includes('"table":"sar"') && text.includes('"table":"gov_request"') && text.includes('"table":"ctr"') && text.includes('"table":"alert"'));
   await app.close();
+});
+
+test("secrecy: every server read as every job hides secret cases, tasks, logs and counts", async () => {
+  const D = await dayOf(b);
+  const hidden = await customer(b, "Carla Dunmore");
+  const sar = await ok<{ sar: number; due: string }>(b, "watch", "sar.open", { customer: hidden, detected: D, hasSuspect: true, category: "other", narrative: "SEKRIT NARRATIVE omega", amount: 250_000, people: "Carla Dunmore" });
+  const sarCase = (await one<{ case_id: number }>(b.pool, "select case_id from sar where id = $1", [sar.sar]))!.case_id;
+  const req = await ok<{ request: number }>(b, "watch", "request.load", { agency: "Made-up Office", posted: D, note: "SEKRIT NOTE", names: ["Carla Dunmore", "Nobody Here"] });
+  const app = buildServer(new Map([["crime", b]]), { web: "/nowhere" });
+  const paths = ["me", "today", "approvals", "actions", "reports", "reports/sar-summary", "sar-count", "crime", "sanctions", "large-cash", "fraud", "cases", `cases/${blockCase}`, `cases/${sarCase}`, `sars/${sar.sar}`, `sars/${sar.sar}/xml`, `requests/${req.request}`, `large-cash/${ctrId}/xml`, `risk/${ada}`, `customers/${ada}`, `deposits/${acctAda}`, "entries", "entries/1", "files/1", `staff/${hidden}/code`, `copy/${randomUUID()}`, "closed", "shared", "staff", "rules", "books", "products", "customers", "deposits", "loans", "transfers"];
+  const secretPaths = new Set(["cases", `cases/${blockCase}`, `cases/${sarCase}`, `sars/${sar.sar}`, `sars/${sar.sar}/xml`, `requests/${req.request}`]);
+  const numberPaths = new Set(["today", "approvals", "actions", "crime", "sanctions", "large-cash", "fraud", "reports", "closed", "shared", "staff", "rules", "books", "products", "entries", "deposits", "loans", "transfers"]);
+  const jobs = ["teller", "lender", "boss", "boss2", "office", "watch", "board", "admin", "auditor"];
+  for (const job of jobs) {
+    const ck = await cookieFor(b, job), own = job === "watch";
+    for (const path of paths) {
+      const r = await app.inject({ url: `/api/crime/${path}`, headers: { cookie: ck } });
+      assert.ok(r.statusCode < 500, `${job} ${path}: ${r.statusCode}`);
+      const body = r.body;
+      if (!own && secretPaths.has(path)) { assert.equal(r.statusCode, 404, `${job} ${path}`); continue; }
+      if (!own && (path === "reports/sar-summary" || path === "sar-count")) { assert.ok([403, 200].includes(r.statusCode)); if (r.statusCode === 200) assert.equal(job, "board", `${job} ${path}`); else continue; }
+      if (own) {
+        if (secretPaths.has(path) || ["reports/sar-summary", "sar-count", "actions", "crime", "sanctions", "large-cash", "fraud"].includes(path)) assert.equal(r.statusCode, 200, `${job} ${path}: ${body.slice(0, 160)}`);
+        if (!secretPaths.has(path)) assert.ok(!body.includes("SEKRIT NARRATIVE omega"), `${job} ${path} shows the narrative`);
+        continue;
+      }
+      for (const word of ["SEKRIT", "UPDATED SECRET", "SECRET NARRATIVE", "opened the secret cases page", "looked at a suspicious activity report", "took a draft suspicious activity report", "looked at a government name request", "sar-" + sar.sar, "req-" + req.request, "case-" + blockCase, "case-" + sarCase]) assert.ok(!body.includes(word), `${job} ${path} shows ${word}`);
+      if (job !== "board") {
+        for (const word of ["SAR repeat", "sar-summary"]) assert.ok(!body.includes(word), `${job} ${path} shows ${word}`);
+        if (path !== "rules") assert.ok(!body.includes("Suspicious activity report"), `${job} ${path} shows the report words`);
+        if (["today", "crime", "large-cash", "fraud", "reports", "closed", "shared", "staff", "rules", "books", "products", "deposits", "loans", "transfers"].includes(path)) for (const word of ["Carla Dunmore", "Sela Test"]) assert.ok(!body.includes(word), `${job} ${path} shows ${word}`);
+      }
+      if (numberPaths.has(path)) assert.ok(!body.includes(hidden), `${job} ${path} shows ${hidden}`);
+      if (path === "crime") { assert.ok(!body.includes(`"sar-${sar.sar}"`)); assert.ok(!body.includes(`"req-${req.request}"`)); }
+    }
+  }
+  assert.equal((await app.inject({ url: "/api/crime/cases", headers: { cookie: await cookieFor(b, "watch") } })).statusCode, 200);
+  await app.close();
+});
+
+test("SAR draft is ready before filing and has no prior document number; the clock never moves", async () => {
+  const D = await dayOf(b);
+  const cust = await customer(b, "Elena Eastwick");
+  const s = await ok<{ sar: number; due: string }>(b, "watch", "sar.open", { customer: cust, detected: D, hasSuspect: true, category: "structuring", narrative: "Draft text.", amount: 500_000, people: "Elena Eastwick" });
+  assert.equal(s.due, addDays(D, 30));
+  const up = await ok<{ due: string }>(b, "watch", "sar.update", { sar: s.sar, hasSuspect: false });
+  assert.equal(up.due, addDays(D, 30));
+  assert.equal((await one<{ due_day: string }>(b.pool, "select due_day from sar where id = $1", [s.sar]))!.due_day, addDays(D, 30));
+  const app = buildServer(new Map([["crime", b]]), { web: "/nowhere" });
+  const ck = await cookieFor(b, "watch");
+  const draft = await app.inject({ url: `/api/crime/sars/${s.sar}/xml`, headers: { cookie: ck } });
+  assert.equal(draft.statusCode, 200);
+  assert.match(draft.body, /FormTypeCode>SARX/); assert.match(draft.body, /DRAFT ONLY/); assert.match(draft.body, /InitialReportIndicator>Y/); assert.ok(!draft.body.includes("EFilingPriorDocumentNumber"));
+  const filed = await app.inject({ url: `/api/crime/sars/${sarId}/xml`, headers: { cookie: ck } });
+  assert.equal(filed.statusCode, 200); assert.ok(!filed.body.includes("EFilingPriorDocumentNumber")); assert.ok(!filed.body.includes("31000000000099"));
+  await app.close();
+  assert.ok(RULES.filter((r) => ["sar-days", "sar-days-no-suspect", "sar-max-days"].includes(r.id)).every((r) => r.cite.includes("1020.320(b)(3)")));
+});
+
+test("one person cannot switch the name check off, and a clear counts for one customer or payee account", async () => {
+  for (const [type, input] of [["sanctions.threshold", { value: 0.9 }], ["alert.settings", { rule: "round", on: true }]] as const) {
+    const o = await act(b, "watch", type, input);
+    assert.equal(o.status, "waiting", type);
+    const d = await answer(b, "boss2", o.key, true);
+    assert.equal(d.status, "done", `${type}: ${d.error ?? ""}`);
+  }
+  await ok(b, "watch", "sanctions.threshold", { value: 0.88 });
+  const gov = await customer(b, "Opal Norcross", "government");
+  const ex = await act(b, "watch", "exempt.add", { customer: gov, reason: "Government" });
+  assert.equal(ex.status, "waiting");
+  assert.equal((await answer(b, "boss2", ex.key, true)).status, "done");
+  // A payee clear counts for that payee account only.
+  const sender = await customer(b, "Quinn Pellworth");
+  const acct = await funded(b, sender, "checking", 10_000_000);
+  const send = { deposit: acct, name: "Priya Ibarra", routing: routing("99000099"), account: "700001", type: "checking", amount: 100_000 };
+  assert.equal((await act(b, "teller", "transfer.send", send)).status, "refused");
+  const pc = await one<{ id: number }>(b.pool, "select id from case_file where kind = 'sanctions' and name = 'Priya Ibarra' and status = 'open' order by id desc limit 1");
+  const clr = await act(b, "watch", "case.decide", { case: pc!.id, decision: "clear", reason: "Not the same person." });
+  assert.equal(clr.status, "waiting");
+  assert.equal((await one<{ status: string }>(b.pool, "select status from case_file where id = $1", [pc!.id]))!.status, "open");
+  assert.equal((await answer(b, "boss2", clr.key, true)).status, "done");
+  await ok(b, "teller", "transfer.send", send);
+  const other = await act(b, "teller", "transfer.send", { ...send, account: "700002" });
+  assert.equal(other.status, "refused");
+  // A clear for a new customer counts for that one person, not for everyone with the name.
+  assert.equal((await act(b, "teller", "customer.add", { name: "Amara Ceballoz", kind: "person" })).status, "refused");
+  const cc = await one<{ id: number }>(b.pool, "select id from case_file where kind = 'sanctions' and name = 'Amara Ceballoz' and status = 'open' order by id desc limit 1");
+  const cl2 = await act(b, "watch", "case.decide", { case: cc!.id, decision: "clear", reason: "A different person." });
+  assert.equal(cl2.status, "waiting");
+  assert.equal((await answer(b, "boss2", cl2.key, true)).status, "done");
+  await customer(b, "Amara Ceballoz");
+  assert.equal((await act(b, "teller", "customer.add", { name: "Amara Ceballoz", kind: "person" })).status, "refused");
+});
+
+test("a block on a payment name stops only that payment", async () => {
+  const sender = await customer(b, "Rosa Quintero");
+  const acct = await funded(b, sender, "checking", 5_000_000);
+  const send = { deposit: acct, name: "Viktor Orlov", routing: routing("99000099"), account: "888001", type: "checking", amount: 10_000 };
+  const p = await act(b, "teller", "transfer.send", send);
+  assert.equal(p.status, "refused"); assert.equal(p.error, "This needs a check by the rules officer.");
+  const pc = await one<{ id: number; amount: number }>(b.pool, "select id, amount from case_file where kind = 'sanctions' and name = 'Viktor Orlov' and status = 'open' order by id desc limit 1");
+  assert.equal(pc!.amount, 10_000);
+  const blocked = await ok<{ case: number; blocked: number }>(b, "watch", "case.decide", { case: pc!.id, decision: "block", reason: "The payee name is on the list." });
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from block where deposit = $1 and lifted is null", [acct]))!.n, 0);
+  const bp = await one<{ name: string; amount: number; customer: string | null }>(b.pool, "select name, amount, customer from blocked_property where id = $1", [blocked.blocked]);
+  assert.equal(bp!.name, "Viktor Orlov"); assert.equal(bp!.amount, 10_000); assert.equal(bp!.customer, null);
+  await ok(b, "teller", "cash.out", { deposit: acct, amount: 100_000 });
+});
+
+test("a block or hold can be released with a second person; a sanctions block needs a licence; fraud close releases its own", async () => {
+  const D = await dayOf(b);
+  const c1 = await customer(b, "Sam Rademaker");
+  const a1 = await funded(b, c1, "checking", 2_000_000);
+  const f1 = await ok<{ fraud: number }>(b, "teller", "fraud.open", { customer: c1, deposit: a1, kind: "forged check", summary: "Block test", amount: 50_000 });
+  await ok(b, "watch", "fraud.hold", { fraud: f1.fraud, mode: "account", why: "Stop the account" });
+  await refused(b, "teller", "cash.out", { deposit: a1, amount: 10_000 }, /blocked/);
+  const cl = await act(b, "watch", "fraud.close", { fraud: f1.fraud, outcome: "No loss." });
+  assert.equal(cl.status, "waiting");
+  assert.equal((await answer(b, "boss2", cl.key, true)).status, "done");
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from block where deposit = $1 and lifted is null", [a1]))!.n, 0);
+  await ok(b, "teller", "cash.out", { deposit: a1, amount: 10_000 });
+  const f2 = await ok<{ fraud: number }>(b, "teller", "fraud.open", { customer: c1, deposit: a1, kind: "card misuse", summary: "Hold test", amount: 50_000 });
+  await ok(b, "watch", "fraud.hold", { fraud: f2.fraud, mode: "amount", amount: 100_000, until: addDays(D, 10), why: "Hold" });
+  assert.equal(available((await one<DepositRow>(b.pool, `${DEPOSIT} where d.id = $1`, [a1]))!), 2_000_000 - 10_000 - 100_000);
+  const h = (await one<{ hold_ref: number }>(b.pool, "select hold_ref from fraud where id = $1", [f2.fraud]))!;
+  const hr = await act(b, "watch", "hold.release", { hold: h.hold_ref, reason: "Checked." });
+  assert.equal(hr.status, "waiting");
+  assert.equal((await answer(b, "boss2", hr.key, true)).status, "done");
+  assert.equal(available((await one<DepositRow>(b.pool, `${DEPOSIT} where d.id = $1`, [a1]))!), 2_000_000 - 10_000);
+  assert.equal((await act(b, "watch", "fraud.close", { fraud: f2.fraud, outcome: "Closed." })).status, "done");
+  const c2 = await customer(b, "Tess Silvanus");
+  const a2 = await funded(b, c2, "checking", 1_000_000);
+  let blockId = 0;
+  await tx(b.pool, async (q) => { const c: Ctx = { q, bank: b, day: D, staff: "system", command: null }; blockId = await addBlock(c, { deposit: a2, way: "both", kind: "sanctions", why: "Test block", until: null }); });
+  await refused(b, "teller", "cash.out", { deposit: a2, amount: 10_000 }, /blocked/);
+  await refused(b, "watch", "block.release", { block: blockId, reason: "Mistake" }, /OFAC licence/);
+  const rel = await act(b, "watch", "block.release", { block: blockId, reason: "Mistake", licence: "OFAC-REL-1" });
+  assert.equal(rel.status, "waiting");
+  assert.equal((await answer(b, "boss2", rel.key, true)).status, "done");
+  await ok(b, "teller", "cash.out", { deposit: a2, amount: 10_000 });
+});
+
+test("risk tasks close when reviewed and forms keep old values when a field is left out", async () => {
+  assert.ok(await one(b.pool, "select 1 from task where area = 'crime' and text = 'Review customer risk' and about = $1 and done is null", [`risk-${ada}`]));
+  await ok(b, "watch", "risk.assess", { customer: ada, country: "United States", cashUse: "low", businessType: "none" });
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from task where area = 'crime' and about = $1 and text = 'Review customer risk' and done is null", [`risk-${ada}`]))!.n, 0);
+  const high = await customer(b, "Uma Tremblay");
+  await ok(b, "watch", "risk.assess", { customer: high, country: "High-risk country", cashUse: "high", businessType: "money services" });
+  assert.ok(await one(b.pool, "select 1 from task where area = 'crime' and text = 'Extra check for high-risk customer' and about = $1 and done is null", [`riskx-${high}`]));
+  await ok(b, "watch", "risk.assess", { customer: high, cashUse: "low" });
+  const row = await one<{ country: string; cash_use: string; business_type: string; level: string }>(b.pool, "select country, cash_use, business_type, level from risk where customer = $1", [high]);
+  assert.equal(row!.country, "High-risk country"); assert.equal(row!.business_type, "money services"); assert.equal(row!.cash_use, "low");
+  await ok(b, "watch", "risk.assess", { customer: high, country: "United States", cashUse: "low", businessType: "none" });
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from task where area = 'crime' and about = $1 and text = 'Extra check for high-risk customer' and done is null", [`riskx-${high}`]))!.n, 0);
+});
+
+test("the yearly blocked property report lists property held on June 30 and closes its task", async () => {
+  const b2 = await bank("crimeyear", "bank", "2027-06-30");
+  try {
+    const cf = (await one<{ id: number }>(b2.pool, "insert into case_file (kind, subject, customer, name, summary, status, opened, opened_by, amount) values ('sanctions','yearly',null,'Yearly Test','Blocked before June 30','blocked','2027-05-01','watch',100) returning id"))!;
+    await b2.pool.query("insert into blocked_property (case_id, customer, name, amount, blocked_day, report_due) values ($1,null,'Yearly Test',100000,'2027-05-01','2027-05-15')", [cf.id]);
+    await until(b2, "2027-07-01");
+    const task = await one<{ id: number; due: string }>(b2.pool, "select id, due from task where area = 'crime' and text = 'OFAC yearly blocked property report' and about = 'ofac-year-2027' and done is null");
+    assert.ok(task); assert.equal(task!.due, "2027-09-30");
+    await ok(b2, "watch", "blocked.annual", { year: 2027, note: "Sent to OFAC in practice." });
+    assert.equal((await one<{ n: number }>(b2.pool, "select count(*)::int n from task where area = 'crime' and about = 'ofac-year-2027' and done is null"))!.n, 0);
+    const row = await one<{ sent_day: string; note: string }>(b2.pool, "select sent_day, note from blocked_annual where year = 2027");
+    assert.equal(row!.sent_day, "2027-07-01"); assert.equal(row!.note, "Sent to OFAC in practice.");
+    const app = buildServer(new Map([["crimeyear", b2]]), { web: "/nowhere" });
+    const ck = await cookieFor(b2, "watch");
+    const rep = await app.inject({ url: "/api/crimeyear/reports/ofac-yearly?from=2027-07-01&to=2027-07-01", headers: { cookie: ck } });
+    assert.equal(rep.statusCode, 200, rep.body.slice(0, 200)); assert.match(rep.body, /Yearly Test/);
+    const san = await app.inject({ url: "/api/crimeyear/sanctions", headers: { cookie: ck } });
+    assert.equal(san.statusCode, 200); assert.match(san.body, /Yearly Test/); assert.match(san.body, /"year":2027/);
+    await app.close();
+  } finally { await clean(b2); await b2.pool.end(); }
+});
+
+test("large cash counts the main owner, joint owners and the person at the window", async () => {
+  const D = await dayOf(b);
+  const owner = await customer(b, "Victor Underhay"), joint = await customer(b, "Wren Vasquell");
+  const jointAcct = await funded(b, owner, "checking", 100_000);
+  await ok(b, "teller", "deposit.owner", { deposit: jointAcct, customer: joint, role: "joint" });
+  const ownAcct = await funded(b, joint, "checking", 100_000);
+  await ok(b, "teller", "cash.in", { deposit: jointAcct, amount: 600_000 });
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from ctr where customer = $1 and day = $2", [joint, D]))!.n, 0);
+  await ok(b, "teller", "cash.in", { deposit: ownAcct, amount: 600_000 });
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from ctr where customer = $1 and day = $2", [joint, D]))!.n, 1);
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from ctr where customer = $1 and day = $2", [owner, D]))!.n, 0);
+  const conductor = await customer(b, "Yusuf Wetherly"), y = await customer(b, "Zoe Yarrow"), z = await customer(b, "Farid Greenlee");
+  const ay = await funded(b, y, "checking", 100_000);
+  const az = await funded(b, z, "checking", 100_000);
+  await tx(b.pool, async (q) => { const c: Ctx = { q, bank: b, day: D, staff: "system", command: null }; await post(c, { kind: "custom-cash", memo: "Cash at window", customer: conductor }, [[GL.cash, 600_000], [ay, -600_000]]); await post(c, { kind: "custom-cash", memo: "Cash at window", customer: conductor }, [[GL.cash, 600_000], [az, -600_000]]); });
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from ctr where customer = $1 and day = $2", [conductor, D]))!.n, 1);
+});
+
+test("large cash catches any cash entry kind; a mistake can be dismissed; cash after filing raises a new report", async () => {
+  const D = await dayOf(b);
+  const buyer = await customer(b, "Jonas Jessup");
+  await tx(b.pool, async (q) => { const c: Ctx = { q, bank: b, day: D, staff: "system", command: null }; await post(c, { kind: "brand-new-cash-kind", memo: "Cash for something new", customer: buyer }, [[GL.cash, 1_100_000], [GL.inFees, -1_100_000]]); });
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from ctr where customer = $1 and day = $2", [buyer, D]))!.n, 0);
+  const mistake = await customer(b, "Uma Underhay");
+  const mAcct = await funded(b, mistake, "checking", 100_000);
+  const paid = await ok<{ entry: number }>(b, "teller", "cash.in", { deposit: mAcct, amount: 1_100_000 });
+  const mCtr = await one<{ id: number }>(b.pool, "select id from ctr where customer = $1 and day = $2 and status = 'open'", [mistake, D]);
+  assert.ok(mCtr);
+  await ok(b, "teller", "entry.undo", { entry: paid.entry, why: "Keying mistake" });
+  await ok(b, "watch", "ctr.dismiss", { ctr: mCtr!.id, reason: "The cash entry was a keying mistake and was undone." });
+  assert.equal((await one<{ status: string }>(b.pool, "select status from ctr where id = $1", [mCtr!.id]))!.status, "dismissed");
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from task where area = 'crime' and about = $1 and done is null", [`ctr-${mCtr!.id}`]))!.n, 0);
+  const late = await customer(b, "Kira Wetherly");
+  const lAcct = await funded(b, late, "checking", 100_000);
+  await ok(b, "teller", "cash.in", { deposit: lAcct, amount: 900_000 });
+  await ok(b, "teller", "cash.in", { deposit: lAcct, amount: 200_000 });
+  const first = await one<{ id: number }>(b.pool, "select id from ctr where customer = $1 and day = $2 and status = 'open'", [late, D]);
+  assert.ok(first);
+  await ok(b, "watch", "ctr.fill", { ctr: first!.id, conductor: "Kira Wetherly", idType: "driver's license", idNumber: "D1234567", onBehalf: "Kira Wetherly" });
+  await ok(b, "watch", "ctr.file", { ctr: first!.id });
+  await ok(b, "teller", "cash.in", { deposit: lAcct, amount: 100_000 });
+  const rows = await many<{ status: string }>(b.pool, "select status from ctr where customer = $1 and day = $2 order by id", [late, D]);
+  assert.deepEqual(rows.map((r) => r.status), ["filed", "open"]);
+  assert.ok(await one(b.pool, "select 1 from task where area = 'crime' and text = 'Large cash report' and done is null and about = (select 'ctr-' || id from ctr where customer = $1 and day = $2 and status = 'open')", [late, D]));
+  await until(b, addDays(D, 1));
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from ctr where customer = $1 and day = $2", [buyer, D]))!.n, 1);
+});
+
+test("the exempt list follows 31 CFR 1020.315: not a natural person, and a business needs a 2-month account", async () => {
+  const person = await customer(b, "Noel Norcross");
+  await refused(b, "watch", "exempt.add", { customer: person, reason: "Payroll customer" }, /natural person/);
+  const biz = await customer(b, "Quarry Bakery", "business");
+  await open(b, biz, "checking", 100_000);
+  await refused(b, "watch", "exempt.add", { customer: biz, reason: "Business for at least 2 months" }, /at least 2 months/);
+  await b.pool.query("update deposit set opened = $2 where customer = $1", [biz, addMonths(await dayOf(b), -3)]);
+  await ok(b, "watch", "exempt.add", { customer: biz, reason: "Business for at least 2 months" });
+  const oldGov = await customer(b, "County Office", "business");
+  await refused(b, "watch", "exempt.add", { customer: oldGov, reason: "Government" }, /Only a government/);
+});
+
+test("alert settings take whole numbers and a bad setting never stops the day close", async () => {
+  const D = await dayOf(b);
+  await refused(b, "watch", "alert.settings", { rule: "cash-below", settings: { days: 2.5 } }, /whole number/);
+  await refused(b, "watch", "alert.settings", { rule: "fast-in-out", settings: { days: 1.5 } }, /whole number/);
+  await ok(b, "watch", "alert.settings", { rule: "cash-below", settings: { days: 2 } });
+  await until(b, addDays(D, 1));
+  assert.equal(await dayOf(b), addDays(D, 1));
+});
+
+test("listed names with middle names are still stopped", async () => {
+  for (const name of ["Viktor Aleksandrovich Sorokin", "Viktor Ivan Petrovich Sorokin"]) {
+    const o = await act(b, "teller", "customer.add", { name, kind: "person" });
+    assert.equal(o.status, "refused", name); assert.equal(o.error, "This needs a check by the rules officer.");
+    const cf = await one<{ entry_name: string }>(b.pool, "select entry_name from case_file where kind = 'sanctions' and name = $1 order by id desc limit 1", [name]);
+    assert.equal(cf!.entry_name, "Viktor Sorokin");
+  }
+});
+
+test("314(a) finds loan accounts, middle names, transfer payees, and more than 300 transactions", async () => {
+  const D = await dayOf(b);
+  const kira = await customer(b, "Kira Iverley");
+  await open(b, kira, "checking", 500_000);
+  await loan(b, kira, { amount: 1_000_000, count: 60, dueDay: 10 });
+  const sam = await customer(b, "Sam Quintero");
+  const sAcct = await funded(b, sam, "checking", 1_000_000);
+  await tx(b.pool, async (q) => { const c: Ctx = { q, bank: b, day: D, staff: "system", command: null }; for (let i = 0; i < 305; i++) await post(c, { kind: "check-in", memo: `Many ${i}`, customer: sam }, [[GL.checksOut, 1000], [sAcct, -1000]]); });
+  const sender = await customer(b, "Mina Marchetti");
+  const sendAcct = await funded(b, sender, "checking", 2_000_000);
+  await ok(b, "teller", "transfer.send", { deposit: sendAcct, name: "Pablo Okonjo", routing: routing("99000099"), account: "5550101", type: "checking", amount: 50_000 });
+  const req = await ok<{ request: number; matchedNames: number; matches: number }>(b, "watch", "request.load", { agency: "Made-up Office", posted: D, names: ["Kira Marie Iverley", "Sam Quintero", "Pablo Marie Okonjo"] });
+  assert.equal(req.matchedNames, 3);
+  const acc = await many<{ detail: string; deposit: string | null }>(b.pool, "select detail, deposit from gov_match where request = $1 and kind = 'account' and customer = $2", [req.request, kira]);
+  assert.ok(acc.some((a) => a.detail.startsWith("Loan ") && a.deposit?.startsWith("L-")), JSON.stringify(acc));
+  const samTx = await one<{ n: number }>(b.pool, "select count(*)::int n from gov_match where request = $1 and kind = 'transaction' and customer = $2", [req.request, sam]);
+  assert.ok(samTx!.n > 300, `only ${samTx!.n} transactions`);
+  const payee = await one<{ n: number }>(b.pool, "select count(*)::int n from gov_match where request = $1 and detail like 'Transfer % to Pablo Okonjo%'", [req.request]);
+  assert.ok(payee!.n >= 1);
+});
+
+test("one blocked account in an incoming transfer file does not stop the other items", async () => {
+  const D = await dayOf(b);
+  const blocked = await customer(b, "Hugo Hathorne"), openC = await customer(b, "Grace Greenlee");
+  const ba = await funded(b, blocked, "checking", 500_000);
+  const oa = await funded(b, openC, "checking", 500_000);
+  await tx(b.pool, async (q) => { const c: Ctx = { q, bank: b, day: D, staff: "system", command: null }; await addBlock(c, { deposit: ba, way: "both", kind: "sanctions", why: "Test block", until: null }); });
+  const num = async (id: string): Promise<string> => (await one<{ number: string }>(b.pool, "select number from deposit where id = $1", [id]))!.number;
+  const FROM = routing("99100001");
+  const file = writeAch({ to: b.cfg.routing, from: FROM, toName: "T", fromName: "F", day: D, modifier: "A", batches: [{ company: "Bakery", companyId: "1", kind: "PPD", what: "PAYROLL", effective: D, odfi: FROM.slice(0, 8), entries: [
+    { code: 22, routing: b.cfg.routing, account: await num(ba), amount: 25_000, id: "1", name: "BLOCKED", trace: FROM.slice(0, 8) + "0000101" },
+    { code: 22, routing: b.cfg.routing, account: await num(oa), amount: 35_000, id: "2", name: "OPEN", trace: FROM.slice(0, 8) + "0000102" },
+    { code: 27, routing: b.cfg.routing, account: await num(ba), amount: 10_000, id: "3", name: "BLOCKED DEBIT", trace: FROM.slice(0, 8) + "0000103" }] }] });
+  const startB = await bal(b, ba), startO = await bal(b, oa);
+  const r = await ok<{ file: number; posted: number; sentBack: number }>(b, "boss", "ach.receive", { content: file });
+  assert.equal(r.posted, 1); assert.equal(r.sentBack, 2);
+  assert.equal(await bal(b, ba), startB); assert.equal(await bal(b, oa), startO - 35_000);
+  const items = await many<{ account: string; result: string }>(b.pool, "select account, result from ach_item where file = $1 order by n", [r.file]);
+  assert.equal(items[0]!.result, "R16"); assert.equal(items[1]!.result, "posted"); assert.equal(items[2]!.result, "R16");
+});
+
+test("a blocked account skips autopay, stops queued transfers, and cannot open accounts or loans", async () => {
+  const D = await dayOf(b);
+  const c = await customer(b, "Farid Iverley");
+  const acct = await funded(b, c, "checking", 5_000_000);
+  const l = await loan(b, c, { amount: 1_000_000, rate: "6", count: 60, dueDay: 28 });
+  await ok(b, "lender", "loan.fund", { loan: l, to: acct });
+  await ok(b, "teller", "loan.autopay", { loan: l, deposit: acct });
+  const l2 = await loan(b, c, { amount: 500_000, rate: "6", count: 60, dueDay: 28 });
+  let firstDue = addMonths(D, 0, 28);
+  while (firstDue < addDays(D, 20)) firstDue = addMonths(firstDue, 1, 28);
+  await until(b, firstDue);
+  await ok(b, "teller", "transfer.send", { deposit: acct, name: "Bo Normal", routing: routing("99000099"), account: "5550100", type: "checking", amount: 100_000 });
+  await tx(b.pool, async (q) => { const cc: Ctx = { q, bank: b, day: firstDue, staff: "system", command: null }; await addBlock(cc, { deposit: acct, way: "both", kind: "sanctions", why: "Test block", until: null }); });
+  await refused(b, "teller", "deposit.open", { customer: c, product: "savings", amount: 100_000, from: "cash" }, /blocked/);
+  const other = await customer(b, "Grace Eastwick");
+  const oa = await funded(b, other, "checking", 100_000);
+  await refused(b, "teller", "deposit.owner", { deposit: oa, customer: c, role: "joint" }, /blocked/);
+  await refused(b, "lender", "loan.ask", { customer: c, purpose: "Shop", amount: 100_000, rate: "6", count: 60, dueDay: 28 }, /blocked/);
+  await refused(b, "lender", "loan.fund", { loan: l2, to: acct }, /Sanctions block/);
+  const closed = await ok<{ closed: string; next: string; autopay: number; transfersSent: number }>(b, "boss", "day.close", { day: firstDue });
+  assert.equal(closed.autopay, 0); assert.equal(closed.transfersSent, 0);
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from loan_event where loan = $1 and type = 'pay'", [l]))!.n, 0);
+  const t = await one<{ status: string; why: string | null }>(b.pool, "select status, why from transfer where deposit = $1 order by id desc limit 1", [acct]);
+  assert.equal(t!.status, "waiting"); assert.match(t!.why ?? "", /Stopped/);
+});
+
+test("loading a new sanctions list needs a second person and still reads the file", async () => {
+  const o = await act(b, "watch", "sanctions.load", { csv: baseCsv, source: "test again" });
+  assert.equal(o.status, "waiting");
+  const d = await answer(b, "boss2", o.key, true);
+  assert.equal(d.status, "done", d.error ?? "");
+  const list = await one<{ count: number }>(b.pool, "select count from sanctions_list order by version desc limit 1");
+  assert.equal(list!.count, 200);
+});
+
+test("fraud recovery needs a second person, comes only from the alert account, and must have the money", async () => {
+  const c1 = await customer(b, "Ben Bolanos");
+  const a1 = await funded(b, c1, "checking", 500_000);
+  const c2 = await customer(b, "Carla Bolanos");
+  const a2 = await funded(b, c2, "checking", 500_000);
+  const f = await ok<{ fraud: number }>(b, "teller", "fraud.open", { customer: c1, deposit: a1, kind: "card misuse", summary: "Recovery test", amount: 100_000 });
+  await refused(b, "watch", "fraud.recover", { fraud: f.fraud, amount: 50_000, from: a2 }, /only from the account/);
+  await refused(b, "watch", "fraud.recover", { fraud: f.fraud, amount: 900_000, from: a1 }, /Not enough money/);
+  const wait = await act(b, "watch", "fraud.recover", { fraud: f.fraud, amount: 50_000, from: a1 });
+  assert.equal(wait.status, "waiting");
+  assert.equal((await answer(b, "boss2", wait.key, true)).status, "done");
+  await ok(b, "watch", "fraud.close", { fraud: f.fraud, outcome: "Done." });
+  await refused(b, "watch", "fraud.recover", { fraud: f.fraud, amount: 10_000, from: "cash" }, /closed/);
 });

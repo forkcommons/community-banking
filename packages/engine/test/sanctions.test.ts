@@ -38,6 +38,19 @@ test("OFAC sdn.csv: 12 columns, quotes, commas, doubled quotes and -0- for none"
   assert.equal(parseSdnCsv(line + "\r\n")[0]!.name, 'DOE, JOHN "JACK"');
 });
 
+test("a middle name does not hide a listed name, and a common first name does not match alone", () => {
+  assert.equal(scoreName("Sela Marie Corvane", "Sela Corvane"), 1);
+  assert.ok(scoreName("Abdul Rahman Karimi", "Abdulrahman Karimi") >= 0.88);
+  const entries = parseSdnCsv(readFileSync(new URL("../../../data/pretend-sanctions.csv", import.meta.url), "utf8"));
+  const m = new NameMatcher(entries);
+  assert.equal(m.best("Viktor Aleksandrovich Sorokin", 0.88)!.entry.name, "Viktor Sorokin");
+  assert.equal(m.best("Viktor Ivan Petrovich Sorokin", 0.88)!.entry.name, "Viktor Sorokin");
+  const sela = new NameMatcher([{ entNum: "1", name: "Sela Corvane", type: "", program: "", title: "", callSign: "", vesselType: "", tonnage: "", grt: "", vesselFlag: "", vesselOwner: "", remarks: "" }]);
+  assert.equal(sela.best("Sela Marie Corvane", 0.92)!.entry.name, "Sela Corvane");
+  const abdul = new NameMatcher([{ entNum: "1", name: "Abdulrahman Karimi", type: "", program: "", title: "", callSign: "", vesselType: "", tonnage: "", grt: "", vesselFlag: "", vesselOwner: "", remarks: "" }]);
+  assert.equal(abdul.best("Abdul Rahman Karimi", 0.88)!.entry.name, "Abdulrahman Karimi");
+});
+
 test("the made-up list has 200 names and does not match normal practice names by accident", () => {
   const entries = parseSdnCsv(readFileSync(new URL("../../../data/pretend-sanctions.csv", import.meta.url), "utf8"));
   assert.equal(entries.length, 200);
@@ -45,7 +58,12 @@ test("the made-up list has 200 names and does not match normal practice names by
   const m = new NameMatcher(entries);
   const FIRST = ["Ada", "Ben", "Carla", "Dev", "Elena", "Farid", "Grace", "Hugo", "Imani", "Jonas", "Kira", "Leo", "Mina", "Noel", "Opal", "Pablo", "Quinn", "Rosa", "Sam", "Tess", "Uma", "Victor", "Wren", "Yusuf", "Zoe"];
   const LAST = ["Abernethy", "Bolanos", "Castellan", "Dunmore", "Eastwick", "Farrow", "Greenlee", "Hathorne", "Iverley", "Jessup", "Kowalke", "Lindqvist", "Marchetti", "Norcross", "Okonjo", "Pellworth", "Quintero", "Rademaker", "Silvanus", "Tremblay", "Underhay", "Vasquell", "Wetherly", "Yarrow", "Zelinka"];
-  for (const a of FIRST) for (const b of LAST) assert.equal(m.best(`${a} ${b}`, 0.88), null, `${a} ${b}`);
+  let hits = 0;
+  for (const a of FIRST) for (const b of LAST) { const r = m.best(`${a} ${b}`, 0.88); if (r) hits++; assert.equal(r, null, `${a} ${b}`); }
+  const practice = ["Viktor Sorokov", "Amara Ceballoz", "Kestrel Dune Shipping", "Miroslav Zelenko", "Tobin Marsh", "Sela Corvane", "Sable Hartley Cash Services"];
+  const practiceLeft = practice.map((n) => [n, m.best(n, 0.88)?.entry.name ?? null] as const);
+  assert.equal(hits, 0);
+  assert.deepEqual(practiceLeft, [["Viktor Sorokov", "Viktor Sorokin"], ["Amara Ceballoz", "Amara Ceballos"], ["Kestrel Dune Shipping", "Kestrel Dunes Shipping"], ["Miroslav Zelenko", null], ["Tobin Marsh", null], ["Sela Corvane", null], ["Sable Hartley Cash Services", null]]);
   assert.equal(m.best("Viktor Sorokov", 0.88)!.entry.name, "Viktor Sorokin");
   assert.equal(m.best("Amara Ceballoz", 0.88)!.entry.name, "Amara Ceballos");
   assert.equal(m.best("Kestrel Dune Shipping", 0.88)!.entry.name, "Kestrel Dunes Shipping");
