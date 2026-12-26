@@ -5,7 +5,6 @@ import { addDays, advance, dayOfMonth, daysBetween, daysLate, interestDue, payof
 import type { Cents, Day, LoanEvent, LoanState, LoanTerms } from "@cb/engine";
 import { z } from "zod";
 import { def, id, TELLERS, text, date } from "../../define.ts";
-import { addLetter } from "../../shared.ts";
 import { loadRules, many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
 import type { Ctx } from "../../ledger.ts";
@@ -145,15 +144,16 @@ export async function yearlyNight(c: Ctx): Promise<number> {
     const capitalized = (await one<{ n: Cents }>(c.q, `select coalesce(sum((e.data->>'capitalized')::bigint), 0)::bigint n from loan_event e
       where e.loan = $1 and e.type = 'new-terms' and extract(year from e.day) = $2 and not exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n)`, [r.loan, year]))!.n;
     const interest = Math.max(0, s.interestPaid - r.paid_start - capitalized), principal = Math.max(0, s.principalPaid - r.principal_start);
+    const lang = await langOf(c.q, r.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
     const body = [
       `${c.bank.cfg.name}`,
-      `Yearly statement for loan ${r.loan} for ${r.borrower}, year ${year}.`,
-      `Interest paid in ${year}: ${usd(interest)}. Principal paid in ${year}: ${usd(principal)}.`,
-      `Still owed after this year: principal ${usd(s.principal)}, accrued interest ${usd(interestDue(s))}${s.fees ? `, late fees ${usd(s.fees)}` : ""}.`,
-      `Rate: ${Number(s.rate).toFixed(2)}% for one year. Purpose: ${r.purpose}.`,
-      `Questions? Call ${PHONE} or write to ${ADDRESS}.`,
+      T(`Yearly statement for loan ${r.loan} for ${r.borrower}, year ${year}.`, `Estado anual del préstamo ${r.loan} de ${r.borrower}, año ${year}.`),
+      T(`Interest paid in ${year}: ${usd(interest)}. Principal paid in ${year}: ${usd(principal)}.`, `Interés pagado en ${year}: ${usd(interest)}. Capital pagado en ${year}: ${usd(principal)}.`),
+      T(`Still owed after this year: principal ${usd(s.principal)}, accrued interest ${usd(interestDue(s))}${s.fees ? `, late fees ${usd(s.fees)}` : ""}.`, `Todavía debe después de este año: capital ${usd(s.principal)}, interés acumulado ${usd(interestDue(s))}${s.fees ? `, cargos por pago tardío ${usd(s.fees)}` : ""}.`),
+      T(`Rate: ${Number(s.rate).toFixed(2)}% for one year. Purpose: ${r.purpose}.`, `Tasa: ${Number(s.rate).toFixed(2)}% por un año. Destino: ${r.purpose}.`),
+      T(`Questions? Call ${PHONE} or write to ${ADDRESS}.`, `¿Preguntas? Llame al ${PHONE} o escriba a ${ADDRESS}.`),
     ];
-    const letter = await addLetter(c, { customer: r.customer, about: r.loan, kind: "yearly", title: `Yearly statement ${year} for loan ${r.loan}`, body });
+    const letter = await write(c, { customer: r.customer, about: r.loan, kind: "yearly", title: T(`Yearly statement ${year} for loan ${r.loan}`, `Estado anual ${year} del préstamo ${r.loan}`), body }, lang);
     await c.q.query("update loan_year set statement_letter = $3 where loan = $1 and year = $2", [r.loan, year, letter]);
     n++;
   }
@@ -168,11 +168,12 @@ export async function changesNight(c: Ctx): Promise<number> {
       and not exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n) order by e.loan, e.n`, [c.day]);
   let made = 0;
   for (const r of rows) {
-    const what = r.type === "rate" ? `The interest rate changed to ${String(r.data["rate"])}% .`
-      : r.type === "waive" ? `We took ${usd(Number(r.data["amount"] ?? 0))} off your late fees.`
-        : r.type === "lose" ? "We wrote off this loan. You still owe the unpaid balance, and we may still collect it."
-          : "We started counting interest on this loan as income again.";
-    const letter = await addLetter(c, { customer: r.customer, about: r.loan, kind: "change", title: `Change to loan ${r.loan} on ${r.day}`, body: [`${c.bank.cfg.name}`, `Loan ${r.loan}. On ${r.day}: ${what}`, `Questions? Call ${PHONE} or write to ${ADDRESS}.`] });
+    const lang = await langOf(c.q, r.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
+    const what = r.type === "rate" ? T(`The interest rate changed to ${String(r.data["rate"])}% .`, `La tasa de interés cambió a ${String(r.data["rate"])}%.`)
+      : r.type === "waive" ? T(`We took ${usd(Number(r.data["amount"] ?? 0))} off your late fees.`, `Quitamos ${usd(Number(r.data["amount"] ?? 0))} de sus cargos por pago tardío.`)
+        : r.type === "lose" ? T("We wrote off this loan. You still owe the unpaid balance, and we may still collect it.", "Dimos de baja este préstamo como pérdida. Usted todavía debe el saldo sin pagar, y podemos seguir cobrándolo.")
+          : T("We started counting interest on this loan as income again.", "Volvimos a contar el interés de este préstamo como ingreso.");
+    const letter = await write(c, { customer: r.customer, about: r.loan, kind: "change", title: T(`Change to loan ${r.loan} on ${r.day}`, `Cambio en el préstamo ${r.loan} el ${r.day}`), body: [`${c.bank.cfg.name}`, T(`Loan ${r.loan}. On ${r.day}: ${what}`, `Préstamo ${r.loan}. El ${r.day}: ${what}`), T(`Questions? Call ${PHONE} or write to ${ADDRESS}.`, `¿Preguntas? Llame al ${PHONE} o escriba a ${ADDRESS}.`)] }, lang);
     await c.q.query("insert into loan_change_letter (loan, n, letter) values ($1,$2,$3) on conflict do nothing", [r.loan, r.n, letter]);
     made++;
   }
@@ -203,15 +204,16 @@ export const billCommands = {
       }
       const step = daily.length > 1 ? daily[1]!.total - daily[0]!.total : 0;
       const add = step !== 0 ? Math.round(step) : 0;
+      const lang = await langOf(c.q, l.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
       const body = [
         `${c.bank.cfg.name}`,
-        `Payoff letter for loan ${l.id} for ${l.borrower}.`,
-        `Amount to pay on ${c.day}: ${usd(today)}. That is principal ${usd(l.state.principal)}, accrued interest ${usd(interestDue(l.state))}${l.state.fees ? ` and late fees ${usd(l.state.fees)}` : ""}.`,
-        `The interest grows by about ${usd(Math.max(0, add))} for each day after ${c.day} (rate ${Number(l.state.rate).toFixed(2)}% a year on the principal).`,
-        `Payoff on each day:\n${daily.map((d) => `${d.day}: ${usd(d.total)}`).join("\n")}`,
-        `This letter is good through ${x.on}. After that day, interest keeps growing and late fees may be added. Questions? Call ${PHONE}.`,
+        T(`Payoff letter for loan ${l.id} for ${l.borrower}.`, `Carta de pago total del préstamo ${l.id} de ${l.borrower}.`),
+        T(`Amount to pay on ${c.day}: ${usd(today)}. That is principal ${usd(l.state.principal)}, accrued interest ${usd(interestDue(l.state))}${l.state.fees ? ` and late fees ${usd(l.state.fees)}` : ""}.`, `Cantidad a pagar el ${c.day}: ${usd(today)}. Es capital ${usd(l.state.principal)}, interés acumulado ${usd(interestDue(l.state))}${l.state.fees ? ` y cargos por pago tardío ${usd(l.state.fees)}` : ""}.`),
+        T(`The interest grows by about ${usd(Math.max(0, add))} for each day after ${c.day} (rate ${Number(l.state.rate).toFixed(2)}% a year on the principal).`, `El interés crece unos ${usd(Math.max(0, add))} por cada día después del ${c.day} (tasa de ${Number(l.state.rate).toFixed(2)}% al año sobre el capital).`),
+        `${T("Payoff on each day", "Pago total cada día")}:\n${daily.map((d) => `${d.day}: ${usd(d.total)}`).join("\n")}`,
+        T(`This letter is good through ${x.on}. After that day, interest keeps growing and late fees may be added. Questions? Call ${PHONE}.`, `Esta carta sirve hasta el ${x.on}. Después de ese día, el interés sigue creciendo y pueden añadirse cargos por pago tardío. ¿Preguntas? Llame al ${PHONE}.`),
       ];
-      const letter = await addLetter(c, { customer: l.customer, about: l.id, kind: "payoff", title: `Payoff letter for loan ${l.id} on ${x.on}`, body });
+      const letter = await write(c, { customer: l.customer, about: l.id, kind: "payoff", title: T(`Payoff letter for loan ${l.id} on ${x.on}`, `Carta de pago total del préstamo ${l.id} al ${x.on}`), body }, lang);
       return { letter, today, chosen: daily[daily.length - 1]!.total, perDay: Math.max(0, add) };
     },
   }),
