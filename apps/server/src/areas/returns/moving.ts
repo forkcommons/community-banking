@@ -15,7 +15,7 @@ export const FILES = [
   { file: "customers", required: true, compare: false, columns: ["id", "name", "kind", "address", "tax_last4", "since", "tax_number"], optional: ["tax_number"] },
   { file: "accounts", required: true, compare: false, columns: ["account_id", "customer_id", "product", "opened", "matures", "rate", "interest"], optional: ["matures", "rate", "interest"] },
   { file: "balances", required: true, compare: false, columns: ["account_id", "balance", "accrued_interest", "as_of"], optional: [] },
-  { file: "loans", required: false, compare: false, columns: ["loan_id", "customer_id", "purpose", "principal", "rate", "payments_left", "next_due", "due_day", "autopay_account", "accrued_interest", "days_late", "late_fees", "payment"], optional: ["accrued_interest", "days_late", "late_fees", "payment"] },
+  { file: "loans", required: false, compare: false, columns: ["loan_id", "customer_id", "purpose", "principal", "rate", "payments_left", "next_due", "due_day", "autopay_account", "accrued_interest", "days_late", "late_fees", "payment", "place"], optional: ["accrued_interest", "days_late", "late_fees", "payment", "place"] },
   { file: "holds", required: false, compare: false, columns: ["account_id", "amount", "until", "why"], optional: [] },
   { file: "history", required: false, compare: false, columns: ["account_id", "day", "amount", "memo"], optional: [] },
   { file: "daily", required: false, compare: true, columns: ["account_id", "day", "balance", "accrued_interest"], optional: [] }
@@ -213,10 +213,12 @@ export async function loadOld(bank: Bank, files: Record<string, string>, opts: {
       if (daysRaw && daysLate !== null && daysLate !== lateByDate) { failures.push({ file: "loans", row: n, key: old, why: `Days late ${daysLate} does not match the next due day ${nextDue} and the move day ${D}.` }); continue; }
       let autopay: string | null = null;
       if (auto) { const a = accounts.get(auto); if (!a) { failures.push({ file: "loans", row: n, key: old, why: `Autopay account ${auto} did not load.` }); continue; } autopay = a.newId; }
-      const purpose = get("purpose") || "Loan from the old system";
+      const purpose = get("purpose") || "Loan from the old system", place = get("place").toLowerCase();
+      if (place && place !== "first" && place !== "junior") { failures.push({ file: "loans", row: n, key: old, why: `Place “${get("place")}” is not “first” or “junior”. Leave it empty if the old system does not say.` }); continue; }
       const err = await row(q, async () => {
         const newId = await bringLoan(c, { customer, purpose, principal, rate, count: left, firstDue: nextDue, dueDay, autopay, accrued: accrued ?? 0, fees: fees ?? 0, payment });
         await q.query("insert into moving_id values ('loan', $1, $2)", [old, newId]);
+        if (place) await q.query("insert into home_place (id, place, day, made_by) values ($1,$2,$3,null)", [newId, place === "first" ? 1 : 2, D]);
       });
       if (err) { failures.push({ file: "loans", row: n, key: old, why: err.message }); continue; }
       loans.add(old);

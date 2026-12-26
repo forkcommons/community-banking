@@ -4493,21 +4493,21 @@
      "code": "RCON C238",
      "line": "RC-23",
      "name": "CLOSED-END LOANS SECURED BY 1-4 FAMILY RESIDENTIAL PROPERTIES:SECURED BY JUNIOR LIENS-PAST DUE 30 THRU 89 DAYS AND STILL ACCRUING",
-     "how": "typed",
+     "how": "fn:late30HomeJunior",
      "unit": "cents"
     },
     {
      "code": "RCON C239",
      "line": "RC-23",
      "name": "CLOSED-END LOANS SECURED BY 1-4 FAMILY RESIDENTIAL PROPERTIES:SECURED BY JUNIOR LIENS-PAST DUE 90 DAYS OR MORE AND STILL ACCRUING",
-     "how": "typed",
+     "how": "fn:late90HomeJunior",
      "unit": "cents"
     },
     {
      "code": "RCON C230",
      "line": "RC-23",
      "name": "CLOSED-END LOANS SECURED BY 1-4 FAMILY RESIDENTIAL PROPERTIES:SECURED BY JUNIOR LIENS-NONACCURAL",
-     "how": "typed",
+     "how": "fn:nonaccrualHomeJunior",
      "unit": "cents"
     },
     {

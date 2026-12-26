@@ -10,7 +10,7 @@ type Unit = "cents" | "percent" | "count" | "yesno" | "text" | "date";
 interface QEarlier { value: number | null; text: string | null; day: string; made_by: string | null }
 interface QLine { code: string; schedule: string; line: string; name: string; how: string | null; why: string | null; unit: Unit; state: "filled" | "zero" | "unknown"; value: number | null; text?: string | null; history?: QEarlier[]; note?: string; zeroRule?: string; typed_by?: string | null; typed_day?: string | null }
 interface QCheck { id: string; name: string; pass: boolean | null; text: string }
-interface QReport { form: string; title: string; source: string; period: string; day: string; schedules: { id: string; name: string }[]; lines: QLine[]; checks: QCheck[]; unplaced?: { code: string; name: string; balance: number }[]; counts: { filled: number; zero: number; unknown: number } }
+interface QReport { noPlace?: { id: string; purpose: string }[];  form: string; title: string; source: string; period: string; day: string; schedules: { id: string; name: string }[]; lines: QLine[]; checks: QCheck[]; unplaced?: { code: string; name: string; balance: number }[]; counts: { filled: number; zero: number; unknown: number } }
 interface QuarterData { period: string; form: string; title: string; formTitle: string; preview: boolean; lastEnded: string; due: string; unit: string; officialChecks?: number; sendFormat?: { accepted: string; public: string; missing: string } | null; periods: { period: string; ended: boolean; saved: boolean; signed: boolean; version: number | null }[]; versions: { id: number; version: number; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null }[]; report: QReport; saved: boolean; id: number | null; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null; fingerprint: string; changed?: string[] }
 const show = (unit: Unit, value: number | null, text?: string | null): string => unit === "text" ? text ?? "" : unit === "date" ? date(text) : value === null ? "" : unit === "cents" ? full(value) : unit === "percent" ? `${value}%` : unit === "yesno" ? (value ? "Yes" : "No") : value.toLocaleString("en-US");
 const empty = (l: QLine): boolean => l.value === null && !l.text;
@@ -35,6 +35,7 @@ function TypeLine({ period, lines }: { period: string; lines: QLine[] }): ReactN
 }
 const sourceOf = (l: QLine): string => l.how === "typed" ? (l.typed_by ? `a person types it: ${l.typed_by} on ${date(l.typed_day)}` : "a person types it") : l.how && l.how !== "fn:" && !l.how.startsWith("fn:") && !l.how.startsWith("gl:") ? l.how : l.how?.startsWith("gl:") ? `books line ${l.how.slice(3)}` : l.how?.startsWith("fn:") ? "worked out from the books" : l.why ? `${l.why}${l.zeroRule ? `. ${l.zeroRule}` : ""}` : l.state === "zero" ? `we do not do this${l.zeroRule ? `. ${l.zeroRule}` : ""}` : "not known";
 
+const PLACE = { name: "place", label: "Place", kind: "choice" as const, options: [["first", "First loan on the house"], ["junior", "Junior, behind another loan"]] as [string, string][] };
 function Quarter({ id }: { id: string }): ReactNode {
   const { me } = useApp(), { data: d, error } = useBank<QuarterData>(`returns/quarter${id ? `?period=${encodeURIComponent(id)}` : ""}`);
   const [pick, setPick] = useState(""), [find, setFind] = useState(""), [todo, setTodo] = useState(false);
@@ -59,6 +60,10 @@ function Quarter({ id }: { id: string }): ReactNode {
     {!d.preview && <Act type="quarter.make" title={signed ? "Make an amended draft" : d.saved ? "Refresh this draft from the quarter's books" : "Make the draft"} fields={[{ name: "period", label: "Report date (quarter end)", kind: "date", value: d.period }]} />}
     {!d.preview && d.saved && !signed && d.id !== null && <Act type="quarter.sign" title="Sign this report" button="Ask to sign" fixed={{ report: d.id, fingerprint: d.fingerprint }} fields={[]} />}
     {!d.preview && d.saved && d.id !== null && <p><a href={`/api/${me.bank.id}/returns/quarter/${d.id}/draft.csv`}>Save the draft file (CSV: code, value, unit; money in {d.unit})</a></p>}
+    {r.noPlace && r.noPlace.length > 0 && <><h2>Write down the place for these loans</h2>
+      <p>The report splits home loans into first loans on the house and junior loans (another loan on the same house is paid first). Nobody has written it down for {r.noPlace.length} of ours, so those lines are still empty.</p>
+      <Table heads={["Loan", "For"]} rows={r.noPlace.map((l) => [l.id, l.purpose])} />
+      <Act type="home.place" title="Write down first or junior" fields={[{ name: "loan", label: "Loan", kind: "choice", options: r.noPlace.map((l) => [l.id, l.id] as [string, string]) }, PLACE]} /></>}
     {r.unplaced && r.unplaced.length > 0 && <><h2>Lines that fit nowhere (not placed)</h2><Table heads={["Line of the books", "Name", ">Balance"]} rows={r.unplaced.map((u) => [u.code, u.name || "(no name)", full(u.balance)])} /></>}
     <h2>Edit checks</h2>
     <Table heads={["Check", "Result", "What it found"]} rows={r.checks.map((c) => [c.name, c.pass === true ? "OK" : c.pass === false ? "Not OK" : "Not checked", c.text])} />
@@ -243,11 +248,19 @@ const pages: AreaPage[] = [
   { id: "moving", group: "House", name: "Moving from an old system", asks: "Can we bring our old system's files in, and do the numbers match day by day?", who: ["operations", "manager", "admin", "auditor", "compliance"], view: Moving,
     explain: () => ({ what: "A common CSV export from an old system, a column map from their names to ours, the last load report and a compare by day against the old system for a month.", why: "A bank must be able to leave its old software. A load must show every row it could not use and must prove the totals match.", go: "Look at the column map. Run the command with the sample files. Read the rows that failed and why.", words: [["Column map", "A list that says which column in the old file is which column for us."], ["Run beside", "Keep the old and new systems going together for a time and compare their numbers each day."], ["Opening balance", "The amount in an account on the day that it moves to the new system."]] }) }
 ];
+function HomePlace({ id }: { id: string }): ReactNode {
+  const { data: d } = useBank<{ home: boolean; place: "first" | "junior" | null }>(`returns/home-place/${id}`);
+  if (!d?.home) return null;
+  return <section><h2>Place of this loan on the house</h2>
+    <p>{d.place === "first" ? "It is the first loan on the house." : d.place === "junior" ? "It is a junior loan: another loan on the same house is paid first." : "Not written down yet. The quarterly report needs it."}</p>
+    <Act type="home.place" title="Write down first or junior" fixed={{ loan: id }} fields={[PLACE]} /></section>;
+}
 export default webArea({
+  loan: HomePlace,
   id: "returns", pages,
   actions: {
     "quarter.make": "Make the quarterly report draft", "quarter.sign": "Sign the quarterly report", "quarter.typed": "Type a line of the quarterly report", "community.income": "Set a borrower's income level",
     "community.service": "Add a community service", "community.comment": "Add a public comment", "community.answer": "Answer a public comment",
-    "parent.event": "Record a change in the owner company", "parent.filed": "Mark the FR Y-10 as sent", "parent.fill": "Fill the owner company form", "parent.send": "Mark an owner company paper as filed", "moving.map": "Set an old-system column name"
+    "parent.event": "Record a change in the owner company", "parent.filed": "Mark the FR Y-10 as sent", "parent.fill": "Fill the owner company form", "parent.send": "Mark an owner company paper as filed", "moving.map": "Set an old-system column name", "home.place": "Write down the place of a home loan"
   }
 });

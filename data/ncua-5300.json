@@ -1074,16 +1074,20 @@
      "code": "718A5",
      "line": "A-1 12",
      "name": "Amount of Commercial Loans/Lines of Credit Real Estate Secured",
-     "how": "fn:cuLoansCommercialRealEstate",
+     "how": "typed",
      "unit": "cents",
-     "why": "the split is not known"
+     "why": "the split is not known",
+     "zeroIf": "noFarmLoans"
     },
     {
      "code": "400P",
      "line": "A-1 13",
      "name": "Amount of Commercial Loans/Lines of Credit Not Real Estate Secured",
      "how": "fn:cuLoansCommercial",
-     "unit": "cents"
+     "unit": "cents",
+     "less": [
+      "718A5"
+     ]
     },
     {
      "code": "526",
@@ -1644,98 +1648,98 @@
      "code": "DL0057",
      "line": "A-2 57",
      "name": "Delinquent Loans by Collateral Type - 30 - 59 days - 1-4 Family Residential Property Loans/Lines of Credit Secured by 1st Lien",
-     "how": "typed",
+     "how": "fn:dlHomeFirst30",
      "unit": "cents"
     },
     {
      "code": "DL0058",
      "line": "A-2 58",
      "name": "Delinquent Loans by Collateral Type - 60 - 89 days - 1-4 Family Residential Property Loans/Lines of Credit Secured by 1st Lien",
-     "how": "typed",
+     "how": "fn:dlHomeFirst60",
      "unit": "cents"
     },
     {
      "code": "DL0059",
      "line": "A-2 59",
      "name": "Delinquent Loans by Collateral Type - 90 - 179 days - 1-4 Family Residential Property Loans/Lines of Credit Secured by 1st Lien",
-     "how": "typed",
+     "how": "fn:dlHomeFirst90",
      "unit": "cents"
     },
     {
      "code": "DL0060",
      "line": "A-2 60",
      "name": "Delinquent Loans by Collateral Type - 180 - 359 days - 1-4 Family Residential Property Loans/Lines of Credit Secured by 1st Lien",
-     "how": "typed",
+     "how": "fn:dlHomeFirst180",
      "unit": "cents"
     },
     {
      "code": "DL0061",
      "line": "A-2 61",
      "name": "Delinquent Loans by Collateral Type - >=360 days - 1-4 Family Residential Property Loans/Lines of Credit Secured by 1st Lien",
-     "how": "typed",
+     "how": "fn:dlHomeFirst360",
      "unit": "cents"
     },
     {
      "code": "DL0062",
      "line": "A-2 62",
      "name": "Delinquent Loans by Collateral Type - Total Amount of Reportable Delinquent Loans - 1-4 Family Residential Property Loans/Lines of Credit Secured by 1st Lien",
-     "how": "typed",
+     "how": "fn:dlHomeFirstAmount",
      "unit": "cents"
     },
     {
      "code": "DL0063",
      "line": "A-2 63",
      "name": "Delinquent Loans by Collateral Type - Total Number of Reportable Delinquent Loans - 1-4 Family Residential Property Loans/Lines of Credit Secured by 1st Lien",
-     "how": "typed",
+     "how": "fn:dlHomeFirstCount",
      "unit": "count"
     },
     {
      "code": "DL0064",
      "line": "A-2 64",
      "name": "Delinquent Loans by Collateral Type - 30 - 59 days - 1-4 Family Residential Property Loans/Lines of Credit Secured by Junior Lien",
-     "how": "typed",
+     "how": "fn:dlHomeJunior30",
      "unit": "cents"
     },
     {
      "code": "DL0065",
      "line": "A-2 65",
      "name": "Delinquent Loans by Collateral Type - 60 - 89 days - 1-4 Family Residential Property Loans/Lines of Credit Secured by Junior Lien",
-     "how": "typed",
+     "how": "fn:dlHomeJunior60",
      "unit": "cents"
     },
     {
      "code": "DL0066",
      "line": "A-2 66",
      "name": "Delinquent Loans by Collateral Type - 90 - 179 days - 1-4 Family Residential Property Loans/Lines of Credit Secured by Junior Lien",
-     "how": "typed",
+     "how": "fn:dlHomeJunior90",
      "unit": "cents"
     },
     {
      "code": "DL0067",
      "line": "A-2 67",
      "name": "Delinquent Loans by Collateral Type - 180 - 359 days - 1-4 Family Residential Property Loans/Lines of Credit Secured by Junior Lien",
-     "how": "typed",
+     "how": "fn:dlHomeJunior180",
      "unit": "cents"
     },
     {
      "code": "DL0068",
      "line": "A-2 68",
      "name": "Delinquent Loans by Collateral Type - >=360 days - 1-4 Family Residential Property Loans/Lines of Credit Secured by Junior Lien",
-     "how": "typed",
+     "how": "fn:dlHomeJunior360",
      "unit": "cents"
     },
     {
      "code": "DL0069",
      "line": "A-2 69",
      "name": "Delinquent Loans by Collateral Type - Total Amount of Reportable Delinquent Loans - 1-4 Family Residential Property Loans/Lines of Credit Secured by Junior Lien",
-     "how": "typed",
+     "how": "fn:dlHomeJuniorAmount",
      "unit": "cents"
     },
     {
      "code": "DL0070",
      "line": "A-2 70",
      "name": "Delinquent Loans by Collateral Type - Total Number of Reportable Delinquent Loans - 1-4 Family Residential Property Loans/Lines of Credit Secured by Junior Lien",
-     "how": "typed",
+     "how": "fn:dlHomeJuniorCount",
      "unit": "count"
     },
     {
