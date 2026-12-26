@@ -5,7 +5,9 @@ import type { ReactNode } from "react";
 import { date, full, newKey, toCents, useData } from "../api.ts";
 import { Act, Load, Table, useApp, useBank } from "../parts.tsx";
 import { webArea } from "../registry.ts";
+import type { Kind } from "../words.ts";
 import "./online.css";
+import { InsuranceSign } from "./house.tsx";
 
 // ---------- talking to the server ----------
 interface Answer { status: number; data: Record<string, any> }
@@ -110,7 +112,7 @@ function Photo({ label, set }: { label: string; set: (p: { data: string; type: s
 }
 
 // ---------- before sign-in ----------
-interface Info { name: string; demo: boolean; products: { id: string; name: string; type: string }[] }
+interface Info { name: string; kind: Kind; demo: boolean; products: { id: string; name: string; type: string }[] }
 function Door({ bank, info, done }: { bank: string; info: Info; done: () => void }): ReactNode {
   const [tab, setTab] = useState<"in" | "new" | "apply" | "status">("in"), [say, setSay] = useState<Line | null>(null);
   const demo = async (who: string): Promise<void> => { const r = await send(bank, "demo", { who }); if (r.status === 200) done(); else setSay({ cls: "fail", text: r.data["error"] }); };
@@ -371,12 +373,13 @@ function My({ bank, name, rest }: { bank: string; name: string; rest: string }):
   const go = (tab: string): void => { location.hash = `/${bank}/my/${tab}`; setTick((t) => t + 1); };
   const out = async (): Promise<void> => { await send(bank, "logout", {}); location.hash = `/${bank}/my`; done(); };
   if (!info.data) return <main className="my"><Load error={info.error} /></main>;
-  if (home.error?.status === 401) return <main className="my"><h1>{name}</h1><p className="lead">Online banking</p><Door bank={bank} info={info.data} done={() => { location.hash = `/${bank}/my`; done(); }} /></main>;
+  if (home.error?.status === 401) return <main className="my"><h1>{name}</h1><InsuranceSign kind={info.data.kind} demo={info.data.demo} /><p className="lead">Online banking</p><Door bank={bank} info={info.data} done={() => { location.hash = `/${bank}/my`; done(); }} /></main>;
   if (!home.data) return <main className="my"><Load error={home.error} /></main>;
   const h = home.data, tabs = TABS.filter(([k]) => (k !== "business" || h.role !== "person") && (k !== "cards" || h.can["cards"]));
   const [tab, , View] = tabs.find(([k]) => k === rest) ?? tabs[0]!;
   return <main className="my">
     <div className="myhead"><div><h1>{name}</h1><p>{h.name}. Bank day {date(h.day)}.</p></div><button className="no" onClick={() => void out()}>Sign out</button></div>
+    <InsuranceSign kind={info.data.kind} demo={info.data.demo} />
     <nav className="mytabs" aria-label="Online banking">{tabs.map(([k, w]) => <button key={k} aria-current={k === tab ? "page" : undefined} onClick={() => go(k)}>{w}{k === "messages" && h.unread > 0 ? ` (${h.unread})` : ""}{k === "business" && h.requests > 0 ? ` (${h.requests})` : ""}</button>)}</nav>
     <View key={tab} bank={bank} home={h} info={info.data} tick={tick} done={done} />
   </main>;

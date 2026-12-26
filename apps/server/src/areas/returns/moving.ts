@@ -9,6 +9,7 @@ import type { Ctx } from "../../ledger.ts";
 import { hide } from "../../secrets.ts";
 import { bringLoan } from "../../setup.ts";
 import { openDeposit } from "../../work.ts";
+import { giveHome } from "../cash/helpers.ts";
 
 export const FILES = [
   { file: "customers", required: true, compare: false, columns: ["id", "name", "kind", "address", "tax_last4", "since", "tax_number"], optional: ["tax_number"] },
@@ -133,6 +134,7 @@ export async function loadOld(bank: Bank, files: Record<string, string>, opts: {
       const err = await row(q, async () => {
         await q.query("insert into customer (id, name, kind, tax_last4, address, since, tax_secret) values ($1,$2,$3,$4,$5,$6,$7)", [id, name, kind, last4 || null, get("address") || null, since, whole ? hide(whole) : null]);
         await q.query("insert into moving_id values ('customer', $1, $1)", [id]);
+        await giveHome(q, id, by);
       });
       if (err) { failures.push({ file: "customers", row: n, key: id, why: err.message }); continue; }
       cust.add(id);

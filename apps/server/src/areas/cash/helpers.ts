@@ -40,6 +40,8 @@ export async function approver(c: Ctx): Promise<string | null> {
   if (!c.command) return null;
   return (await one<{ decided_by: string | null }>(c.q, "select decided_by from command where key = $1", [c.command]))?.decided_by ?? null;
 }
+/** A new customer belongs to the branch of the person who adds them, or to the first branch when that person has none. */
+export const giveHome = (q: Q, customer: string, staff: string): Promise<unknown> => q.query("insert into customer_branch (customer, branch) select $1, b from coalesce((select branch from staff_branch where staff = $2), (select id from branch order by id limit 1)) b where b is not null on conflict (customer) do nothing", [customer, staff]);
 export async function branchOf(c: Ctx, staff: string): Promise<string | null> {
   const own = await one<{ branch: string }>(c.q, "select branch from staff_branch where staff = $1", [staff]);
   if (own) return own.branch;

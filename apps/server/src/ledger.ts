@@ -31,7 +31,7 @@ export async function post(c: Ctx, note: Note, lines: Posting | [string, Cents][
   }
   // Lock accounts in one fixed order, so two pieces of work cannot wait for each other.
   await c.q.query("select 1 from acct where id = any($1) order by id for update", [list.map(([a]) => a)]);
-  const { rows } = await c.q.query<{ id: number }>("insert into entry (day, kind, memo, customer, command, undoes) values ($1,$2,$3,$4,$5,$6) returning id", [c.day, note.kind, note.memo, note.customer ?? null, c.command, note.undoes ?? null]);
+  const { rows } = await c.q.query<{ id: number }>("insert into entry (day, kind, memo, customer, command, undoes, branch) values ($1,$2,$3,$4,$5,$6,home_branch($7::text[], $8::bigint[])) returning id", [c.day, note.kind, note.memo, note.customer ?? null, c.command, note.undoes ?? null, list.map(([a]) => a), list.map(([, v]) => v)]);
   const id = rows[0]!.id;
   await c.q.query("insert into line (entry, acct, amount) select $1, a, v from unnest($2::text[], $3::bigint[]) as x(a, v)", [id, list.map(([a]) => a), list.map(([, v]) => v)]);
   // Paper money is real. A drawer or a vault cannot hold less than nothing.

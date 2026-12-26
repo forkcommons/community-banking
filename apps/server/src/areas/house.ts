@@ -136,7 +136,7 @@ export default area({
     ["house_place", "name"], ["house_check", "id"], ["house_test", "id"], ["house_key", "id"], ["house_visit", "id"],
     ["house_shred", "id"], ["house_desk", "id"], ["house_plan", "id"], ["house_plan_yes", "name, year"], ["house_drill", "id"],
     ["house_call", "id"], ["house_robbery", "teller"], ["house_course", "id"], ["house_training", "id"], ["house_away", "id"],
-    ["house_file", "staff"], ["house_supplier", "id"], ["house_keep", "kind"], ["house_hold", "id"], ["house_purge", "id"],
+    ["house_file", "staff"], ["house_supplier", "id"], ["house_keep", "kind"], ["house_hold", "id"], ["house_purge", "id"], ["house_purge_letter", "purge, letter"],
     ["house_concern", "id"], ["house_window", "id"], ["house_code", "id"], ["house_set", "key"], ["house_update", "id"], ["house_outside", "id"], ["house_incident", "id"],
   ],
   sequences: [
@@ -432,7 +432,7 @@ export default area({
       },
     }),
     "records.purge": def({
-      title: "Delete papers and old look logs past their date", who: ["manager", "compliance", "admin"],
+      title: "Delete papers, letters and old look logs past their date", who: ["manager", "compliance", "admin"],
       input: z.strictObject({}), second: () => "Deleting records needs a second person.",
       run: async (c) => {
         const hold = await one<{ id: number; why: string }>(c.q, "select id, why from house_hold where released is null order by id limit 1");
@@ -450,9 +450,21 @@ export default area({
             "select n, from_day, to_day from purge_looks(make_interval(years => $1::int, months => $2::int))",
             [years, months]))!;
         }
-        await c.q.query("insert into house_purge (day, papers, paper_from, paper_to, logs, log_from, log_to, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8)",
-          [c.day, papers.length, paperDays[0] ?? null, paperDays.at(-1) ?? null, logs.n, logs.from_day, logs.to_day, c.staff]);
-        return { papers: papers.length, logs: logs.n };
+        // A letter that went out keeps its row, with its kind and dates, and loses its words. A letter that still waits stays.
+        // Money is never in these rows: the books are not touched.
+        const letters = await many<{ id: number; kind: string; customer: string | null; day: Day; sent: Day; keep_until: Day }>(c.q,
+          "select id, kind, customer, day, sent, keep_until from letter where sent is not null and keep_until < $1 and title <> 'deleted' and letter_due(about, customer, kind, keep_until) < $1 order by id for update", [c.day]);
+        const purge = (await one<{ id: number }>(c.q, "insert into house_purge (day, papers, paper_from, paper_to, logs, log_from, log_to, made_by, letters) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id",
+          [c.day, papers.length, paperDays[0] ?? null, paperDays.at(-1) ?? null, logs.n, logs.from_day, logs.to_day, c.staff, letters.length]))!.id;
+        for (const l of letters) await c.q.query("insert into house_purge_letter (purge, letter, kind, customer, day, sent, keep_until) values ($1,$2,$3,$4,$5,$6,$7)", [purge, l.id, l.kind, l.customer, l.day, l.sent, l.keep_until]);
+        const gone = letters.map((l) => l.id);
+        if (gone.length) {
+          await c.q.query("update letter set title = 'deleted', body = 'deleted' where id = any($1::bigint[])", [gone]);
+          await c.q.query("delete from letter_proof where letter = any($1::bigint[])", [gone]);
+          // The command that wrote a letter holds the same words. Who, when and which kind stay.
+          await c.q.query(`update command set input = input || '{"title": "deleted", "text": "deleted"}' where type = 'letter.write' and status = 'done' and (result->>'letter')::bigint = any($1::bigint[])`, [gone]);
+        }
+        return { papers: papers.length, letters: letters.length, logs: logs.n };
       },
     }),
     "concern.answer": def({
@@ -592,11 +604,13 @@ export default area({
       const day = await t.today(b);
       const keep = await many<{ kind: string; years: number | null; months: number | null; from_event: string; source: string; url: string }>(b.pool, "select kind, years, months, from_event, source, url from house_keep order by kind");
       const holds = await many<{ id: number; why: string; scope: string; from_day: Day; released: Day | null; made_by: string; made_by_name: string }>(b.pool, "select h.id, h.why, h.scope, h.from_day, h.released, h.made_by, s.name made_by_name from house_hold h join staff s on s.id = h.made_by order by h.id desc");
-      const purges = await many<{ id: number; day: Day; papers: number; paper_from: Day | null; paper_to: Day | null; logs: number; log_from: Day | null; log_to: Day | null; made_by: string; made_by_name: string }>(b.pool, "select p.id, p.day, p.papers, p.paper_from, p.paper_to, p.logs, p.log_from, p.log_to, p.made_by, s.name made_by_name from house_purge p join staff s on s.id = p.made_by order by p.id desc limit 50");
+      const purges = await many<{ id: number; day: Day; papers: number; paper_from: Day | null; paper_to: Day | null; logs: number; log_from: Day | null; log_to: Day | null; made_by: string; made_by_name: string; letters: number }>(b.pool, "select p.id, p.day, p.papers, p.letters, p.paper_from, p.paper_to, p.logs, p.log_from, p.log_to, p.made_by, s.name made_by_name from house_purge p join staff s on s.id = p.made_by order by p.id desc limit 50");
       const docs = await many<{ id: number; customer: string | null; about: string | null; name: string; day: Day; type: string; size: number; sha256: string; keep_until: Day | null; made_by: string | null; deleted: boolean }>(b.pool, "select id, customer, about, name, day, type, size, sha256, keep_until, made_by, (name = 'deleted') deleted from document order by id desc limit 200");
       const documents = NAMED.includes(w.role) ? docs : docs.map((d) => ({ ...d, customer: null, about: null, name: d.deleted ? "deleted" : "a paper" }));
       const counts = await one<{ entries: number; lines: number; days: number }>(b.pool, "select (select count(*) from entry)::int entries, (select count(*) from line)::int lines, (select count(*) from day_balance)::int days");
-      return { day, keep, holds, purges, documents, counts };
+      const lines = await many<{ purge: number; letter: number; kind: string; customer: string | null; day: Day; sent: Day; keep_until: Day }>(b.pool, "select purge, letter, kind, customer, day, sent, keep_until from house_purge_letter order by purge desc, letter desc limit 200");
+      const deleted = NAMED.includes(w.role) ? lines : lines.map((l) => ({ ...l, customer: null }));
+      return { day, keep, holds, purges, documents, counts, deleted };
     });
     t.read("house/safety", ["manager", "compliance", "auditor", "admin", "board"], async (b) => {
       const day = await t.today(b);

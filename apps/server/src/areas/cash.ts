@@ -102,7 +102,7 @@ export async function payBankCheck(c: Ctx, number: string, amount: Cents): Promi
 export default area({
   id: "cash",
   tables: [
-    ["branch", "id"], ["staff_branch", "staff"], ["customer_branch", "customer"], ["deposit_branch", "deposit"], ["cash_setting", "name"],
+    ["branch", "id"], ["staff_branch", "staff"], ["customer_branch", "customer"], ["deposit_branch", "deposit"], ["loan_branch", "acct"], ["cash_setting", "name"],
     ["drawer", "id"], ["machine", "id"], ["instrument_log", "id"], ["bank_check", "number"],
     ["drawer_session", "id"], ["vault_count", "id"], ["vault_move", "id"],
     ["cash_order", "id"], ["cash_case", "id"], ["machine_load", "id"], ["machine_count", "id"],
@@ -115,6 +115,8 @@ export default area({
     "cash_case_id_seq", "instrument_log_id_seq", "night_drop_id_seq", "box_open_id_seq", "box_payment_id_seq", "box_drill_id_seq", "receipt_id_seq",
   ],
   secrets: { instrument_log: { id_secret: "id_number" } },
+  // The branch of a loan or line comes over in the copy, so it is not set again while the copy comes in.
+  fixed: ["loan", "credit_line"],
 
   cash: async (c) => {
     const d = await myDrawer(c);
@@ -173,6 +175,15 @@ export default area({
         if (!(await one(c.q, "select 1 from branch where id = $1", [x.branch]))) throw new RuleError(`There is no branch ${x.branch}.`);
         await c.q.query("insert into deposit_branch (deposit, branch) values ($1,$2) on conflict (deposit) do update set branch = excluded.branch", [x.deposit, x.branch]);
         return { deposit: x.deposit, branch: x.branch };
+      },
+    }),
+    "branch.loan": def({
+      title: "Set the home branch of a loan or credit line", who: TELLERS, input: z.strictObject({ loan: id, branch: branchId }),
+      run: async (c, x) => {
+        if (!(await one(c.q, "select 1 from loan where id = $1 union all select 1 from credit_line where id = $1", [x.loan]))) throw new RuleError(`There is no loan or credit line ${x.loan}.`);
+        if (!(await one(c.q, "select 1 from branch where id = $1", [x.branch]))) throw new RuleError(`There is no branch ${x.branch}.`);
+        await c.q.query("insert into loan_branch (acct, branch) values ($1,$2) on conflict (acct) do update set branch = excluded.branch", [x.loan, x.branch]);
+        return { loan: x.loan, branch: x.branch };
       },
     }),
     "cash.setting": def({
@@ -794,22 +805,22 @@ export default area({
       title: "The books by branch and by department",
       run: async (q, _bank, from, to) => {
         // Debit is plus in the ledger. Debts, owners' money and income are shown with the sign turned, as in the books.
-        const rows = await many<{ branch: string; dept: string; code: string; name: string; amount: Cents }>(q, `select coalesce(br.name, 'No branch') branch, coalesce(d.dept, 'No department') dept, g.code, g.name,
+        const rows = await many<{ branch: string; dept: string; code: string; name: string; amount: Cents }>(q, `select coalesce(br.name, 'Whole bank') branch, coalesce(d.dept, 'No department') dept, g.code, g.name,
             sum(case when g.grp in ('asset','cost') then l.amount else -l.amount end)::bigint amount
           from entry e join line l on l.entry = e.id join acct a on a.id = l.acct join gl g on g.code = a.gl
             left join branch br on br.id = e.branch left join entry_dept d on d.entry = e.id
           where e.day between $1 and $2 group by 1, 2, 3, 4 having sum(l.amount) <> 0 order by 1, 2, 3`, [from, to]);
-        return { title: "The books by branch and by department", note: "What changed on each line of the books from the first day to the last day. Start before the bank opened to see the totals. An entry belongs to the branch where it was made. The work of the night has no branch.", heads: ["Branch", "Department", "Line", "Name", "$Change"], rows: rows.map((r) => [r.branch, r.dept, r.code, r.name, r.amount]) };
+        return { title: "The books by branch and by department", note: "What changed on each line of the books from the first day to the last day. Start before the bank opened to see the totals. An entry belongs to the branch where staff made it. Night work and online banking go to the home branch of the account. The rest is for the whole bank.", heads: ["Branch", "Department", "Line", "Name", "$Change"], rows: rows.map((r) => [r.branch, r.dept, r.code, r.name, r.amount]) };
       },
     },
     "branch-money": {
       title: "Money moved for each branch",
       run: async (q, bank, from, to) => {
-        const rows = await many<{ branch: string; name: string; entries: number; moved: Cents }>(q, `select coalesce(e.branch, 'none') branch, coalesce(br.name, 'No branch') name, count(distinct e.id)::int entries,
+        const rows = await many<{ branch: string; name: string; entries: number; moved: Cents }>(q, `select coalesce(e.branch, 'Whole bank') branch, coalesce(br.name, 'Whole bank') name, count(distinct e.id)::int entries,
             coalesce(sum(case when l.amount > 0 then l.amount else 0 end), 0)::bigint moved
           from entry e join line l on l.entry = e.id left join branch br on br.id = e.branch
           where e.day between $1 and $2 group by 1, 2 order by 1`, [from, to]);
-        return { title: "Money moved for each branch", note: "Each entry keeps the branch where it was made. The work of the night has no branch. One side of each entry is the money moved.", heads: ["Branch", "Name", "Entries", "$Money moved"], rows: rows.map((r) => [r.branch, r.name, r.entries, r.moved]) };
+        return { title: "Money moved for each branch", note: "Each entry keeps the branch where staff made it. Night work and online banking go to the home branch of the account. Entries about no one account are for the whole bank. One side of each entry is the money moved.", heads: ["Branch", "Name", "Entries", "$Money moved"], rows: rows.map((r) => [r.branch, r.name, r.entries, r.moved]) };
       },
     },
   },
@@ -819,6 +830,7 @@ export default area({
     t.read("branch-of/:id", VIEWERS, async (b, _w, { params }) => ({
       customer: (await one<{ name: string }>(b.pool, "select br.name from customer_branch x join branch br on br.id = x.branch where x.customer = $1", [params["id"]]))?.name ?? null,
       accounts: await many(b.pool, "select d.id, br.name from deposit d left join deposit_branch x on x.deposit = d.id left join branch br on br.id = x.branch where d.id = $1 or d.customer = $1 order by d.id", [params["id"]]),
+      loans: await many(b.pool, "select l.id, br.name from (select id, customer from loan union all select id, customer from credit_line) l left join loan_branch x on x.acct = l.id left join branch br on br.id = x.branch where l.id = $1 or l.customer = $1 order by l.id", [params["id"]]),
       branches: await many(b.pool, "select id, name from branch order by id"),
     }));
     t.read("window", VIEWERS, async (b, w) => {

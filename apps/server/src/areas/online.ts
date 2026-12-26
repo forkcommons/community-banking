@@ -60,7 +60,7 @@ function routes(app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools
   const param = (r: FastifyRequest, name: string): string => (r.params as Record<string, string>)[name] ?? "";
 
   // ----- before sign-in -----
-  open("get", "info", async (b) => ({ name: b.cfg.name, demo: b.cfg.demo, products: await many(b.pool, "select id, name, type from product where active order by id") }));
+  open("get", "info", async (b) => ({ name: b.cfg.name, kind: b.cfg.kind, demo: b.cfg.demo, products: await many(b.pool, "select id, name, type from product where active order by id") }));
   open("post", "login", async (b, r, reply) => {
     limited(`login:${b.id}:${r.ip}`, 30);
     const x = parse(z.strictObject({ user: z.string().max(50), password: z.string().max(200), code: z.string().max(10).optional() }), r.body);
