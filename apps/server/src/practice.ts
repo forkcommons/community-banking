@@ -129,9 +129,9 @@ export class Practice {
     const accts = kind === "city" ? [] : await many<{ id: string; number: string; free: Cents }>(q, "select d.id, d.number, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type <> 'certificate' order by md5(d.id || $1) limit 60", [day]);
     const some = (): { id: string; number: string; free: Cents } => d.pick(accts), spend = (a: { free: Cents }): Cents => Math.max(100, Math.min(Math.floor(a.free * d.next() * 0.3), d.int(2_000, 300_000)));
     if (open && accts.length) {
-      for (let i = 0; i < 12; i++) await this.act(b, "demo-teller", "cash.in", { deposit: some().id, amount: d.next() < 0.02 ? d.int(1_000_100, 1_400_000) : d.int(2_000, 300_000) });
+      for (let i = 0; i < 12; i++) await this.act(b, "demo-teller", "cash.in", { deposit: some().id, amount: d.next() < 0.02 ? d.int(1_000_100, 1_400_000) : d.int(2_000, 300_000) }, false);
       for (let i = 0; i < 8; i++) { const a = some(); await this.act(b, "demo-teller", "cash.out", { deposit: a.id, amount: spend(a) }, false); }
-      for (let i = 0; i < 8; i++) await this.act(b, "demo-teller", "check.in", { deposit: some().id, amount: d.int(3_000, 900_000) });
+      for (let i = 0; i < 8; i++) await this.act(b, "demo-teller", "check.in", { deposit: some().id, amount: d.int(3_000, 900_000) }, false);
       for (let i = 0; i < 6; i++) { const a = some(); await this.act(b, "demo-teller", "move", { from: a.id, to: some().id, amount: spend(a) }, false); }
       for (let i = 0; i < 3; i++) { const a = some(); await this.act(b, "demo-teller", "transfer.send", { deposit: a.id, name: person(d), routing: FAR, account: String(d.int(10_000_000, 99_999_999)), type: "checking", amount: spend(a) }, false); }
     }

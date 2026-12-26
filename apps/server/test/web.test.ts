@@ -106,3 +106,9 @@ test("the full copy goes into an empty database and comes out the same", async (
   const bal = (p: typeof pool): Promise<unknown> => many(p, "select id, balance from acct order by id"); assert.deepEqual(await bal(pool), await bal(b.pool));
   await pool.end();
 });
+test("every table is in the full copy, also the tables of each area", async () => {
+  const lines = (await Array.fromAsync(exportAll(b.pool))).join("").trimEnd().split("\n"), end = JSON.parse(lines.at(-1)!) as { counts: Record<string, number>; next: Record<string, number> };
+  const tables = await many<{ t: string }>(b.pool, "select table_name t from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' and table_name <> 'session' order by 1"), seq = await many<{ s: string }>(b.pool, "select sequence_name s from information_schema.sequences where sequence_schema = 'public' order by 1");
+  assert.deepEqual(Object.keys(end.counts).sort(), tables.map((x) => x.t).sort());
+  assert.deepEqual(Object.keys(end.next).sort(), seq.map((x) => x.s).sort());
+});
