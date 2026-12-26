@@ -33,6 +33,6 @@ export async function bringLoan(c: Ctx, x: { customer: string; purpose: string; 
 }
 export async function buyBond(c: Ctx, x: { issuer: string; what: string; safe: boolean; amount: Cents; rate: string; matures: Day }, n: number): Promise<void> {
   const gl = x.safe ? "1100" : "1110";
-  await c.q.query("insert into bond (id, issuer, what, gl, amount, rate, matures) values ($1,$2,$3,$4,$5,$6,$7)", [`B-${String(n).padStart(3, "0")}`, x.issuer, x.what, gl, x.amount, x.rate, x.matures]);
+  await c.q.query("insert into bond (id, issuer, what, gl, amount, cost, rate, matures, book, bought) values ($1,$2,$3,$4,$5,$6,$7,$8,'hold',$9)", [`B-${String(n).padStart(3, "0")}`, x.issuer, x.what, gl, x.amount, x.amount, x.rate, x.matures, c.day]);
   await post(c, { kind: "bonds", memo: `Bought: ${x.issuer}, ${x.what}` }, [[gl, x.amount], ["1005", -x.amount]]);
 }
