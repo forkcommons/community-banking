@@ -12,7 +12,7 @@ export interface Bank { id: string; pool: pg.Pool; cfg: Config }
 
 /** Every database name starts with this. Test runs beside each other use their own start. */
 const PREFIX = process.env["CB_PREFIX"] ?? "cb_";
-const url = (id: string, base = process.env["CB_DATABASE_URL"]): string => (base ?? "postgresql:///{db}?host=/var/run/postgresql").replace("{db}", PREFIX + id).replace("{id}", id);
+const url = (id: string, base = process.env["CB_DATABASE_URL"]): string => (base ?? "postgresql:///{db}?host=/var/run/postgresql").replace(/cb_\{id\}|\{db\}/, PREFIX + id).replace("{id}", id);
 export function openPool(id: string, base?: string): pg.Pool {
   const pool = new pg.Pool({ connectionString: url(id, base), max: 8 });
   // A restart of the database breaks idle connections. The pool makes new ones. Without this line the whole program would stop.

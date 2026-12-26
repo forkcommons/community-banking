@@ -3,14 +3,13 @@ import { add, addDays, CHART, daysLate, interestDue, payoff, ruleOn, sign, yearO
 import type { Cents, Day, LoanState } from "@cb/engine";
 import { loadRules, many, one } from "./db.ts";
 import type { Bank, Q } from "./db.ts";
-import { totals, trial } from "./ledger.ts";
 import type { Role } from "./define.ts";
-
-/** Reports with names of customers are only for the jobs that may see customers. */
-const SEE: Role[] = ["teller", "lender", "manager", "operations", "compliance", "auditor"];
+import { totals, trial } from "./ledger.ts";
 
 export interface Report { title: string; note: string; heads: string[]; rows: (string | number | null)[][] }
 /** Names of money columns start with "$". Their numbers are in cents. */
+/** `who` is for reports that show customers. */
+const NAMES: Role[] = ["manager", "operations", "compliance", "auditor"];
 export const REPORTS: Record<string, { title: string; who?: Role[]; run: (q: Q, bank: Bank, from: Day, to: Day) => Promise<Report> }> = {
   "trial-balance": { title: "All lines of the books", run: async (q) => {
     const t = await trial(q), gl = await many<{ code: string; name: string }>(q, "select code, name from gl order by code");
@@ -26,11 +25,11 @@ export const REPORTS: Record<string, { title: string; who?: Role[]; run: (q: Q, 
       ["Loans 30 to 89 days late", late(30, 89)], ["Loans 90 days late or more", late(90, 99999)],
     ] };
   } },
-  "late-loans": { title: "Late loans", who: SEE, run: async (q) => {
+  "late-loans": { title: "Late loans", who: [...NAMES, "lender"], run: async (q) => {
     const rows = await many<{ id: string; borrower: string; state: LoanState }>(q, "select l.id, c.name borrower, l.state || jsonb_build_object('owed', l.owed) state from loan l join customer c on c.id = l.customer where l.status = 'active' order by l.id");
     return { title: "Late loans", note: "A loan stops counting its interest as income when it is 90 days late.", heads: ["Loan", "Borrower", "Days late", "$Full payoff", "$Unpaid interest", "$Late fees", "Interest counts"], rows: rows.map((l) => ({ l, n: daysLate(l.state) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n).map(({ l, n }) => [l.id, l.borrower, n, payoff(l.state), interestDue(l.state), l.state.fees, l.state.stopped ? "No" : "Yes"]) };
   } },
-  "large-cash": { title: "Large cash", who: SEE, run: async (q, bank, from, to) => {
+  "large-cash": { title: "Large cash", who: NAMES, run: async (q, bank, from, to) => {
     const rules = await loadRules(q, bank.cfg.kind), rows: Report["rows"] = [];
     const cash = await many<{ day: Day; id: string; name: string; way: string; amount: Cents }>(q, `select e.day, c.id, c.name, case when l.amount > 0 then 'Cash in' else 'Cash out' end way, sum(abs(l.amount))::bigint amount
       from entry e join line l on l.entry = e.id join acct a on a.id = l.acct and a.gl = '1000' join customer c on c.id = e.customer
@@ -39,7 +38,7 @@ export const REPORTS: Record<string, { title: string; who?: Role[]; run: (q: Q, 
     for (const x of cash) if (x.amount > Number(ruleOn(rules, "cash-report", bank.cfg.kind, x.day)?.value ?? Infinity)) rows.push([x.day, x.id, x.name, x.way, x.amount]);
     return { title: "Large cash", note: "People with more than $10,000 in cash in one day. All cash in counts together, and all cash out counts together. A person must file the real report.", heads: ["Day", "Customer", "Name", "Way", "$Amount"], rows };
   } },
-  "interest-forms": { title: "Interest tax forms (1099-INT)", who: SEE, run: async (q, bank, _from, to) => {
+  "interest-forms": { title: "Interest tax forms (1099-INT)", who: NAMES, run: async (q, bank, _from, to) => {
     const min = Number(ruleOn(await loadRules(q, bank.cfg.kind), "tax-form", bank.cfg.kind, to)?.value ?? 1000);
     const rows = await many<{ id: string; name: string; last4: string | null; amount: Cents }>(q, "select c.id, c.name, c.tax_last4 last4, sum(p.amount)::bigint amount from interest_paid p join deposit d on d.id = p.deposit join customer c on c.id = d.customer where p.year = $1 and c.kind = 'person' group by c.id having sum(p.amount) >= $2 order by c.id", [yearOf(to), min]);
     return { title: `Interest tax forms for ${yearOf(to)}`, note: "Only people get this form. We show the last four digits of the tax number.", heads: ["Customer", "Name", "Tax number ends in", "$Interest"], rows: rows.map((r) => [r.id, r.name, r.last4, r.amount]) };

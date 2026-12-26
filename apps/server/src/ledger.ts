@@ -12,7 +12,7 @@ export interface Note { kind: string; memo: string; customer?: string | null; un
 
 /** The ledger account for paper money that this person uses now: the person's own drawer, or the vault. */
 export async function cashOf(c: Ctx): Promise<string> { for (const a of AREAS) { const x = await a.cash?.(c); if (x) return x; } return GL.cash; }
-const QUIET = new Set(["interest", "deposit-interest", "interest-fix", "start", "undo"]);
+const QUIET = new Set(["interest", "deposit-interest", "interest-fix", "start"]);
 
 /** Writes one entry. The database checks again that it adds up to zero. */
 export async function post(c: Ctx, note: Note, lines: Posting | [string, Cents][]): Promise<number> {
