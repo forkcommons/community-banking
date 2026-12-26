@@ -18,7 +18,7 @@ create table card_auth (
   day date not null, posted date, kind text not null check (kind in ('shop','online','atm')), place text check (place in ('own','other')),
   merchant text not null, amount bigint not null check (amount > 0), final bigint check (final is null or final >= 0),
   fee bigint not null default 0 check (fee >= 0),
-  status text not null check (status in ('held','posted','released','expired','declined')),
+  status text not null check (status in ('held','posted','released','expired','declined','undone')),
   reason text, forced boolean not null default false, hold bigint, until date,
   entry bigint references entry, settle_on date, settled date, settle_entry bigint references entry,
   -- True when the yes used the customer's overdraft. Only then does the payment cost the overdraft fee.

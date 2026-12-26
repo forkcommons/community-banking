@@ -78,7 +78,7 @@ export async function checks(b: Bank, u: User): Promise<object> {
       .map((r) => ({ id: r.id, deposit: r.deposit, number: r.number, amount: r.amount, day: r.day, state: words[r.state] ?? "Received", looked: !!r.reviewed })),
     matches: await many(b.pool, `select o.id, o.deposit, right(d.number, 4) last4, o.check_no, o.amount, o.payee, o.warning, coalesce(c.choice, 'return') choice
       from on_us o join deposit d on d.id = o.deposit left join check_choice c on c.deposit = o.deposit
-      where o.deposit = any($1) and o.state = 'match' and o.day = $2
+      where o.deposit = any($1) and o.state = 'match' and coalesce(o.answer_day, o.day) >= $2
         and ($3 or exists (select 1 from online_right r where r."user" = $4 and r.account = o.deposit and r.may_pay)) order by o.id`, [ids, day, u.role !== "member", u.id]),
     matchHour: (await one<{ match_hour: number }>(b.pool, "select match_hour from check_setting where one"))?.match_hour ?? 14,
   };

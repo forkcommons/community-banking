@@ -383,6 +383,18 @@ export default area({
         return { order: x.order, difference: diff, case: cid, entry };
       },
     }),
+    "cash.ship.undo": def({
+      title: "Cancel a cash shipment", who: ORDERERS, input: z.strictObject({ order: orderId, why: text }),
+      second: () => "Cancelling a cash shipment needs two signatures.",
+      run: async (c, x) => {
+        const o = await one<{ amount: Cents; status: string; way: string; ship_entry: number }>(c.q, "select amount, status, way, ship_entry from cash_order where id = $1 for update", [x.order]);
+        if (!o || o.way !== "out") throw new RuleError(`There is no cash shipment ${x.order}.`);
+        if (o.status !== "shipped") throw new RuleError("Only a shipment that the Federal Reserve has not confirmed can be cancelled.");
+        const entry = await post(c, { kind: "undo", memo: `Cash shipment ${x.order} cancelled: ${x.why}`, undoes: o.ship_entry }, [[GL.cash, o.amount], [GL.cashOnWay, -o.amount]]);
+        await c.q.query("update cash_order set status = 'cancelled', note = $2 where id = $1", [x.order, x.why]);
+        return { order: x.order, entry };
+      },
+    }),
     "cash.case": def({
       title: "Close a cash difference case", who: BOSSES, input: z.strictObject({ case: z.number().int().positive(), note: text }),
       second: () => "Closing a cash difference case needs a second person.",

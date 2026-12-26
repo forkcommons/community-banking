@@ -1,4 +1,5 @@
 // Loans, from the application to the last payment, and parts of partners' loans.
+import { actTogether } from "./customers/common.ts";
 import { addDays, GL, maturity, openLoan, RuleError, ruleOn, schedule } from "@cb/engine";
 import type { Basis, Cents, Finding, LoanTerms, Plan } from "@cb/engine";
 import { z } from "zod";
@@ -155,7 +156,7 @@ export default area({ id: "lending", commands: {
   "loan.lose": def({ title: "Write off a loan", who: LENDERS, input: z.strictObject({ loan: id, why: text }), second: () => "A write-off needs a second person.", run: (c, x) => change(c, x.loan, { type: "lose", day: c.day }, "Loan written off") }),
   "loan.autopay": def({
     title: "Pay a loan from an account each month", who: TELLERS, input: z.strictObject({ loan: id, deposit: id.nullable() }),
-    run: async (c, x) => { const l = await activeLoan(c, x.loan); if (x.deposit) { const d = await getDeposit(c, x.deposit); if (d.customer !== l.customer || d.type === "certificate") throw new RuleError("Choose a checking or savings account of the borrower."); } await c.q.query("update loan set autopay = $2 where id = $1", [l.id, x.deposit]); return { loan: l.id }; },
+    run: async (c, x) => { const l = await activeLoan(c, x.loan); if (x.deposit) { const d = await getDeposit(c, x.deposit); if (d.customer !== l.customer || d.type === "certificate") throw new RuleError("Choose a checking or savings account of the borrower."); if (await actTogether(c.q, x.deposit)) throw new RuleError("The owners of this account must act together. An automatic payment cannot be set up from it."); } await c.q.query("update loan set autopay = $2 where id = $1", [l.id, x.deposit]); return { loan: l.id }; },
   }),
   "part.answer": def({
     title: "Answer a partner's offer", who: BOSSES, input: z.strictObject({ part: id, yes: z.boolean() }), second: (_c, x) => (x.yes ? "Buying a part of a loan needs a second person." : null),

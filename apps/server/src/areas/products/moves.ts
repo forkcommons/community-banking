@@ -8,6 +8,7 @@ import type { Ctx, DepositRow } from "../../ledger.ts";
 import { many, one } from "../../db.ts";
 import { addTask, blockOn, finishTask } from "../../shared.ts";
 import { depositRow, plainAccount, tryMove } from "./common.ts";
+import { actTogether, TOGETHER } from "../customers/common.ts";
 
 /** Another area can set this, so that money above the target pays down a credit line. It gives the cents it used. */
 export const creditLine: { pay?: (c: Ctx, deposit: DepositRow, amount: Cents) => Promise<Cents> } = {};
@@ -20,6 +21,7 @@ export const commands = {
       if (x.deposit === x.other) throw new RuleError("Choose two different accounts.");
       const a = await getDeposit(c, x.deposit);
       await plainAccount(c, a, "a nightly move");
+      if (await actTogether(c.q, x.deposit) || (x.refill && await actTogether(c.q, x.other))) throw new RuleError(TOGETHER);
       if (x.other.startsWith("L-")) {
         const l = await one<{ id: string; customer: string }>(c.q, "select id, customer from loan where id = $1 and status = 'active'", [x.other]);
         if (!l) throw new RuleError("There is no running loan with that number.");

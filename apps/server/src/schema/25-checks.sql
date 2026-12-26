@@ -90,6 +90,8 @@ create index on check_match (deposit, day);
 -- Checks drawn on us that come in the daily file.
 create table on_us (
   id bigint generated always as identity primary key,
+  -- The last day to answer, when it is later than the day the line arrived.
+  answer_day date,
   file bigint references check_file,
   n int not null,
   check_no text not null,

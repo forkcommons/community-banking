@@ -161,7 +161,8 @@ export const ACTIONS = {
   }),
   "match.answer": act({
     input: z.strictObject({ item: z.number().int().positive(), pay: z.boolean() }),
-    run: async (e, x) => { const out = await send(e, "my.match", { item: x.item, pay: x.pay }); return { ...out, message: x.pay ? "Saved. The check will be paid." : "Saved. The check will go back." }; },
+    run: async (e, x) => { const out = await send(e, "my.match", { item: x.item, pay: x.pay }); const short = (out as { result?: { state?: string } }).result?.state === "decision";
+      return { ...out, message: !x.pay ? "Saved. The check will go back." : short ? "Saved. There is not enough money, so the bank decides today if it pays the check." : "Saved. The check will be paid." }; },
   }),
   "checkbook": act({
     input: z.strictObject({ account: id }),

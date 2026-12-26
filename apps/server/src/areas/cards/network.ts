@@ -1,4 +1,5 @@
 // The pretend card network. No real network is called. One small interface stands in for it.
+import { actTogether, TOGETHER } from "../customers/common.ts";
 import { addBusinessDays, addDays, GL, RuleError, usd } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
 import { many, one } from "../../db.ts";
@@ -61,8 +62,8 @@ async function atmFee(c: Ctx, auth: number, deposit: string, merchant: string, f
 
 /** Our own cash machine for a withdrawal: the one named, or the first cash machine (not a coin machine). */
 async function ownMachine(c: Ctx, machine?: string): Promise<{ id: string; kind: string } | undefined> {
-  if (machine) return one<{ id: string; kind: string }>(c.q, "select id, kind from machine where id = $1", [machine]);
-  return one<{ id: string; kind: string }>(c.q, "select id, kind from machine where kind = 'atm' order by id limit 1");
+  // The row is taken for update, so that two withdrawals at one moment cannot both take the last cash.
+  return one<{ id: string; kind: string }>(c.q, "select id, kind from machine where kind = 'atm' and ($1::text is null or id = $1) order by id limit 1 for update", [machine ?? null]);
 }
 
 async function authorize(c: Ctx, r: AuthRequest): Promise<AuthAnswer> {
@@ -75,6 +76,7 @@ async function authorize(c: Ctx, r: AuthRequest): Promise<AuthAnswer> {
   if (card.status === "ended" || card.ends < c.day) return decline(c, card, r, "This card has ended.");
   let d: DepositRow;
   try { d = await getDeposit(c, card.deposit); } catch (e) { if (e instanceof RuleError) return decline(c, card, r, e.message); throw e; }
+  if (await actTogether(c.q, card.deposit)) return decline(c, card, r, TOGETHER);
   const blocked = await one<{ why: string }>(c.q, "select case when kind = 'sanctions' then 'Ask the compliance officer.' else why end why from block where deposit = $1 and lifted is null and (until is null or until >= $2) and way in ('both','out') order by id limit 1", [d.id, c.day]);
   if (blocked) return decline(c, card, r, `This account is blocked. ${blocked.why}`);
   // Simple fraud rules: too many tries in one day.
@@ -121,7 +123,7 @@ async function final(c: Ctx, auth: number, amount: Cents): Promise<FinalAnswer> 
   // A payment that we said yes to because of the line still posts when the line was used up since. It costs no fee.
   const promised = a.on_line && amount <= a.amount;
   if (amount > free && !promised && !(await overdraftAllowed(c, d, amount - free, a.kind))) throw new RuleError(`Not enough money. ${usd(free)} can leave this account, and the final amount is ${usd(amount)}.`);
-  const entry = await post(c, { kind: "card-purchase", memo: `Card payment at ${a.merchant}`, customer: d.customer, ...(promised ? { forced: true } : {}) }, [[d.id, amount], [GL.cardsToSettle, -amount]]);
+  const entry = await post(c, { kind: "card-purchase", memo: `Card payment at ${a.merchant}`, customer: d.customer, ...(promised || (await actTogether(c.q, a.deposit)) ? { forced: true } : {}) }, [[d.id, amount], [GL.cardsToSettle, -amount]]);
   await c.q.query("update card_auth set final = $2, status = 'posted', posted = $3, hold = null, entry = $4, settle_on = $5 where id = $1", [auth, amount, c.day, entry, addBusinessDays(c.day, 1)]);
   await record(c, auth, c.day, a.kind, amount, a.merchant);
   // Only a payment that needed the overdraft when we said yes is charged. There is no fee when the money was there at the yes.
@@ -133,6 +135,7 @@ async function final(c: Ctx, auth: number, amount: Cents): Promise<FinalAnswer> 
 async function present(c: Ctx, r: AuthRequest): Promise<AuthAnswer> {
   const card = await one<CardRow>(c.q, "select * from card where id = $1", [r.card]);
   if (!card) throw new RuleError(`There is no card ${r.card}.`);
+  if (await actTogether(c.q, card.deposit)) throw new RuleError(TOGETHER);
   const d = await getDeposit(c, card.deposit), fee = r.kind === "atm" && r.place === "other" ? FOREIGN_ATM_FEE : 0;
   // Our own machine pays from its own cash, which must be there. Another bank's machine goes through the network.
   const own = r.kind === "atm" && r.place === "own" ? await ownMachine(c, r.machine) : null;

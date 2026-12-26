@@ -452,6 +452,7 @@ export default area({
         const d = await getDispute(c, x.case);
         if (d.chargeback !== "none") throw new RuleError("This chargeback went to the network already.");
         if (d.state === "closed" && d.result === "wrong") throw new RuleError("The case is closed as no error. A chargeback is not needed.");
+        if (await one(c.q, "select 1 from card_dispute_item i join card_auth a on a.id = i.auth where i.dispute = $1 and a.machine is not null", [d.id])) throw new RuleError("This money came out of our own cash machine. The card network did not pay it, so it cannot pay it back.");
         await c.q.query("update card_dispute set chargeback = 'sent' where id = $1", [d.id]);
         return { case: d.id, chargeback: "sent" };
       },

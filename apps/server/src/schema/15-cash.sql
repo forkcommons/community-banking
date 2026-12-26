@@ -160,7 +160,7 @@ create table cash_order (
   courier text not null,
   sig1 text not null references staff,
   sig2 text not null references staff,
-  status text not null default 'shipped' check (status in ('shipped','arrived')),
+  status text not null default 'shipped' check (status in ('shipped','arrived','cancelled')),
   ship_entry bigint references entry,
   arrive_day date,
   arrived_amount bigint,

@@ -8,6 +8,7 @@ import { GL, routing } from "@cb/engine";
 import type { FastifyInstance } from "fastify";
 import { many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
+import { clock } from "../src/areas/checks.ts";
 import { greedyCounts } from "../src/areas/cash/helpers.ts";
 import { sha256 } from "../src/secrets.ts";
 import { buildServer } from "../src/server.ts";
@@ -23,6 +24,7 @@ const get = (cookie: string, url: string): Promise<{ statusCode: number; body: s
 const post = (cookie: string, url: string, payload: object): Promise<{ statusCode: number; body: string; json: () => any }> => app.inject({ method: "POST", url: `/api/dayfix2/${url}`, payload, headers: { ...HOST, cookie }, remoteAddress: "10.9.9.9" }) as never;
 
 before(async () => {
+  clock.hour = () => 9;
   b = await bank("dayfix", "bank", "2026-10-01");
   await ok(b, "office", "branch.add", { name: "Main branch" });
   await ok(b, "office", "machine.add", { branch: "BR-01", name: "Front ATM", kind: "atm" });
@@ -235,4 +237,204 @@ test("E7: a business is told the same day in its language, can answer online bef
   assert.equal(r604!.state, "paid"); assert.match(r604!.reason, /standing choice/);
   const r705 = await one<{ state: string; reason: string }>(d.pool, "select state, reason from on_us where check_no = '705'");
   assert.equal(r705!.state, "returned"); assert.equal(r705!.reason, "No answer by the set hour, so it went back");
+});
+
+/* ---------- Findings of the second review ---------- */
+let n = 0;
+/** A new person or business with one checking account in bank `x`. */
+async function holder(x: Bank, name: string, amount: number, kind = "person"): Promise<{ id: string; acct: string; no: string }> {
+  const id = await customer(x, name, kind, { taxId: `9008${String(++n).padStart(5, "0")}`, address: "9 Main Street" });
+  const acct = await open(x, id, "checking", amount);
+  return { id, acct, no: await acctNo(x, acct) };
+}
+const together = async (x: Bank, acct: string): Promise<void> => {
+  const second = await holder(x, `Second Owner ${n}`, 10_000);
+  await ok(x, "teller", "deposit.owner", { deposit: acct, customer: second.id, role: "joint" });
+  await ok(x, "teller", "account.rights", { deposit: acct, rights: "together" });
+};
+const onUs = async (x: Bank, checkNo: string): Promise<{ id: number; state: string; reason: string; deposit: string | null; day: string; answer_day: string | null }> => (await one(x.pool, "select id, state, reason, deposit, day, answer_day from on_us where check_no = $1", [checkNo]))!;
+const file = async (x: Bank, who: "office" | "boss", ...lines: [string, string, number][]): Promise<{ waiting: number; paid: number; returned: number }> => {
+  const day = await dayOf(x);
+  return ok(x, who, "check.file", { content: `CHECKFILE 1 ${day}\n${lines.map(([no, acct, amount]) => `${no}|${acct}|${amount}|Someone|${day}`).join("\n")}\n` });
+};
+const card = async (x: Bank, deposit: string): Promise<string> => {
+  const id = (await ok<{ card: string }>(x, "teller", "card.issue", { deposit })).card;
+  await ok(x, "teller", "card.activate", { card: id });
+  return id;
+};
+/** A business with a list, and a check that is not on it. */
+async function mismatch(checkNo: string, has: number, amount: number): Promise<{ acct: string; id: string; item: number }> {
+  const h = await holder(d, `Listed ${checkNo}`, has, "business");
+  await ok(d, "teller", "match.file", { deposit: h.acct, items: [{ number: "1", amount: 100, payee: "Alder Bakery" }] });
+  await file(d, "office", [checkNo, h.no, amount]);
+  return { acct: h.acct, id: h.id, item: (await onUs(d, checkNo)).id };
+}
+/** Signs in a new online person of a business. */
+async function online(customerId: string, role: "owner" | "member", deposit: string, top: number | null = null): Promise<string> {
+  const user = `U-${String(100 + ++n).padStart(5, "0")}`;
+  await d.pool.query("insert into online_user (id, customer, name, role, status, login, made, made_by) values ($1,$2,'P',$3,'active',$1,$4,'teller')", [user, customerId, role, await dayOf(d)]);
+  if (role === "member") await d.pool.query('insert into online_right ("user", account, may_see, may_pay, may_approve, top) values ($1,$2,true,true,false,$3)', [user, deposit, top]);
+  return session(user);
+}
+const say = (cookie: string, item: number, pay: boolean) => post(cookie, "my/do/match.answer", { key: randomUUID(), input: { item, pay } });
+
+test("1: a business yes, or a standing choice to pay, does not overdraw: staff decide, or the check goes back at the close", async () => {
+  const m = await mismatch("1001", 10_000, 5_000_000);
+  const r = await say(await online(m.id, "owner", m.acct), m.item, true);
+  assert.equal(r.statusCode, 200, r.body); assert.match(r.body, /bank decides today/);
+  assert.equal((await onUs(d, "1001")).state, "decision");
+  assert.equal(await bal(d, m.acct), -10_000);
+  const s = await mismatch("1002", 10_000, 5_000_000);
+  await ok(d, "teller", "match.choice", { deposit: s.acct, choice: "pay" });
+  await ok(d, "boss", "day.close", { day: await dayOf(d) });
+  assert.equal((await onUs(d, "1002")).state, "returned"); assert.equal((await onUs(d, "1001")).state, "returned");
+  assert.equal((await onUs(d, "1002")).reason, "Not enough money");
+  assert.ok((await bal(d, s.acct)) > -20_000, "only the fee left the account");
+});
+
+test("2/3: owners who act together: bank checks need both, sweeps and cards are refused, what was set up before is stopped", async () => {
+  const h = await holder(b, "Joint One", 500_000);
+  const other = await open(b, h.id, "savings", 1_000);
+  const old = await card(b, h.acct);
+  await ok(b, "teller", "sweep.set", { deposit: h.acct, other, target: 0 });
+  await together(b, h.acct);
+  assert.equal((await one<{ status: string }>(b.pool, "select status from card where id = $1", [old]))!.status, "closed");
+  assert.equal(await one(b.pool, "select 1 from sweep where deposit = $1", [h.acct]), undefined);
+  await refused(b, "teller", "sweep.set", { deposit: h.acct, other, target: 0 }, /act together/);
+  await refused(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 10_000, payee: "Alder Bakery", from: h.acct, customer: h.id }, /act together/);
+  await ok(b, "teller", "account.signed", { deposit: h.acct, amount: 10_000 });
+  await ok(b, "teller", "bankcheck.sell", { kind: "bank_check", amount: 10_000, payee: "Alder Bakery", from: h.acct, customer: h.id });
+  // A card that was somehow left open is refused too.
+  await b.pool.query("update card set status = 'active', closed = null where id = $1", [old]);
+  const before = await bal(b, h.acct);
+  const shop = await ok<{ yes: boolean; reason: string }>(b, "teller", "card.pretend", { card: old, kind: "shop", merchant: "Bakery", amount: 1_000 });
+  assert.equal(shop.yes, false); assert.match(shop.reason, /act together/);
+  await refused(b, "office", "card.present", { card: old, kind: "shop", merchant: "Bakery", amount: 1_000 }, /act together/);
+  assert.equal(await bal(b, h.acct), before);
+});
+
+test("4: a file with a check of the loader's own account is loaded; a second person decides, or it is paid at the close", async () => {
+  const h = await holder(b, "Office Own", 500_000);
+  await b.pool.query("update staff set customer = $1 where id = 'office'", [h.id]);
+  try {
+    const r = await file(b, "office", ["4001", h.no, 1_000], ["4002", h.no, 2_000]);
+    assert.equal(r.returned, 0); assert.equal(r.waiting, 2);
+    await refused(b, "office", "check.decide", { item: (await onUs(b, "4001")).id, pay: true }, /own money/);
+    await ok(b, "boss", "check.decide", { item: (await onUs(b, "4001")).id, pay: true });
+    await ok(b, "boss", "day.close", { day: await dayOf(b) });
+    assert.equal((await onUs(b, "4002")).state, "paid");
+    assert.equal(await bal(b, h.acct), -497_000);
+  } finally { await b.pool.query("update staff set customer = null where id = 'office'"); }
+});
+
+test("5: a line that a rule sends back keeps its account and writes a letter and a task", async () => {
+  const shop = await holder(b, "Trust Lawyer", 100_000, "business");
+  await ok(b, "boss", "product.make", { id: "trust-five", template: "lawyer-trust" });
+  const trust = (await ok<{ deposit: string }>(b, "teller", "trust.open", { customer: shop.id, product: "trust-five", amount: 100_000, from: "cash", client: "Vic Client" })).deposit;
+  await file(b, "office", ["5001", await acctNo(b, trust), 10_000]);
+  const o = await onUs(b, "5001");
+  assert.equal(o.state, "returned"); assert.equal(o.deposit, trust);
+  const l = await one<{ body: string }>(b.pool, "select body from letter where kind = 'return-out' and about = $1", [`on_us-${o.id}`]);
+  assert.match(l!.body, /rules of this account/); assert.doesNotMatch(l!.body, /lawyer's clients/);
+  assert.ok(await one(b.pool, "select 1 from task where about = $1 and done is null", [`on_us-${o.id}`]));
+});
+
+test("6/11: a member's pay limit counts for a yes, and no answer is taken after the hour", async () => {
+  const m = await mismatch("6001", 2_000_000, 100_000);
+  const casey = await online(m.id, "member", m.acct, 50_000);
+  const over = await say(casey, m.item, true);
+  assert.equal(over.statusCode, 400, over.body); assert.match(over.body, /up to \$500\.00/);
+  clock.hour = () => 14;
+  try {
+    const late = await say(await online(m.id, "owner", m.acct), m.item, true);
+    assert.equal(late.statusCode, 400, late.body); assert.match(late.body, /ended at 2:00 PM/);
+  } finally { clock.hour = () => 9; }
+  assert.equal((await onUs(d, "6001")).state, "match");
+  assert.equal((await say(casey, m.item, false)).statusCode, 200);
+});
+
+test("7: a case about our own cash machine sends no chargeback to the network", async () => {
+  const h = await holder(b, "Case Holder", 300_000);
+  const c = await card(b, h.acct);
+  const own = await ok<{ auth: number }>(b, "teller", "card.pretend", { card: c, kind: "atm", merchant: "Our cash machine", amount: 4_000, place: "own" });
+  const k = (await ok<{ case: string }>(b, "teller", "card.dispute.open", { auths: [own.auth], why: "No cash came out" })).case;
+  await refused(b, "office", "card.chargeback.send", { case: k }, /our own cash machine/);
+});
+
+test("8: the machine is taken for update, and a coin machine pays no card cash", async () => {
+  const h = await holder(b, "Coin Holder", 300_000);
+  const c = await card(b, h.acct);
+  const coin = (await ok<{ machine: string }>(b, "office", "machine.add", { branch: "BR-01", name: "Coins", kind: "coin" })).machine;
+  await ok(b, "office", "machine.load", { machine: coin, amount: 50_000 });
+  const r = await ok<{ yes: boolean }>(b, "teller", "card.pretend", { card: c, kind: "atm", merchant: "Coins", amount: 1_000, place: "own", machine: coin });
+  assert.equal(r.yes, false);
+  const lock = await b.pool.connect();
+  let done = false;
+  try {
+    await lock.query("begin");
+    await lock.query("select 1 from machine where id = 'M-001' for update");
+    const w = act(b, "teller", "card.pretend", { card: c, kind: "atm", merchant: "Our cash machine", amount: 1_000, place: "own" }).then((o) => { done = true; return o; });
+    await new Promise((ok) => setTimeout(ok, 700));
+    assert.equal(done, false, "the withdrawal waits while another holds the machine");
+    await lock.query("commit");
+    assert.equal((await w).status, "done");
+  } finally { lock.release(); }
+});
+
+test("9: a picture has a size limit, the file is split, and the list carries no picture data", async () => {
+  const day = await dayOf(d);
+  const h = await holder(d, "Big Pictures", 500_000);
+  const big = { data: "A".repeat(1_500_000), type: "image/png" }, small = { data: PNG, type: "image/png" };
+  await refused(d, "teller", "check.picture", { deposit: h.acct, amount: 100, number: "BIG-1", routing: FAR, account: "1", front: big, back: small }, /too large/);
+  for (let i = 0; i < 51; i++) await ok(d, "teller", "check.in", { deposit: h.acct, amount: 100, routing: FAR, account: "54321", number: `N-${i}` });
+  await ok(d, "boss", "day.close", { day });
+  const files = await many<{ items: number }>(d.pool, "select items from check_file where way = 'out' and day = $1 order by id", [day]);
+  assert.deepEqual(files.map((f) => f.items), [50, 1]);
+  const token = randomUUID();
+  await d.pool.query("insert into session (token_hash, staff, expires) values ($1, 'office', now() + interval '5 minutes')", [sha256(token)]);
+  const list = await app.inject({ method: "GET", url: "/api/dayfix2/checks-files", headers: { cookie: `cb_dayfix2=${token}` } });
+  assert.equal(list.statusCode, 200, list.body);
+  assert.doesNotMatch(list.body, /[A-Za-z0-9+/]{100}/);
+});
+
+test("10: an own-bank check first matched at the close waits for the next banking day", async () => {
+  const day = await dayOf(d);
+  const writer = await holder(d, "Own Writer", 500_000, "business"), taker = await holder(d, "Own Taker", 10_000);
+  await ok(d, "teller", "check.in", { deposit: taker.acct, amount: 20_000, kind: "own", account: writer.no, number: "10001" });
+  await ok(d, "teller", "match.file", { deposit: writer.acct, items: [{ number: "1", amount: 100, payee: "Alder Bakery" }] });
+  await ok(d, "boss", "day.close", { day });
+  const o = await onUs(d, "10001");
+  assert.equal(o.state, "match"); assert.ok(o.answer_day! > day);
+  const next = await dayOf(d);
+  const owner = await online(writer.id, "owner", writer.acct);
+  const r = await say(owner, o.id, true);
+  assert.equal(r.statusCode, 200, `${next} ${r.body}`);
+  assert.equal((await onUs(d, "10001")).state, "paid");
+});
+
+test("12: a letter for a check that could not be paid at the close uses customer words", async () => {
+  const m = await mismatch("12001", 500_000, 10_000);
+  await ok(d, "teller", "match.choice", { deposit: m.acct, choice: "pay" });
+  await ok(d, "teller", "stop.add", { deposit: m.acct, kind: "check", check: "12001", reason: "Lost", written: true });
+  await ok(d, "boss", "day.close", { day: await dayOf(d) });
+  const l = await one<{ body: string }>(d.pool, "select body from letter where kind = 'return-out' and about = $1", [`on_us-${m.item}`]);
+  assert.match(l!.body, /Stop payment/); assert.doesNotMatch(l!.body, /Send the check back/);
+});
+
+test("undo: a shipment before the Fed confirms, and a withdrawal at our own machine", async () => {
+  const vault = await bal(b, "1000"), way = await bal(b, "1002");
+  const ship = await ok<{ order: string }>(b, "office", "cash.ship", { branch: "BR-01", amount: 10_000, bags: ["U-1"], courier: "Fast Courier (pretend)" });
+  await ok(b, "office", "cash.ship.undo", { order: ship.order, why: "Wrong amount" });
+  assert.equal(await bal(b, "1000"), vault); assert.equal(await bal(b, "1002"), way);
+  await refused(b, "teller", "cash.confirm", { order: ship.order, amount: 10_000 }, /before/);
+  const h = await holder(b, "Undo Holder", 300_000);
+  const c = await card(b, h.acct), m0 = await bal(b, "M-001");
+  const own = await ok<{ auth: number }>(b, "teller", "card.pretend", { card: c, kind: "atm", merchant: "Our cash machine", amount: 4_000, place: "own" });
+  const e = (await one<{ entry: number }>(b.pool, "select entry from card_auth where id = $1", [own.auth]))!;
+  await ok(b, "teller", "entry.undo", { entry: e.entry, why: "No cash came out" });
+  assert.equal(await bal(b, "M-001"), m0); assert.equal(await bal(b, h.acct), -300_000);
+  const other = await ok<{ auth: number }>(b, "teller", "card.pretend", { card: c, kind: "atm", merchant: "Other", amount: 4_000 });
+  const e2 = (await one<{ entry: number }>(b.pool, "select entry from card_auth where id = $1", [other.auth]))!;
+  await refused(b, "teller", "entry.undo", { entry: e2.entry, why: "x" }, /our own cash machine/);
+  await clean(b); await clean(d);
 });
