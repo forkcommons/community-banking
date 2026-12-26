@@ -12,7 +12,7 @@ import { loadRules, many, one } from "../db.ts";
 import { area, AREAS, guard } from "../registry.ts";
 import { mustKeepCap } from "./origination/core.ts";
 import { giveBackSecond } from "./products/money.ts";
-import { boardAmount, boardSaidYes, boughtTotal, committee, isInsider, needsBoard, noteChange, otherOwner, overToday } from "../limits.ts";
+import { boardAmount, boardSaidYes, boughtTotal, committee, isInsider, mayApprove, noPeer, noteChange, otherOwner, overToday, reasonAndBoard } from "../limits.ts";
 import { usd } from "../work.ts";
 import { windowReceipt } from "./cash/helpers.ts";
 import { lead } from "./plans/rates.ts";
@@ -22,20 +22,6 @@ const count = z.number().int(), plan = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("seasons"), months: z.array(count.min(1).max(12)).min(1).max(11) }), z.strictObject({ kind: z.literal("every"), months: z.union([z.literal(3), z.literal(12)]) }),
   z.strictObject({ kind: z.literal("build"), months: count.min(1).max(60) }),
 ]);
-/** A large loan needs a committee of managers, and a very large one or an insider's loan needs the board. */
-async function mayApprove(c: Ctx, l: { id: string; customer: string; own_part: Cents; asked_by: string | null }): Promise<void> {
-  await committee(c, l.id, (await owes(c, l.customer, l.id)) + l.own_part, l.asked_by);
-  const why = await needsBoard(c, l);
-  if (why && !(await boardSaidYes(c, l.id))) throw new RuleError(`${why} The board did not say yes yet.`);
-}
-/** True when an insider asks and no loan to another person can show what the usual rate is. */
-const noPeer = (checks: Finding[]): boolean => checks.some((f) => f.id === "insider-terms" && f.status === "watch");
-async function reasonAndBoard(c: Ctx, loan: string, about: string, why: string | undefined): Promise<void> {
-  const need = "There is no loan to compare with, so write the reason for this rate, and the board must say yes.";
-  if (!why) throw new RuleError(need);
-  if (!(await boardSaidYes(c, about))) throw new RuleError(`${need} The board did not say yes yet (${about}).`);
-  await noteChange(c, "insider loan", loan, "reason for the rate", null, why);
-}
 export default area({ id: "lending", commands: {
   "loan.ask": def({
     title: "Loan application", who: LENDERS,
@@ -49,7 +35,7 @@ export default area({ id: "lending", commands: {
       if (c.bank.cfg.kind === "cu" && !(await isMember(c, x.customer))) throw new RuleError("A credit union lends to its members. Open a share account first.");
       if (x.fee >= x.amount) throw new RuleError("The fee is larger than the loan.");
       await guard(c, { what: "open", customer: x.customer, product: "loan" });
-      const own = x.amount - shared, checks = await testLoan(c, { customer: x.customer, ownPart: own, rate: x.rate, count: x.count });
+      const own = x.amount - shared, checks = await testLoan(c, { customer: x.customer, ownPart: own, rate: x.rate, count: x.count, amount: x.amount, fee: x.fee, lateFee: x.lateFee });
       const terms: LoanTerms = { principal: x.amount, rate: x.rate, basis: x.basis as Basis, start: c.day, firstDue: firstDueFor(c.day, x.dueDay, x.plan as Plan | undefined), ...(x.plan ? { plan: x.plan as Plan } : {}), count: x.count, dueDay: x.dueDay, lateFee: x.lateFee, graceDays: x.graceDays, order: ["interest", "principal", "fees"] };
       try { schedule(terms); } catch (e) { throw e instanceof RangeError ? new RuleError(`The payment plan does not work: ${e.message}.`) : e; }
       const lid = no(await nextNo(c, "loan_no"), "L", 4);

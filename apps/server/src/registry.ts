@@ -17,7 +17,8 @@ export type Look =
   | { what: "cash"; acct: string; amount: Cents; way: "in" | "out"; kind: string } // paper money moves into, or out of, a cash account
   | { what: "payee"; name: string; amount: Cents; kind: string; customer: string | null; routing?: string; account?: string }; // someone outside gets or sends money
 export interface Night { next: Day; monthEnd: boolean; yearEnd: boolean; businessDay: boolean }
-export interface LoanLook { customer: string; ownPart: Cents; rate: string; id?: string; count?: number }
+/** What a loan or line asks for, for the legal tests. A new loan gives its own amount and fees; a new line gives `line`. */
+export interface LoanLook { customer: string; ownPart: Cents; rate: string; id?: string; count?: number; amount?: Cents; fee?: Cents; lateFee?: Cents; line?: { kind: string; months: number; lateFee: Cents } }
 export interface Ask { params: Record<string, string>; query: Record<string, string | undefined> }
 /** What a read handler can use. `log` writes in the record of looks: every page that shows customers must use it. */
 export interface Tools {

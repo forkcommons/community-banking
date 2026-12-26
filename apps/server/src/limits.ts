@@ -80,6 +80,20 @@ export async function committee(c: Ctx, about: string, total: Cents, askedBy: st
   const votes = (await one<{ n: number }>(c.q, "select count(*) n from loan_vote v join staff s on s.id = v.\"by\" where v.loan = $1 and s.active and s.role = 'manager' and s.id <> $2 and s.id is distinct from $3", [about, c.staff, askedBy]))!.n;
   if (votes < 2) throw new RuleError(`This is above your limit of ${usd(top)}. A loan committee must say yes first: two other managers. ${votes} did so far.`);
 }
+/** A large loan or line needs a committee of managers, and a very large one or an insider's one needs the board. `about` is what they vote on. */
+export async function mayApprove(c: Ctx, l: { id: string; customer: string; own_part: Cents; asked_by: string | null }, about = l.id): Promise<void> {
+  await committee(c, about, (await owes(c, l.customer, l.id)) + l.own_part, l.asked_by);
+  const why = await needsBoard(c, l);
+  if (why && !(await boardSaidYes(c, about))) throw new RuleError(`${why} The board did not say yes yet${about === l.id ? "" : ` (${about})`}.`);
+}
+/** True when an insider asks and no loan to another person can show what the usual rate is. */
+export const noPeer = (checks: { id: string; status: string }[]): boolean => checks.some((f) => f.id === "insider-terms" && f.status === "watch");
+export async function reasonAndBoard(c: Ctx, loan: string, about: string, why: string | undefined): Promise<void> {
+  const need = "There is no loan to compare with, so write the reason for this rate, and the board must say yes.";
+  if (!why) throw new RuleError(need);
+  if (!(await boardSaidYes(c, about))) throw new RuleError(`${need} The board did not say yes yet (${about}).`);
+  await noteChange(c, "insider loan", loan, "reason for the rate", null, why);
+}
 /** What the borrower of a bought part has with us in bought parts, with this one. */
 export async function boughtTotal(q: Q, b: { id: string; borrower: string; amount: Cents }): Promise<Cents> {
   return b.amount + (await one<{ n: Cents }>(q, "select coalesce(sum(case when status = 'active' then (part->>'principal')::bigint else amount end), 0)::bigint n from bought where lower(borrower) = lower($1) and status in ('accepted','active') and id <> $2", [b.borrower, b.id]))!.n;

@@ -8,8 +8,8 @@ import { webArea } from "../registry.ts";
 
 const REASONS: [string, string][] = [["", "Choose"], ["incomplete", "Application not complete"], ["income-low", "Income too low for the amount"], ["debts-high", "Debts too high for the income"], ["income-unknown", "Could not check income"], ["job-irregular", "Temporary or irregular work"], ["job-unknown", "Could not check employment"], ["job-short", "Length of employment"], ["history-short", "Little credit experience"], ["no-file", "No credit file"], ["bad-with-us", "Poor payment record with us"], ["late-others", "Late on debts to others"], ["collection", "Collection or court judgment"], ["garnish", "Wages or property taken by a court"], ["foreclosure", "Foreclosure or repossession"], ["bankruptcy", "Bankruptcy"], ["inquiries", "Many recent credit requests"], ["collateral", "What protects the loan is not enough"], ["home-short", "Length of residence"], ["home-temporary", "Temporary residence"], ["home-unknown", "Could not check residence"], ["few-refs", "Not enough credit references"], ["bad-refs", "Type of references not accepted"], ["refs-unknown", "Could not check references"], ["other", "Other (say what)"]];
 const PAPERS: Record<string, string> = { id: "Proof of who they are", income: "Proof of income", debts: "List of other debts", statements: "Business statements", tax: "Business tax returns", appraisal: "House value report", title: "Ownership papers" };
-const reasonFields: Field[] = [1, 2, 3, 4].map((n) => ({ name: `r${n}`, label: `Main reason ${n}`, kind: "choice", options: REASONS, optional: n > 1 }));
-const reasonsOf = ({ r1, r2, r3, r4, ...x }: Record<string, unknown>): object => ({ ...x, reasons: [r1, r2, r3, r4].filter(Boolean) });
+export const reasonFields: Field[] = [1, 2, 3, 4].map((n) => ({ name: `r${n}`, label: `Main reason ${n}`, kind: "choice", options: REASONS, optional: n > 1 }));
+export const reasonsOf = ({ r1, r2, r3, r4, ...x }: Record<string, unknown>): object => ({ ...x, reasons: [r1, r2, r3, r4].filter(Boolean) });
 const checks = (names: string[], prefix: string): Field[] => names.map((p) => ({ name: prefix + p, label: PAPERS[p]!, kind: "check" }));
 const picked = (x: Record<string, unknown>, prefix: string): string[] => Object.keys(PAPERS).filter((p) => x[prefix + p] === true);
 const rest = (x: Record<string, unknown>, prefix: string): Record<string, unknown> => Object.fromEntries(Object.entries(x).filter(([k]) => !k.startsWith(prefix)));
@@ -18,10 +18,10 @@ const YESNO = (name: string, label: string): Field => ({ name, label, kind: "che
 /** Saying no needs the real reasons, because they go into the letter to the borrower. */
 export const Decline = ({ loan }: { loan: string }): ReactNode => <Act type="loan.decide" title="Say no to this loan" button="Say no" fixed={{ loan, yes: false }} fields={[...reasonFields, { name: "why", label: "In your own words" }]} shape={reasonsOf} />;
 
-interface Thing { id: number; kind: string; what: string; owner_name: string; value: number; valued: string; valued_by: string; owed: number; ltv: string; limit: number; loans: string[]; insured_by: string | null; insured_until: string | null; insured: number | null; claim_no: string | null; claim_until: string | null; flood_zone: string | null; flood_told: string | null; forced: string | null; released: string | null }
+export interface Thing { id: number; kind: string; what: string; owner_name: string; value: number; valued: string; valued_by: string; owed: number; ltv: string; limit: number; loans: string[]; insured_by: string | null; insured_until: string | null; insured: number | null; claim_no: string | null; claim_until: string | null; flood_zone: string | null; flood_told: string | null; forced: string | null; released: string | null }
 const insurance = (t: Thing): string => (t.insured_until ? `${t.insured_by}, ${full(t.insured ?? 0)}, ends ${date(t.insured_until)}${t.forced ? " (we bought it)" : ""}` : "None");
-function Things({ rows }: { rows: Thing[] }): ReactNode {
-  return <Table heads={["No.", "What", "Owner", ">Value", ">Owed", ">Loan to value", "Insurance", "Our claim", "Flood map (pretend)", "Loans"]} rows={rows.map((t) => [t.id, `${t.what}${t.released ? " (released)" : ""}`, t.owner_name, full(t.value), full(t.owed), `${t.ltv}% of at most ${t.limit}%`, insurance(t), t.claim_no ? `${t.claim_no}${t.claim_until ? `, ends ${date(t.claim_until)}` : ""}` : "None", t.flood_zone === "AE" ? "Flood zone" : t.flood_zone ? "Not a flood zone" : "No building", <>{t.loans.map((l) => <Link key={l} page="loans" id={l}>{l}</Link>)}</>])} />;
+export function Things({ rows }: { rows: Thing[] }): ReactNode {
+  return <Table heads={["No.", "What", "Owner", ">Value", ">Owed", ">Loan to value", "Insurance", "Our claim", "Flood map (pretend)", "Loans"]} rows={rows.map((t) => [t.id, `${t.what}${t.released ? " (released)" : ""}`, t.owner_name, full(t.value), full(t.owed), `${t.ltv}% of at most ${t.limit}%`, insurance(t), t.claim_no ? `${t.claim_no}${t.claim_until ? `, ends ${date(t.claim_until)}` : ""}` : "None", t.flood_zone === "AE" ? "Flood zone" : t.flood_zone ? "Not a flood zone" : "No building", <>{t.loans.map((l) => <Link key={l} page={l.startsWith("R-") ? "lines" : "loans"} id={l}>{l}</Link>)}</>])} />;
 }
 const ThingActions = (): ReactNode => <>
   <Act type="col.insure" title="Write down new insurance" fields={[{ name: "collateral", label: "Number of the thing", kind: "number" }, { name: "by", label: "Insurer" }, { name: "until", label: "Ends on", kind: "date" }, { name: "amount", label: "Amount covered", kind: "money" }]} />
@@ -31,12 +31,12 @@ const ThingActions = (): ReactNode => <>
   <Act type="col.release" title="Release our claim after payoff" fields={[{ name: "collateral", label: "Number of the thing", kind: "number" }]} />
 </>;
 
-interface Letter { id: number; kind: string; title: string; body: string; day: string; sent: string | null; way: string | null }
+export interface Letter { id: number; kind: string; title: string; body: string; day: string; sent: string | null; way: string | null }
 interface LoanFile {
   loan: string; status: string; kind: string; missing: string[]; reasons: string[]; clocks: { text: string; due: string | null }[]; parties: { customer: string; name: string; role: string; share: string; spouse: boolean; joint: boolean }[]; letters: Letter[]; things: Thing[];
   file: null | { use: string | null; score: number | null; dti: string | null; dscr: string | null; mapr: string | null; military: boolean; summary: string | null; exceptions: { what: string; why: string }[]; warnings: string[]; income: number | null; debts: number | null; signed: string | null };
 }
-function Papers({ letters }: { letters: Letter[] }): ReactNode {
+export function Papers({ letters }: { letters: Letter[] }): ReactNode {
   return <>{letters.map((l) => <details key={l.id} className="act"><summary>{l.title}, {date(l.day)}{l.sent ? `, given ${date(l.sent)}` : ", not given yet"}</summary>
     <div style={{ whiteSpace: "pre-wrap" }}>{l.body}</div>
     <p className="yes"><button className="no" onClick={(e) => { const w = window.open("", "_blank"); if (!w) return; const pre = w.document.createElement("pre"); pre.style.whiteSpace = "pre-wrap"; pre.textContent = `${l.title}\n\n${(e.currentTarget.closest("details")?.querySelector("div")?.textContent) ?? ""}`; w.document.body.append(pre); w.print(); }}>Print</button></p>

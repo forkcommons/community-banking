@@ -4,6 +4,7 @@ import { addDays, addMonths, isBusinessDay } from "@cb/engine";
 import type { Cents, Day, Kind } from "@cb/engine";
 import { many, one } from "../../db.ts";
 import type { Area, PracticeKit } from "../../registry.ts";
+import { floodZone } from "../origination/math.ts";
 
 const INDEX = "Practice prime rate", OUTSIDE = "Prairie Capital (made up)";
 const CHECKING: Partial<Record<Kind, string>> = { bank: "checking", npo: "checking", cu: "draft" };
@@ -24,10 +25,28 @@ async function lend(k: PracticeKit, who: { id: string; to: string }, ask: object
   if (who.to !== "cash") await k.act("demo-teller", "loan.autopay", { loan, deposit: who.to });
   return loan;
 }
-async function creditLine(k: PracticeKit, who: { id: string }, ask: object, draw: Cents, to: string): Promise<void> {
+async function creditLine(k: PracticeKit, who: { id: string }, ask: object, draw: Cents, to: string, before?: (line: string) => Promise<unknown>): Promise<string> {
   const line = made(await k.act("demo-lender", "line.ask", { customer: who.id, ...ask }), "line");
+  await before?.(line);
   if (await k.act("demo-manager", "line.decide", { line, yes: true }, false)) await k.act("demo-teller", "line.draw", { line, amount: draw, to }, false);
+  return line;
 }
+/** Gives the papers of a line that still wait. The agreement is signed, not handed over. */
+async function givePapers(k: PracticeKit, line: string): Promise<void> {
+  for (const x of await many<{ id: number }>(k.b.pool, "select id from letter where sent is null and kind <> 'line-agreement' and (about = $1 or about in (select 'col-' || collateral from pledge where loan = $1)) order by id", [line])) await k.act("demo-lender", "papers.give", { letter: x.id, way: "online" });
+}
+/** A home equity line with its house (in a flood zone, so that the flood steps show), the numbers, the papers and the signature. Money goes out on a later day, when the time to cancel is over. */
+async function homeLine(k: PracticeKit, who: { id: string; to: string }, ask: object): Promise<void> {
+  const line = made(await k.act("demo-lender", "line.ask", { customer: who.id, ...ask }), "line");
+  await k.act("demo-lender", "col.add", { loan: line, kind: "house", what: floodHouse(), value: 30_000_000, valuedBy: "Pretend Appraisers", claimNo: "DT-7731", insuredBy: "Pretend Mutual Insurance", insuredUntil: addMonths(k.day, 12), insured: 20_000_000, building: 22_000_000 });
+  await k.act("demo-lender", "line.numbers", { line, income: 900_000, debts: 60_000, propertyValue: 30_000_000, houseDebt: 8_000_000 });
+  await givePapers(k, line);
+  if (!(await k.act("demo-manager", "line.decide", { line, yes: true }, false))) return;
+  await givePapers(k, line);
+  await k.act("demo-lender", "papers.sign", { loan: line }, false);
+  await givePapers(k, line);
+}
+const floodHouse = (): string => { for (let i = 400; ; i++) if (floodZone(`House at ${i} Cottonwood Lane`) === "AE") return `House at ${i} Cottonwood Lane`; };
 
 /** The city bank pays its loans out in cash from a small vault, because borrowers hold no accounts there. So it gets only two small things.
  * They are nonprofits: the daily practice lends in cash to businesses, and more of those would empty the vault. */
@@ -81,15 +100,26 @@ async function start(k: PracticeKit): Promise<void> {
     const home = { purpose: "Home, the rate moves", amount: 22_000_000, rate: "6.5", count: 240, dueDay: 1 };
     await lend(k, owner, home, (loan) => k.act("demo-lender", "loan.float", { loan, index, margin: "0.25", firstChange: addDays(k.day, 200), every: 12, capEach: "2", capLife: "5", floor: "3", home: true }));
     await lend(k, await borrower(k, "Wren Dunmore", "person"), { ...home, purpose: "Small farm house, the rate moves every half year", amount: 9_000_000 }, (loan) => k.act("demo-lender", "loan.float", { loan, index, margin: "0", firstChange: addDays(k.day, 135), every: 6, capEach: "1", capLife: "5", floor: "3", home: true }));
-    await creditLine(k, owner, { kind: "home", purpose: "Home equity, repairs", limit: 6_000_000, index, margin: "0.5", maxRate: "15", months: 180, drawMonths: 60 }, 1_500_000, owner.to);
+    await homeLine(k, owner, { kind: "home", purpose: "Home equity, repairs", limit: 6_000_000, index, margin: "0.5", maxRate: "15", months: 180, drawMonths: 60 });
     await creditLine(k, owner, { kind: "overdraft", purpose: "Covers the checking account", limit: 100_000, rate: "14", months: 36, deposit: owner.to, minPercent: "5" }, 20_000, owner.to);
   }
-  await creditLine(k, shop, { kind: "business", purpose: "Paper and ink between orders", limit: 10_000_000, rate: "8.25", months: 24, minPercent: "2" }, 3_500_000, shop.to);
+  // The press owner also promises to pay the shop's line, and the presses protect it.
+  const owns = await borrower(k, "Dario Juniper", "person");
+  await creditLine(k, shop, { kind: "business", purpose: "Paper and ink between orders", limit: 10_000_000, rate: "8.25", months: 24, minPercent: "2" }, 3_500_000, shop.to, async (line) => {
+    await k.act("demo-lender", "app.party.add", { loan: line, customer: owns.id, role: "guarantor", share: 100 });
+    await k.act("demo-lender", "col.add", { loan: line, kind: "machine", what: "Two printing presses", value: 18_000_000, valuedBy: "Pretend Appraisers", claimNo: "UCC-5512", insuredBy: "Pretend Mutual Insurance", insuredUntil: addMonths(k.day, 12), insured: 18_000_000 });
+  });
+  // A "no" with its reasons and its letter.
+  const short = made(await k.act("demo-lender", "line.ask", { customer: owns.id, kind: "business", purpose: "A second shop", limit: 4_000_000, rate: "9", months: 24 }), "line");
+  await k.act("demo-manager", "line.decide", { line: short, yes: false, why: "No business of this kind yet", reasons: ["history-short"] }, false);
 }
 
 async function day(k: PracticeKit): Promise<void> {
   if (!isBusinessDay(k.day) || k.b.cfg.kind === "city") return;
   const q = k.b.pool;
+  // A home line whose time to cancel is over gets its first draw.
+  const waiting = await one<{ id: string; to: string }>(q, "select l.id, coalesce((select d.id from deposit d join product p on p.id = d.product where d.customer = l.customer and p.type = 'checking' and d.status = 'open' order by d.id limit 1), 'cash') \"to\" from credit_line l join app_file f on f.loan = l.id where l.status = 'open' and l.kind = 'home' and f.signed is not null and not exists (select 1 from line_event e where e.line = l.id and e.type = 'draw') order by l.id limit 1");
+  if (waiting) await k.act("demo-teller", "line.draw", { line: waiting.id, amount: 1_500_000, to: waiting.to }, false);
   // Borrowers pay their line bills at the window. Now and then one is late.
   const bills = await many<{ id: string; owe: Cents; due: Day }>(q, "select l.id, sum((o->>'amount')::bigint - (o->>'paid')::bigint)::bigint owe, min(o->>'due') due from credit_line l, jsonb_array_elements(l.state->'owed') o where l.status = 'open' and (o->>'paid')::bigint < (o->>'amount')::bigint group by l.id having min(o->>'due') <= $1 order by l.id limit 4", [k.day]);
   for (const b of bills) if (k.dice.next() < 0.6) await k.act("demo-teller", "line.pay", { line: b.id, amount: b.owe, from: "cash" }, false);

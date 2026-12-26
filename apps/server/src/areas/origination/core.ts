@@ -152,10 +152,10 @@ export async function keepCapAfterUndo(c: Ctx, loan: string): Promise<void> {
 
 /** What other loans already use of this thing, so one thing cannot secure more than it is worth. */
 export async function owedOn(q: Q, collateral: number, only: string[] = ["asked", "approved", "active"]): Promise<Cents> {
-  return (await one<{ n: Cents }>(q, "select coalesce(sum(case when l.status = 'active' then (l.state->>'principal')::bigint else (l.terms->>'principal')::bigint end), 0)::bigint n from pledge p join loan l on l.id = p.loan where p.collateral = $1 and l.status = any($2)", [collateral, only]))!.n;
+  return (await one<{ n: Cents }>(q, "select coalesce(sum(l.amount), 0)::bigint n from pledge p join debt l on l.id = p.loan where p.collateral = $1 and l.status = any($2)", [collateral, only]))!.n;
 }
 export async function otherOwed(q: Q, collateral: number, notLoan: string): Promise<Cents> {
-  return (await one<{ n: Cents }>(q, "select coalesce(sum(case when l.status = 'active' then (l.state->>'principal')::bigint else (l.terms->>'principal')::bigint end), 0)::bigint n from pledge p join loan l on l.id = p.loan where p.collateral = $1 and l.id <> $2 and l.status in ('asked','approved','active')", [collateral, notLoan]))!.n;
+  return (await one<{ n: Cents }>(q, "select coalesce(sum(l.amount), 0)::bigint n from pledge p join debt l on l.id = p.loan where p.collateral = $1 and l.id <> $2 and l.status in ('asked','approved','active')", [collateral, notLoan]))!.n;
 }
 
 export async function breaches(q: Q, l: LoanRow, f: AppFile, person: boolean): Promise<Breach[]> {
@@ -170,7 +170,7 @@ export async function breaches(q: Q, l: LoanRow, f: AppFile, person: boolean): P
   return out;
 }
 export const missingPapers = (f: AppFile, person: boolean): string[] => needed(f.use ?? "personal", person).filter((p) => !f.papers.includes(p));
-const answerDue = async (c: Ctx, l: LoanRow, f: AppFile | undefined): Promise<Day> => addDays(f?.complete ?? f?.asked ?? l.asked, await rule(c, "answer-days"));
+const answerDue = async (c: Ctx, l: Application, f: AppFile | undefined): Promise<Day> => addDays(f?.complete ?? f?.asked ?? l.asked, await rule(c, "answer-days"));
 
 /** Before the yes: the file must be whole, and each thing outside our policy needs a written reason. */
 export async function beforeYes(c: Ctx, l: LoanRow): Promise<void> {
@@ -193,13 +193,15 @@ export async function beforeYes(c: Ctx, l: LoanRow): Promise<void> {
   await costPapers(c, l, f, b);
 }
 
+/** The parts of an application that the answer letters need. A loan row has them, and a credit line can give them. */
+export type Application = Pick<LoanRow, "id" | "customer" | "purpose" | "asked"> & { terms: Pick<LoanRow["terms"], "principal" | "rate" | "count"> };
 /** Keeps a copy of an answer for as long as the law says, and writes down the reasons. */
-export async function keepCopy(c: Ctx, l: LoanRow, b: Borrower, title: string, body: string[], english: string[] | null = null): Promise<void> {
+export async function keepCopy(c: Ctx, l: Application, b: Borrower, title: string, body: string[], english: string[] | null = null): Promise<void> {
   // A paper in Spanish keeps its English words in the same copy.
   const months = await rule(c, b.kind === "person" ? "keep-person" : "keep-business");
   await addDocument(c, { customer: l.customer, about: l.id, name: `${title} ${l.id}.txt`, type: "text/plain", data: Buffer.from((english ? [...body, "--- In English ---", ...english] : body).join("\n\n")).toString("base64"), keepUntil: addMonths(c.day, months) });
 }
-export async function atNo(c: Ctx, l: LoanRow, why: string | undefined, chosen: string[] | undefined): Promise<void> {
+export async function atNo(c: Ctx, l: Application, why: string | undefined, chosen: string[] | undefined): Promise<void> {
   const b = await borrower(c, l.customer), codes = chosen?.length ? [...new Set(chosen)] : ["other"];
   const unknown = codes.find((x) => !Object.hasOwn(REASONS, x));
   if (unknown !== undefined) throw new RuleError(`${unknown} is not one of the reasons on the form.`);
@@ -210,9 +212,9 @@ export async function atNo(c: Ctx, l: LoanRow, why: string | undefined, chosen: 
   const lang = await langOf(c.q, l.customer);
   const f = (await fileOf(c.q, l.id))!;
   const bodyIn = (lang: Lang): string[] => noLetter(c, l, b, f, codes.map((x) => (x === "other" ? (lang === "es" ? `Otra: ${why}` : `Other: ${why}`) : (lang === "es" ? REASONS_ES[x]! : REASONS[x]!))), lang);
-  await write(c, ({ lang }) => ({ customer: l.customer, about: l.id, kind: "no-letter", title: lang === "es" ? "Nuestra respuesta a su solicitud de préstamo" : "Our answer to your loan application", body: bodyIn(lang) }), lang);
+  await write(c, ({ lang }) => ({ customer: l.customer, about: l.id, kind: "no-letter", title: l.id.startsWith("R-") ? (lang === "es" ? "Nuestra respuesta a su solicitud de línea de crédito" : "Our answer to your credit line application") : lang === "es" ? "Nuestra respuesta a su solicitud de préstamo" : "Our answer to your loan application", body: bodyIn(lang) }), lang);
   await keepCopy(c, l, b, "No letter", bodyIn(lang), lang === "es" ? bodyIn("en") : null);
-  await addTask(c, { area: AREA, text: "Give the no letter", due: await answerDue(c, l, f), who: "lender", page: "loans", about: `send-${l.id}` });
+  await addTask(c, { area: AREA, text: "Give the no letter", due: await answerDue(c, l, f), who: "lender", page: l.id.startsWith("R-") ? "lines" : "loans", about: `send-${l.id}` });
   for (const about of [`le-${l.id}`, `counter-${l.id}`, `wait-${l.id}`]) await finishTask(c, AREA, about);
   await releaseDeposits(c, l.id);
 }
@@ -220,7 +222,7 @@ export async function atNo(c: Ctx, l: LoanRow, why: string | undefined, chosen: 
 export async function releaseDeposits(c: Ctx, loanId: string): Promise<void> {
   const rows = await many<{ id: number; hold: number | null }>(c.q, "select distinct c.id, c.hold from collateral c join pledge p on p.collateral = c.id where p.loan = $1 and c.deposit is not null and c.released is null", [loanId]);
   for (const t of rows) {
-    if (await one(c.q, "select 1 from pledge p join loan l on l.id = p.loan where p.collateral = $1 and l.id <> $2 and l.status in ('asked','approved','active','lost')", [t.id, loanId])) continue;
+    if (await one(c.q, "select 1 from pledge p join debt l on l.id = p.loan where p.collateral = $1 and l.id <> $2 and l.status in ('asked','approved','active','lost')", [t.id, loanId])) continue;
     if (t.hold) await c.q.query("update hold set until = $2 where id = $1", [t.hold, c.day]);
     await c.q.query("update collateral set released = $2 where id = $1", [t.id, c.day]);
     for (const about of [`rel-${t.id}`, `ins-${t.id}`, `flood-${t.id}`]) await finishTask(c, AREA, about);
@@ -273,8 +275,8 @@ export async function aprMoved(c: Ctx, l: LoanRow, f: AppFile, aprNow: string): 
 }
 
 /** Flood insurance must cover what is owed, up to the value of the building and the most that the federal program sells. */
-export async function floodNeed(c: Ctx, x: Collateral, statuses: string[] = ["asked", "approved", "active"]): Promise<Cents> {
-  return Math.min(await owedOn(c.q, x.id, statuses), x.building ?? x.value, await rule(c, x.kind === "house" ? "flood-max-home" : "flood-max-other"));
+export async function floodNeed(c: Ctx, x: Collateral, statuses: string[] = ["asked", "approved", "active"], more: Cents = 0): Promise<Cents> {
+  return Math.min((await owedOn(c.q, x.id, statuses)) + more, x.building ?? x.value, await rule(c, x.kind === "house" ? "flood-max-home" : "flood-max-other"));
 }
 export const isFlood = (x: { flood_zone: string | null }): boolean => x.flood_zone === "AE";
 export const zoneOf = (building: Cents | null, what: string): string | null => (building && building > 0 ? floodZone(what) : null);
@@ -337,13 +339,17 @@ export async function beforeFunding(c: Ctx, loanId: string): Promise<Cents> {
       if (!last?.sent) throw new RuleError("Give the paper that says what the loan costs first.");
     }
   }
+  await floodReady(c, loanId);
+  return f?.add_ons ?? 0;
+}
+/** Before money goes out, or a line gets more room: each building in a flood zone has had its notice and is insured. `more` is money that will be owed beyond today. */
+export async function floodReady(c: Ctx, loanId: string, more: Cents = 0): Promise<void> {
   for (const x of await many<Collateral>(c.q, "select c.* from pledge p join collateral c on c.id = p.collateral where p.loan = $1 and c.released is null order by c.id", [loanId])) {
     if (!isFlood(x)) continue;
     if (!x.flood_told || x.flood_told >= c.day) throw new RuleError(`${x.what} is in a flood zone. The borrower must get the flood notice at least one day before the money goes out.`);
-    const need = await floodNeed(c, x, ["approved", "active"]);
+    const need = await floodNeed(c, x, ["approved", "active"], more);
     if ((x.insured ?? 0) < need || !x.insured_until || x.insured_until <= c.day) throw new RuleError(`${x.what} is in a flood zone. It needs flood insurance of at least ${usd(need)} that has not ended.`);
   }
-  return f?.add_ons ?? 0;
 }
 /** Sends a letter at once. Night work uses it for a notice that must not wait for a person. */
 export async function tellNow(c: Ctx, customer: string, about: string, kind: string, title: { en: string; es: string }, body: { en: string[]; es: string[] }): Promise<void> {

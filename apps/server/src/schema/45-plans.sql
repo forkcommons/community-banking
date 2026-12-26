@@ -13,7 +13,9 @@ create table loan_float (
 create table credit_line (
   id text primary key references acct, customer text not null references customer, kind text not null check (kind in ('business','home','overdraft')), purpose text not null,
   status text not null check (status in ('asked','declined','open','closed','lost')), terms jsonb not null, state jsonb, idx text references rate_index, margin numeric, max_rate numeric,
-  deposit text references deposit, asked_by text references staff, asked date not null, checks jsonb, decided date
+  deposit text references deposit, asked_by text references staff, asked date not null, checks jsonb, decided date,
+  -- A higher limit on a home line can be canceled for some days. Until then nothing above the old limit goes out.
+  raised jsonb
 );
 create index on credit_line (customer);
 create trigger line_in_branch after insert on credit_line for each row execute function loan_home();
