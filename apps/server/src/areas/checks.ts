@@ -448,6 +448,8 @@ export default area({
       run: async (c, x) => {
         const r = await c.q.query("update check_item set reviewed = $2, reviewed_by = $3 where id = $1 and picture and reviewed is null", [x.check, c.day, c.staff]);
         if (!r.rowCount) throw new RuleError("There is no picture deposit with that number waiting for review.");
+        // An online deposit waits on a hold until this look at its pictures.
+        await c.q.query("delete from hold where id in (select hold from online_deposit where check_item = $1)", [x.check]);
         return { check: x.check };
       },
     }),

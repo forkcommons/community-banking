@@ -30,7 +30,7 @@ const turn = (table: string, row: string, out: boolean): string => {
 };
 const SEQUENCES = ["customer_no", "deposit_no", "loan_no", "bought_no", "entry_id_seq", "log_id_seq", "hold_id_seq", "transfer_id_seq", "ach_file_id_seq", "notice_out_seq_seq", ...AREAS.flatMap((a) => a.sequences ?? [])];
 /** `tx` belongs to one database only. Passwords do not leave. */
-const columns = async (q: Q, table: string): Promise<string[]> => (await many<{ c: string }>(q, "select column_name c from information_schema.columns where table_schema = 'public' and table_name = $1 and not (table_name = 'entry' and column_name = 'tx') and not (table_name = 'staff' and column_name in ('password','totp','totp_step','failed','locked_until')) order by ordinal_position", [table])).map((r) => r.c);
+const columns = async (q: Q, table: string): Promise<string[]> => (await many<{ c: string }>(q, "select column_name c from information_schema.columns where table_schema = 'public' and table_name = $1 and not (table_name = 'entry' and column_name = 'tx') and not (table_name = 'staff' and column_name in ('password','totp','totp_step','failed','locked_until')) and not (table_name = 'online_user' and column_name in ('password','totp','totp_step','failed','locked_until','invite_hash','invite_until','code_hash','code_until')) order by ordinal_position", [table])).map((r) => r.c);
 
 export async function* exportAll(pool: pg.Pool): AsyncGenerator<string> {
   const q = await pool.connect();
@@ -41,7 +41,8 @@ export async function* exportAll(pool: pg.Pool): AsyncGenerator<string> {
     yield out(JSON.stringify({ format: FORMAT, day: (await one<{ day: string }>(q, "select day from bank_day"))!.day, money: "whole cents", ledger: "plus is debit, minus is credit" }));
     for (const [table, order] of TABLES) {
       const cols = (await columns(q, table)).map((c) => `"${c}"`).join(",");
-      await q.query(`declare rows no scroll cursor for select row_to_json(x)::text r from (select ${cols} from ${table} order by ${order}) x`);
+      // Sign-in sessions of customers stay out, like those of staff.
+      await q.query(`declare rows no scroll cursor for select row_to_json(x)::text r from (select ${cols} from ${table} ${table === "online_session" ? "where false " : ""}order by ${order}) x`);
       counts[table] = 0;
       for (;;) {
         const rows = await many<{ r: string }>(q, `fetch ${table === "document" ? 10 : 2000} from rows`);

@@ -86,6 +86,8 @@ export async function boughtTotal(q: Q, b: { id: string; borrower: string; amoun
 }
 /** What this person did alone today: cash that left, transfers or fees given back. A second command of the same person waits its turn. */
 export async function doneToday(c: Ctx, what: "cash" | "transfer" | "waive"): Promise<Cents> {
+  // Customers of online banking share one name here. Each of them has a daily limit in that area.
+  if (c.staff === "online") return 0;
   await c.q.query("select pg_advisory_xact_lock(2, hashtext($1))", [c.staff]);
   const types = { cash: ["cash.out", "loan.fund"], transfer: ["transfer.send"], waive: ["loan.waive"] }[what];
   return (await one<{ n: Cents }>(c.q, `select coalesce(sum(case when x.type = 'loan.fund' then (select (l.terms->>'principal')::bigint from loan l where l.id = x.input->>'loan') else (x.input->>'amount')::bigint end), 0)::bigint n
