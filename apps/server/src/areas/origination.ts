@@ -16,6 +16,7 @@ import type { Collateral } from "./origination/core.ts";
 import { BREACH, isHome, PAPERS, REASONS, specificDays, USES } from "./origination/math.ts";
 import { counterLetter, disclosure, truthPaper } from "./origination/papers.ts";
 import { fairReads, hmdaReport } from "./origination/views.ts";
+import { hmdaFileSetup, saveHmdaData } from "./origination/hmda.ts";
 import { practice } from "./origination/practice.ts";
 
 const cents = z.number().int().min(0).max(100_000_000_000), reasons = z.array(z.string().max(40)).min(1).max(4);
@@ -52,7 +53,7 @@ async function extraInterest(c: Ctx, l: LoanRow, from: Day, cap: string): Promis
 
 export default area({
   id: "origination",
-  tables: [["app_file", "loan"], ["app_party", "loan, customer"], ["app_fair", "loan"], ["collateral", "id"], ["pledge", "collateral, loan"]],
+  tables: [["app_file", "loan"], ["app_party", "loan, customer"], ["app_fair", "loan"], ["collateral", "id"], ["pledge", "collateral, loan"], ["hmda_data", "loan"]],
   sequences: ["collateral_id_seq"],
   loanAsked: asked,
   loanDecided: async (c, loanId, d) => {
@@ -341,6 +342,16 @@ export default area({
           [l.id, x.ethnicity, x.race, x.sex, x.marital, born ? Math.floor(daysBetween(born, f.asked) / 365.25) : null, c.day]);
         return { loan: l.id };
       },
+    }),
+    "hmda.setup": def({
+      title: "Set the bank's details for the home loan data file", who: ["operations", "manager", "compliance"],
+      input: z.strictObject({ lei: z.string().regex(/^[A-Za-z0-9]{20}$/, "An LEI has 20 letters and numbers.").optional(), contact: text.optional(), phone: z.string().regex(/^\d{3}-\d{3}-\d{4}$/, "Write the telephone like 303-555-0100.").optional(), email: text.optional(), street: text.optional(), city: text.optional(), state: z.string().regex(/^[A-Z]{2}$/, "Write the state as two capital letters.").optional(), zip: z.string().regex(/^\d{5}$/, "Write the ZIP code as five digits.").optional(), agency: z.enum(["1", "2", "3", "5", "7", "9"]).optional() }),
+      run: (c, x) => hmdaFileSetup(c, x),
+    }),
+    "hmda.set": def({
+      title: "Write home loan data for the official file", who: [...LENDERS, "operations"],
+      input: z.strictObject({ loan: id, propertyStreet: text.optional(), propertyCity: text.optional(), propertyState: z.string().regex(/^[A-Z]{2}$/, "Write the state as two capital letters.").optional(), propertyZip: z.string().regex(/^\d{5}$/, "Write the ZIP code as five digits.").optional(), county: z.string().regex(/^\d{5}$/, "A county code has five digits.").optional(), censusTract: z.string().regex(/^\d{11}$/, "A census tract has 11 digits.").optional(), rateSpread: z.string().regex(/^-?\d+(\.\d{1,15})?$/, "Write the rate spread as a number, such as 0.428 or -0.126.").optional(), totalCosts: cents.optional(), originationCharges: cents.optional(), discountPoints: cents.optional(), lenderCredits: cents.optional(), propertyValue: cents.optional(), loanType: z.enum(["1", "2", "3", "4"]).optional(), purpose: z.enum(["1", "2", "31", "32", "4", "5"]).optional(), preapproval: z.enum(["1", "2"]).optional(), construction: z.enum(["1", "2"]).optional(), occupancy: z.enum(["1", "2", "3"]).optional(), lien: z.enum(["1", "2"]).optional(), creditModel: z.string().regex(/^\d{1,2}$/, "Use the number of the scoring model on the form.").optional(), creditModelText: text.optional(), purchaser: z.enum(["0", "1", "2", "3", "4", "5", "6", "71", "72", "8", "9"]).optional(), hoepa: z.enum(["1", "2", "3"]).optional(), term: z.number().int().min(1).max(600).optional(), introMonths: z.number().int().min(0).max(600).optional(), prepaymentTerm: z.number().int().min(0).max(600).optional(), units: z.number().int().min(1).max(1000).optional(), submission: z.enum(["1", "2", "3"]).optional(), payable: z.enum(["1", "2", "3"]).optional(), nmlsr: z.string().regex(/^\d{4,12}$/, "The originator number has 4 to 12 digits.").optional(), aus: z.enum(["1", "2", "3", "4", "5", "6", "7"]).optional(), ausResult: z.string().regex(/^\d{1,2}$/, "Use the result number on the form.").optional(), balloon: z.boolean().optional(), interestOnly: z.boolean().optional(), negativeAmort: z.boolean().optional(), otherNonAmort: z.boolean().optional(), reverse: z.boolean().optional(), openEnd: z.boolean().optional(), business: z.boolean().optional() }),
+      run: async (c, x) => { const { loan, ...values } = x; await saveHmdaData(c, loan, values); return { loan }; },
     }),
   },
   reads: fairReads,

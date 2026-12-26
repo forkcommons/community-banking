@@ -1,7 +1,8 @@
-// Lending papers: the loan desk, what protects the loans, fair treatment, and the panel on the loan page.
+// Lending papers: the loan desk, what protects the loans, fair treatment, home loan data, and the panel on the loan page.
+import { useState } from "react";
 import type { ReactNode } from "react";
 import { date, full } from "../api.ts";
-import { Act, Link, Load, Table, useBank } from "../parts.tsx";
+import { Act, Link, Load, Table, Tile, useApp, useBank } from "../parts.tsx";
 import type { Field } from "../parts.tsx";
 import { webArea } from "../registry.ts";
 
@@ -91,6 +92,56 @@ function Fairness(): ReactNode {
     <h2>Must this lender report home loan data?</h2><ul className="todo">{d.test.lines.map((l) => <li key={l.text}><b className={l.ok ? "pass" : "fail"}>{l.ok ? "✓" : "✕"}</b><div>{l.text}</div></li>)}</ul><p>{d.test.must ? "Yes, as far as our books show." : "No, or our books cannot show it yet."} The lines themselves are under Reports, “Home loan data (HMDA) lines”.</p></>;
 }
 
+interface HmdaData {
+  day: string; year: number; from: string; to: string; heads: string[]; rows: (string | number | null)[][];
+  checks: { id: string; name: string; pass: boolean | null; text: string }[]; counts: { lines: number; filed: number; missing: number };
+  partial: { applies: boolean; closed: number[]; open: number[]; limitClosed: number; limitOpen: number; closedExempt: boolean; openExempt: boolean; cite: string; url: string; note: string };
+  setup: { lei: string; contact: string; phone: string; email: string; street: string; city: string; state: string; zip: string; agency: string };
+}
+function Hmda(): ReactNode {
+  const { me } = useApp(), [year, setYear] = useState(me.day.slice(0, 4)), { data: d, error } = useBank<HmdaData>(`hmda?year=${year}`);
+  if (!d) return <Load error={error} />;
+  const loanOpts: [string, string][] = d.rows.filter((r) => r[1] !== "open").map((r) => [String(r[0]), `${r[0]} (${r[1] === "1" ? "loan made" : `action ${r[1]}`})`]);
+  const tri = (name: string, label: string): Field => ({ name, label, kind: "choice", options: [["", "No change"], ["yes", "Yes"], ["no", "No"]], optional: true });
+  return <>
+    <label className="find">Year<input type="number" value={year} onChange={(e) => setYear(e.target.value)} /></label>
+    <p><a href={`/api/${me.bank.id}/hmda/file?year=${d.year}`}>Save the home loan data file (pipe layout, draft)</a></p>
+    <div className="tiles"><Tile label="Rows in the year" value={String(d.counts.lines)} /><Tile label="With a final action" value={String(d.counts.filed)} /><Tile label="Still missing a field" value={String(d.counts.missing)} /><Tile label="Small lender part-exemption" value={d.partial.applies ? "May apply" : "Does not apply"} note="12 CFR 1003.3(d)" /></div>
+    <p>{d.partial.note} Closed-end home loans made in the two years before: {d.partial.closed.join(" and ")} (limit {d.partial.limitClosed}). Open-end lines: {d.partial.open.join(" and ")} (limit {d.partial.limitOpen}). <a href={d.partial.url} target="_blank" rel="noopener noreferrer">{d.partial.cite}</a></p>
+    <h2>Checks</h2>
+    <Table heads={["Check", "Result", "What it found"]} rows={d.checks.map((c) => [c.name, c.pass === true ? "OK" : c.pass === false ? "Not OK" : "Not checked", c.text])} />
+    <h2>Rows for {d.year}</h2>
+    <Table heads={d.heads.map((h) => (h.startsWith("$") ? `>${h.slice(1)}` : h))} rows={d.rows.map((r) => r.map((v) => (typeof v === "number" ? full(v) : String(v ?? ""))))} />
+    <h2>The bank's details for the file</h2>
+    <p className="note">LEI {d.setup.lei}. Contact {d.setup.contact}, {d.setup.phone}, {d.setup.email}. Office {d.setup.street}, {d.setup.city}, {d.setup.state} {d.setup.zip}. Federal agency code {d.setup.agency}. All made up except what staff typed.</p>
+    <Act type="hmda.setup" title="Change the bank's details for the file" fields={[
+      { name: "lei", label: "LEI, 20 letters and numbers (made up)", value: d.setup.lei }, { name: "contact", label: "Person to contact", value: d.setup.contact }, { name: "phone", label: "Telephone, like 303-555-0100", value: d.setup.phone }, { name: "email", label: "Email", value: d.setup.email },
+      { name: "street", label: "Office street", value: d.setup.street }, { name: "city", label: "Office city", value: d.setup.city }, { name: "state", label: "Office state, two letters", value: d.setup.state }, { name: "zip", label: "Office ZIP code", value: d.setup.zip },
+      { name: "agency", label: "Federal agency", kind: "choice", options: [["3", "FDIC"], ["5", "NCUA"], ["2", "Federal Reserve"], ["1", "OCC"], ["7", "HUD"], ["9", "CFPB"]], value: d.setup.agency },
+    ]} />
+    <h2>Write the home loan data of one loan or application</h2>
+    {loanOpts.length ? <Act type="hmda.set" title="Write home loan data" fields={[
+      { name: "loan", label: "Loan", kind: "choice", options: loanOpts },
+      { name: "propertyStreet", label: "Property street address" }, { name: "propertyCity", label: "Property city" }, { name: "propertyState", label: "Property state, two letters", value: "CO" }, { name: "propertyZip", label: "Property ZIP code" },
+      { name: "county", label: "County FIPS code, five digits" }, { name: "censusTract", label: "Census tract, 11 digits" }, { name: "occupancy", label: "Occupancy", kind: "choice", options: [["", "Choose"], ["1", "Principal residence"], ["2", "Second residence"], ["3", "Investment property"]], optional: true },
+      { name: "rateSpread", label: "Rate spread, percent (for a loan made or approved)" },
+      { name: "totalCosts", label: "Total loan costs", kind: "money", optional: true }, { name: "originationCharges", label: "Origination charges", kind: "money", optional: true }, { name: "discountPoints", label: "Discount points", kind: "money", optional: true }, { name: "lenderCredits", label: "Lender credits", kind: "money", optional: true }, { name: "propertyValue", label: "Property value", kind: "money", optional: true },
+      { name: "loanType", label: "Loan type", kind: "choice", options: [["", "Conventional"], ["1", "Conventional"], ["2", "FHA"], ["3", "VA"], ["4", "USDA"]], optional: true },
+      { name: "purpose", label: "Loan purpose", kind: "choice", options: [["", "From the application"], ["1", "Home purchase"], ["2", "Home improvement"], ["31", "Refinancing"], ["32", "Cash-out refinancing"], ["4", "Other purpose"], ["5", "Not applicable"]], optional: true },
+      { name: "lien", label: "Lien", kind: "choice", options: [["", "First lien (or second for home equity)"], ["1", "First lien"], ["2", "Second lien"]], optional: true },
+      { name: "construction", label: "Construction method", kind: "choice", options: [["", "Site-built"], ["1", "Site-built"], ["2", "Manufactured home"]], optional: true },
+      { name: "preapproval", label: "Preapproval", kind: "choice", options: [["", "Not requested"], ["1", "Requested"], ["2", "Not requested"]], optional: true },
+      { name: "nmlsr", label: "Originator NMLSR number, 4 to 12 digits", optional: true },
+      { name: "creditModel", label: "Credit scoring model code", optional: true }, { name: "creditModelText", label: "Name of another scoring model, if code 8", optional: true },
+      { name: "term", label: "Loan term, months", kind: "number", optional: true }, { name: "introMonths", label: "Months until the rate can change", kind: "number", optional: true }, { name: "units", label: "Total units", kind: "number", optional: true },
+      { name: "aus", label: "Automated underwriting system", kind: "choice", options: [["", "Not applicable"], ["1", "Desktop Underwriter"], ["2", "Loan Prospector"], ["3", "TOTAL Scorecard"], ["4", "GUS"], ["5", "Other"], ["6", "Not applicable"], ["7", "Internal system"]], optional: true },
+      { name: "ausResult", label: "Automated underwriting result code", optional: true },
+      tri("balloon", "Balloon payment"), tri("interestOnly", "Interest-only payments"), tri("negativeAmort", "Negative amortization"), tri("otherNonAmort", "Other non-amortizing feature"),
+      tri("reverse", "Reverse mortgage"), tri("openEnd", "Open-end line of credit"), tri("business", "Business or commercial purpose"),
+    ]} shape={(x) => { const out: Record<string, unknown> = { ...x }; for (const k of ["balloon", "interestOnly", "negativeAmort", "otherNonAmort", "reverse", "openEnd", "business"]) { const v = x[k]; if (v === "yes") out[k] = true; else if (v === "no") out[k] = false; else delete out[k]; } return out; }} /> : <p>No home loan applications with a final action in {d.year}.</p>}
+  </>;
+}
+
 export default webArea({
   id: "origination",
   loan: Panel,
@@ -101,6 +152,8 @@ export default webArea({
       explain: () => ({ what: "Houses, cars, machines and deposits that protect loans.", why: "An uninsured house that burns leaves the loan unprotected.", go: "Find one with insurance that ends soon and write down the new insurance.", words: [["Collateral", "A thing the lender may take if the loan is not paid."], ["Claim", "A public record that says we have a right to the thing."], ["Loan to value", "What is owed compared with what the thing is worth."]] }) },
     { id: "fair", group: "Safety and rules", name: "Fair treatment", asks: "Do we treat groups of people the same?", view: Fairness, who: ["compliance", "auditor"],
       explain: () => ({ what: "Yes, no, time and price for home loans, by group.", why: "A lender may not treat people worse because of who they are. The figures show where to look.", go: "Enter as compliance and compare the groups. Small groups have a warning.", words: [["HMDA", "A law that makes larger lenders report their home loans."]] }) },
+    { id: "hmda", group: "Reports and board", name: "Home loan data (HMDA)", asks: "What home loan data must we send, is it complete, and where is the draft file?", view: Hmda, who: ["lender", "manager", "operations", "compliance", "auditor"],
+      explain: () => ({ what: "Each home loan application and loan, the fields of the official HMDA loan/application register, the checks, the small lender part-exemption, and the draft pipe file.", why: "Regulation C (12 CFR 1003.4) asks for these facts about home loans. A lender that does not send right data can be fined.", go: "Write the missing fields for one loan, such as the property place, county, census tract and rate spread. Then run the checks and save the draft file.", words: [["HMDA", "The Home Mortgage Disclosure Act. It makes lenders report home loans."], ["ULI", "Universal Loan Identifier. The bank's LEI, the loan number and two check digits."], ["Census tract", "An area of about 4,000 people that the Census Bureau numbers."], ["Part-exemption", "A small lender need not collect some home loan data. It may still report all of it."]] }) },
   ],
-  actions: { "app.require": "Turn the numbers rule on or off", "app.numbers": "Enter the numbers for a loan", "app.party.add": "Add a person to a loan", "app.party.remove": "Take a person off a loan", "app.incomplete": "Ask for missing papers", "app.counter": "Offer other terms", "papers.give": "Give a lending paper", "papers.sign": "Record a signed note", "papers.again": "Work out the cost papers again", "loan.service-rate": "Lower a rate for military service", "col.add": "Add what protects a loan", "col.pledge": "Use a thing for one more loan", "col.value": "Write a new value", "col.insure": "Write down insurance", "col.claim": "File a claim", "col.release": "Release a claim", "fair.answers": "Write fair-treatment answers" },
+  actions: { "app.require": "Turn the numbers rule on or off", "app.numbers": "Enter the numbers for a loan", "app.party.add": "Add a person to a loan", "app.party.remove": "Take a person off a loan", "app.incomplete": "Ask for missing papers", "app.counter": "Offer other terms", "papers.give": "Give a lending paper", "papers.sign": "Record a signed note", "papers.again": "Work out the cost papers again", "loan.service-rate": "Lower a rate for military service", "col.add": "Add what protects a loan", "col.pledge": "Use a thing for one more loan", "col.value": "Write a new value", "col.insure": "Write down insurance", "col.claim": "File a claim", "col.release": "Release a claim", "fair.answers": "Write fair-treatment answers", "hmda.setup": "Set the bank's details for the home loan data file", "hmda.set": "Write home loan data for the official file" },
 });

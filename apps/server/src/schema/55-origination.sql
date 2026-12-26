@@ -27,3 +27,10 @@ create table collateral (
 );
 create table pledge (collateral bigint not null references collateral, loan text not null references loan, made date not null, primary key (collateral, loan));
 create index on pledge (loan);
+-- Home loan data that staff type for the HMDA loan/application register (12 CFR 1003.4).
+create table hmda_data (
+  loan text primary key references loan,
+  values jsonb not null default '{}',
+  day date not null,
+  made_by text references staff
+);

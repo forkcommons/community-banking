@@ -22,16 +22,18 @@ export async function num(c: Ctx, id: string): Promise<number> {
   if (!r) throw new Error(`there is no rule ${id}`);
   return Number(r.value);
 }
+export const UNCHECKED = "Esta traducción no ha sido revisada por un traductor.";
 export const langOf = async (q: Q, customer: string): Promise<Lang> => (await one<{ language: Lang }>(q, "select language from letter_pref where customer = $1", [customer]))?.language ?? "en";
-/** A letter in a language other than English says which one, so that the page around it uses the same. */
+/** A letter in a language other than English says which one, so that the page around it uses the same. A Spanish letter always carries the translator mark. */
 export async function write(c: Ctx, l: Letter, lang: Lang = "en"): Promise<number> {
-  const id = await addLetter(c, l);
+  const body = lang === "es" && !l.body.some((x) => x.includes(UNCHECKED)) ? [...l.body, UNCHECKED] : l.body;
+  const id = await addLetter(c, { ...l, body });
   if (lang !== "en") await c.q.query("insert into letter_info values ($1, $2)", [id, lang]);
   return id;
 }
 /** A letter with a last day to send it. `finishTask` runs when it goes out. */
-export async function writeBy(c: Ctx, l: Letter, due: Day, task: string): Promise<number> {
-  const id = await write(c, l);
+export async function writeBy(c: Ctx, l: Letter, due: Day, task: string, lang: Lang = "en"): Promise<number> {
+  const id = await write(c, l, lang);
   await addTask(c, { area: "letters", text: task, due, who: "operations", page: "letters", about: `letter:${id}` });
   return id;
 }

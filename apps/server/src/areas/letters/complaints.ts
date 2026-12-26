@@ -8,7 +8,7 @@ import type { Q } from "../../db.ts";
 import type { Ctx } from "../../ledger.ts";
 import { addTask, finishTask } from "../../shared.ts";
 import type { Report } from "../../reports.ts";
-import { by, next, num, write } from "./core.ts";
+import { by, langOf, next, num, write } from "./core.ts";
 
 export const ABOUT = ["account", "loan", "card", "payment", "fee", "staff", "other"] as const;
 const WRITERS: Role[] = ["teller", "lender", "manager", "operations", "compliance"], HANDLERS: Role[] = ["manager", "operations", "compliance"];
@@ -50,7 +50,8 @@ export const complaintCommands = {
       if (r.due === r.longest) throw new RuleError("This complaint has the longest time already.");
       await c.q.query("update complaint set due = longest, longer_why = $2 where id = $1", [r.id, x.why]);
       await finishTask(c, "letters", r.id); await task(c, r.id, r.longest);
-      if (r.customer) await write(c, { customer: r.customer, kind: "complaint-longer", about: r.id, title: "We are still working on your complaint", body: [`About your complaint ${r.id}: we need more time. ${x.why}`, `We will answer by ${r.longest}.`] });
+      if (r.customer) { const lang = await langOf(c.q, r.customer), es = lang === "es";
+        await write(c, { customer: r.customer, kind: "complaint-longer", about: r.id, title: es ? "Seguimos trabajando en su queja" : "We are still working on your complaint", body: es ? [`Sobre su queja ${r.id}: necesitamos más tiempo. ${x.why}`, `Responderemos a más tardar el ${r.longest}.`] : [`About your complaint ${r.id}: we need more time. ${x.why}`, `We will answer by ${r.longest}.`] }, lang); }
       return { complaint: r.id, due: r.longest };
     },
   }),
@@ -67,7 +68,8 @@ export const complaintCommands = {
       const r = await open(c, x.complaint);
       await c.q.query("update complaint set closed = $2, outcome = $3, answer = $4 where id = $1", [r.id, c.day, x.outcome, x.answer]);
       await finishTask(c, "letters", r.id);
-      const letter = r.customer ? await write(c, { customer: r.customer, kind: "complaint-answer", about: r.id, title: "Our answer to your complaint", body: [`About your complaint ${r.id}:`, x.answer] }) : null;
+      const lang = r.customer ? await langOf(c.q, r.customer) : "en", es = lang === "es";
+      const letter = r.customer ? await write(c, { customer: r.customer, kind: "complaint-answer", about: r.id, title: es ? "Nuestra respuesta a su queja" : "Our answer to your complaint", body: es ? [`Sobre su queja ${r.id}:`, x.answer] : [`About your complaint ${r.id}:`, x.answer] }, lang) : null;
       return { complaint: r.id, letter };
     },
   }),

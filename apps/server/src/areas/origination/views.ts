@@ -1,5 +1,5 @@
 // What the screens read, and the fair-treatment figures. The answers about groups are read only here, never by a decision.
-import { ruleOn, usd, yearOf } from "@cb/engine";
+import { RuleError, ruleOn, usd, yearOf } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
 import { loadRules, many, one } from "../../db.ts";
 import type { Bank, Q } from "../../db.ts";
@@ -8,6 +8,7 @@ import type { Tools } from "../../registry.ts";
 import type { Report } from "../../reports.ts";
 import { breaches, fileOf, missingPapers, owedOn } from "./core.ts";
 import type { AppFile, Collateral } from "./core.ts";
+import { hmdaFileText, hmdaReport as buildHmda } from "./hmda.ts";
 import { BREACH, isHome, PAPERS, POLICY, REASONS } from "./math.ts";
 
 const SEE: Role[] = ["teller", "lender", "manager", "operations", "compliance", "auditor"], FAIR: Role[] = ["compliance", "auditor"];
@@ -67,6 +68,24 @@ export function fairReads({ read, log, today, need }: Tools): void {
     await log(b, w.id, "looked at the fair-treatment figures");
     return { groups: await fairGroups(b.pool), test: await reportTest(b), small: SMALL };
   });
+  const HMDA: Role[] = ["lender", "manager", "operations", "compliance", "auditor"];
+  const hmdaYear = async (b: Bank, query: Record<string, string | undefined>): Promise<{ day: Day; year: number }> => {
+    const day = await today(b), year = Number(query["year"] ?? day.slice(0, 4));
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) throw new RuleError("That is not a year.");
+    return { day, year };
+  };
+  read("hmda", HMDA, async (b, w, { query }) => {
+    const { day, year } = await hmdaYear(b, query);
+    await log(b, w.id, "looked at home loan data", String(year));
+    const r = await buildHmda(b.pool, b, day, `${year}-01-01`, `${year}-12-31`);
+    return { day, year, from: r.from, to: r.to, heads: r.heads, rows: r.rows, checks: r.checks, partial: r.partial, setup: r.setup, counts: r.counts };
+  });
+  read("hmda/file", HMDA, async (b, w, { query }, reply) => {
+    const { day, year } = await hmdaYear(b, query);
+    const f = await hmdaFileText(b.pool, b, day, `${year}-01-01`, `${year}-12-31`);
+    await log(b, w.id, "took the home loan data file", String(year));
+    return reply.type("text/plain").header("content-disposition", `attachment; filename="hmda-lar-${year}-draft.txt"`).send(f.text);
+  });
 }
 
 /** Below this many applications, a difference between groups can be chance. */
@@ -104,14 +123,9 @@ export async function reportTest(b: Bank): Promise<{ must: boolean; lines: { tex
 const ACTION: Record<string, string> = { yes: "Approved", no: "Denied", counter: "Counteroffer", incomplete: "Closed or waiting: not complete" };
 export const hmdaReport: { title: string; who: Role[]; run: (q: Q, bank: Bank, from: Day, to: Day) => Promise<Report> } = {
   title: "Home loan data (HMDA) lines", who: FAIR,
-  run: async (q, _bank, from, to) => {
-    const rows = await many<{ id: string; asked: Day; decided: Day | null; outcome: string | null; status: string; use: string; amount: Cents; rate: string; count: number; income: Cents | null; dti: string | null; reasons: string[] | null; value: Cents | null; ethnicity: string | null; race: string | null; sex: string | null; age: number | null }>(q,
-      `select l.id, f.asked, f.decided, f.outcome, l.status, f.use, (l.terms->>'principal')::bigint amount, l.terms->>'rate' rate, (l.terms->>'count')::int count, f.income, f.dti, f.reasons,
-       (select sum(c.value)::bigint from pledge p join collateral c on c.id = p.collateral where p.loan = l.id and c.kind in ('house','land')) value, x.ethnicity, x.race, x.sex, x.age
-       from app_file f join loan l on l.id = f.loan left join app_fair x on x.loan = f.loan where f.use in ('buy-home','refinance-home','home-equity') and f.asked between $1 and $2 order by l.id`, [from, to]);
-    const action = (r: (typeof rows)[number]): string => (["active", "paid", "lost"].includes(r.status) ? "Loan made" : r.outcome === "yes" && r.status === "declined" ? "Approved, not accepted" : r.outcome ? ACTION[r.outcome]! : r.status === "declined" ? "Withdrawn" : "Open");
-    return { title: "Home loan data (HMDA) lines", note: "Practice draft of the main fields of 12 CFR 1003.4. Not in it: identifiers, property location and census tract, rate spread, costs and points, loan officer number and other fields.",
-      heads: ["Loan", "Applied", "Purpose", "Action", "Action date", "$Amount", "Rate", "Months", "$Monthly income", "Debt to income", "$Property value", "Loan to value", "Reasons", "Ethnicity", "Race", "Sex", "Age"],
-      rows: rows.map((r) => [r.id, r.asked, r.use, action(r), r.decided, r.amount, r.rate, r.count, r.income, r.dti, r.value, r.value ? ((100 * r.amount) / r.value).toFixed(0) : null, r.reasons?.map((x) => REASONS[x] ?? x).join("; ") ?? null, r.ethnicity, r.race, r.sex, r.age]) };
+  run: async (q, bank, from, to) => {
+    const day = (await one<{ day: Day }>(q, "select day from bank_day"))!.day, r = await buildHmda(q, bank, day, from, to);
+    return { title: "Home loan data (HMDA) lines", note: `Draft of the HMDA loan/application register (12 CFR 1003.4(a)) in the official pipe layout. ${r.counts.filed} rows with a final action; ${r.counts.missing} still miss fields that staff must type. Small lender part-exemption (12 CFR 1003.3(d)): ${r.partial.applies ? "may apply" : "does not apply"}. The draft file is on the Home loan data page.`,
+      heads: r.heads, rows: r.rows };
   },
 };
