@@ -26,7 +26,7 @@ import { LOAN } from "./loans.ts";
 import type { LoanRow } from "./loans.ts";
 import { exportAll } from "./portable.ts";
 import { months, REPORTS, statement, toCsv } from "./reports.ts";
-import { hashPassword, passwordOk, sha256, show, totpStep } from "./secrets.ts";
+import { hashPassword, passwordOk, sha256, show, totpStep, fingerprint } from "./secrets.ts";
 import { standing } from "./standing.ts";
 import { staffAccounts } from "./limits.ts";
 import { writeLog } from "./logfile.ts";
@@ -54,8 +54,15 @@ export const READS = new Map<string, Role[] | "all">();
 export const NO_PERSONAL: ReadonlySet<string> = new Set(["me", "products", "books", "book-lines", "closed", "reports", "kinds", "sar-count", "returns/home-place/:id"]);
 /** Lines that only say "someone looked at this list". A page that asks again by itself writes them once in ten minutes. */
 const LIST_LINES: ReadonlySet<string> = new Set(["looked at the loan desk", "looked at what protects the loans", "looked at the fair-treatment figures", "looked at home loan data", "looked at a list", "looked at the list of looks", "looked at changed details", "opened the meetings page", "opened the owners and members page", "opened the audit page", "opened their findings page", "opened the secret cases page", "looked at customers to check", "looked at frozen accounts and court orders", "looked at deposit insurance", "looked at a list of papers", "looked at accounts below zero", "looked at sleeping accounts", "opened the tax forms", "looked at returned transfers", "looked at company payments"]);
-/** Which part of a list was asked for. The reason for opening a staff account is kept in its own line, not here. */
-const filterOf = (query: Record<string, string | undefined>): string => Object.entries(query).filter(([k, v]) => k !== "reason" && v).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${String(v).slice(0, 60)}`).join(" ");
+/** Choices that the screens make themselves. Everything else in a filter may be words that a person typed. */
+const CHOICES = new Set(["day", "from", "late", "month", "quarter", "skip", "to", "year"]);
+/** Which part of a list was asked for. Search words are not kept, only that there was a search and a keyed fingerprint of them, so that the same search is seen again. The reason for opening a staff account is kept in its own line, not here. */
+const filterOf = (query: Record<string, string | undefined>): string => {
+  const all = Object.entries(query).filter(([k, v]) => k !== "reason" && v).sort(([a], [b]) => a.localeCompare(b));
+  const choice = ([k, v]: [string, string | undefined]): boolean => CHOICES.has(k) && /^(\d{1,6}|\d{4}-\d\d(-\d\d)?|\d{4}-?Q[1-4]|true|false)$/.test(v!);
+  const words = all.filter((x) => !choice(x));
+  return [...all.filter(choice).map(([k, v]) => `${k}=${v}`), ...(words.length ? [`search ${fingerprint(JSON.stringify(words)).slice(0, 16)}`] : [])].join(" ");
+};
 /** These jobs see "Staff account" in place of the name of a colleague, and must give a reason to open one. */
 const HIDDEN_FROM: Role[] = ["teller", "lender"], STAFF_NAME = "Staff account";
 const maskNames = (x: unknown, names: ReadonlySet<string>): unknown => typeof x === "string" ? (names.has(x) ? STAFF_NAME : x) : Array.isArray(x) ? x.map((v) => maskNames(v, names)) : x && Object.getPrototypeOf(x) === Object.prototype ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, maskNames(v, names)])) : x;

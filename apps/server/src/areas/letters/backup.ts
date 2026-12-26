@@ -14,9 +14,9 @@ const DUE = `select c.id from customer c where c.kind = 'person' and (c.tax_secr
 /** A person without a tax number gets one letter, and a row that says why tax is held. */
 export async function askForNumber(c: Ctx, customer: string): Promise<void> {
   if (await one(c.q, "select 1 from withholding where customer = $1 and reason = 'no-number' and stopped is null", [customer])) return;
-  const percent = await num(c, "backup-withholding"), es = (await langOf(c.q, customer)) === "es";
-  const letter = await write(c, es ? { customer, kind: "tax-number", title: "Necesitamos su número de contribuyente", body: ["No tenemos su número de contribuyente (TIN). Tráiganos un formulario W-9 firmado.", `Mientras no lo tengamos, la ley nos obliga a retener el ${percent}% de cada pago de intereses y enviarlo al IRS.`] }
-    : { customer, kind: "tax-number", title: "We need your tax number", body: ["We do not have your tax number (TIN). Please bring us a signed Form W-9.", `Until we have it, the law makes us hold back ${percent}% of each interest payment and send it to the IRS.`] }, es ? "es" : "en");
+  const percent = await num(c, "backup-withholding"), lang = await langOf(c.q, customer);
+  const letter = await write(c, ({ es }) => es ? { customer, kind: "tax-number", title: "Necesitamos su número de contribuyente", body: ["No tenemos su número de contribuyente (TIN). Tráiganos un formulario W-9 firmado.", `Mientras no lo tengamos, la ley nos obliga a retener el ${percent}% de cada pago de intereses y enviarlo al IRS.`] }
+    : { customer, kind: "tax-number", title: "We need your tax number", body: ["We do not have your tax number (TIN). Please bring us a signed Form W-9.", `Until we have it, the law makes us hold back ${percent}% of each interest payment and send it to the IRS.`] }, lang);
   await c.q.query("insert into withholding (id, customer, reason, notice_day, starts, letter) values ($1,$2,'no-number',$3,$3,$4)", [await next(c.q, "withhold_no"), customer, c.day, letter]);
 }
 /** A B notice: the IRS says that a name and number do not match. The first and the second notice get different letters. */
@@ -25,8 +25,8 @@ export async function bNotice(c: Ctx, customer: string, noticeDay: string): Prom
   const starts = addBusinessDays(noticeDay, await num(c, "b-notice-start")), percent = await num(c, "backup-withholding");
   // IRS Publication 1281, question 17: a second notice in the same calendar year as the first may be disregarded.
   if (before.some((r) => r.notice_day.slice(0, 4) === noticeDay.slice(0, 4))) return { notice: "ignored", starts, letter: null };
-  const second = before.length > 0, lang = await langOf(c.q, customer), es = lang === "es";
-  const letter = await writeBy(c, { customer, kind: second ? "b-notice-second" : "b-notice-first", title: es ? "Información fiscal importante" : "Important tax information enclosed", body: es ? (second ? [
+  const second = before.length > 0, lang = await langOf(c.q, customer);
+  const letter = await writeBy(c, ({ es }) => ({ customer, kind: second ? "b-notice-second" : "b-notice-first", title: es ? "Información fiscal importante" : "Important tax information enclosed", body: es ? (second ? [
     "Segundo aviso de retención de respaldo. El IRS nos dijo dos veces en tres años que su nombre y su número de contribuyente no coinciden con sus registros.",
     "Tráiganos una copia de su tarjeta de Seguro Social con el nombre y el número correctos, o para un número de negocio la carta 147C del IRS. Un formulario W-9 ya no basta.",
     `Si no lo tenemos antes del ${starts}, debemos retener el ${percent}% de cada pago de intereses y enviarlo al IRS.`,
@@ -42,7 +42,7 @@ export async function bNotice(c: Ctx, customer: string, noticeDay: string): Prom
     "First backup withholding warning. The IRS told us that your name and tax number do not match its records.",
     "Check your name and number. Then sign a new Form W-9 and bring or send it to us.",
     `If we do not have it by ${starts}, we must hold back ${percent}% of each interest payment and send it to the IRS. The IRS may also charge you a $50 penalty.`,
-  ]) }, addBusinessDays(c.day, await num(c, "b-notice-send")), second ? "Send the second B notice to the customer" : "Send the first B notice to the customer", lang);
+  ]) }), addBusinessDays(c.day, await num(c, "b-notice-send")), second ? "Send the second B notice to the customer" : "Send the first B notice to the customer", lang);
   await c.q.query("insert into withholding (id, customer, reason, notice_day, starts, letter) values ($1,$2,$3,$4,$5,$6)", [await next(c.q, "withhold_no"), customer, second ? "b-second" : "b-first", noticeDay, starts, letter]);
   return { notice: second ? "second" : "first", starts, letter };
 }

@@ -98,14 +98,16 @@ export const policyOf = (s: Settings): string => sha256(`joint=${s.joint};market
 
 /** Writes one paper for a customer, in the customer's language. The letter keeps the version that the customer got. */
 export async function givePaper(c: Ctx, customer: string, paper: Paper, product: string | null): Promise<number> {
-  const lang = await langOf(c.q, customer), s = await settings(c.q), es = lang === "es";
+  const lang = await langOf(c.q, customer), s = await settings(c.q);
   const p = product ? await productOf(c, product) : null;
+  const about = paper === "paper-rates" ? `product:${product}` : paper === "paper-privacy" ? `policy:${policyOf(s)}` : null;
+  return write(c, async ({ es, lang }) => {
   const [title, body] = paper === "paper-rates" ? rates(p!, lang)
     : paper === "paper-funds" ? funds(await num(c, "check-first"), await num(c, "check-days"), await num(c, "large-check"), lang)
       : paper === "paper-electronic" ? electronic(s, c.bank.cfg.tellerLimit, await num(c, "loss-soon"), await num(c, "loss-late"), await num(c, "loss-soon-days"), lang)
         : privacy(c.bank.cfg.name, s, lang);
-  const about = paper === "paper-rates" ? `product:${product}` : paper === "paper-privacy" ? `policy:${policyOf(s)}` : null;
-  return write(c, { customer, kind: paper, about, title, body: es ? [...body, "Esta traducción no ha sido revisada por un traductor."] : body }, lang);
+  return { customer, kind: paper, about, title, body: es ? [...body, "Esta traducción no ha sido revisada por un traductor."] : body };
+  }, lang);
 }
 
 /** The papers for a new account. Rates and funds go to every customer; the other two are consumer papers. */

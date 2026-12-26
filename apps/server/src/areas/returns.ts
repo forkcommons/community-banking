@@ -1,5 +1,6 @@
 // Quarterly reports, community lending proof, owner company reports, and moving from an old system.
 import { addDays, ruleOn } from "@cb/engine";
+import { fingerprint } from "../secrets.ts";
 import type { Day } from "@cb/engine";
 import { z } from "zod";
 import { addTask, finishTask } from "../shared.ts";
@@ -121,6 +122,8 @@ export default area({
     "parent.fill": def({
       title: "Fill the owner company form", who: ["operations", "manager", "compliance"],
       input: z.strictObject({ form: z.enum(["Y-6", "Y-9SP", "Y-10"]), period: text, values: z.record(z.string(), z.string().trim().max(5000)) }),
+      // The values hold names and addresses of owners. The log outside the database gets the item names and a fingerprint.
+      outside: (x) => ({ form: x.form, period: x.period, items: Object.keys(x.values), fingerprint: fingerprint(JSON.stringify(x.values)) }),
       run: async (c, x) => parentFill(c, x.form, x.period, x.values),
     }),
     "parent.send": def({

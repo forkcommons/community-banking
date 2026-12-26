@@ -27,7 +27,7 @@ const userOf = async (k: PracticeKit, login_: string): Promise<User | undefined>
 /** What a customer does on a screen. A refusal is not an error in practice. */
 async function does(k: PracticeKit, u: User, name: keyof typeof ACTIONS, input: object): Promise<boolean> {
   const a = ACTIONS[name] as unknown as Action<unknown>;
-  try { await a.run({ b: k.b, u: (await userRow(k.b.pool, u.id))!, key: key(k) }, a.input.parse(input)); return true; }
+  try { await a.run({ b: k.b, u: (await userRow(k.b.pool, u.id))!, key: key(k), lang: "en" }, a.input.parse(input)); return true; }
   catch (e) { if ((e as { code?: unknown }).code === undefined && (e as Error).name !== "RuleError") throw e; return false; }
 }
 const make = (k: PracticeKit, customer: string, name: string, role: User["role"], login_: string): Promise<string> => tx(k.b.pool, async (q) => {

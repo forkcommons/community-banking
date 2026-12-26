@@ -7,7 +7,8 @@ import type { Cents, Day } from "@cb/engine";
 import { writeBankCheck } from "../cash/helpers.ts";
 import { z } from "zod";
 import { def, LENDERS, money, text } from "../../define.ts";
-import { addLetter, addTask, finishTask } from "../../shared.ts";
+import { addTask, finishTask } from "../../shared.ts";
+import { langOf, write } from "../letters/core.ts";
 import { loadRules, many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
 import type { Ctx } from "../../ledger.ts";
@@ -68,11 +69,12 @@ export const takenCommands = {
         surplusEntry = await post(c, { kind: "taken-surplus", memo: `Property ${id} is worth ${usd(surplus)} more than loan ${l.id} was written off for. Owed to the borrower.` }, [[id, surplus], [GL.owedToBorrower, -surplus]]);
         await c.q.query("insert into taken_move (property, day, kind, acct, amount, entry, memo) values ($1,$2,'surplus',$3,$3,$4,$5)", [id, c.day, surplus, surplusEntry, "Value above the amount written off, owed to the borrower"]);
         await addTask(c, { area: "taken", text: `Pay the ${usd(surplus)} surplus from property ${id} to the borrower`, due: addDays(c.day, 10), who: "lender", page: "taken", about: `surplus:${id}` });
-        await addLetter(c, { customer: l.customer, about: l.id, kind: "taken-surplus", title: `Property ${id} is worth more than loan ${l.id}`, body: [
+        const lang = await langOf(c.q, l.customer);
+        await write(c, ({ T, es }) => ({ customer: l.customer, about: l.id, kind: "taken-surplus", title: T(`Property ${id} is worth more than loan ${l.id}`, `La propiedad ${id} vale más que el préstamo ${l.id}`), body: [
           `${c.bank.cfg.name}`,
-          `We took back ${x.what} for loan ${l.id}. It is worth ${usd(book)}, which is ${usd(surplus)} more than the amount written off on the loan.`,
-          `The extra ${usd(surplus)} is yours. We will pay it to you.`,
-        ] });
+          T(`We took back ${x.what} for loan ${l.id}. It is worth ${usd(book)}, which is ${usd(surplus)} more than the amount written off on the loan.`, `Recuperamos ${x.what} por el préstamo ${l.id}. Vale ${usd(book)}, que es ${usd(surplus)} más que la cantidad dada de baja en el préstamo.`),
+          T(`The extra ${usd(surplus)} is yours. We will pay it to you.`, `El dinero extra, ${usd(surplus)}, es suyo. Se lo pagaremos.`),
+        ] }), lang);
       }
       await addTask(c, { area: "taken", text: `Sell property ${id} by ${limit}`, due: limit, who: "lender", page: "taken", about: id });
       return { property: id, book, entry: loanEntry ?? surplusEntry, limit, recovered: recovery, surplus };
@@ -154,7 +156,8 @@ export const takenCommands = {
       await c.q.query("update taken set surplus_paid = surplus_paid + $2 where id = $1", [t.id, amount]);
       await c.q.query("insert into taken_move (property, day, kind, acct, amount, entry, memo) values ($1,$2,'surplus-paid',0,$3,$4,$5)", [t.id, c.day, amount, entry, "Surplus paid to the borrower"]);
       await finishTask(c, "taken", `surplus:${t.id}`);
-      await addLetter(c, { customer: t.customer, about: t.loan, kind: "taken-surplus", title: `Surplus from property ${t.id} paid`, body: [`${c.bank.cfg.name}`, `We paid you ${usd(amount)}, the extra value from property ${t.id} taken back for loan ${t.loan}.`] });
+      const lang = await langOf(c.q, t.customer);
+      await write(c, ({ T }) => ({ customer: t.customer, about: t.loan, kind: "taken-surplus", title: T(`Surplus from property ${t.id} paid`, `Pagamos el excedente de la propiedad ${t.id}`), body: [`${c.bank.cfg.name}`, T(`We paid you ${usd(amount)}, the extra value from property ${t.id} taken back for loan ${t.loan}.`, `Le pagamos ${usd(amount)}, el valor extra de la propiedad ${t.id} que recuperamos por el préstamo ${t.loan}.`)] }), lang);
       return { property: t.id, paid: amount, entry, check };
     },
   }),

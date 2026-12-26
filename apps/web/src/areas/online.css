@@ -14,4 +14,7 @@
 .press{display:inline-flex;flex-direction:column;gap:6px;align-items:flex-end;margin:0 0 6px 6px}
 .tabs{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0}.tabs button{border:1px solid var(--rule);background:var(--surface);border-radius:8px;padding:9px 12px;min-height:42px}.tabs button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);font-weight:650}
 .paper{background:var(--surface);border-radius:10px;padding:18px}.apaper{max-width:220px;margin:0 8px 8px 0;border:1px solid var(--rule)}
+.langpick button[aria-pressed=true]{border:2px solid var(--accent);color:var(--accent);font-weight:700}
+.my h4{margin:12px 0 6px}
 @media print{.mytabs,.myhead button,.back,.paper button,.fake,header{display:none}}
+.my [aria-live]{grid-column:1/-1}

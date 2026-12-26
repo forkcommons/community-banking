@@ -5,8 +5,9 @@ import { many, one } from "../../db.ts";
 import type { Bank } from "../../db.ts";
 import { BadRequest } from "../../define.ts";
 import { DEFAULTS, page } from "../letters/core.ts";
-import { consentOf, DISCLOSURE, paperless, scanUser } from "./alerts.ts";
-import { statusRow } from "./apply.ts";
+import { consentOf, paperless, scanUser } from "./alerts.ts";
+import { DISCLOSURE } from "./es.ts";
+import { kindOf, onlineProducts, statusRow } from "./apply.ts";
 import { commandOf, mine, RISKY_ABOVE, seen, today } from "./core.ts";
 import { NEVER } from "./staff.ts";
 import { CUSTOMER_LOCK } from "../cards/index.ts";
@@ -19,6 +20,14 @@ export const memoFor = (kind: string, memo: string): string => kind === "undo" ?
 const nof = (): BadRequest => new BadRequest("There is no such thing.", 404);
 const visible = async (b: Bank, u: User): Promise<string[]> => (await seen(b.pool, u)).deposits.map((d) => d.id);
 
+/**
+ * The language of this person's screens: their own choice, or else the customer's language of letters.
+ * A person of a business does not take the business's letter language. Null when nobody chose.
+ */
+export async function languageOf(b: Bank, u: User): Promise<"en" | "es" | null> {
+  if (u.language) return u.language;
+  return u.role === "member" ? null : (await one<{ language: "en" | "es" }>(b.pool, "select language from letter_pref where customer = $1", [u.customer]))?.language ?? null;
+}
 export async function home(b: Bank, u: User): Promise<object> {
   await scanUser(b, u.id);
   const day = await today(b.pool), { deposits, loans } = await seen(b.pool, u), ids = deposits.map((d) => d.id);
@@ -28,7 +37,7 @@ export async function home(b: Bank, u: User): Promise<object> {
   const what = (id: string): { pay: boolean; approve: boolean; top: number | null } => u.role === "member" ? { pay: !!rights.get(id)?.may_pay, approve: !!rights.get(id)?.may_approve, top: rights.get(id)?.top ?? 0 } : { pay: true, approve: u.role === "owner", top: null };
   const has = (type: string): boolean => !!commandOf(type);
   return {
-    day, name: u.name, role: u.role, bank: b.cfg.name, riskyAbove: RISKY_ABOVE, dayLimit: u.day_limit, spent: await spentToday(b, u.id), second: u.second,
+    day, name: u.name, role: u.role, bank: b.cfg.name, language: await languageOf(b, u), riskyAbove: RISKY_ABOVE, dayLimit: u.day_limit, spent: await spentToday(b, u.id), second: u.second,
     accounts: deposits.map((d) => ({ id: d.id, number: d.number, name: d.product_name, type: d.type, owner: d.holder, balance: d.balance, free: d.balance - d.held, holds: holds.filter((h) => h.deposit === d.id).map((h) => ({ until: h.until === NEVER ? null : h.until, amount: h.amount })), notice: blocked.has(d.id) ? "Some money cannot leave this account now. Please call us." : null, ...what(d.id) })),
     loans: loans.map((l) => ({ id: l.id, purpose: l.purpose, owed: l.state ? payoff(l.state) : 0, next: l.state ? nextDue(l.state) ?? null : null, late: l.state ? daysLate(l.state, day) > 0 : false, started: l.status === "active", ...what(l.id) })),
     unread: (await one<{ n: number }>(b.pool, 'select count(*) n from online_msg where "user" = $1 and from_bank and not seen', [u.id]))!.n,
@@ -91,7 +100,7 @@ async function letterRows(b: Bank, u: User, one_?: number): Promise<{ id: number
   return many(b.pool, `select id, title, day, sent, way from letter where customer = $1 and sent is not null and kind <> 'online-code' and ($2 or coalesce(about, '') = any($3) or body ~ $4) and ($5::bigint is null or id = $5) order by id desc limit 100`,
     [u.customer, u.role !== "member", ids, ids.length ? `\\m(${ids.join("|")})\\M` : "^$a", one_ ?? null]);
 }
-interface Facts { accounts: { id: string }[]; [k: string]: unknown }
+interface Facts { accounts: { id: string; product: string; number: string }[]; [k: string]: unknown }
 async function statementRows(b: Bank, u: User, only?: number): Promise<{ id: number; from_day: Day; to_day: Day; facts: Facts }[]> {
   const ids = await visible(b, u);
   const rows = await many<{ id: number; from_day: Day; to_day: Day; facts: Facts }>(b.pool, "select s.id, s.from_day, s.to_day, s.facts from statement s where exists (select 1 from statement_account a where a.statement = s.id and a.deposit = any($1)) and ($2::bigint is null or s.id = $2) order by s.id desc limit 36", [ids, only ?? null]);
@@ -101,14 +110,14 @@ export async function papers(b: Bank, u: User): Promise<object> {
   const c = u.role === "member" ? undefined : await consentOf(b.pool, u.customer);
   return {
     letters: await letterRows(b, u),
-    statements: (await statementRows(b, u)).map((s) => ({ id: s.id, from: s.from_day, to: s.to_day, accounts: s.facts.accounts.map((a) => a.id) })),
+    statements: (await statementRows(b, u)).map((s) => ({ id: s.id, from: s.from_day, to: s.to_day, accounts: s.facts.accounts.map((a) => ({ id: a.id, name: a.product, number: a.number })) })),
     electronic: u.role === "member" ? null : { on: await paperless(b.pool, u.customer), asked: c?.state === "asked", disclosure: DISCLOSURE },
   };
 }
 export async function letter(b: Bank, u: User, id: number): Promise<object> {
   if (!Number.isInteger(id) || !(await letterRows(b, u, id)).length) throw nof();
   const p = (await page(b.pool, b, id))!;
-  return { id: p.id, title: p.title, day: p.day, bank: p.bank, bankAddress: p.bankAddress, name: p.name, address: p.address, opening: p.opening, body: p.body, closing: p.closing, insured: p.insured, unchecked: p.note || (p.lang === "es" ? DEFAULTS.es.unchecked : "") };
+  return { id: p.id, title: p.title, day: p.day, bank: p.bank, bankAddress: p.bankAddress, name: p.name, address: p.address, opening: p.opening, body: p.body, closing: p.closing, insured: p.insured, unchecked: p.note || (p.lang === "es" ? DEFAULTS.es.unchecked : ""), lang: p.lang, english: p.english };
 }
 export async function statement(b: Bank, u: User, id: number): Promise<object> {
   const s = Number.isInteger(id) ? (await statementRows(b, u, id))[0] : undefined;
@@ -128,7 +137,7 @@ export async function settings(b: Bank, u: User): Promise<object> {
     // Asked changes of the address, and what became of them.
     changes: u.role === "member" ? [] : await many(b.pool, "select input->>'address' address, day, case status when 'done' then 'Changed' when 'waiting' then 'Waiting for the bank' else 'Not changed. Please call us.' end state from command where type = 'my.address' and input->>'customer' = $1 order by made_at desc limit 3", [u.customer]),
     applications: u.role === "member" ? [] : (await many<{ id: number; kind: string; day: string; state: string; note: string | null; amount: number }>(b.pool, "select id, kind, day, state, note, amount from online_apply where customer = $1 order by id desc limit 10", [u.customer])).map(statusRow),
-    products: await many(b.pool, "select id, name, type from product where active order by id"),
+    products: await onlineProducts(b, await kindOf(b, u)),
   };
 }
 export async function requests(b: Bank, u: User): Promise<object> {

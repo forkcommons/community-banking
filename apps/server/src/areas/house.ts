@@ -460,6 +460,7 @@ export default area({
         const gone = letters.map((l) => l.id);
         if (gone.length) {
           await c.q.query("update letter set title = 'deleted', body = 'deleted' where id = any($1::bigint[])", [gone]);
+          await c.q.query("update letter_info set en_title = null, en_body = null where letter = any($1::bigint[])", [gone]);
           await c.q.query("delete from letter_proof where letter = any($1::bigint[])", [gone]);
           // The command that wrote a letter holds the same words. Who, when and which kind stay.
           await c.q.query(`update command set input = input || '{"title": "deleted", "text": "deleted"}' where type = 'letter.write' and status = 'done' and (result->>'letter')::bigint = any($1::bigint[])`, [gone]);

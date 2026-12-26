@@ -364,7 +364,7 @@ export default area({ id: "access",
       and not exists (select 1 from letter l where l.kind = 'certificate-end' and l.about = d.id and l.day >= d.matures - 90) order by d.id`, [n.next, addDays(n.next, days)]);
     for (const d of due) {
       const until = addMonths(d.matures, d.months);
-      const lang = await langOf(c.q, d.customer), es = lang === "es";
+      const lang = await langOf(c.q, d.customer);
       const thenEs = d.at_end === "move" ? [
         `Usted eligió que termine. Termina el ${d.matures}. Entonces pasamos el dinero y el interés a su cuenta ${d.end_to}.`,
         "Si esa cuenta no puede recibir el dinero ese día, el dinero espera, sin penalidad y sin interés.",
@@ -389,7 +389,7 @@ export default area({ id: "access",
         "You can choose that it stops. Then we move the money to your checking or savings account, or it waits with no penalty and no interest.",
         "If it starts again, you have 10 days to close it and take the money without a penalty.",
       ];
-      await write(c, { customer: d.customer, about: d.id, kind: "certificate-end", title: es ? `Su certificado ${d.id} termina el ${d.matures}` : `Your certificate ${d.id} ends on ${d.matures}`, body: es ? [`Su certificado (${d.name}), número ${d.id}, termina el ${d.matures}.`, ...thenEs] : [`Your ${d.name.toLowerCase()}, number ${d.id}, ends on ${d.matures}.`, ...then] }, lang);
+      await write(c, ({ es }) => ({ customer: d.customer, about: d.id, kind: "certificate-end", title: es ? `Su certificado ${d.id} termina el ${d.matures}` : `Your certificate ${d.id} ends on ${d.matures}`, body: es ? [`Su certificado (${d.name}), número ${d.id}, termina el ${d.matures}.`, ...thenEs] : [`Your ${d.name.toLowerCase()}, number ${d.id}, ends on ${d.matures}.`, ...then] }), lang);
     }
     return { certificateLetters: due.length };
   },

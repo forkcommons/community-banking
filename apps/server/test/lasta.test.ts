@@ -7,7 +7,10 @@ import { test } from "node:test";
 import { COMMANDS, run } from "../src/commands.ts";
 import { many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
-import { sha256 } from "../src/secrets.ts";
+import { fingerprint, sha256 } from "../src/secrets.ts";
+import { exportAll } from "../src/portable.ts";
+import { writeLog } from "../src/logfile.ts";
+import { translate } from "../src/areas/online/es.ts";
 import { buildServer, NO_PERSONAL, READS, ROUTES } from "../src/server.ts";
 import { WATCHED } from "../src/changes.ts";
 import { hmdaReport } from "../src/areas/origination/hmda.ts";
@@ -93,7 +96,8 @@ test("O4: every screen is on one of the two lists, and a list look is written on
     await customer(b, "Zed Zephyr");
     for (const url of ["customers", "customers", "customers?find=Zed", "customers?find=Zed", "checks", "checks", "letters", "boxes", "complaints", "cash", "books", "books"]) await get(url);
     const lines = async (about: string): Promise<number> => n(b, "log where staff = 'teller' and what = 'looked at a list' and about = $1", [about]);
-    for (const about of ["customers", "customers find=Zed", "checks", "letters", "boxes", "complaints", "cash"]) assert.equal(await lines(about), 1, about);
+    const found = `customers search ${fingerprint(JSON.stringify([["find", "Zed"]])).slice(0, 16)}`;
+    for (const about of ["customers", found, "checks", "letters", "boxes", "complaints", "cash"]) assert.equal(await lines(about), 1, about);
     assert.equal(await n(b, "log where about like 'books%'"), 0, "the books name nobody");
     assert.equal(await n(b, "log where about like '%Zephyr%'"), 0, "what was on the list is not kept");
     await b.pool.query("alter table log disable trigger user");
@@ -171,6 +175,7 @@ test("R7: letters past their keep date lose their words, two people, a hold wins
     const add = async (title: string, keep: string | null, sent: boolean): Promise<number> => (await one<{ id: number }>(b.pool,
       `insert into letter (customer, kind, title, body, day, sent, way, keep_until) values ($1, 'note', $2, 'Words about Olga', '2024-01-02', $3, $4, $5) returning id`, [who, title, sent ? "2024-01-03" : null, sent ? "mail" : null, keep]))!.id;
     const old = await add("Old", "2026-01-01", true), young = await add("Young", "2027-01-01", true), waits = await add("Waits", "2026-01-01", false), forever = await add("Forever", null, true);
+    await b.pool.query("insert into letter_info (letter, lang, en_title, en_body) values ($1, 'es', 'Old', 'English words about Olga')", [old]);
     const entries = await n(b, "entry");
     const hold = (await ok<{ hold: number }>(b, "boss", "hold.start", { why: "Court case" })).hold;
     await refused(b, "boss", "records.purge", {}, /legal hold/);
@@ -180,6 +185,7 @@ test("R7: letters past their keep date lose their words, two people, a hold wins
     assert.equal((await ok<{ letters: number }>(b, "boss", "records.purge", {})).letters, 1);
     const text = async (id: number): Promise<string> => (await one<{ body: string }>(b.pool, "select body from letter where id = $1", [id]))!.body;
     assert.equal(await text(old), "deleted");
+    assert.deepEqual(await one(b.pool, "select lang, en_title, en_body from letter_info where letter = $1", [old]), { lang: "es", en_title: null, en_body: null }, "the English copy goes too");
     for (const id of [young, waits, forever]) assert.equal(await text(id), "Words about Olga");
     assert.deepEqual(await one(b.pool, "select letter::int letter, kind, customer, day::text, sent::text, keep_until::text from house_purge_letter"), { letter: old, kind: "note", customer: who, day: "2024-01-02", sent: "2024-01-03", keep_until: "2026-01-01" });
     assert.equal(await n(b, "letter_proof where letter = $1", [old]), 0);
@@ -318,5 +324,83 @@ test("R9: the sign-in screen and the signed-in screens of online banking show th
   const my = source.slice(source.indexOf("function My("), source.indexOf("// ---------- staff pages"));
   const signIn = my.split("\n").find((l) => l.includes("<Door "))!;
   assert.match(signIn, /<InsuranceSign /);
-  assert.match(my.slice(my.lastIndexOf('return <main className="my">')), /<InsuranceSign /);
+  assert.match(my.slice(my.lastIndexOf('return <main className="my" id="mymain"')), /<InsuranceSign /);
+});
+
+test("joined 1: a full copy holds no sign-up code of a customer who reads Spanish", async () => {
+  const b = await bank("lasta_copy", "bank", "2027-01-04");
+  try {
+    const who = await customer(b, "Sol Sanchez", "person", { born: "1980-02-03", address: "5 Elm Street", phone: "303-555-0111" });
+    await open(b, who, "checking", 100_000);
+    await ok(b, "teller", "letter.prefs", { customer: who, language: "es", large: false });
+    await ok(b, "teller", "id.check", { customer: who, kind: "license", number: "D1234567", place: "Colorado", method: "saw the paper", result: "passed", expires: "2031-01-01" });
+    await ok(b, "teller", "online.invite", { customer: who });
+    const english = (await one<{ en_body: string }>(b.pool, "select en_body from letter_info i join letter l on l.id = i.letter where l.kind = 'online-code'"))!.en_body;
+    const code = /[A-Z2-9]{10}/.exec(english)![0];
+    assert.ok(!(await Array.fromAsync(exportAll(b.pool))).join("").includes(code), "the code is in the copy");
+  } finally { await b.pool.end(); }
+});
+
+test("joined 2: nobody works on their own line, card, collateral or box", async () => {
+  const b = await bank("lasta_own", "bank", "2026-10-05");
+  try {
+    const me = await customer(b, "Lena Lender"), acct = await open(b, me, "checking", 500_000);
+    const card = (await ok<{ card: string }>(b, "teller", "card.issue", { deposit: acct })).card;
+    const idx = (await ok<{ index: string }>(b, "lender", "index.add", { name: "Home rate", source: "Made up" })).index;
+    await ok(b, "office", "index.value", { index: idx, day: "2026-10-05", value: "6" });
+    const line = (await ok<{ line: string }>(b, "boss2", "line.ask", { customer: me, kind: "home", purpose: "Repairs", limit: 1_000_000, index: idx, margin: "0", maxRate: "12", months: 120 })).line;
+    const owed = (await ok<{ loan: string }>(b, "boss2", "loan.ask", { customer: me, purpose: "Home", amount: 100_000, rate: "6", count: 12, dueDay: 5 })).loan;
+    const house = (await ok<{ collateral: number }>(b, "boss2", "col.add", { loan: owed, kind: "house", what: "A house", value: 9_000_000, valuedBy: "Appraiser", building: 8_000_000 })).collateral;
+    await b.pool.query("update staff set customer = $1 where id in ('lender', 'teller')", [me]);
+    const own = /your own money/;
+    await refused(b, "lender", "line.numbers", { line, income: 900_000, debts: 0, propertyValue: 90_000_000 }, own);
+    await refused(b, "lender", "line.answers", { line, ethnicity: "not-given", race: "not-given", sex: "not-given", marital: "not-given" }, own);
+    await refused(b, "lender", "col.value", { collateral: house, value: 90_000_000, valuedBy: "Me" }, own);
+    await refused(b, "teller", "card.activate", { card }, own);
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+test("joined 3 and 5: search words and typed names stay out of the look log and the outside log", async () => {
+  const b = await bank("lasta_typed", "bank", "2026-10-05"), dir = mkdtempSync(join(tmpdir(), "cb-log-")), app = buildServer(new Map([[b.id, b]]), { web: "/nowhere" });
+  process.env["CB_LOG_DIR"] = dir;
+  try {
+    const cookie = await session(b, "teller");
+    for (let i = 0; i < 2; i++) assert.equal((await app.inject({ method: "GET", url: `/api/${b.id}/customers?find=Jane%20Doe`, headers: { ...HOST, cookie } })).statusCode, 200);
+    const lines = await many<{ about: string }>(b.pool, "select about from log where staff = 'teller' and what = 'looked at a list'");
+    assert.equal(lines.length, 1, "the same search is one line");
+    assert.match(lines[0]!.about, /^customers search [0-9a-f]{16}$/);
+    writeLog(b.id, { kind: "action", staff: "office", what: "death.estate", about: { executor: "Jane Doe", what: "House at 12 River Road", values: { "cover 9017": "Jane Doe, 1 Main Street" }, customer: "C-00001", reason: "R01" } });
+    await COMMANDS["parent.fill"]!.outside!({ form: "Y-6", period: "2026", values: {} } as never);
+    const log = readFileSync(join(dir, `${b.id}.log`), "utf8");
+    assert.doesNotMatch(log, /Jane|River Road/);
+    assert.match(log, /C-00001/);
+    assert.match(log, /R01/);
+    const out = COMMANDS["parent.fill"]!.outside!({ form: "Y-6", period: "2026", values: { "cover 9017": "Jane Doe" } } as never);
+    assert.doesNotMatch(JSON.stringify(out), /Jane/);
+    assert.deepEqual((out as { items: string[] }).items, ["cover 9017"]);
+  } finally { delete process.env["CB_LOG_DIR"]; rmSync(dir, { recursive: true, force: true }); await app.close(); await b.pool.end(); }
+});
+
+test("joined 4: the Spanish screen leaves typed words as they were typed", () => {
+  const typed = { rows: [{ kind: "message", subject: "Pay the rent", text: "Pay the rent from savings, not checking" }], history: [{ memo: "Pay the rent" }], payees: [{ id: "P-00001", name: "Loan: Larry" }] };
+  assert.deepEqual(translate("es", typed), typed);
+  assert.deepEqual(translate("es", { what: "Pay Paid" }), { what: "Pagar a Paid" }, "a name in a sentence stays");
+  assert.deepEqual(translate("es", { message: "Saved. It is now $5.00." }), { message: "Guardado. Ahora es $5.00." });
+  assert.deepEqual(translate("es", { id: "L-0001", name: "Loan: Shop" }), { id: "L-0001", name: "Préstamo: Shop" });
+});
+
+test("joined 6: a language chosen in online banking is in the daily change list", async () => {
+  const b = await bank("lasta_lang", "bank", "2027-01-04"), app = buildServer(new Map([[b.id, b]]), { web: "/nowhere" });
+  try {
+    const who = await customer(b, "Luz Language", "person", { born: "1980-02-03", address: "5 Elm Street", phone: "303-555-0111" });
+    await open(b, who, "checking", 100_000);
+    await ok(b, "teller", "id.check", { customer: who, kind: "license", number: "D1234567", place: "Colorado", method: "saw the paper", result: "passed", expires: "2031-01-01" });
+    const user = (await ok<{ user: string }>(b, "teller", "online.invite", { customer: who })).user, t = randomUUID();
+    await b.pool.query(`insert into online_session (token_hash, "user", expires) values ($1, $2, now() + interval '5 minutes')`, [sha256(t), user]);
+    await b.pool.query("update online_user set status = 'active' where id = $1", [user]);
+    const r = await app.inject({ method: "POST", url: `/api/${b.id}/my/do/language.set`, payload: { key: randomUUID(), input: { language: "es" } }, headers: { ...HOST, cookie: `cbmy_${b.id}=${t}` } });
+    assert.equal(r.statusCode, 200, r.body);
+    assert.deepEqual(await one(b.pool, "select what, id, field, old, new from change where what = 'letter choice' and field = 'language'"), { what: "letter choice", id: who, field: "language", old: "en", new: "es" });
+  } finally { await app.close(); await b.pool.end(); }
 });

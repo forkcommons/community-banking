@@ -6,7 +6,8 @@ import { one, tx } from "../../db.ts";
 import type { Bank } from "../../db.ts";
 import { BadRequest } from "../../define.ts";
 import { hashPassword, hide, newTotpSecret, passwordOk, sha256, show, totpStep } from "../../secrets.ts";
-import { addLetter } from "../../shared.ts";
+import { langOf, wordsOf, write } from "../letters/core.ts";
+import type { Words } from "../letters/core.ts";
 import { note, notify, system, today } from "./core.ts";
 import type { User } from "./core.ts";
 
@@ -61,9 +62,11 @@ export async function enter(b: Bank, r: FastifyRequest, reply: FastifyReply, u: 
   if (!known) await system(b, async (c) => {
     await c.q.query('insert into online_device ("user", hash, day) values ($1, $2, $3)', [u.id, sha256(device), c.day]);
     if (first) return;
-    const words = `A new phone or computer signed in to online banking as ${u.name} on ${c.day}. If that was not you, call us at once.`;
-    await notify(c.q, u.id, "A new device signed in", words);
-    await addLetter(c, { customer: u.customer, kind: "online-device", title: "A new device signed in", about: u.id, body: [words] });
+    const lang = u.language ?? await langOf(c.q, u.customer);
+    const said = ({ T }: Words): string => T(`A new phone or computer signed in to online banking as ${u.name} on ${c.day}. If that was not you, call us at once.`, `Un teléfono o computadora nueva entró a la banca en línea como ${u.name} el ${c.day}. Si no fue usted, llámenos de inmediato.`);
+    // Messages are kept in English and shown in the reader's language.
+    await notify(c.q, u.id, "A new device signed in", said(wordsOf("en")));
+    await write(c, ({ T }) => ({ customer: u.customer, kind: "online-device", title: T("A new device signed in", "Entró un dispositivo nuevo"), about: u.id, body: [said({ T } as Words)] }), lang);
   });
   if (await one(b.pool, 'select 1 from online_alert where "user" = $1 and signin', [u.id])) await notify(b.pool, u.id, "You signed in", `Someone signed in as ${u.name}. If that was not you, call us.`);
   await note(b, u.id, "signed in online");
@@ -150,7 +153,10 @@ export async function changePassword(b: Bank, u: User, x: { old: string; passwor
 }
 
 /** The code stays in its letter only until it is used or replaced. */
-export const dropCode = (q: import("../../db.ts").Q, user: string): Promise<unknown> => q.query("update letter set body = 'The code in this letter was used or replaced.' where kind = 'online-code' and about = $1", [user]);
+export const dropCode = async (q: import("../../db.ts").Q, user: string): Promise<void> => {
+  await q.query("update letter_info set en_body = 'The code in this letter was used or replaced.' where en_body is not null and letter in (select id from letter where kind = 'online-code' and about = $1)", [user]);
+  await q.query("update letter set body = 'The code in this letter was used or replaced.' where kind = 'online-code' and about = $1", [user]);
+};
 
 /** A letter with a new code for the first sign-up, or after a lost password. */
 export async function sendCode(c: import("../../ledger.ts").Ctx, user: string): Promise<void> {
@@ -162,5 +168,6 @@ export async function sendCode(c: import("../../ledger.ts").Ctx, user: string): 
   await clearTries(c.q, u);
   await c.q.query('delete from online_session where "user" = $1', [u.id]);
   await c.q.query('delete from online_device where "user" = $1', [u.id]);
-  await addLetter(c, { customer: u.customer, kind: "online-code", title: "Your code for online banking", about: u.id, body: [`This code is for ${u.name}: ${secret}`, `Open online banking and choose "First time here". The code works one time, until ${until}. Do not give it to anyone. We never ask for it on the phone.`] });
+  const lang = u.language ?? await langOf(c.q, u.customer);
+  await write(c, ({ T }) => ({ customer: u.customer, kind: "online-code", title: T("Your code for online banking", "Su código para la banca en línea"), about: u.id, body: [T(`This code is for ${u.name}: ${secret}`, `Este código es para ${u.name}: ${secret}`), T(`Open online banking and choose "First time here". The code works one time, until ${until}. Do not give it to anyone. We never ask for it on the phone.`, `Abra la banca en línea y elija "Primera vez aquí". El código funciona una sola vez, hasta el ${until}. No se lo dé a nadie. Nunca le pedimos este código por teléfono.`)] }), lang);
 }

@@ -19,7 +19,7 @@ export const ONLINE = "online";
 // The bank's own choices, not the law. Above RISKY, the second step is asked again.
 export const RISKY_ABOVE: Cents = 100_000, DAY_LIMIT: Cents = 250_000, MOST_LIMIT: Cents = 1_000_000;
 
-export interface User { id: string; customer: string; name: string; role: "person" | "owner" | "member"; status: "invited" | "active" | "closed"; login: string | null; password: string | null; second: "app" | "text"; totp: string | null; phone: string | null; locked: Day | null; day_limit: Cents; person: number | null; checked: boolean }
+export interface User { id: string; customer: string; name: string; role: "person" | "owner" | "member"; status: "invited" | "active" | "closed"; login: string | null; password: string | null; second: "app" | "text"; totp: string | null; phone: string | null; locked: Day | null; day_limit: Cents; person: number | null; checked: boolean; language: "en" | "es" | null }
 export type Right = "see" | "pay" | "approve";
 
 export const today = async (q: Q): Promise<Day> => (await one<{ day: Day }>(q, "select day from bank_day"))!.day;

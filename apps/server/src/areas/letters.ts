@@ -36,6 +36,7 @@ async function beforeSend(c: Ctx, id: number): Promise<void> {
   if (back <= 0 || !(l.body.includes(phrase) || l.body.includes(esPhrase))) return;
   const takeOn = d.take_on ?? addBusinessDays(c.day, await num(c, "error-honor"));
   await c.q.query("update letter set body = $2 where id = $1", [id, l.body.includes(phrase) ? l.body.replace(phrase, `on ${takeOn}`) : l.body.replace(esPhrase, `el ${takeOn}`)]);
+  await c.q.query("update letter_info set en_body = replace(en_body, $2, $3) where letter = $1", [id, phrase, `on ${takeOn}`]);
   if (!d.take_on) await c.q.query("update dispute set take_on = $2 where id = $1", [d.id, takeOn]);
 }
 export async function send(c: Ctx, letter: number, how: z.infer<typeof way>): Promise<void> {
@@ -65,7 +66,7 @@ const letterCommands = {
       if (await one(c.q, "select 1 from letter where id = $1 and title = 'deleted'", [x.letter])) throw new RuleError("The words of this letter were deleted after its keep date. It cannot be sent again.");
       const r = await one<{ id: number }>(c.q, "insert into letter (customer, about, kind, title, body, day, made_by) select customer, about, kind, title, body, $2, $3 from letter where id = $1 returning id", [x.letter, c.day, by(c)]);
       if (!r) throw new RuleError("There is no such letter.");
-      await c.q.query("insert into letter_info select $2, lang from letter_info where letter = $1", [x.letter, r.id]);
+      await c.q.query("insert into letter_info select $2, lang, en_title, en_body from letter_info where letter = $1", [x.letter, r.id]);
       return { letter: r.id };
     },
   }),

@@ -125,9 +125,9 @@ export const WATCHED: Record<string, Watch> = {
   "letter.prefs": { what: "letter choice", id: (x) => String(x["customer"]), read: (c, x) => row(c, "select to_jsonb(p) r from letter_pref p where customer = $1", x["customer"]) },
 };
 
-/** A limit that a customer changes in online banking, without a bank command. Nobody at the bank did it, so no names. */
-export const onlineChange = async (q: Q, id: string, field: string, old: string | null, next: string | null): Promise<void> => {
-  if (old !== next) await q.query("insert into change (what, id, field, old, new, day) values ('online limit', $1, $2, $3, $4, (select day from bank_day))", [id, field, old, next]);
+/** A limit or a language that a customer changes in online banking, without a bank command. Nobody at the bank did it, so no names. */
+export const onlineChange = async (q: Q, id: string, field: string, old: string | null, next: string | null, what = "online limit"): Promise<void> => {
+  if (old !== next) await q.query("insert into change (what, id, field, old, new, day) values ($5, $1, $2, $3, $4, (select day from bank_day))", [id, field, old, next, what]);
 };
 
 /** Call before the command runs. What it gives back is called after the command worked. */

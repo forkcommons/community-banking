@@ -8,7 +8,8 @@ import { many, one } from "../../db.ts";
 import { getDeposit, post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { writeBankCheck } from "../cash/helpers.ts";
-import { addBlock, addLetter, addTask, finishTask, liftBlock, sendLetter } from "../../shared.ts";
+import { addBlock, addTask, finishTask, liftBlock, sendLetter } from "../../shared.ts";
+import { langOf, write } from "../letters/core.ts";
 import { by, customerOf, noOtherStop, roleOf, rule } from "./common.ts";
 import { guard } from "../../registry.ts";
 
@@ -87,14 +88,15 @@ export const orderCommands = {
       // The notice is due only when benefits came in, something is protected, and there is money beyond it (31 CFR 212.7(a)).
       const tell = benefits.list.length > 0 && g.protected > 0 && d.balance > g.protected;
       if (tell) {
-        const letter = await addLetter(c, { customer: d.customer, about: d.id, kind: "garnishment", title: "A court order and your protected money", body: [
-          `Dear ${who.name},`, `We received an order against you from ${x.source}, reference ${x.reference}. It was served on ${c.day}.`,
-          "A levy, also called garnishment, is a legal order that makes a bank hold money of a customer to pay a debt.",
-          "Federal rules say that we must keep money up to the protected amount free for you when a Federal benefit was paid into your account in the last two months.",
-          `Account ${d.id}. Protected amount: ${usd(g.protected)}. You can use it as always.`, `State law makes us hold other money in the account for the order. Amount held: ${usd(g.held)}.`,
-          "We charge no fee for this order.", `Federal benefit payments that we found: ${benefits.list.map((b) => `${b.day}, ${usd(b.amount)}`).join("; ")}.`,
-          "For money above the protected amount, you may claim more protection from the creditor who started the order: fill in an exemption claim form, or contact the court or the creditor.",
-          "You may talk to a lawyer or a legal aid service about this."] });
+        const lang = await langOf(c.q, d.customer);
+        const letter = await write(c, ({ T, es }) => ({ customer: d.customer, about: d.id, kind: "garnishment", title: T("A court order and your protected money", "Una orden del tribunal y su dinero protegido"), body: [
+          T(`Dear ${who.name},`, `Estimado/a ${who.name}:`), T(`We received an order against you from ${x.source}, reference ${x.reference}. It was served on ${c.day}.`, `Recibimos una orden contra usted de ${x.source}, referencia ${x.reference}. Se notificó al banco el ${c.day}.`),
+          T("A levy, also called garnishment, is a legal order that makes a bank hold money of a customer to pay a debt.", "Un embargo, también llamado garnishment, es una orden legal que obliga a un banco a retener dinero de un cliente para pagar una deuda."),
+          T("Federal rules say that we must keep money up to the protected amount free for you when a Federal benefit was paid into your account in the last two months.", "Las reglas federales dicen que debemos dejarle libre el dinero hasta la cantidad protegida cuando un beneficio federal se depositó en su cuenta en los últimos dos meses."),
+          T(`Account ${d.id}. Protected amount: ${usd(g.protected)}. You can use it as always.`, `Cuenta ${d.id}. Cantidad protegida: ${usd(g.protected)}. Puede usarla como siempre.`), T(`State law makes us hold other money in the account for the order. Amount held: ${usd(g.held)}.`, `La ley estatal nos obliga a retener otro dinero de la cuenta por la orden. Cantidad retenida: ${usd(g.held)}.`),
+          T("We charge no fee for this order.", "No le cobramos ningún cargo por esta orden."), T(`Federal benefit payments that we found: ${benefits.list.map((b) => `${b.day}, ${usd(b.amount)}`).join("; ")}.`, `Pagos de beneficios federales que encontramos: ${benefits.list.map((b) => `${b.day}, ${usd(b.amount)}`).join("; ")}.`),
+          T("For money above the protected amount, you may claim more protection from the creditor who started the order: fill in an exemption claim form, or contact the court or the creditor.", "Para el dinero por encima de la cantidad protegida, puede pedir más protección al acreedor que inició la orden: llene un formulario de reclamo de exención, o comuníquese con el tribunal o con el acreedor."),
+          T("You may talk to a lawyer or a legal aid service about this.", "Puede hablar de esto con un abogado o con un servicio de ayuda legal.")] }), lang);
         await c.q.query("update cust_order set letter = $2 where id = $1", [n, letter]);
         await addTask(c, { area: "customers", text: "Send the letter about protected money", due: addBusinessDays(c.day, await rule(c, "garnish-notice")), who: "operations", page: "blocks", about: `order-${n}` });
       }

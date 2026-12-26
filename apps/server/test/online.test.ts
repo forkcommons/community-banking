@@ -443,10 +443,43 @@ test("statements show only the accounts that the person may see", async () => {
   const a = await session(U.ann), c = await session(U.cy), B = await session(U.bob);
   const all = (await get(a, "papers")).statements;
   assert.ok(all.length > 0);
-  for (const s of (await get(c, "papers")).statements) assert.deepEqual(s.accounts, [jointAcct]);
-  const one_ = all.find((s: any) => s.accounts.includes(annAcct));
+  for (const s of (await get(c, "papers")).statements) assert.deepEqual(s.accounts.map((x: any) => x.id), [jointAcct]);
+  const one_ = all.find((s: any) => s.accounts.some((x: any) => x.id === annAcct));
   await get(a, `statements/${one_.id}`);
   assert.equal((await call("GET", `my/statements/${one_.id}`, undefined, B)).statusCode, 404);
+  await clean(b);
+});
+
+test("each statement line names its account: the kind and the last four digits", async () => {
+  await until(b, "2027-02-01");
+  const a = await session(U.ann);
+  const all = (await get(a, "papers")).statements;
+  assert.ok(all.some((s: any) => s.accounts.some((x: any) => x.id === annAcct)));
+  for (const s of all) for (const x of s.accounts) {
+    assert.ok(x.name.length > 0, "a kind of account");
+    assert.match(x.number, /\d{4}$/, "the last four digits");
+  }
+  await clean(b);
+});
+
+test("a customer is offered, and may open online, only the kinds of account that the bank opens online for that kind", async () => {
+  await ok(b, "boss", "product.make", { id: "club-online", template: "club" });
+  await ok(b, "boss", "product.make", { id: "biz-online", template: "business" });
+  await ok(b, "boss", "product.make", { id: "trust-online", template: "lawyer-trust" });
+  const a = await session(U.ann), o = await session(U.owner);
+  const idsOf = async (cookie: string): Promise<string[]> => (await get(cookie, "settings")).products.map((p: any) => p.id);
+  const personIds = await idsOf(a), bizIds = await idsOf(o);
+  assert.ok(personIds.includes("club-online") && !personIds.includes("biz-online") && !personIds.includes("trust-online"), personIds.join(", "));
+  assert.ok(bizIds.includes("biz-online") && !bizIds.includes("club-online") && !bizIds.includes("trust-online"), bizIds.join(", "));
+  const before = (await call("GET", "my/info")).json() as { products: { id: string }[] };
+  assert.ok(!before.products.some((p) => p.id === "trust-online" || p.id === "biz-online"));
+  for (const [cookie, product] of [[a, "biz-online"], [a, "trust-online"], [o, "club-online"], [o, "trust-online"]] as const) {
+    const r = await call("POST", "my/apply/text", { kind: "account", product, amount: 100_000, signName: "Test Signer" }, cookie);
+    assert.equal(r.statusCode, 400, r.body);
+    assert.match(r.json().error, /cannot open that kind of account online/);
+  }
+  const good = await call("POST", "my/apply/text", { kind: "account", product: "club-online", amount: 100_000, signName: "Test Signer" }, a);
+  assert.equal(good.statusCode, 200, good.body);
   await clean(b);
 });
 
@@ -784,7 +817,9 @@ test("round 3, 3: staff cannot say yes to their own application or review their 
   await b.pool.query("update staff set customer = $1 where id = 'teller'", [p.c]);
   try {
     await refused(b, "teller", "check.review", { check: check_ }, /your own money/);
-    await ok(b, "teller", "apply.take", { apply: applied.application });
+    // The application is the teller's own too: a colleague takes it up.
+    await refused(b, "teller", "apply.take", { apply: applied.application }, /your own money/);
+    await ok(b, "boss", "apply.take", { apply: applied.application });
     await refused(b, "teller", "apply.account", { apply: applied.application }, /your own money/);
   } finally { await b.pool.query("update staff set customer = null where id = 'teller'"); }
 });

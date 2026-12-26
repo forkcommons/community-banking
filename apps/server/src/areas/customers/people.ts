@@ -10,7 +10,11 @@ import type { Ctx } from "../../ledger.ts";
 import { notePaid } from "../../close.ts";
 import { hide, sha256 } from "../../secrets.ts";
 import { writeBankCheck } from "../cash/helpers.ts";
-import { addBlock, addDocument, addLetter, addTask, finishTask, liftBlock } from "../../shared.ts";
+import { addBlock, addDocument, addTask, finishTask, liftBlock } from "../../shared.ts";
+import { langOf, write } from "../letters/core.ts";
+
+/** The papers a family must bring, in Spanish, for the letter to a customer who chose Spanish. */
+const PAPER_ES: Record<string, string> = { "Death certificate": "Acta de defunción", "ID of each beneficiary": "identificación de cada beneficiario", "Court letter that names who handles the estate": "carta del tribunal que nombra a quien maneja la sucesión", "Tax number of the estate": "número de contribuyente de la sucesión" };
 import { nextNo, no } from "../../work.ts";
 import { accountsOf, by, customerOf, isDead, noOtherStop } from "./common.ts";
 import { guard } from "../../registry.ts";
@@ -139,18 +143,20 @@ export const peopleCommands = {
       if (await isDead(c.q, x.customer)) throw new RuleError("This death is written down already.");
       await c.q.query("insert into cust_death (customer, died, day, by_staff) values ($1,$2,$3,$4)", [x.customer, x.died, c.day, by(c)]);
       await c.q.query("update cust_actor set ended = $2, why_ended = 'Died' where ended is null and (customer = $1 or agent = $1)", [x.customer, c.day]);
-      const papers = new Set(["Death certificate"]), lines: string[] = [];
+      const papers = new Set(["Death certificate"]), lines: string[] = [], linesEs: string[] = [];
       for (const a of await accountsOf(c.q, x.customer)) {
         const joint = await living(c, a.id, "joint"), to = await living(c, a.id, "beneficiary");
-        if (joint.length) { lines.push(`Account ${a.id} is a joint account. It goes on for ${joint.map((p) => p.name).join(" and ")}.`); continue; }
+        if (joint.length) { lines.push(`Account ${a.id} is a joint account. It goes on for ${joint.map((p) => p.name).join(" and ")}.`); linesEs.push(`La cuenta ${a.id} es una cuenta conjunta. Sigue para ${joint.map((p) => p.name).join(" y ")}.`); continue; }
         const block = await addBlock(c, { deposit: a.id, way: "out", kind: "death", why: "The owner died. See the court orders page." });
         await c.q.query("insert into cust_order (deposit, kind, why, day, block, by_staff) values ($1,'death',$2,$3,$4,$5)", [a.id, `${who.name} died on ${x.died}.`, c.day, block, by(c)]);
-        if (to.length) { papers.add("ID of each beneficiary"); lines.push(`Account ${a.id} goes to the people named as beneficiaries: ${to.map((p) => p.name).join(" and ")}.`); }
-        else { papers.add("Court letter that names who handles the estate"); papers.add("Tax number of the estate"); lines.push(`Account ${a.id} belongs to the estate. The estate is all that the person leaves behind.`); }
+        if (to.length) { papers.add("ID of each beneficiary"); lines.push(`Account ${a.id} goes to the people named as beneficiaries: ${to.map((p) => p.name).join(" and ")}.`); linesEs.push(`La cuenta ${a.id} pasa a las personas nombradas como beneficiarias: ${to.map((p) => p.name).join(" y ")}.`); }
+        else { papers.add("Court letter that names who handles the estate"); papers.add("Tax number of the estate"); lines.push(`Account ${a.id} belongs to the estate. The estate is all that the person leaves behind.`); linesEs.push(`La cuenta ${a.id} pertenece a la sucesión. La sucesión es todo lo que deja la persona.`); }
       }
       for (const p of papers) await c.q.query("insert into cust_need (customer, text) values ($1,$2)", [x.customer, p]);
-      await addLetter(c, { customer: x.customer, about: x.customer, kind: "death", title: "To the family: what we need now", body: [
-        `We are sorry about the death of ${who.name}.`, ...lines, `Please bring these papers: ${[...papers].join("; ")}.`, "Until we have them, money cannot leave the accounts that are frozen."] });
+      const lang = await langOf(c.q, x.customer);
+      const paperList = [...papers].join("; "), paperListEs = [...papers].map((p) => PAPER_ES[p] ?? p).join("; ");
+      await write(c, ({ T, lang }) => ({ customer: x.customer, about: x.customer, kind: "death", title: T("To the family: what we need now", "A la familia: lo que necesitamos ahora"), body: [
+        T(`We are sorry about the death of ${who.name}.`, `Lamentamos el fallecimiento de ${who.name}.`), ...(lang === "es" ? linesEs : lines), T(`Please bring these papers: ${T(paperList, paperListEs)}.`, `Por favor, traiga estos documentos: ${T(paperList, paperListEs)}.`), T("Until we have them, money cannot leave the accounts that are frozen.", "Hasta que los tengamos, no puede salir dinero de las cuentas congeladas.")] }), lang);
       await addTask(c, { area: "customers", text: "Settle the accounts after a death", due: addBusinessDays(c.day, 30), who: "operations", page: "blocks", about: `death-${x.customer}` });
       await done(c, x.customer);
       return { customer: x.customer };
@@ -211,7 +217,8 @@ export const peopleCommands = {
       for (const [i, p] of to.entries()) {
         const check = parts[i]! > 0 ? await writeBankCheck(c, { amount: parts[i]!, payee: p.name, entry, about: `death-${d.customer}`, customer: d.customer }) : null;
         await c.q.query("insert into cust_payout values ($1,$2,$3,$4)", [x.deposit, p.id, parts[i], c.day]);
-        await addLetter(c, { customer: p.id, about: x.deposit, kind: "beneficiary", title: "Your part of an account", body: [`Dear ${p.name},`, `You were named to get money from account ${x.deposit} after its owner died. Your part is ${usd(parts[i]!)}.${check ? ` Bank check ${check} for this amount is enclosed. The check is pretend.` : " There is no check for an amount of zero."}`] });
+        const lang = await langOf(c.q, p.id);
+        await write(c, ({ T, es }) => ({ customer: p.id, about: x.deposit, kind: "beneficiary", title: T("Your part of an account", "Su parte de una cuenta"), body: [T(`Dear ${p.name},`, `Estimado/a ${p.name}:`), T(`You were named to get money from account ${x.deposit} after its owner died. Your part is ${usd(parts[i]!)}.${check ? ` Bank check ${check} for this amount is enclosed. The check is pretend.` : " There is no check for an amount of zero."}`, `Usted fue nombrado/a para recibir dinero de la cuenta ${x.deposit} después del fallecimiento de su dueño. Su parte es ${usd(parts[i]!)}.${check ? ` Se adjunta el cheque de banco ${check} por esta cantidad. El cheque es ficticio.` : " No hay cheque por una cantidad de cero."}`)] }), lang);
       }
       await done(c, d.customer);
       return { entry, paid: total };
