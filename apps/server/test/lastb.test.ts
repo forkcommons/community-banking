@@ -1,0 +1,503 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { after, before, test } from "node:test";
+import type { FastifyInstance } from "fastify";
+import { many, one } from "../src/db.ts";
+import type { Bank } from "../src/db.ts";
+import { totals, trial } from "../src/ledger.ts";
+import { buildServer } from "../src/server.ts";
+import { sha256 } from "../src/secrets.ts";
+import { buildReport, loadDefs, formFor } from "../src/areas/returns/form.ts";
+import * as form from "../src/areas/returns/form.ts";
+import { draftOf, quarterRead } from "../src/areas/returns/quarter.ts";
+import { parentRead, PARENT_FIELDS } from "../src/areas/returns/parent.ts";
+import { act, answer, bank, clean, customer, dayOf, deliver, loan, ok, open, refused, until } from "./helpers.ts";
+
+let b: Bank, cu: Bank, npo: Bank, city: Bank, app: FastifyInstance;
+const flowResult = async (x: Bank, from: string, to: string): Promise<number> => {
+  const rows = await many<{ code: string; total: number }>(x.pool, "select g.code, sum(l.amount)::bigint total from line l join entry e on e.id = l.entry join acct a on a.id = l.acct join gl g on g.code = a.gl where e.day >= $1 and e.day <= $2 and e.kind <> 'year-end' and (left(g.code, 1) = '4' or left(g.code, 1) = '5') group by g.code", [from, to]);
+  return -rows.filter((r) => r.code[0] === "4").reduce((n, r) => n + r.total, 0) - rows.filter((r) => r.code[0] === "5").reduce((n, r) => n + r.total, 0);
+};
+
+before(async () => {
+  b = await bank("lastb_bank", "bank", "2026-12-28");
+  const ann = await customer(b, "Last B Person", "person");
+  const chk = await open(b, ann, "checking", 2_000_000), sav = await open(b, ann, "savings", 5_000_000);
+  await open(b, ann, "cd12", 1_000_000);
+  const L = await loan(b, ann, { amount: 500_000, rate: "6", count: 24, purpose: "Car" });
+  await ok(b, "lender", "loan.fund", { loan: L, to: chk });
+  const biz = await customer(b, "Last B Bakery", "business");
+  const ba = await open(b, biz, "checking", 1_500_000);
+  const BL = await loan(b, biz, { amount: 3_000_000, rate: "7", count: 36, purpose: "Small business", dueDay: 10 });
+  await ok(b, "lender", "loan.fund", { loan: BL, to: ba });
+  assert.ok(chk && sav); await until(b, "2027-01-01");
+
+  cu = await bank("lastb_cu", "cu", "2026-12-28");
+  const mia = await customer(cu, "Last B Member", "person");
+  await open(cu, mia, "share", 1_000_000); await open(cu, mia, "checking", 500_000); await open(cu, mia, "cd12", 1_000_000);
+  const CL = await loan(cu, mia, { amount: 300_000, rate: "8", count: 24, purpose: "Car" });
+  await ok(cu, "lender", "loan.fund", { loan: CL, to: (await many<{ id: string }>(cu.pool, "select d.id from deposit d join product p on p.id = d.product where p.type = 'checking' limit 1"))[0]!.id });
+  await until(cu, "2027-01-01");
+
+  npo = await bank("lastb_npo", "npo", "2026-12-28"); npo.cfg.owner = "Last B Neighbors Fund (test)";
+  const nwho = await customer(npo, "Last B Neighbor", "person");
+  await open(npo, nwho, "savings", 1_000_000);
+  await until(npo, "2027-01-01");
+
+  city = await bank("lastb_city", "city", "2026-12-28");
+  const cityFund = await customer(city, "City of Last B", "government");
+  await open(city, cityFund, "savings", 1_000_000);
+  app = buildServer(new Map([["lastb_bank", b], ["lastb_npo", npo]]), { web: "/nowhere" });
+});
+after(async () => {
+  await app.close();
+  for (const x of [b, cu, npo, city]) { await clean(x); await x.pool.end(); }
+});
+
+test("the form files have the official schedules and every line has one source", () => {
+  const d051 = loadDefs("051"), d5300 = loadDefs("5300");
+  assert.deepEqual(d051.schedules.map((s) => s.id), ["RI", "RI-A", "RI-B", "RI-C", "RI-E", "RC", "RC-B", "RC-C", "RC-E", "RC-F", "RC-G", "RC-K", "RC-L", "RC-M", "RC-N", "RC-O", "RC-R", "RC-T", "SU"]);
+  assert.deepEqual(d5300.schedules.map((s) => s.id), ["Assets", "Liabilities", "Income", "A-1", "A-2", "A-3", "A-4", "A-5", "A-6", "A-7", "A-8", "B-1", "B-2", "B-3", "B-4", "C-1", "C-2", "C-3", "C-4", "C-5", "D", "E", "F", "G", "H", "I"]);
+  for (const form of ["051", "5300"] as const) {
+    const d = loadDefs(form), codes = d.schedules.flatMap((s) => s.lines.map((l) => l.code));
+    assert.equal(new Set(codes).size, codes.length, `duplicate code in ${form}`);
+    assert.ok(codes.length > (form === "051" ? 1300 : 1100), `${form} has ${codes.length} lines`);
+    for (const s of d.schedules) {
+      assert.ok(s.lines.length > 0, `${form} ${s.id} is empty`);
+      for (const l of s.lines) {
+        const okHow = l.how === "typed" || (l.how !== null && (l.how.startsWith("fn:") || l.how.startsWith("gl:"))) || (l.how === null && l.report === "zero");
+        assert.ok(okHow, `${form} ${l.code} has no source: ${String(l.how)}`);
+        if (l.report === "zero") { assert.equal(l.why, "we do not do this"); assert.ok(l.zeroRule && l.zeroRule.length > 10, `${form} ${l.code} zero needs a rule`); }
+        assert.ok(l.code && l.line && l.name.length > 2, `${form} line needs code, line and caption`);
+      }
+    }
+    assert.ok((d.validityChecks ?? []).length >= 20, `${form} official validity checks are data`);
+    assert.ok(d.source.includes("http") && (d.sendFormat?.accepted.length ?? 0) > 20 && (d.sendFormat?.missing.length ?? 0) > 20, `${form} source and send format are written`);
+  }
+  const c51 = d051.schedules.flatMap((s) => s.lines.map((l) => l.code));
+  for (const code of ["RCON 0081", "RCON 2170", "RIAD 4107", "RIAD 4340", "RIAD 3210", "RCON 2122", "RCON 2215", "RCON 3381", "RCON 3814", "RCON 6164", "RCON 1406", "RCON F236", "RCOA P742", "RCOA A223", "RCON B556", "RCON 3645", "RCON FT00", "RCON A345", "RIAD C013", "RCON JJ04"]) assert.ok(c51.includes(code), `051 is missing ${code}`);
+  const c53 = d5300.schedules.flatMap((s) => s.lines.map((l) => l.code));
+  for (const code of ["010", "025B", "013", "SH0013", "661A", "997", "041B", "396", "703A", "400P", "SH0018", "IN0001", "618A", "SL0015", "RL0016", "RB0112", "LQ0860"]) assert.ok(c53.includes(code), `5300 is missing ${code}`);
+  // Order: RC-1 starts with cash, then money at banks, then bonds; total assets comes after the parts.
+  const rc = d051.schedules.find((s) => s.id === "RC")!.lines.map((l) => l.code);
+  assert.ok(rc.indexOf("RCON 0081") < rc.indexOf("RCON 0071") && rc.indexOf("RCON 0071") < rc.indexOf("RCON JJ34") && rc.indexOf("RCON JJ34") < rc.indexOf("RCON 2170"));
+});
+
+test("the schedules add up with made-up data for a bank, a credit union and a nonprofit", async () => {
+  for (const x of [b, npo]) {
+    const day = await dayOf(x), rep = await buildReport(x.pool, x, day, "051", "2026-12-31");
+    const map = Object.fromEntries(rep.lines.map((l) => [l.code, l]));
+    const t = totals(await trial(x.pool));
+    assert.equal(rep.lines.length, loadDefs("051").schedules.reduce((n, s) => n + s.lines.length, 0));
+    assert.equal(map["RCON 2170"]!.value, t.assets);
+    assert.equal(map["RCON 3210"]!.value, t.ownersMoney);
+    assert.equal(map["RCON 2200"]!.value, t.deposits);
+    assert.equal(map["RCON 2122"]!.value, t.loans);
+    assert.equal(map["RCON B528"]!.value, t.loans);
+    assert.equal((map["RCON B528"]!.value ?? 0) - (map["RCON 3123"]!.value ?? 0), map["RCON B529"]!.value);
+    assert.equal((map["RIAD 4107"]!.value ?? 0) - (map["RIAD 4073"]!.value ?? 0), map["RIAD 4074"]!.value);
+    assert.equal(map["RIAD 4340"]!.value, await flowResult(x, "2026-01-01", "2026-12-31"));
+    assert.equal((map["RCON 2948"]!.value ?? 0) + (map["RCON G105"]!.value ?? 0), map["RCON 3300"]!.value);
+    assert.equal(map["RCON 3300"]!.value, map["RCON 2170"]!.value);
+    const checks = Object.fromEntries(rep.checks.map((c) => [c.id, c]));
+    for (const id of ["balance", "rc-c", "rc-b", "rc-e", "ri", "ri-bottom"]) assert.equal(checks[id]!.pass, true, `${id}: ${checks[id]!.text}`);
+    // No published data check may fail with these books.
+    for (const c of rep.checks.filter((k) => /^V-051-/.test(k.id))) assert.notEqual(c.pass, false, `${c.id} ${c.name}: ${c.text}`);
+    // Every schedule has its full set of lines for this institution.
+    for (const s of rep.schedules) assert.equal(rep.lines.filter((l) => l.schedule === s.id).length, loadDefs("051").schedules.find((x) => x.id === s.id)!.lines.length, `${s.id} lines`);
+  }
+  const day = await dayOf(cu), rep = await buildReport(cu.pool, cu, day, "5300", "2026-12-31");
+  const map = Object.fromEntries(rep.lines.map((l) => [l.code, l]));
+  const t = totals(await trial(cu.pool));
+  assert.equal(rep.lines.length, loadDefs("5300").schedules.reduce((n, s) => n + s.lines.length, 0));
+  assert.equal(map["010"]!.value, t.assets);
+  assert.equal(map["025B"]!.value, t.loans);
+  assert.equal(map["013"]!.value, t.deposits);
+  assert.equal(map["SH0013"]!.value, t.deposits);
+  assert.equal(map["018"]!.value, t.deposits);
+  assert.equal(map["997"]!.value, t.ownersMoney);
+  assert.equal(map["661A"]!.value, await flowResult(cu, "2026-01-01", "2026-12-31"));
+  const checks = Object.fromEntries(rep.checks.map((c) => [c.id, c]));
+  for (const id of ["balance", "loans-list", "shares", "shares-2", "shares-3", "liabilities", "income"]) assert.equal(checks[id]!.pass, true, `${id}: ${checks[id]!.text}`);
+  for (const c of rep.checks.filter((k) => /^V-5300-/.test(k.id))) assert.notEqual(c.pass, false, `${c.id} ${c.name}: ${c.text}`);
+  for (const s of rep.schedules) assert.equal(rep.lines.filter((l) => l.schedule === s.id).length, loadDefs("5300").schedules.find((x) => x.id === s.id)!.lines.length, `${s.id} lines`);
+  // The data checks are in the form file, not written one by one in code.
+  const src = readFileSync(new URL("../src/areas/returns/form.ts", import.meta.url), "utf8");
+  assert.ok(!src.includes("V-051-1"), "checks come from the data file");
+});
+
+test("a typed line is saved for the quarter with who and when; a worked line cannot be typed", async () => {
+  const day = await dayOf(b), period = "2026-12-31";
+  const def = loadDefs("051");
+  const typedLine = def.schedules.flatMap((s) => s.lines).find((l) => l.how === "typed" && schedOfCode(def, l.code) !== "RC-R")!;
+  const before = Object.fromEntries((await buildReport(b.pool, b, day, "051", period)).lines.map((l) => [l.code, l]));
+  assert.equal(before[typedLine.code]!.state, "unknown");
+  assert.equal(before[typedLine.code]!.why, "a person types it");
+  const saved = await ok<{ form: string; period: string; code: string; value: number; day: string; made_by: string }>(b, "office", "quarter.typed", { period, code: typedLine.code, value: "125.50" });
+  assert.equal(saved.form, "051"); assert.equal(saved.value, 12550); assert.equal(saved.made_by, "office"); assert.equal(saved.day, day);
+  const after = Object.fromEntries((await buildReport(b.pool, b, day, "051", period)).lines.map((l) => [l.code, l]));
+  assert.equal(after[typedLine.code]!.state, "filled");
+  assert.equal(after[typedLine.code]!.value, 12550);
+  assert.equal(after[typedLine.code]!.typed_by, "office");
+  assert.equal(after[typedLine.code]!.typed_day, day);
+  const row = await one<{ made_by: string; day: string }>(b.pool, "select made_by, day from quarter_typed where form = '051' and period = $1 and code = $2", [period, typedLine.code]);
+  assert.equal(row!.made_by, "office"); assert.equal(row!.day, day);
+  await refused(b, "office", "quarter.typed", { period, code: "RCON 2170", value: "5" }, /worked out from the books/);
+  await refused(b, "office", "quarter.typed", { period: "2027-01-31", code: typedLine.code, value: "5" }, /quarter/);
+  await refused(b, "office", "quarter.typed", { period: "2026-12-31", code: "NOT A CODE", value: "5" }, /not a line/);
+  // A credit union typed line works the same way.
+  const d53 = loadDefs("5300");
+  const tl = d53.schedules.flatMap((s) => s.lines).find((l) => l.code === "AS0007")!;
+  const cs = await ok<{ value: number }>(cu, "office", "quarter.typed", { period, code: tl.code, value: "42" });
+  assert.equal(cs.value, 4200); // money, kept in cents
+  assert.equal((await one<{ made_by: string }>(cu.pool, "select made_by from quarter_typed where form = '5300' and code = $1", [tl.code]))!.made_by, "office");
+});
+
+function schedOfCode(def: ReturnType<typeof loadDefs>, code: string): string {
+  return def.schedules.find((s) => s.lines.some((l) => l.code === code))?.id ?? "";
+}
+
+test("an ended quarter does not change after later books or after signing", async () => {
+  const eb = await bank("lastb_end", "bank", "2026-12-28");
+  try {
+    const who = await customer(eb, "End Quarter Person", "person");
+    await open(eb, who, "savings", 1_000_000);
+    await until(eb, "2027-01-01");
+    const period = "2026-12-31", day = await dayOf(eb);
+    const made = await ok<{ report: number; fingerprint: string }>(eb, "office", "quarter.make", { period });
+    const signedReq = await act(eb, "boss", "quarter.sign", { report: made.report, fingerprint: made.fingerprint });
+    assert.equal(signedReq.status, "waiting");
+    assert.equal((await answer(eb, "boss2", signedReq.key, true)).status, "done");
+    const fixed = await quarterRead(eb.pool, eb, day); assert.ok(fixed.view);
+    const assets = fixed.view.lines.find((l) => l.code === "RCON 2170")!.value!;
+    const line = fixed.view.lines.find((l) => l.how === "typed")!;
+    // A later book on the next day and a typed value for the same quarter do not change the signed report.
+    await open(eb, who, "checking", 7_000_000);
+    const day2 = await dayOf(eb);
+    await refused(eb, "office", "quarter.typed", { period, code: line.code, value: "10" }, /signed and cannot change/);
+    const again = await quarterRead(eb.pool, eb, day2); assert.ok(again.view);
+    assert.equal(again.view.lines.find((l) => l.code === "RCON 2170")!.value, assets);
+    const built = await buildReport(eb.pool, eb, day2, "051", period);
+    assert.equal(built.lines.find((l) => l.code === "RCON 2170")!.value, assets);
+    assert.equal((await one<{ lines: unknown[] }>(eb.pool, "select lines from quarter_report where id = $1", [made.report]))!.lines.length, fixed.view.lines.length);
+  } finally { await clean(eb); await eb.pool.end(); }
+});
+
+test("owner company forms list every item in form order, save typed fields with who and when, and a city bank has neither form", async () => {
+  const day = await dayOf(npo), p = await parentRead(npo.pool, npo, day) as {
+    forms: { id: string }[]; papers: Record<"Y-6" | "Y-9SP" | "Y-10", { period: string; rows: { label: string; value: string; source: string; code?: string; by?: string | null; day?: string | null }[]; checks?: { pass: boolean | null }[] }>;
+    parentFields: Record<"Y-6" | "Y-9SP" | "Y-10", { name: string }[]>; checks: Record<string, unknown[]>; cityBank?: boolean;
+  };
+  assert.deepEqual(p.forms.map((f) => f.id), ["Y-6", "Y-9SP", "Y-10"]);
+  for (const f of ["Y-6", "Y-9SP", "Y-10"] as const) {
+    assert.ok(PARENT_FIELDS[f].length >= (f === "Y-10" ? 250 : f === "Y-9SP" ? 120 : 60), `${f} item list is complete`);
+    assert.equal(p.papers[f].rows.length, PARENT_FIELDS[f].length, `${f} draft has every item`);
+    assert.equal(p.papers[f].rows[0]!.label, PARENT_FIELDS[f][0]!.label, `${f} draft is in form order`);
+  }
+  // Worked Y-9SP items come from the books; Y-6 cover name and report date come from the program.
+  const y9 = Object.fromEntries(p.papers["Y-9SP"].rows.filter((r) => r.code).map((r) => [r.code!, r]));
+  const t = totals(await trial(npo.pool));
+  assert.equal(y9["BHSP 3239"]!.source, "from the program");
+  // FR Y-9SP is in thousands of dollars.
+  assert.equal(y9["BHSP 3239"]!.value, Math.round(t.ownersMoney / 100_000).toLocaleString("en-US"));
+  assert.equal(y9["BHSP 8519"]!.source, "from the program");
+  assert.equal(p.papers["Y-9SP"].checks!.length, 14);
+  const y6 = Object.fromEntries(p.papers["Y-6"].rows.filter((r) => r.code).map((r) => [r.code!, r]));
+  assert.equal(y6["RSSD 9017"]!.value, "Last B Neighbors Fund (test)");
+  assert.equal(y6["RSSD 9999"]!.value, p.papers["Y-6"].period);
+  // Typed fields are saved for that period with who and when.
+  const field = "Report Item 2a PV67";
+  assert.ok(PARENT_FIELDS["Y-6"].some((f) => f.name === field));
+  await ok(npo, "office", "parent.fill", { form: "Y-6", period: p.papers["Y-6"].period, values: { [field]: "Yes" } });
+  const p2 = await parentRead(npo.pool, npo, day) as typeof p;
+  const row = p2.papers["Y-6"].rows.find((r) => r.label === PARENT_FIELDS["Y-6"].find((f) => f.name === field)!.label)!;
+  assert.equal(row.source, "typed by staff"); assert.equal(row.value, "Yes"); assert.equal(row.by, "office"); assert.equal(row.day, await dayOf(npo));
+  // A city owns its bank directly: no FR Y-6, no FR Y-9SP, no FR Y-10.
+  const cityP = await parentRead(city.pool, city, await dayOf(city)) as typeof p;
+  assert.equal(cityP.cityBank, true);
+  assert.equal(cityP.forms.length, 0);
+  for (const f of ["Y-6", "Y-9SP", "Y-10"] as const) assert.equal(cityP.papers[f].rows.length, 0);
+});
+
+test("the report and owner pages open with the full line lists and the typed line command", async () => {
+  const session = async (staff: string): Promise<string> => { const t = randomUUID(); await b.pool.query("insert into session (token_hash, staff, expires) values ($1, $2, now() + interval '5 minutes')", [sha256(t), staff]); return `cb_lastb_bank=${t}`; };
+  const office = await session("office");
+  const q = await app.inject({ url: "/api/lastb_bank/returns/quarter", headers: { cookie: office } });
+  assert.equal(q.statusCode, 200, q.body);
+  const qd = q.json() as { officialChecks: number; report: { lines: unknown[]; schedules: { id: string }[] }; period: string };
+  assert.equal(qd.officialChecks, 24);
+  assert.ok(qd.report.lines.length > 1300);
+  assert.equal(qd.period, "2026-12-31");
+  const p = await app.inject({ url: "/api/lastb_bank/returns/parent", headers: { cookie: office } });
+  assert.equal(p.statusCode, 200, p.body);
+  const pd = p.json() as { papers: { "Y-6": { rows: unknown[] }; "Y-9SP": { rows: unknown[] }; "Y-10": { rows: unknown[] } }; parentFields: Record<string, unknown[]> };
+  assert.ok(pd.papers["Y-6"].rows.length >= 60 && pd.papers["Y-9SP"].rows.length >= 120 && pd.papers["Y-10"].rows.length >= 250);
+  // The screen must have the new command in its action list.
+  const webActions = readFileSync(new URL("../../web/src/areas/returns.tsx", import.meta.url), "utf8");
+  assert.ok(webActions.includes("quarter.typed") && webActions.includes("Still to type") && webActions.includes("Search by code"));
+});
+
+// ---- The review findings, one test each. ----
+interface PPaper { period: string; filed?: { day: string }; rows: { label: string; value: string; source: string; code?: string; name?: string; by?: string | null }[]; checks: { id: string; pass: boolean | null }[] }
+type PData = { papers: Record<"Y-6" | "Y-9SP" | "Y-10", PPaper> };
+const owner = async (x: Bank, period?: string): Promise<PData> => await (parentRead as (...args: unknown[]) => Promise<unknown>)(x.pool, x, await dayOf(x), period) as PData;
+const lineOf = (rep: { lines: { code: string; value: number | null; text?: string | null; state: string; unit: string; typed_by?: string | null }[] }, code: string) => rep.lines.find((l) => l.code === code)!;
+const report = async (x: Bank, form: "051" | "5300" = "051") => buildReport(x.pool, x, await dayOf(x), form, "2026-12-31");
+const src = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
+const csvOf = async (x: Bank, id: number): Promise<string> => (await draftOf(x.pool, id))!;
+const sign = async (x: Bank, id: number, fingerprint: string): Promise<void> => {
+  const o = await act(x, "boss", "quarter.sign", { report: id, fingerprint });
+  assert.equal(o.status, "waiting", o.error ?? "");
+  assert.equal((await answer(x, "boss2", o.key, true)).status, "done");
+};
+async function fresh(id: string, run: (x: Bank, who: string) => Promise<void>): Promise<void> {
+  const x = await bank(id, "bank", "2026-12-28");
+  try {
+    const who = await customer(x, "Finding Person", "person");
+    await open(x, who, "savings", 3_000_000);
+    await run(x, who);
+    await clean(x);
+  } finally { await x.pool.end(); }
+}
+
+test("1 and 10: the form belongs to the line shown; a typed value can be corrected and cleared, and old values stay", async () => {
+  // The screen: the form is made again for each line and value, and it offers lines that have a value too.
+  const web = src("../../web/src/areas/returns.tsx");
+  assert.match(web, /const key = `\$\{period\} \$\{line\.code\} \$\{inputOf\(line\)\}`/);
+  assert.match(web, /<Act key=\{key\} type="quarter\.typed"/);
+  assert.match(web, /\[\.\.\.toType, \.\.\.typedHere\.filter/);
+  const period = "2026-12-31", code = "RIAD 4012";
+  await ok(b, "office", "quarter.typed", { period, code, value: "10" });
+  await ok(b, "office", "quarter.typed", { period, code, value: "20" });
+  assert.equal(lineOf(await report(b), code).value, 2000);
+  await ok(b, "office", "quarter.typed", { period, code, value: "" });
+  const l = lineOf(await report(b), code) as unknown as { state: string; history: { value: number }[] };
+  assert.equal(l.state, "unknown");
+  assert.deepEqual(l.history.map((h) => h.value), [2000, 1000]);
+});
+
+test("2 and 3: signing works out the draft again; an amended draft is open for typing; signed versions stay", async () => {
+  await fresh("lastb_sign", async (x) => {
+    await until(x, "2027-01-01");
+    const period = "2026-12-31", code = "RIAD 4012";
+    const made = await ok<{ report: number; fingerprint: string }>(x, "office", "quarter.make", { period });
+    await ok(x, "office", "quarter.typed", { period, code, value: "7000" });
+    await refused(x, "boss", "quarter.sign", { report: made.report, fingerprint: made.fingerprint }, /out of date.*RIAD 4012/);
+    const again = await ok<{ report: number; fingerprint: string }>(x, "office", "quarter.make", { period });
+    await sign(x, again.report, again.fingerprint);
+    assert.match(await csvOf(x, again.report), /RIAD 4012,"?7"?,/);
+    const v2 = await ok<{ report: number; version: number; fingerprint: string }>(x, "office", "quarter.make", { period });
+    assert.equal(v2.version, 2);
+    await ok(x, "office", "quarter.typed", { period, code, value: "9000" });
+    assert.match(await csvOf(x, again.report), /RIAD 4012,"?7"?,/);
+    const v2b = await ok<{ report: number; fingerprint: string }>(x, "office", "quarter.make", { period });
+    await sign(x, v2b.report, v2b.fingerprint);
+    assert.match(await csvOf(x, v2.report), /RIAD 4012,"?9"?,/);
+    await refused(x, "office", "quarter.typed", { period, code, value: "1" }, /signed and cannot change/);
+  });
+});
+
+test("4: every field of each owner form has its own name", async () => {
+  for (const f of ["Y-6", "Y-9SP", "Y-10"] as const) assert.equal(new Set(PARENT_FIELDS[f].map((x) => x.name)).size, PARENT_FIELDS[f].length, f);
+  const period = (await owner(npo)).papers["Y-9SP"].period, cfo = PARENT_FIELDS["Y-9SP"].find((f) => f.code === "BHSP C490")!.name;
+  await ok(npo, "office", "parent.fill", { form: "Y-9SP", period, values: { [cfo]: "Made Up Officer" } });
+  assert.equal((await owner(npo)).papers["Y-9SP"].rows.filter((r) => r.value === "Made Up Officer").length, 1);
+});
+
+test("5: each line has a kind, is typed in that kind and is sent in that kind", async () => {
+  const all = [...loadDefs("051").schedules.flatMap((s) => s.lines), ...loadDefs("5300").schedules.flatMap((s) => s.lines)];
+  const unit = (code: string): string | undefined => all.find((l) => l.code === code)!.unit as string | undefined;
+  assert.deepEqual(["RIAD 4150", "RCON 8678", "RCON FT00", "TEXT 4087", "RCOA 7204", "876", "LR0001", "NW0001", "966"].map(unit), ["count", "date", "yesno", "text", "percent", "text", "yesno", "date", "count"]);
+  await fresh("lastb_kind", async (x) => {
+    await until(x, "2027-01-01");
+    const period = "2026-12-31";
+    for (const [code, value] of [["RIAD 4150", "150"], ["RCON 8678", "2026-12-31"], ["RCON FT00", "no"], ["TEXT 4087", "www.example.test"]]) await ok(x, "office", "quarter.typed", { period, code, value });
+    await refused(x, "office", "quarter.typed", { period, code: "RIAD 4150", value: "1.5" }, /whole number/);
+    await refused(x, "office", "quarter.typed", { period, code: "RCON 8678", value: "2026-02-30" }, /date/);
+    await refused(x, "office", "quarter.typed", { period, code: "RCON FT00", value: "maybe" }, /yes or no/);
+    const made = await ok<{ report: number }>(x, "office", "quarter.make", { period });
+    const csv = await csvOf(x, made.report);
+    for (const want of [/RIAD 4150,"?150"?,"?count/, /RCON 8678,"?2026-12-31"?,"?date/, /RCON FT00,"?0"?,"?yes\/no/, /TEXT 4087,"?www\.example\.test"?,"?text/]) assert.match(csv, want);
+  });
+});
+
+test("6: bonds to sell, pledged bonds and the allowance are worked out from the books", async () => {
+  await fresh("lastb_bond", async (x) => {
+    const buy = async (bookName: string, amount: number): Promise<string> => (await ok<{ bond: string }>(x, "boss", "bond.buy", { issuer: "United States (made up)", what: "Note", safe: true, amount, rate: "4", matures: "2029-12-31", book: bookName })).bond;
+    const hold = await buy("hold", 1_000_000), sale = await buy("sale", 2_000_000);
+    await ok(x, "boss", "bond.pledge", { bond: hold, to: "public" });
+    await until(x, "2027-01-01");
+    const rep = await report(x), v = (c: string): number => lineOf(rep, c).value!;
+    assert.ok(sale);
+    assert.equal(v("RCON JJ34"), 1_000_000);
+    assert.equal(v("RCON 1754"), 1_000_000);
+    assert.ok(v("RCON 1772") >= 1_900_000 && v("RCON 1773") > 0);
+    assert.equal(v("RCOA B530"), v("RCON 1773") - v("RCON 1772"));
+    assert.equal(v("RCON 0416"), 1_000_000);
+    assert.equal(v("RCON 3300"), v("RCON 2170"));
+    for (const c of rep.checks.filter((k) => ["balance", "rc-b", "rc-assets", "rc-liab-eq"].includes(k.id))) assert.notEqual(c.pass, false, `${c.id}: ${c.text}`);
+  });
+  // Every "we do not do this" says its own reason.
+  for (const form of ["051", "5300"] as const) {
+    const reasons = new Set(loadDefs(form).schedules.flatMap((s) => s.lines).filter((l) => l.report === "zero").map((l) => l.zeroRule));
+    assert.ok(reasons.size > 10, `${form} has ${reasons.size} reasons`);
+  }
+  for (const code of ["RCON 1773", "RCON 0416", "RCON B539", "AS0067", "AS0048", "008"]) assert.notEqual([...loadDefs("051").schedules, ...loadDefs("5300").schedules].flatMap((s) => s.lines).find((l) => l.code === code)!.report, "zero", code);
+});
+
+test("7, 12 and 14: the sums of the forms can come out, and FR Y-9SP is in thousands", async () => {
+  const fields = PARENT_FIELDS["Y-9SP"], name = (code: string): string => fields.find((f) => f.code === code)!.name;
+  const period = (await owner(npo)).papers["Y-9SP"].period;
+  let paper = (await owner(npo)).papers["Y-9SP"];
+  const value = (code: string): number => Number(paper.rows.find((r) => r.code === code)!.value.replace(/,/g, ""));
+  const income = value("BHSP 3156"); // SI 13.a, the bank's result
+  assert.equal(value("BHSP 3239"), Math.round(totals(await trial(npo.pool)).ownersMoney / 100_000));
+  // Items 5 and 14 are totals of the form. A person types them, and then every income sum comes out.
+  const values: Record<string, string> = {};
+  for (const c of ["0508", "2111", "0523", "0530", "0206", "1283", "0447", "4000", "4073", "4093", "4130", "HT69", "HT70", "4250", "FT28", "4302", "0496", "2112", "3513"]) values[name(`BHSP ${c}`)] = "0";
+  values[name("BHSP 4340")] = String(income);
+  await ok(npo, "office", "parent.fill", { form: "Y-9SP", period, values });
+  paper = (await owner(npo)).papers["Y-9SP"];
+  for (const id of ["Y9-V-1", "Y9-V-2", "Y9-V-3", "Y9-V-4", "Y9-V-5", "Y9-V-6"]) assert.equal(paper.checks.find((c) => c.id === id)!.pass, true, id);
+  // A split typed by a person is not counted again in the worked "other" line.
+  await fresh("lastb_split", async (x) => {
+    await until(x, "2027-01-01");
+    const before = lineOf(await report(x), "RIAD B497").value!;
+    await ok(x, "office", "quarter.typed", { period: "2026-12-31", code: "RIAD 4070", value: "12" });
+    const rep = await report(x);
+    assert.equal(lineOf(rep, "RIAD B497").value, before - 1200);
+  });
+});
+
+test("8: every caption is the full one from the dictionary and no line is a page heading", () => {
+  const lines = loadDefs("051").schedules.flatMap((s) => s.lines);
+  assert.equal(lines.filter((l) => / row \d/.test(l.line)).length, 0);
+  assert.ok(!lines.some((l) => l.code === "RCON 1250"));
+  assert.match(lines.find((l) => l.code === "RCON HT52")!.name, /exclud[a-z]* mortgage/i);
+  assert.equal(lines.filter((l) => /\.{4}|^TEXT$|^Transactions\)|^[a-z]/.test(l.name)).length, 0);
+});
+
+test("9: who and when change only on the changed field, and a worked field cannot be typed", async () => {
+  const period = (await owner(npo)).papers["Y-6"].period, [f1, f2] = PARENT_FIELDS["Y-6"].filter((f) => f.code.startsWith("FDHC")).map((f) => f.name) as [string, string];
+  await ok(npo, "office", "parent.fill", { form: "Y-6", period, values: { [f1]: "first" } });
+  await ok(npo, "watch", "parent.fill", { form: "Y-6", period, values: { [f1]: "first", [f2]: "second" } });
+  const rows = (await owner(npo)).papers["Y-6"].rows, by = (v: string): string | null | undefined => rows.find((r) => r.value === v)!.by;
+  assert.equal(by("first"), "office"); assert.equal(by("second"), "watch");
+  const worked = PARENT_FIELDS["Y-6"].find((f) => f.code === "RSSD 9017")!.name;
+  await refused(npo, "office", "parent.fill", { form: "Y-6", period, values: { [worked]: "Other" } }, /cannot be typed/);
+});
+
+test("11: a past paper uses that day's books and does not change after it is marked as filed", async () => {
+  await fresh("lastb_filed", async (x, who) => {
+    await until(x, "2027-01-01");
+    const period = "2026-12-31", cash = (p: PData): string => p.papers["Y-9SP"].rows.find((r) => r.code === "BHSP 8519")!.value;
+    const atEnd = cash(await owner(x, period));
+    await open(x, who, "checking", 50_000_000);
+    assert.equal(cash(await owner(x, period)), atEnd);
+    await ok(x, "office", "parent.send", { form: "Y-9SP", period });
+    await refused(x, "office", "parent.send", { form: "Y-9SP", period }, /already/);
+    const field = PARENT_FIELDS["Y-9SP"].find((f) => f.code === "BHSP C490")!.name;
+    await refused(x, "office", "parent.fill", { form: "Y-9SP", period, values: { [field]: "Late" } }, /does not change/);
+    const p = await owner(x, period);
+    assert.ok(p.papers["Y-9SP"].filed); assert.equal(cash(p), atEnd);
+    await refused(x, "office", "parent.send", { form: "Y-9SP", period: "2027-06-30" }, /after its period ends/);
+  });
+});
+
+test("13: a city bank can fill none of the owner company forms", async () => {
+  await refused(city, "office", "parent.fill", { form: "Y-6", period: "2026-12-31", values: {} }, /city-owned/);
+  await refused(city, "office", "parent.event", { kind: "other", name: "Change", day: await dayOf(city) }, /city-owned/);
+  assert.match(src("../../web/src/areas/returns.tsx"), /d\.cityBank \? null/);
+});
+
+test("15: every check that is data passes on right data and fails on wrong data", () => {
+  const run = (form as unknown as { dataChecks: (f: string, m: object) => { id: string; pass: boolean | null }[] }).dataChecks;
+  const codesIn = (e: string): [number, string][] => e.split(/\s+([+-])\s+/).reduce<[number, string][]>((out, p, i, all) => (i % 2 ? out : [...out, [all[i - 1] === "-" ? -1 : 1, p.trim()]]), []);
+  for (const f of ["051", "5300"] as const) for (const c of loadDefs(f).validityChecks!) {
+    const map: Record<string, { value: number; state: "filled" }> = {}, set = (code: string, value: number): void => { map[code] = { value, state: "filled" }; };
+    let target: string;
+    if (c.kind === "sum" || c.kind === "formula") {
+      const terms: [number, string][] = c.kind === "sum" ? c.parts!.map((p) => [1, p]) : codesIn(c.expression!);
+      terms.forEach(([, code]) => set(code, 100));
+      set(c.total!, terms.reduce((n, [sign]) => n + sign * 100, 0)); target = c.total!;
+    } else { set(c.left!, 100); set(c.right!, 100); target = c.left!; }
+    const pass = (): boolean | null => run(f, map).find((r) => r.id === c.id)!.pass;
+    assert.equal(pass(), true, `${c.id} right data`);
+    set(target, map[target]!.value + 1);
+    assert.equal(pass(), false, `${c.id} wrong data`);
+  }
+});
+
+/** The lines of RC-C that add up to its total, item 12. 2123 (unearned income) is taken off. */
+const RC_C = ["RCON F158", "RCON F159", "RCON 1420", "RCON 1797", "RCON 5367", "RCON 5368", "RCON 1460", "RCON F160", "RCON F161", "RCON 1288", "RCON 1590", "RCON 1766", "RCON B538", "RCON B539", "RCON K137", "RCON K207", "RCON 2107", "RCON J454", "RCON J464", "RCON 2165"];
+
+test("credit lines in use land on their loan line, and every data check passes", async () => {
+  const names = [{ id: "rcl", name: "Lead" }, { id: "rcu", name: "Union" }];
+  const [lead, union] = await Promise.all([bank("rcl", "bank", "2026-12-28", [names[1]!]), bank("rcu", "cu", "2026-12-28", [names[0]!])]);
+  lead.id = "rcl"; union.id = "rcu";
+  const banks = new Map([["rcl", lead], ["rcu", union]]);
+  const made = async (x: Bank, f: "051" | "5300") => buildReport(x.pool, x, await dayOf(x), f, "2027-03-31");
+  try {
+    const idx = new Map<Bank, string>();
+    for (const x of [lead, union]) {
+      const who = await customer(x, "Line Person", "person"), shop = await customer(x, "Line Shop", "business");
+      if (x.cfg.kind === "cu") for (const c of [who, shop]) await open(x, c, "share", 500);
+      const chk = await open(x, who, "checking", 100_000), to = await open(x, shop, "checking", 100_000);
+      idx.set(x, (await ok<{ index: string }>(x, "lender", "index.add", { name: "Home rate", source: "Made up" })).index);
+      await ok(x, "office", "index.value", { index: idx.get(x)!, day: "2026-12-28", value: "6" });
+      const use = async (ask: object, amount: number, into: string): Promise<void> => {
+        const line = (await ok<{ line: string }>(x, "lender", "line.ask", ask)).line;
+        await ok(x, "boss", "line.decide", { line, yes: true });
+        await ok(x, "teller", "line.draw", { line, amount, to: into });
+      };
+      await use({ customer: who, kind: "home", purpose: "Repairs", limit: 1_000_000, index: idx.get(x)!, margin: "0.5", maxRate: "12", months: 120, drawMonths: 60 }, 300_000, chk);
+      await use({ customer: shop, kind: "business", purpose: "Stock", limit: 1_000_000, rate: "7.3", months: 12 }, 200_000, to);
+      await use({ customer: who, kind: "overdraft", purpose: "Cover", limit: 500_000, rate: "14", months: 24, deposit: chk }, 40_000, chk);
+    }
+    const c = await customer(lead, "Shared Shop", "business"), acct = await open(lead, c, "checking", 100_000);
+    const shared = await loan(lead, c, { purpose: "Business", amount: 3_000_000, parts: [{ lender: "rcu", amount: 1_000_000 }] });
+    await deliver(banks);
+    await ok(union, "boss", "part.answer", { part: (await one<{ id: string }>(union.pool, "select id from bought"))!.id, yes: true });
+    await deliver(banks);
+    await ok(lead, "lender", "loan.fund", { loan: shared, to: acct });
+    await deliver(banks);
+    // The credit union works out money for bad loans the CECL way, as the practice one does.
+    await ok(union, "boss", "cecl.method", { method: "cecl" });
+    // The second quarter end of these books, so that the end of last year is known.
+    for (const x of [lead, union]) await until(x, "2027-04-01");
+    await deliver(banks);
+    for (const [x, f] of [[lead, "051"], [union, "5300"]] as const) {
+      // What the books cannot say, a person types. Here there is none of it.
+      for (const def of loadDefs(f).validityChecks!) {
+        const rep = await made(x, f);
+        for (const code of [def.total, def.left, def.right, ...(def.parts ?? []), ...(def.expression?.split(/\s+[+-]\s+/) ?? [])]) {
+          const l = code ? rep.lines.find((r) => r.code === code.trim()) : undefined;
+          if (l && l.how === "typed" && l.state === "unknown") await ok(x, "office", "quarter.typed", { period: "2027-03-31", code: l.code, value: "0" });
+        }
+      }
+      const rep = await made(x, f), map = Object.fromEntries(rep.lines.map((l) => [l.code, l]));
+      const failed = form.dataChecks(f, map).filter((r) => r.pass !== true).map((r) => `${r.id} ${r.pass} ${r.text}`);
+      assert.deepEqual(failed, [], `${f} data checks`);
+      assert.deepEqual(rep.checks.filter((k) => k.pass === false).map((k) => `${k.id}: ${k.text}`), [], `${f} checks`);
+      const v = (code: string): number => lineOf(rep, code).value ?? 0;
+      const inUse = async (kind: string): Promise<number> => (await one<{ n: number }>(x.pool, "select coalesce(sum((state->>'principal')::bigint), 0)::bigint n from credit_line where kind = $1", [kind]))!.n;
+      const [home, business, cover] = [await inUse("home"), await inUse("business"), await inUse("overdraft")];
+      const owed = async (sql: string): Promise<number> => (await one<{ n: number }>(x.pool, sql))!.n;
+      assert.ok(home > 0 && business > 0 && cover > 0, "all three lines are in use");
+      if (f === "051") {
+        assert.equal(RC_C.reduce((n, code) => n + v(code), 0) - v("RCON 2123"), v("RCON 2122"), "the loans in RC-C add up to its total");
+        assert.equal(v("RCON 2122"), v("RCON B528"), "RC-C agrees with the balance sheet");
+        const commercial = await owed("select coalesce(sum(balance), 0)::bigint n from acct where gl in ('1200', '1205')");
+        assert.deepEqual([v("RCON 1797"), v("RCON 1766"), v("RCON B539")], [home, business + commercial, cover]);
+      } else {
+        // A home equity line stands behind a first mortgage; the business line and the part we bought are commercial.
+        const part = await owed("select coalesce(sum(balance), 0)::bigint n from acct where gl = '1210'");
+        assert.deepEqual([v("703A"), v("386A"), v("400P"), v("397")], [0, home, business + part, cover]);
+        assert.equal(v("025B1"), home + business + cover + part);
+        assert.ok(v("AS0048") > 0, "there is money set aside, which the assets check must take off");
+      }
+    }
+    for (const x of [lead, union]) await clean(x);
+  } finally { for (const x of [lead, union]) await x.pool.end(); }
+});

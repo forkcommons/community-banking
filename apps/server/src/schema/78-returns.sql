@@ -25,6 +25,19 @@ begin
 end $$;
 create trigger quarter_report_frozen before update or delete on quarter_report for each row execute function returns_frozen();
 
+-- A value that staff type for one line of a quarterly report and one quarter. The line is not worked out from the books.
+create table quarter_typed (
+  id bigint generated always as identity primary key,
+  form text not null check (form in ('051', '5300')),
+  period date not null,
+  code text not null,
+  -- Money in cents, yes as 1 and no as 0, else the text. Empty means cleared. A new value is a new row, so older ones stay.
+  value text not null,
+  day date not null,
+  made_by text not null references staff
+);
+create index on quarter_typed (form, period, code, id);
+
 -- A service that helps the community (a class, a branch, advice). It belongs to our public file.
 create table community_service (
   id bigint generated always as identity primary key,
@@ -74,12 +87,24 @@ create table parent_event (
 );
 
 -- Values that staff typed for the owner company's Federal Reserve forms (FR Y-6, FR Y-9SP, FR Y-10).
-create table parent_form (
+create table parent_typed (
+  id bigint generated always as identity primary key,
   form text not null check (form in ('Y-6', 'Y-9SP', 'Y-10')),
   period text not null,
-  values jsonb not null default '{}',
+  field text not null,
+  -- Empty means cleared. A new value is a new row, so older ones stay.
+  value text not null,
+  day date not null,
+  made_by text references staff
+);
+create index on parent_typed (form, period, field, id);
+-- A paper that was marked as filed is kept as it was on that day.
+create table parent_filed (
+  form text not null check (form in ('Y-6', 'Y-9SP')),
+  period date not null,
   day date not null,
   made_by text references staff,
+  paper jsonb not null,
   primary key (form, period)
 );
 

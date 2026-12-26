@@ -1,0 +1,4393 @@
+{
+ "source": "FR Y-6 (December 2024) from https://www.federalreserve.gov/apps/reportingforms/Report/Index/FR_Y-6, FR Y-9SP (December 2024) and instructions from https://www.federalreserve.gov/apps/reportingforms/Report/Index/FR_Y-9SP, FR Y-10 (April 2026) and instructions from https://www.federalreserve.gov/apps/reportingforms/Report/Index/FR_Y-10. All opened December 26, 2026. Items were read from the form PDFs with pdftotext; FR Y-9SP validity checks are from the Validity (V) Edits checklist in the FR Y-9SP instructions effective December 31, 2025.",
+ "forms": {
+  "Y-6": {
+   "title": "Form FR Y-6: Annual Report of Holding Companies",
+   "source": "FR Y-6 form PDF (7 pages), December 2024, Federal Reserve Board.",
+   "items": [
+    {
+     "schedule": "cover",
+     "item": "9999",
+     "code": "RSSD 9999",
+     "label": "Date of Report (top-tier holding company fiscal year-end)",
+     "how": "worked",
+     "worked": "worked-date",
+     "key": "cover 9999"
+    },
+    {
+     "schedule": "cover",
+     "item": "9017",
+     "code": "RSSD 9017",
+     "label": "Legal Title of Holding Company",
+     "how": "worked",
+     "worked": "worked-owner",
+     "key": "cover 9017"
+    },
+    {
+     "schedule": "cover",
+     "item": "9110",
+     "code": "RSSD 9110",
+     "label": "Mailing Address of the Holding Company, Street / P.O. Box",
+     "how": "typed",
+     "worked": null,
+     "key": "cover 9110"
+    },
+    {
+     "schedule": "cover",
+     "item": "F206",
+     "code": "RSSD F206",
+     "label": "City of Holding Company",
+     "how": "typed",
+     "worked": null,
+     "key": "cover F206"
+    },
+    {
+     "schedule": "cover",
+     "item": "F207",
+     "code": "RSSD F207",
+     "label": "State of Holding Company",
+     "how": "typed",
+     "worked": null,
+     "key": "cover F207"
+    },
+    {
+     "schedule": "cover",
+     "item": "F208",
+     "code": "RSSD F208",
+     "label": "Zip Code of Holding Company",
+     "how": "typed",
+     "worked": null,
+     "key": "cover F208"
+    },
+    {
+     "schedule": "cover",
+     "item": "9028",
+     "code": "RSSD 9028",
+     "label": "Physical Location if different from mailing address",
+     "how": "typed",
+     "worked": null,
+     "key": "cover 9028"
+    },
+    {
+     "schedule": "cover",
+     "item": "9130",
+     "code": "RSSD 9130",
+     "label": "City of Physical Location",
+     "how": "typed",
+     "worked": null,
+     "key": "cover 9130"
+    },
+    {
+     "schedule": "cover",
+     "item": "9200",
+     "code": "RSSD 9200",
+     "label": "State of Physical Location",
+     "how": "typed",
+     "worked": null,
+     "key": "cover 9200"
+    },
+    {
+     "schedule": "cover",
+     "item": "9220",
+     "code": "RSSD 9220",
+     "label": "Zip Code of Physical Location",
+     "how": "typed",
+     "worked": null,
+     "key": "cover 9220"
+    },
+    {
+     "schedule": "cover",
+     "item": "8901",
+     "code": "FDHC 8901",
+     "label": "Name of Person to Whom Questions Should Be Directed",
+     "how": "typed",
+     "worked": null,
+     "key": "cover 8901"
+    },
+    {
+     "schedule": "cover",
+     "item": "C496",
+     "code": "FDHC C496",
+     "label": "Title of Contact Person",
+     "how": "typed",
+     "worked": null,
+     "key": "cover C496"
+    },
+    {
+     "schedule": "cover",
+     "item": "8902",
+     "code": "FDHC 8902",
+     "label": "Area Code / Phone Number / Extension of Contact",
+     "how": "typed",
+     "worked": null,
+     "key": "cover 8902"
+    },
+    {
+     "schedule": "cover",
+     "item": "9116",
+     "code": "FDHC 9116",
+     "label": "Area Code / FAX Number of Contact",
+     "how": "typed",
+     "worked": null,
+     "key": "cover 9116"
+    },
+    {
+     "schedule": "cover",
+     "item": "4086",
+     "code": "FDHC 4086",
+     "label": "E-mail Address of Contact",
+     "how": "typed",
+     "worked": null,
+     "key": "cover 4086"
+    },
+    {
+     "schedule": "cover",
+     "item": "4087",
+     "code": "FDHC 4087",
+     "label": "Address (URL) for Holding Company Web Page",
+     "how": "typed",
+     "worked": null,
+     "key": "cover 4087"
+    },
+    {
+     "schedule": "cover",
+     "item": "C490",
+     "code": "FDHC C490",
+     "label": "Name of Holding Company Director and Official",
+     "how": "typed",
+     "worked": null,
+     "key": "cover C490"
+    },
+    {
+     "schedule": "cover",
+     "item": "C491",
+     "code": "FDHC C491",
+     "label": "Title of Holding Company Director and Official",
+     "how": "typed",
+     "worked": null,
+     "key": "cover C491"
+    },
+    {
+     "schedule": "cover",
+     "item": "H321",
+     "code": "FDHC H321",
+     "label": "Signature of Holding Company Director and Official",
+     "how": "typed",
+     "worked": null,
+     "key": "cover H321"
+    },
+    {
+     "schedule": "cover",
+     "item": "J196",
+     "code": "FDHC J196",
+     "label": "Date of Signature",
+     "how": "typed",
+     "worked": null,
+     "key": "cover J196"
+    },
+    {
+     "schedule": "cover",
+     "item": "C447",
+     "code": "FDHC C447",
+     "label": "Is confidential treatment requested? (0=No, 1=Yes)",
+     "how": "typed",
+     "worked": null,
+     "key": "cover C447"
+    },
+    {
+     "schedule": "cover",
+     "item": "KY38",
+     "code": "FDHC KY38",
+     "label": "Confidential treatment justification letter (1=with report, 2=separate)",
+     "how": "typed",
+     "worked": null,
+     "key": "cover KY38"
+    },
+    {
+     "schedule": "Report Item 1",
+     "item": "PV65",
+     "code": "FDHC PV65",
+     "label": "Status of Annual Report to Shareholders (included / separate cover / not prepared)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 1 PV65"
+    },
+    {
+     "schedule": "Checklist",
+     "item": "PV66",
+     "code": "FDHC PV66",
+     "label": "Did the holding company have changes to any reportable FR Y-6 items (2a, 2b, 3, or 4) from the prior year? (Yes/No)",
+     "how": "typed",
+     "worked": null,
+     "key": "Checklist PV66"
+    },
+    {
+     "schedule": "Report Item 2a",
+     "item": "PV67",
+     "code": "FDHC PV67",
+     "label": "Organization Chart: yes or no; attach the chart and report changes",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 2a PV67"
+    },
+    {
+     "schedule": "Report Item 2b",
+     "item": "PV68",
+     "code": "FDHC PV68",
+     "label": "Domestic Branch Listing: yes or no; attach the listing and report changes",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 2b PV68"
+    },
+    {
+     "schedule": "Report Item 3",
+     "item": "PV69",
+     "code": "FDHC PV69",
+     "label": "Securities Holders: yes or no; complete Report Item 3 if yes",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3 PV69"
+    },
+    {
+     "schedule": "Report Item 4",
+     "item": "PV70",
+     "code": "FDHC PV70",
+     "label": "Insiders: yes or no; complete Report Item 4 if yes",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 4 PV70"
+    },
+    {
+     "schedule": "Report Item 3(1)",
+     "item": "PV71",
+     "code": "FDHC PV71",
+     "label": "Legal Title of Holding Company for Report Item 3(1)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(1) PV71"
+    },
+    {
+     "schedule": "Report Item 3(1)",
+     "item": "PV72",
+     "code": "FDHC PV72",
+     "label": "Report Item 3(1) Item (Column A)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(1) PV72"
+    },
+    {
+     "schedule": "Report Item 3(1)",
+     "item": "PV73",
+     "code": "FDHC PV73",
+     "label": "Report Item 3(1) Name (Column B)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(1) PV73"
+    },
+    {
+     "schedule": "Report Item 3(1)",
+     "item": "PV74",
+     "code": "FDHC PV74",
+     "label": "Report Item 3(1) City (Column C)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(1) PV74"
+    },
+    {
+     "schedule": "Report Item 3(1)",
+     "item": "PV75",
+     "code": "FDHC PV75",
+     "label": "Report Item 3(1) State (Column D)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(1) PV75"
+    },
+    {
+     "schedule": "Report Item 3(1)",
+     "item": "PV76",
+     "code": "FDHC PV76",
+     "label": "Report Item 3(1) Country (Column E)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(1) PV76"
+    },
+    {
+     "schedule": "Report Item 3(1)",
+     "item": "PV77",
+     "code": "FDHC PV77",
+     "label": "Report Item 3(1) Country of Citizenship (Column F)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(1) PV77"
+    },
+    {
+     "schedule": "Report Item 3(1)",
+     "item": "PV78",
+     "code": "FDHC PV78",
+     "label": "Report Item 3(1) Describe trust or plan provisions (Column G)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(1) PV78"
+    },
+    {
+     "schedule": "Report Item 3(1)",
+     "item": "PV79",
+     "code": "FDHC PV79",
+     "label": "Report Item 3(1) Name of individuals or group acting in concert (Column H)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(1) PV79"
+    },
+    {
+     "schedule": "Report Item 3(1)",
+     "item": "PV80",
+     "code": "FDHC PV80",
+     "label": "Report Item 3(1) Designated individual with power to vote (Column I)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(1) PV80"
+    },
+    {
+     "schedule": "Report Item 3(1)",
+     "item": "PV81",
+     "code": "FDHC PV81",
+     "label": "Report Item 3(1) Common Stock (Column J)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(1) PV81"
+    },
+    {
+     "schedule": "Report Item 3(1)",
+     "item": "PV82",
+     "code": "FDHC PV82",
+     "label": "Report Item 3(1) Warrants (Column K)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(1) PV82"
+    },
+    {
+     "schedule": "Report Item 3(1)",
+     "item": "PV83",
+     "code": "FDHC PV83",
+     "label": "Report Item 3(1) Options (Column L)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(1) PV83"
+    },
+    {
+     "schedule": "Report Item 3(1)",
+     "item": "PV84",
+     "code": "FDHC PV84",
+     "label": "Report Item 3(1) Other securities owned, controlled or held with power to vote (Column M)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(1) PV84"
+    },
+    {
+     "schedule": "Report Item 3(2)",
+     "item": "PV85",
+     "code": "FDHC PV85",
+     "label": "Legal Title of Holding Company for Report Item 3(2)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(2) PV85"
+    },
+    {
+     "schedule": "Report Item 3(2)",
+     "item": "PV86",
+     "code": "FDHC PV86",
+     "label": "Report Item 3(2) Item (Column A)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(2) PV86"
+    },
+    {
+     "schedule": "Report Item 3(2)",
+     "item": "PV87",
+     "code": "FDHC PV87",
+     "label": "Report Item 3(2) Name (Column B)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(2) PV87"
+    },
+    {
+     "schedule": "Report Item 3(2)",
+     "item": "PV88",
+     "code": "FDHC PV88",
+     "label": "Report Item 3(2) City (Column C)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(2) PV88"
+    },
+    {
+     "schedule": "Report Item 3(2)",
+     "item": "PV89",
+     "code": "FDHC PV89",
+     "label": "Report Item 3(2) State (Column D)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(2) PV89"
+    },
+    {
+     "schedule": "Report Item 3(2)",
+     "item": "PV90",
+     "code": "FDHC PV90",
+     "label": "Report Item 3(2) Country (Column E)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(2) PV90"
+    },
+    {
+     "schedule": "Report Item 3(2)",
+     "item": "PV91",
+     "code": "FDHC PV91",
+     "label": "Report Item 3(2) Country of Citizenship (Column F)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(2) PV91"
+    },
+    {
+     "schedule": "Report Item 3(2)",
+     "item": "PV92",
+     "code": "FDHC PV92",
+     "label": "Report Item 3(2) Describe trust or plan provisions (Column G)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(2) PV92"
+    },
+    {
+     "schedule": "Report Item 3(2)",
+     "item": "PV93",
+     "code": "FDHC PV93",
+     "label": "Report Item 3(2) Name of individuals or group acting in concert (Column H)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(2) PV93"
+    },
+    {
+     "schedule": "Report Item 3(2)",
+     "item": "PV94",
+     "code": "FDHC PV94",
+     "label": "Report Item 3(2) Designated individual with power to vote (Column I)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(2) PV94"
+    },
+    {
+     "schedule": "Report Item 3(2)",
+     "item": "PV95",
+     "code": "FDHC PV95",
+     "label": "Report Item 3(2) Common Stock (Column J)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(2) PV95"
+    },
+    {
+     "schedule": "Report Item 3(2)",
+     "item": "PV96",
+     "code": "FDHC PV96",
+     "label": "Report Item 3(2) Warrants (Column K)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(2) PV96"
+    },
+    {
+     "schedule": "Report Item 3(2)",
+     "item": "PV97",
+     "code": "FDHC PV97",
+     "label": "Report Item 3(2) Options (Column L)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(2) PV97"
+    },
+    {
+     "schedule": "Report Item 3(2)",
+     "item": "PV98",
+     "code": "FDHC PV98",
+     "label": "Report Item 3(2) Other securities owned, controlled or held with power to vote (Column M)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 3(2) PV98"
+    },
+    {
+     "schedule": "Report Item 4",
+     "item": "PV98",
+     "code": "FDHC PV98",
+     "label": "Legal Title of Holding Company for Report Item 4",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 4 PV98"
+    },
+    {
+     "schedule": "Report Item 4",
+     "item": "PV99",
+     "code": "FDHC PV99",
+     "label": "Item 4(1) (Column A)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 4 PV99"
+    },
+    {
+     "schedule": "Report Item 4",
+     "item": "PW00",
+     "code": "FDHC PW00",
+     "label": "Name (Column B)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 4 PW00"
+    },
+    {
+     "schedule": "Report Item 4",
+     "item": "PW01",
+     "code": "FDHC PW01",
+     "label": "City (Column C)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 4 PW01"
+    },
+    {
+     "schedule": "Report Item 4",
+     "item": "PW02",
+     "code": "FDHC PW02",
+     "label": "State (Column D)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 4 PW02"
+    },
+    {
+     "schedule": "Report Item 4",
+     "item": "PW03",
+     "code": "FDHC PW03",
+     "label": "Principal Occupation, if other than with holding company (Column A)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 4 PW03"
+    },
+    {
+     "schedule": "Report Item 4",
+     "item": "PW04",
+     "code": "FDHC PW04",
+     "label": "Title or Position with the Holding Company (Column A)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 4 PW04"
+    },
+    {
+     "schedule": "Report Item 4",
+     "item": "PW05",
+     "code": "FDHC PW05",
+     "label": "Percentage of each class of voting securities owned, controlled or held with power to vote (Column B)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 4 PW05"
+    },
+    {
+     "schedule": "Report Item 4",
+     "item": "PW06",
+     "code": "FDHC PW06",
+     "label": "Title or Position with direct and indirect subsidiaries (Column A)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 4 PW06"
+    },
+    {
+     "schedule": "Report Item 4",
+     "item": "PW07",
+     "code": "FDHC PW07",
+     "label": "Name of direct and indirect subsidiaries in which Insider has a title or position or ownership in (Column B)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 4 PW07"
+    },
+    {
+     "schedule": "Report Item 4",
+     "item": "PW08",
+     "code": "FDHC PW08",
+     "label": "Percentage of each class of voting securities owned, controlled or held with power to vote in subsidiaries (Column C)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 4 PW08"
+    },
+    {
+     "schedule": "Report Item 4",
+     "item": "PW09",
+     "code": "FDHC PW09",
+     "label": "Name and Title or Position with any other company (Column A)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 4 PW09"
+    },
+    {
+     "schedule": "Report Item 4",
+     "item": "PW10",
+     "code": "FDHC PW10",
+     "label": "Name of any other company in which the person is a director, trustee, partner or officer, or owns 25 percent or more (Column B)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 4 PW10"
+    },
+    {
+     "schedule": "Report Item 4",
+     "item": "PW11",
+     "code": "FDHC PW11",
+     "label": "Percentage of voting securities or proportionate interest in the other company (Column C)",
+     "how": "typed",
+     "worked": null,
+     "key": "Report Item 4 PW11"
+    }
+   ],
+   "checks": []
+  },
+  "Y-9SP": {
+   "title": "Form FR Y-9SP: Parent Company Only Financial Statements for Small Holding Companies",
+   "source": "FR Y-9SP form PDF (9 pages), December 2024, and FR Y-9SP Instructions (December 2025), Federal Reserve Board.",
+   "items": [
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "BHSP 9999",
+     "label": "Date of Report (MM/DD/YYYY)",
+     "how": "typed",
+     "key": "Cover BHSP 9999"
+    },
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "BHSP C490",
+     "label": "Printed Name of Chief Financial Officer (or Equivalent)",
+     "how": "typed",
+     "key": "Cover BHSP C490"
+    },
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "BHSP H321",
+     "label": "Signature of Chief Financial Officer (or Equivalent)",
+     "how": "typed",
+     "key": "Cover BHSP H321"
+    },
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "BHSX J196",
+     "label": "Date of Signature",
+     "how": "typed",
+     "key": "Cover BHSX J196"
+    },
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "RSSD 9017",
+     "label": "Legal Title of Holding Company",
+     "how": "typed",
+     "key": "Cover RSSD 9017"
+    },
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "RSSD 9110",
+     "label": "Mailing Address of the Holding Company, Street / PO Box",
+     "how": "typed",
+     "key": "Cover RSSD 9110"
+    },
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "RSSD 9130",
+     "label": "City",
+     "how": "typed",
+     "key": "Cover RSSD 9130"
+    },
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "RSSD 9200",
+     "label": "State",
+     "how": "typed",
+     "key": "Cover RSSD 9200"
+    },
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "RSSD 9220",
+     "label": "Zip Code",
+     "how": "typed",
+     "key": "Cover RSSD 9220"
+    },
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "BHSX 8901",
+     "label": "Name / Title of Person to Whom Questions Should Be Directed",
+     "how": "typed",
+     "key": "Cover BHSX 8901"
+    },
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "BHSX 8902",
+     "label": "Area Code / Phone Number of Contact",
+     "how": "typed",
+     "key": "Cover BHSX 8902"
+    },
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "BHSX 9116",
+     "label": "Area Code / FAX Number of Contact",
+     "how": "typed",
+     "key": "Cover BHSX 9116"
+    },
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "BHSX 4086",
+     "label": "E-mail Address of Contact",
+     "how": "typed",
+     "key": "Cover BHSX 4086"
+    },
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "BHSP C447",
+     "label": "Is confidential treatment requested? (0=No, 1=Yes)",
+     "how": "typed",
+     "key": "Cover BHSP C447"
+    },
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "BHSP KY38",
+     "label": "Confidential treatment justification letter (1=with report, 2=separate)",
+     "how": "typed",
+     "key": "Cover BHSP KY38"
+    },
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "BHSP FT42",
+     "label": "Chief Executive Officer Name",
+     "how": "typed",
+     "key": "Cover BHSP FT42"
+    },
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "BHSP FT43",
+     "label": "Chief Executive Officer Phone Number",
+     "how": "typed",
+     "key": "Cover BHSP FT43"
+    },
+    {
+     "schedule": "Cover",
+     "item": "cover",
+     "code": "BHSP FT44",
+     "label": "Chief Executive Officer E-mail Address",
+     "how": "typed",
+     "key": "Cover BHSP FT44"
+    },
+    {
+     "schedule": "SI",
+     "item": "1.a",
+     "code": "BHSP 0508",
+     "label": "SI-1a Dividends from bank subsidiary(ies)",
+     "how": "typed",
+     "key": "SI 1.a"
+    },
+    {
+     "schedule": "SI",
+     "item": "1.b",
+     "code": "BHSP 2111",
+     "label": "SI-1b Other income from bank subsidiary(ies)",
+     "how": "typed",
+     "key": "SI 1.b"
+    },
+    {
+     "schedule": "SI",
+     "item": "2.a",
+     "code": "BHSP 0523",
+     "label": "SI-2a Dividends from nonbank subsidiary(ies)",
+     "how": "typed",
+     "key": "SI 2.a"
+    },
+    {
+     "schedule": "SI",
+     "item": "2.b",
+     "code": "BHSP 0530",
+     "label": "SI-2b Other income from nonbank subsidiary(ies)",
+     "how": "typed",
+     "key": "SI 2.b"
+    },
+    {
+     "schedule": "SI",
+     "item": "3.a",
+     "code": "BHSP 0206",
+     "label": "SI-3a Dividends from subsidiary holding company(ies)",
+     "how": "typed",
+     "key": "SI 3.a"
+    },
+    {
+     "schedule": "SI",
+     "item": "3.b",
+     "code": "BHSP 1283",
+     "label": "SI-3b Other income from subsidiary holding company(ies)",
+     "how": "typed",
+     "key": "SI 3.b"
+    },
+    {
+     "schedule": "SI",
+     "item": "4",
+     "code": "BHSP 0447",
+     "label": "SI-4 Other income",
+     "how": "typed",
+     "key": "SI 4"
+    },
+    {
+     "schedule": "SI",
+     "item": "5",
+     "code": "BHSP 4000",
+     "label": "SI-5 Total operating income",
+     "how": "worked",
+     "key": "SI 5"
+    },
+    {
+     "schedule": "SI",
+     "item": "6",
+     "code": "BHSP 4073",
+     "label": "SI-6 Interest expense",
+     "how": "typed",
+     "key": "SI 6"
+    },
+    {
+     "schedule": "SI",
+     "item": "7",
+     "code": "BHSP 4093",
+     "label": "SI-7 Other expenses",
+     "how": "typed",
+     "key": "SI 7"
+    },
+    {
+     "schedule": "SI",
+     "item": "8",
+     "code": "BHSP 4130",
+     "label": "SI-8 Total operating expense",
+     "how": "typed",
+     "key": "SI 8"
+    },
+    {
+     "schedule": "SI",
+     "item": "9.a",
+     "code": "BHSP HT69",
+     "label": "SI-9a Income (loss) before change in net unrealized holding gains and taxes",
+     "how": "typed",
+     "key": "SI 9.a"
+    },
+    {
+     "schedule": "SI",
+     "item": "9.b",
+     "code": "BHSP HT70",
+     "label": "SI-9b Change in net unrealized holding gains (losses) on equity securities not held for trading",
+     "how": "typed",
+     "key": "SI 9.b"
+    },
+    {
+     "schedule": "SI",
+     "item": "9.c",
+     "code": "BHSP 4250",
+     "label": "SI-9c Income (loss) before applicable income taxes, discontinued operations and undistributed income",
+     "how": "typed",
+     "key": "SI 9.c"
+    },
+    {
+     "schedule": "SI",
+     "item": "10",
+     "code": "BHSP 4302",
+     "label": "SI-10 Applicable income taxes (benefits)",
+     "how": "typed",
+     "key": "SI 10"
+    },
+    {
+     "schedule": "SI",
+     "item": "11",
+     "code": "BHSP FT28",
+     "label": "SI-11 Discontinued operations, net of applicable income taxes",
+     "how": "typed",
+     "key": "SI 11"
+    },
+    {
+     "schedule": "SI",
+     "item": "12",
+     "code": "BHSP 0496",
+     "label": "SI-12 Income (loss) before undistributed income of subsidiary(ies)",
+     "how": "typed",
+     "key": "SI 12"
+    },
+    {
+     "schedule": "SI",
+     "item": "13.a",
+     "code": "BHSP 3156",
+     "label": "SI-13a Equity in undistributed income (loss) of bank subsidiary(ies)",
+     "how": "worked",
+     "key": "SI 13.a"
+    },
+    {
+     "schedule": "SI",
+     "item": "13.b",
+     "code": "BHSP 2112",
+     "label": "SI-13b Equity in undistributed income (loss) of nonbank subsidiary(ies)",
+     "how": "typed",
+     "key": "SI 13.b"
+    },
+    {
+     "schedule": "SI",
+     "item": "13.c",
+     "code": "BHSP 3513",
+     "label": "SI-13c Equity in undistributed income (loss) of subsidiary holding company(ies)",
+     "how": "typed",
+     "key": "SI 13.c"
+    },
+    {
+     "schedule": "SI",
+     "item": "14",
+     "code": "BHSP 4340",
+     "label": "SI-14 Net income (loss)",
+     "how": "worked",
+     "key": "SI 14"
+    },
+    {
+     "schedule": "SI",
+     "item": "Memorandum 1",
+     "code": "BHSP 3158",
+     "label": "SI-M1 Cash dividends declared to shareholders",
+     "how": "typed",
+     "key": "SI Memorandum 1"
+    },
+    {
+     "schedule": "SI",
+     "item": "Memorandum 2",
+     "code": "BHSP A530",
+     "label": "SI-M2 Subchapter S election in effect (1=Yes, 0=No)",
+     "how": "typed",
+     "key": "SI Memorandum 2"
+    },
+    {
+     "schedule": "SI",
+     "item": "Memorandum 3",
+     "code": "BHSP C254",
+     "label": "SI-M3 Interest expense paid to special-purpose subsidiaries",
+     "how": "typed",
+     "key": "SI Memorandum 3"
+    },
+    {
+     "schedule": "SI",
+     "item": "Memorandum 4",
+     "code": "BHSP J980",
+     "label": "SI-M4 Net change in fair values under fair value option",
+     "how": "typed",
+     "key": "SI Memorandum 4"
+    },
+    {
+     "schedule": "SI",
+     "item": "Memorandum 5",
+     "code": "BHSP MZ36",
+     "label": "SI-M5 100 or more full-time equivalent employees on consolidated basis",
+     "how": "typed",
+     "key": "SI Memorandum 5"
+    },
+    {
+     "schedule": "SC",
+     "item": "1.a",
+     "code": "BHSP 5993",
+     "label": "SC-1a Balances with subsidiary or affiliated depository institutions",
+     "how": "typed",
+     "key": "SC 1.a"
+    },
+    {
+     "schedule": "SC",
+     "item": "1.b",
+     "code": "BHSP 0010",
+     "label": "SC-1b Balances with unrelated depository institutions",
+     "how": "typed",
+     "key": "SC 1.b"
+    },
+    {
+     "schedule": "SC",
+     "item": "2",
+     "code": "BHSP 0390",
+     "label": "SC-2 Securities",
+     "how": "typed",
+     "key": "SC 2"
+    },
+    {
+     "schedule": "SC",
+     "item": "3.a",
+     "code": "BHSP 2122",
+     "label": "SC-3a Loans and leases, held for investment and held for sale",
+     "how": "typed",
+     "key": "SC 3.a"
+    },
+    {
+     "schedule": "SC",
+     "item": "3.b",
+     "code": "BHSP 3123",
+     "label": "SC-3b LESS: Allowance for credit losses on loans and leases",
+     "how": "typed",
+     "key": "SC 3.b"
+    },
+    {
+     "schedule": "SC",
+     "item": "3.c",
+     "code": "BHSP 2723",
+     "label": "SC-3c Loans and leases, net of allowance",
+     "how": "typed",
+     "key": "SC 3.c"
+    },
+    {
+     "schedule": "SC",
+     "item": "4.a",
+     "code": "BHSP 3239",
+     "label": "SC-4a Investment in bank subsidiary(ies): equity investment",
+     "how": "worked",
+     "key": "SC 4.a"
+    },
+    {
+     "schedule": "SC",
+     "item": "4.b",
+     "code": "BHSP 3238",
+     "label": "SC-4b Investment in bank subsidiary(ies): goodwill",
+     "how": "typed",
+     "key": "SC 4.b"
+    },
+    {
+     "schedule": "SC",
+     "item": "4.c",
+     "code": "BHSP 3148",
+     "label": "SC-4c Loans and advances to bank subsidiary(ies)",
+     "how": "typed",
+     "key": "SC 4.c"
+    },
+    {
+     "schedule": "SC",
+     "item": "5.a",
+     "code": "BHSP 0088",
+     "label": "SC-5a Investment in nonbank subsidiary(ies): equity investment",
+     "how": "typed",
+     "key": "SC 5.a"
+    },
+    {
+     "schedule": "SC",
+     "item": "5.b",
+     "code": "BHSP 0087",
+     "label": "SC-5b Investment in nonbank subsidiary(ies): goodwill",
+     "how": "typed",
+     "key": "SC 5.b"
+    },
+    {
+     "schedule": "SC",
+     "item": "5.c",
+     "code": "BHSP 0089",
+     "label": "SC-5c Loans and advances to nonbank subsidiary(ies)",
+     "how": "typed",
+     "key": "SC 5.c"
+    },
+    {
+     "schedule": "SC",
+     "item": "6.a",
+     "code": "BHSP 0201",
+     "label": "SC-6a Investment in subsidiary holding company(ies): equity investment",
+     "how": "typed",
+     "key": "SC 6.a"
+    },
+    {
+     "schedule": "SC",
+     "item": "6.b",
+     "code": "BHSP 0202",
+     "label": "SC-6b Investment in subsidiary holding company(ies): goodwill",
+     "how": "typed",
+     "key": "SC 6.b"
+    },
+    {
+     "schedule": "SC",
+     "item": "6.c",
+     "code": "BHSP 3523",
+     "label": "SC-6c Loans and advances to subsidiary holding company(ies)",
+     "how": "typed",
+     "key": "SC 6.c"
+    },
+    {
+     "schedule": "SC",
+     "item": "7",
+     "code": "BHSP 0027",
+     "label": "SC-7 Other assets",
+     "how": "typed",
+     "key": "SC 7"
+    },
+    {
+     "schedule": "SC",
+     "item": "8",
+     "code": "BHSP 3620",
+     "label": "SC-8 Balances due from related nonbank companies",
+     "how": "typed",
+     "key": "SC 8"
+    },
+    {
+     "schedule": "SC",
+     "item": "9",
+     "code": "BHSP 2170",
+     "label": "SC-9 Total assets",
+     "how": "worked",
+     "key": "SC 9"
+    },
+    {
+     "schedule": "SC",
+     "item": "10.a",
+     "code": "BHSP 2309",
+     "label": "SC-10a Short-term borrowings: commercial paper",
+     "how": "typed",
+     "key": "SC 10.a"
+    },
+    {
+     "schedule": "SC",
+     "item": "10.b",
+     "code": "BHSP 2724",
+     "label": "SC-10b Short-term borrowings: other",
+     "how": "typed",
+     "key": "SC 10.b"
+    },
+    {
+     "schedule": "SC",
+     "item": "11",
+     "code": "BHSP 3151",
+     "label": "SC-11 Long-term borrowings",
+     "how": "typed",
+     "key": "SC 11"
+    },
+    {
+     "schedule": "SC",
+     "item": "12",
+     "code": "BHSP 3166",
+     "label": "SC-12 Accrued interest payable",
+     "how": "typed",
+     "key": "SC 12"
+    },
+    {
+     "schedule": "SC",
+     "item": "13",
+     "code": "BHSP 3167",
+     "label": "SC-13 Other liabilities",
+     "how": "typed",
+     "key": "SC 13"
+    },
+    {
+     "schedule": "SC",
+     "item": "14.a",
+     "code": "BHSP 3605",
+     "label": "SC-14a Balances due to subsidiary bank(s)",
+     "how": "typed",
+     "key": "SC 14.a"
+    },
+    {
+     "schedule": "SC",
+     "item": "14.b",
+     "code": "BHSP 3621",
+     "label": "SC-14b Balances due to nonbank subsidiaries and related institutions",
+     "how": "typed",
+     "key": "SC 14.b"
+    },
+    {
+     "schedule": "SC",
+     "item": "16.a",
+     "code": "BHSP 3283",
+     "label": "SC-16a Perpetual preferred stock",
+     "how": "typed",
+     "key": "SC 16.a"
+    },
+    {
+     "schedule": "SC",
+     "item": "16.b",
+     "code": "BHSP 3230",
+     "label": "SC-16b Common stock",
+     "how": "typed",
+     "key": "SC 16.b"
+    },
+    {
+     "schedule": "SC",
+     "item": "16.c",
+     "code": "BHSP 3247",
+     "label": "SC-16c Retained earnings",
+     "how": "typed",
+     "key": "SC 16.c"
+    },
+    {
+     "schedule": "SC",
+     "item": "16.d",
+     "code": "BHSP B530",
+     "label": "SC-16d Accumulated other comprehensive income",
+     "how": "typed",
+     "key": "SC 16.d"
+    },
+    {
+     "schedule": "SC",
+     "item": "16.e",
+     "code": "BHSP A130",
+     "label": "SC-16e Other equity capital components",
+     "how": "typed",
+     "key": "SC 16.e"
+    },
+    {
+     "schedule": "SC",
+     "item": "16.f",
+     "code": "BHSP 3210",
+     "label": "SC-16f Total equity capital",
+     "how": "worked",
+     "key": "SC 16.f"
+    },
+    {
+     "schedule": "SC",
+     "item": "17",
+     "code": "BHSP 3300",
+     "label": "SC-17 Total liabilities and equity capital",
+     "how": "typed",
+     "key": "SC 17"
+    },
+    {
+     "schedule": "SC",
+     "item": "Memorandum 1",
+     "code": "BHSP C884",
+     "label": "SC-M1 Full-scope independent external audit during the year (1=Yes, 0=No)",
+     "how": "typed",
+     "key": "SC Memorandum 1"
+    },
+    {
+     "schedule": "SC",
+     "item": "Memorandum 2.a(1)",
+     "code": "BHSP C703",
+     "label": "SC-M2a(1) Name of External Auditing Firm",
+     "how": "typed",
+     "key": "SC Memorandum 2.a(1)"
+    },
+    {
+     "schedule": "SC",
+     "item": "Memorandum 2.a(2)",
+     "code": "BHSP C708",
+     "label": "SC-M2a(2) City of External Auditing Firm",
+     "how": "typed",
+     "key": "SC Memorandum 2.a(2)"
+    },
+    {
+     "schedule": "SC",
+     "item": "Memorandum 2.a(3)",
+     "code": "BHSP C714",
+     "label": "SC-M2a(3) State Abbreviation of External Auditing Firm",
+     "how": "typed",
+     "key": "SC Memorandum 2.a(3)"
+    },
+    {
+     "schedule": "SC",
+     "item": "Memorandum 2.a(4)",
+     "code": "BHSP C715",
+     "label": "SC-M2a(4) Zip Code of External Auditing Firm",
+     "how": "typed",
+     "key": "SC Memorandum 2.a(4)"
+    },
+    {
+     "schedule": "SC",
+     "item": "Memorandum 2.b(1)",
+     "code": "BHSP C704",
+     "label": "SC-M2b(1) Name of Engagement Partner",
+     "how": "typed",
+     "key": "SC Memorandum 2.b(1)"
+    },
+    {
+     "schedule": "SC",
+     "item": "Memorandum 2.b(2)",
+     "code": "BHSP C705",
+     "label": "SC-M2b(2) E-mail Address of Engagement Partner",
+     "how": "typed",
+     "key": "SC Memorandum 2.b(2)"
+    },
+    {
+     "schedule": "SC",
+     "item": "Memorandum 3.a",
+     "code": "BHSP F819",
+     "label": "SC-M3a Financial assets measured at fair value",
+     "how": "typed",
+     "key": "SC Memorandum 3.a"
+    },
+    {
+     "schedule": "SC",
+     "item": "Memorandum 3.b",
+     "code": "BHSP F820",
+     "label": "SC-M3b Financial liabilities measured at fair value",
+     "how": "typed",
+     "key": "SC Memorandum 3.b"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "1",
+     "code": "BHSP 8519",
+     "label": "SC-M 1 Total consolidated assets of the holding company",
+     "how": "worked",
+     "key": "SC-M 1"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "2",
+     "code": "BHSP 3152",
+     "label": "SC-M 2 Borrowings not held by financial institutions or insiders",
+     "how": "typed",
+     "key": "SC-M 2"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "3",
+     "code": "BHSP 3153",
+     "label": "SC-M 3 Treasury stock",
+     "how": "typed",
+     "key": "SC-M 3"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "4",
+     "code": "BHSP C702",
+     "label": "SC-M 4 Nonvoting equity capital",
+     "how": "typed",
+     "key": "SC-M 4"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "5",
+     "code": "BHSP 3155",
+     "label": "SC-M 5 Total loans to insiders",
+     "how": "typed",
+     "key": "SC-M 5"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "6",
+     "code": "BHSP 0416",
+     "label": "SC-M 6 Pledged securities",
+     "how": "typed",
+     "key": "SC-M 6"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "7.a",
+     "code": "BHSP 8516",
+     "label": "SC-M 7a Fair value of available-for-sale securities",
+     "how": "typed",
+     "key": "SC-M 7.a"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "7.b",
+     "code": "BHSP 8517",
+     "label": "SC-M 7b Amortized cost of held-to-maturity securities",
+     "how": "typed",
+     "key": "SC-M 7.b"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "7.c",
+     "code": "BHSP HT95",
+     "label": "SC-M 7c Fair value of equity securities with readily determinable fair values",
+     "how": "typed",
+     "key": "SC-M 7.c"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "8.a",
+     "code": "BHSP F074",
+     "label": "SC-M 8a Total off-balance-sheet activities",
+     "how": "typed",
+     "key": "SC-M 8.a"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "8.b",
+     "code": "BHSP F075",
+     "label": "SC-M 8b Registered debt and equity securities outstanding",
+     "how": "typed",
+     "key": "SC-M 8.b"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "9",
+     "code": "BHSP 6796",
+     "label": "SC-M 9 Balances held by subsidiary bank(s) due from nonbank subsidiaries",
+     "how": "typed",
+     "key": "SC-M 9"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "10",
+     "code": "BHSP 6797",
+     "label": "SC-M 10 Balances held by subsidiary bank(s) due to nonbank subsidiaries",
+     "how": "typed",
+     "key": "SC-M 10"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "11.a",
+     "code": "BHSP A024",
+     "label": "SC-M 11a Other assets: accounts receivable",
+     "how": "typed",
+     "key": "SC-M 11.a"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "11.b",
+     "code": "BHSP C256",
+     "label": "SC-M 11b Other assets: income taxes receivable",
+     "how": "typed",
+     "key": "SC-M 11.b"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "11.c",
+     "code": "BHSP 2145",
+     "label": "SC-M 11c Other assets: premises and fixed assets",
+     "how": "typed",
+     "key": "SC-M 11.c"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "11.d",
+     "code": "BHSP 2148",
+     "label": "SC-M 11d Other assets: net deferred tax assets",
+     "how": "typed",
+     "key": "SC-M 11.d"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "11.e",
+     "code": "BHSP C009",
+     "label": "SC-M 11e Other assets: cash surrender value of life insurance",
+     "how": "typed",
+     "key": "SC-M 11.e"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "11.f",
+     "code": "BHSP 8520",
+     "label": "SC-M 11f Other assets: other item 1",
+     "how": "typed",
+     "key": "SC-M 11.f"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "11.g",
+     "code": "BHSP 8521",
+     "label": "SC-M 11g Other assets: other item 2",
+     "how": "typed",
+     "key": "SC-M 11.g"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "11.h",
+     "code": "BHSP 8522",
+     "label": "SC-M 11h Other assets: other item 3",
+     "how": "typed",
+     "key": "SC-M 11.h"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "12.a",
+     "code": "BHSP 3066",
+     "label": "SC-M 12a Other liabilities: accounts payable",
+     "how": "typed",
+     "key": "SC-M 12.a"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "12.b",
+     "code": "BHSP C257",
+     "label": "SC-M 12b Other liabilities: income taxes payable",
+     "how": "typed",
+     "key": "SC-M 12.b"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "12.c",
+     "code": "BHSP 2932",
+     "label": "SC-M 12c Other liabilities: dividends payable",
+     "how": "typed",
+     "key": "SC-M 12.c"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "12.d",
+     "code": "BHSP 3049",
+     "label": "SC-M 12d Other liabilities: net deferred tax liabilities",
+     "how": "typed",
+     "key": "SC-M 12.d"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "12.e",
+     "code": "BHSP 8523",
+     "label": "SC-M 12e Other liabilities: other item 1",
+     "how": "typed",
+     "key": "SC-M 12.e"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "12.f",
+     "code": "BHSP 8524",
+     "label": "SC-M 12f Other liabilities: other item 2",
+     "how": "typed",
+     "key": "SC-M 12.f"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "12.g",
+     "code": "BHSP 8525",
+     "label": "SC-M 12g Other liabilities: other item 3",
+     "how": "typed",
+     "key": "SC-M 12.g"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "13",
+     "code": "BHSP C255",
+     "label": "SC-M 13 Notes payable to special-purpose subsidiaries",
+     "how": "typed",
+     "key": "SC-M 13"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "14",
+     "code": "BHSP 6416",
+     "label": "SC-M 14 Changes in investments and activities reported on FR Y-10 (1=Yes, 0=No)",
+     "how": "typed",
+     "key": "SC-M 14"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "15.a",
+     "code": "BHSP 3524",
+     "label": "SC-M 15a Short-term borrowings from parent holding company",
+     "how": "typed",
+     "key": "SC-M 15.a"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "15.b",
+     "code": "BHSP 3526",
+     "label": "SC-M 15b Short-term borrowings from subsidiary holding company",
+     "how": "typed",
+     "key": "SC-M 15.b"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "16.a",
+     "code": "BHSP 3525",
+     "label": "SC-M 16a Long-term borrowings from parent holding company",
+     "how": "typed",
+     "key": "SC-M 16.a"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "16.b",
+     "code": "BHSP 3527",
+     "label": "SC-M 16b Long-term borrowings from subsidiary holding company",
+     "how": "typed",
+     "key": "SC-M 16.b"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "17.a",
+     "code": "BHSP 4778",
+     "label": "SC-M 17a Total combined nonbank assets",
+     "how": "typed",
+     "key": "SC-M 17.a"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "17.b",
+     "code": "BHSP C427",
+     "label": "SC-M 17b Total combined nonbank loans and leases",
+     "how": "typed",
+     "key": "SC-M 17.b"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "17.c",
+     "code": "BHSP C428",
+     "label": "SC-M 17c Total aggregate nonbank operating revenue",
+     "how": "typed",
+     "key": "SC-M 17.c"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "17.d",
+     "code": "BHSP 2792",
+     "label": "SC-M 17d Combined thrift assets",
+     "how": "typed",
+     "key": "SC-M 17.d"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "17.e",
+     "code": "BHSP 2794",
+     "label": "SC-M 17e Number of nonbank subsidiaries",
+     "how": "typed",
+     "key": "SC-M 17.e"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "17.f",
+     "code": "BHSP 2796",
+     "label": "SC-M 17f Number of thrift subsidiaries",
+     "how": "typed",
+     "key": "SC-M 17.f"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "18",
+     "code": "BHSP C161",
+     "label": "SC-M 18 Nonfinancial equity investments in SBIC or under 4(c)(6), 4(c)(7), 4(k)(4)(H) or Regulation K (1=Yes, 0=No)",
+     "how": "typed",
+     "key": "SC-M 18"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "19",
+     "code": "BHSP C159",
+     "label": "SC-M 19 Aggregate nonfinancial equity investments at least 10 percent of total capital (1=Yes, 0=No)",
+     "how": "typed",
+     "key": "SC-M 19"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "20.a",
+     "code": "BHSP C700",
+     "label": "SC-M 20a Sold or liquidated a nonfinancial equity investment (1=Yes, 0=No)",
+     "how": "typed",
+     "key": "SC-M 20.a"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "20.b",
+     "code": "BHSP C701",
+     "label": "SC-M 20b Manages nonfinancial equity investments for others (1=Yes, 0=No)",
+     "how": "typed",
+     "key": "SC-M 20.b"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "21",
+     "code": "BHSP C252",
+     "label": "SC-M 21 Net assets of broker-dealer subsidiaries",
+     "how": "typed",
+     "key": "SC-M 21"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "22",
+     "code": "BHSP C253",
+     "label": "SC-M 22 Net assets of insurance or reinsurance underwriting subsidiaries",
+     "how": "typed",
+     "key": "SC-M 22"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "23.a",
+     "code": "BHSP G234",
+     "label": "SC-M 23a Senior perpetual preferred stock under the Capital Purchase Program",
+     "how": "typed",
+     "key": "SC-M 23.a"
+    },
+    {
+     "schedule": "SC-M",
+     "item": "23.b",
+     "code": "BHSP G235",
+     "label": "SC-M 23b Warrants under the Capital Purchase Program",
+     "how": "typed",
+     "key": "SC-M 23.b"
+    },
+    {
+     "schedule": "Notes",
+     "item": "1",
+     "code": "BHSP K141",
+     "label": "Notes 1 CDCI perpetual preferred stock",
+     "how": "typed",
+     "key": "Notes 1"
+    },
+    {
+     "schedule": "Notes",
+     "item": "2",
+     "code": "BHSP 8527",
+     "label": "Notes 2 Other explanation",
+     "how": "typed",
+     "key": "Notes 2"
+    },
+    {
+     "schedule": "Notes",
+     "item": "3",
+     "code": "BHSP 8528",
+     "label": "Notes 3 Other explanation",
+     "how": "typed",
+     "key": "Notes 3"
+    },
+    {
+     "schedule": "Notes",
+     "item": "4",
+     "code": "BHSP 8529",
+     "label": "Notes 4 Other explanation",
+     "how": "typed",
+     "key": "Notes 4"
+    },
+    {
+     "schedule": "Notes",
+     "item": "5",
+     "code": "BHSP 8530",
+     "label": "Notes 5 Other explanation",
+     "how": "typed",
+     "key": "Notes 5"
+    }
+   ],
+   "checks": [
+    {
+     "id": "Y9-V-1",
+     "kind": "formula",
+     "target": "BHSP 4000",
+     "expression": "BHSP 0508 + BHSP 2111 + BHSP 0523 + BHSP 0530 + BHSP 0206 + BHSP 1283 + BHSP 0447",
+     "text": "SI-5 Total operating income (sum of items 1, 2, 3 and 4)",
+     "source": "FR Y-9SP Instructions December 2025, Validity edits"
+    },
+    {
+     "id": "Y9-V-2",
+     "kind": "formula",
+     "target": "BHSP 4130",
+     "expression": "BHSP 4073 + BHSP 4093",
+     "text": "SI-8 Total operating expense (sum of items 6 and 7)",
+     "source": "FR Y-9SP Instructions December 2025, Validity edits"
+    },
+    {
+     "id": "Y9-V-3",
+     "kind": "formula",
+     "target": "BHSP HT69",
+     "expression": "BHSP 4000 - BHSP 4130",
+     "text": "SI-9a Income before change in unrealized gains (item 5 minus 8)",
+     "source": "FR Y-9SP Instructions December 2025, Validity edits"
+    },
+    {
+     "id": "Y9-V-4",
+     "kind": "formula",
+     "target": "BHSP 4250",
+     "expression": "BHSP HT69 + BHSP HT70",
+     "text": "SI-9c Income before taxes (sum of items 9.a and 9.b)",
+     "source": "FR Y-9SP Instructions December 2025, Validity edits"
+    },
+    {
+     "id": "Y9-V-5",
+     "kind": "formula",
+     "target": "BHSP 0496",
+     "expression": "BHSP 4250 + BHSP FT28 - BHSP 4302",
+     "text": "SI-12 Income before undistributed income (item 9.c plus 11 minus 10)",
+     "source": "FR Y-9SP Instructions December 2025, Validity edits"
+    },
+    {
+     "id": "Y9-V-6",
+     "kind": "formula",
+     "target": "BHSP 4340",
+     "expression": "BHSP 0496 + BHSP 3156 + BHSP 2112 + BHSP 3513",
+     "text": "SI-14 Net income (sum of items 12 and 13)",
+     "source": "FR Y-9SP Instructions December 2025, Validity edits"
+    },
+    {
+     "id": "Y9-V-7",
+     "kind": "formula",
+     "target": "BHSP 2723",
+     "expression": "BHSP 2122 - BHSP 3123",
+     "text": "SC-3c Loans and leases, net of allowance (item 3.a minus 3.b)",
+     "source": "FR Y-9SP Instructions December 2025, Validity edits"
+    },
+    {
+     "id": "Y9-V-8",
+     "kind": "formula",
+     "target": "BHSP 2170",
+     "expression": "BHSP 5993 + BHSP 0010 + BHSP 0390 + BHSP 2723 + BHSP 3239 + BHSP 3238 + BHSP 3148 + BHSP 0088 + BHSP 0087 + BHSP 0089 + BHSP 0201 + BHSP 0202 + BHSP 3523 + BHSP 0027 + BHSP 3620",
+     "text": "SC-9 Total assets (sum of items 1 through 8)",
+     "source": "FR Y-9SP Instructions December 2025, Validity edits"
+    },
+    {
+     "id": "Y9-V-9",
+     "kind": "formula",
+     "target": "BHSP 3210",
+     "expression": "BHSP 3283 + BHSP 3230 + BHSP 3247 + BHSP B530 + BHSP A130",
+     "text": "SC-16f Total equity capital (sum of items 16.a through 16.e)",
+     "source": "FR Y-9SP Instructions December 2025, Validity edits"
+    },
+    {
+     "id": "Y9-V-10",
+     "kind": "formula",
+     "target": "BHSP 3300",
+     "expression": "BHSP 2309 + BHSP 2724 + BHSP 3151 + BHSP 3166 + BHSP 3167 + BHSP 3605 + BHSP 3621 + BHSP 3210",
+     "text": "SC-17 Total liabilities and equity capital (sum of items 10 through 14.b and 16.f)",
+     "source": "FR Y-9SP Instructions December 2025, Validity edits"
+    },
+    {
+     "id": "Y9-V-11",
+     "kind": "equal",
+     "left": "BHSP 3300",
+     "right": "BHSP 2170",
+     "text": "SC-17 Total liabilities and equity equals SC-9 Total assets",
+     "source": "FR Y-9SP Instructions December 2025, Validity edits"
+    },
+    {
+     "id": "Y9-V-12",
+     "kind": "formula",
+     "target": "BHSP 0390",
+     "expression": "BHSP 8516 + BHSP 8517 + BHSP HT95",
+     "text": "SC-2 Securities equals SC-M 7.a through 7.c",
+     "source": "FR Y-9SP Instructions December 2025, Validity edits"
+    },
+    {
+     "id": "Y9-V-13",
+     "kind": "lte",
+     "left": "BHSP 3166",
+     "right": "BHSP 2309 + BHSP 2724 + BHSP 3151",
+     "text": "SC-12 Accrued interest payable is not more than short- and long-term borrowings",
+     "source": "FR Y-9SP Instructions December 2025, Validity edits"
+    },
+    {
+     "id": "Y9-V-14",
+     "kind": "lte",
+     "left": "BHSP 3152",
+     "right": "BHSP 2309 + BHSP 2724 + BHSP 3151",
+     "text": "SC-M 2 Borrowings not held by financial institutions are not more than short- and long-term borrowings",
+     "source": "FR Y-9SP Instructions December 2025, Validity edits"
+    }
+   ]
+  },
+  "Y-10": {
+   "title": "Form FR Y-10: Report of Changes in Organizational Structure",
+   "source": "FR Y-10 form PDF (12 pages), April 2026, Federal Reserve Board.",
+   "items": [
+    {
+     "schedule": "Cover",
+     "item": "9999",
+     "code": "SCCP 9999",
+     "label": "Month / Day / Year",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP 9999"
+    },
+    {
+     "schedule": "Cover",
+     "item": "9017",
+     "code": "SCCP 9017",
+     "label": "Legal Name",
+     "how": "worked",
+     "worked": "owner",
+     "key": "SCCP 9017"
+    },
+    {
+     "schedule": "Cover",
+     "item": "9028",
+     "code": "SCCP 9028",
+     "label": "Physical Street Address",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP 9028"
+    },
+    {
+     "schedule": "Cover",
+     "item": "9110",
+     "code": "SCCP 9110",
+     "label": "Physical Street Address (SCCP 9028) Reporter's Mailing Address (if different from physical street address",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP 9110"
+    },
+    {
+     "schedule": "Cover",
+     "item": "9130",
+     "code": "SCCP 9130",
+     "label": "City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP 9130"
+    },
+    {
+     "schedule": "Cover",
+     "item": "9160",
+     "code": "SCCP 9160",
+     "label": "City (SCCP 9130) County",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP 9160"
+    },
+    {
+     "schedule": "Cover",
+     "item": "F206",
+     "code": "SCCP F206",
+     "label": "City (SCCP 9130) County (SCCP 9160) Mailing City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP F206"
+    },
+    {
+     "schedule": "Cover",
+     "item": "PQ62",
+     "code": "SCCP PQ62",
+     "label": "State / Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP PQ62"
+    },
+    {
+     "schedule": "Cover",
+     "item": "9005",
+     "code": "SCCP 9005",
+     "label": "State / Province (SCCP PQ62) Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP 9005"
+    },
+    {
+     "schedule": "Cover",
+     "item": "PQ63",
+     "code": "SCCP PQ63",
+     "label": "State / Province (SCCP PQ62) Country (SCCP 9005) Mailing State / Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP PQ63"
+    },
+    {
+     "schedule": "Cover",
+     "item": "PP24",
+     "code": "SCCP PP24",
+     "label": "State / Province (SCCP PQ62) Country (SCCP 9005) Mailing State / Province (SCCP PQ63) Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP PP24"
+    },
+    {
+     "schedule": "Cover",
+     "item": "9220",
+     "code": "SCCP 9220",
+     "label": "Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP 9220"
+    },
+    {
+     "schedule": "Cover",
+     "item": "F208",
+     "code": "SCCP F208",
+     "label": "Zip / Postal Code (SCCP 9220) Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP F208"
+    },
+    {
+     "schedule": "Cover",
+     "item": "9123",
+     "code": "SCCP 9123",
+     "label": "Name",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP 9123"
+    },
+    {
+     "schedule": "Cover",
+     "item": "9124",
+     "code": "SCCP 9124",
+     "label": "Name (SCCP 9123) Title",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP 9124"
+    },
+    {
+     "schedule": "Cover",
+     "item": "9185",
+     "code": "SCCP 9185",
+     "label": "Name (SCCP 9123) Title (SCCP 9124) Contact's Mailing Address (if different from reporter's",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP 9185"
+    },
+    {
+     "schedule": "Cover",
+     "item": "9126",
+     "code": "SCCP 9126",
+     "label": "Area Code / Phone Number",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP 9126"
+    },
+    {
+     "schedule": "Cover",
+     "item": "9164",
+     "code": "SCCP 9164",
+     "label": "Area Code / Phone Number (SCCP 9126) Extension",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP 9164"
+    },
+    {
+     "schedule": "Cover",
+     "item": "9187",
+     "code": "SCCP 9187",
+     "label": "Area Code / Phone Number (SCCP 9126) Extension (SCCP 9164) Mailing City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP 9187"
+    },
+    {
+     "schedule": "Cover",
+     "item": "9116",
+     "code": "SCCP 9116",
+     "label": "Area Code / FAX Number",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP 9116"
+    },
+    {
+     "schedule": "Cover",
+     "item": "PQ65",
+     "code": "SCCP PQ65",
+     "label": "Area Code / FAX Number (SCCP 9116) Mailing State / Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP PQ65"
+    },
+    {
+     "schedule": "Cover",
+     "item": "9188",
+     "code": "SCCP 9188",
+     "label": "Area Code / FAX Number (SCCP 9116) Mailing State / Province (SCCP PQ65) Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP 9188"
+    },
+    {
+     "schedule": "Cover",
+     "item": "C368",
+     "code": "SCCP C368",
+     "label": "E-mail Address",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP C368"
+    },
+    {
+     "schedule": "Cover",
+     "item": "9189",
+     "code": "SCCP 9189",
+     "label": "E-mail Address (SCCP C368) Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP 9189"
+    },
+    {
+     "schedule": "Cover",
+     "item": "C490",
+     "code": "SCCP C490",
+     "label": "Printed Name",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP C490"
+    },
+    {
+     "schedule": "Cover",
+     "item": "C491",
+     "code": "SCCP C491",
+     "label": "Printed Name (SCCP C490) Title",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP C491"
+    },
+    {
+     "schedule": "Cover",
+     "item": "9224",
+     "code": "SCCP 9224",
+     "label": "Printed Name (SCCP C490) Title (SCCP C491) 20-Character LEI Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP 9224"
+    },
+    {
+     "schedule": "Cover",
+     "item": "H321",
+     "code": "SCCP H321",
+     "label": "Signature of Authorized Official",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP H321"
+    },
+    {
+     "schedule": "Cover",
+     "item": "J196",
+     "code": "SCCP J196",
+     "label": "Date of Signature",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP J196"
+    },
+    {
+     "schedule": "Cover",
+     "item": "KY38",
+     "code": "SCCP KY38",
+     "label": "with the report",
+     "how": "typed",
+     "worked": null,
+     "key": "SCCP KY38"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PP27",
+     "code": "SCBK PP27",
+     "label": "interests in a Banking Company",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PP27"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PP55",
+     "code": "SCBK PP55",
+     "label": "a. Event Type (check all that apply",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PP55"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9007",
+     "code": "SCBK 9007",
+     "label": "a. Event Type (check all that apply): 1.b. Date of Event",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9007"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PP58",
+     "code": "SCBK PP58",
+     "label": "Other, describe",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PP58"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9017",
+     "code": "SCBK 9017",
+     "label": "Legal Name of Banking Company",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9017"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ49",
+     "code": "SCBK PQ49",
+     "label": "Legal Name of Banking Company (SCBK 9017) Prior Legal Name of Banking Company",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ49"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9028",
+     "code": "SCBK 9028",
+     "label": "Current Street Address (Physical Location",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9028"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ87",
+     "code": "SCBK PQ87",
+     "label": "Current Street Address (Physical Location) (SCBK 9028) Prior Street Address (Physical Location",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ87"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9130",
+     "code": "SCBK 9130",
+     "label": "City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9130"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9160",
+     "code": "SCBK 9160",
+     "label": "City (SCBK 9130) County",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9160"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ12",
+     "code": "SCBK PQ12",
+     "label": "City (SCBK 9130) County (SCBK 9160) Prior City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ12"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ36",
+     "code": "SCBK PQ36",
+     "label": "City (SCBK 9130) County (SCBK 9160) Prior City (SCBK PQ12) Prior County",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ36"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ68",
+     "code": "SCBK PQ68",
+     "label": "State / Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ68"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9005",
+     "code": "SCBK 9005",
+     "label": "State / Province (SCBK PQ68) Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9005"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ72",
+     "code": "SCBK PQ72",
+     "label": "State / Province (SCBK PQ68) Country (SCBK 9005) Prior State / Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ72"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ23",
+     "code": "SCBK PQ23",
+     "label": "State / Province (SCBK PQ68) Country (SCBK 9005) Prior State / Province (SCBK PQ72) Prior Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ23"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9220",
+     "code": "SCBK 9220",
+     "label": "Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9220"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ94",
+     "code": "SCBK PQ94",
+     "label": "Zip / Postal Code (SCBK 9220) Prior Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ94"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ80",
+     "code": "SCBK PQ80",
+     "label": "State of Incorporation",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ80"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ81",
+     "code": "SCBK PQ81",
+     "label": "State of Incorporation (SCBK PQ80) Prior State of Incorporation",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ81"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ29",
+     "code": "SCBK PQ29",
+     "label": "Or Country (if foreign) of Incorporation",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ29"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ30",
+     "code": "SCBK PQ30",
+     "label": "Or Country (if foreign) of Incorporation (SCBK PQ29) Or Prior Country (if foreign) of Incorporation",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ30"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9950",
+     "code": "SCBK 9950",
+     "label": "Date Opened: 5. Fiscal Year End (BHCs, IHCs, FBOs Only",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9950"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9054",
+     "code": "SCBK 9054",
+     "label": "Date Opened: 5. Fiscal Year End (BHCs, IHCs, FBOs Only",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9054"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9056",
+     "code": "SCBK 9056",
+     "label": "SEC Reporting Status",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9056"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9161",
+     "code": "SCBK 9161",
+     "label": "CUSIP Number: 8.a. Tax ID Number: -",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9161"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "6191",
+     "code": "SCBK 6191",
+     "label": "CUSIP Number: 8.a. Tax ID Number: -",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 6191"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9224",
+     "code": "SCBK 9224",
+     "label": "b. Legal Entity Identifier (LEI",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9224"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PP31",
+     "code": "SCBK PP31",
+     "label": "Banking Company Type",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PP31"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PP32",
+     "code": "SCBK PP32",
+     "label": "Other, describe",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PP32"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9047",
+     "code": "SCBK 9047",
+     "label": "Business Organization Type",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9047"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PP48",
+     "code": "SCBK PP48",
+     "label": "Other, describe",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PP48"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9139",
+     "code": "SCBK 9139",
+     "label": "only reportable for foreign investments",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9139"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ47",
+     "code": "SCBK PQ47",
+     "label": "Legal Name",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ47"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ10",
+     "code": "SCBK PQ10",
+     "label": "Legal Name (SCBK PQ47) City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ10"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ74",
+     "code": "SCBK PQ74",
+     "label": "Legal Name (SCBK PQ47) City (SCBK PQ10) State / Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ74"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ21",
+     "code": "SCBK PQ21",
+     "label": "Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ21"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9086",
+     "code": "SCBK 9086",
+     "label": "a. Percentage of a Class of Voting Shares: % 14. Control by Direct Holder",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9086"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9087",
+     "code": "SCBK 9087",
+     "label": "a. Percentage of a Class of Voting Shares: % 14. Control by Direct Holder: Yes No",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9087"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ02",
+     "code": "SCBK PQ02",
+     "label": "b. Percentage of Nonvoting Equity: % 15. Control by Reporter",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ02"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ17",
+     "code": "SCBK PQ17",
+     "label": "b. Percentage of Nonvoting Equity: % 15. Control by Reporter: Yes No",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ17"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PP49",
+     "code": "SCBK PP49",
+     "label": "c. Other Interest",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PP49"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ50",
+     "code": "SCBK PQ50",
+     "label": "liability company as indicated in Item 10 above, please indi- Legal Name of Former Direct Holder",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ50"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PP50",
+     "code": "SCBK PP50",
+     "label": "cate the appropriate ownership interest of the direct holder",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PP50"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ13",
+     "code": "SCBK PQ13",
+     "label": "SCBK PP50) City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ13"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ75",
+     "code": "SCBK PQ75",
+     "label": "SCBK PP50) City (SCBK PQ13) State / Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ75"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ24",
+     "code": "SCBK PQ24",
+     "label": "Limited Partner/Non-Managing Member Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ24"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9108",
+     "code": "SCBK 9108",
+     "label": "a. Primary Activity",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9108"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "9132",
+     "code": "SCBK 9132",
+     "label": "a. Primary Activity",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK 9132"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PP96",
+     "code": "SCBK PP96",
+     "label": "SCBK 9108",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PP96"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ44",
+     "code": "SCBK PQ44",
+     "label": "FBOs and BHCs only",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ44"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PP97",
+     "code": "SCBK PP97",
+     "label": "FBOs and BHCs only",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PP97"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PP98",
+     "code": "SCBK PP98",
+     "label": "FBOs and BHCs only) (SCBK PQ44",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PP98"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ01",
+     "code": "SCBK PQ01",
+     "label": "c. Termination of Activity",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ01"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ99",
+     "code": "SCBK PQ99",
+     "label": "c. Termination of Activity",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ99"
+    },
+    {
+     "schedule": "Banking Schedule",
+     "item": "PQ00",
+     "code": "SCBK PQ00",
+     "label": "SCBK PQ01",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBK PQ00"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PP27",
+     "code": "SCSL PP27",
+     "label": "including a BHC's) directly or indirectly held interest in all SLHCs and savings associations",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PP27"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PP55",
+     "code": "SCSL PP55",
+     "label": "a. Event Type (check all that apply",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PP55"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9007",
+     "code": "SCSL 9007",
+     "label": "a. Event Type (check all that apply): 1.b. Date of Event",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9007"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PP58",
+     "code": "SCSL PP58",
+     "label": "Other, describe",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PP58"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9017",
+     "code": "SCSL 9017",
+     "label": "Legal Name of Savings and Loan Company",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9017"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ49",
+     "code": "SCSL PQ49",
+     "label": "Legal Name of Savings and Loan Company (SCSL 9017) Prior Legal Name of Savings and Loan Company",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ49"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9028",
+     "code": "SCSL 9028",
+     "label": "Current Street Address (Physical Location",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9028"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ87",
+     "code": "SCSL PQ87",
+     "label": "Current Street Address (Physical Location) (SCSL 9028) Prior Street Address (Physical Location",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ87"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9130",
+     "code": "SCSL 9130",
+     "label": "City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9130"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9160",
+     "code": "SCSL 9160",
+     "label": "City (SCSL 9130) County",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9160"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ12",
+     "code": "SCSL PQ12",
+     "label": "City (SCSL 9130) County (SCSL 9160) Prior City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ12"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ36",
+     "code": "SCSL PQ36",
+     "label": "City (SCSL 9130) County (SCSL 9160) Prior City (SCSL PQ12) Prior County",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ36"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ68",
+     "code": "SCSL PQ68",
+     "label": "State / Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ68"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9005",
+     "code": "SCSL 9005",
+     "label": "State / Province (SCSL PQ68) Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9005"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ72",
+     "code": "SCSL PQ72",
+     "label": "State / Province (SCSL PQ68) Country (SCSL 9005) Prior State / Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ72"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ23",
+     "code": "SCSL PQ23",
+     "label": "State / Province (SCSL PQ68) Country (SCSL 9005) Prior State / Province (SCSL PQ72) Prior Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ23"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9220",
+     "code": "SCSL 9220",
+     "label": "Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9220"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ94",
+     "code": "SCSL PQ94",
+     "label": "Zip / Postal Code (SCSL 9220) Prior Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ94"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ80",
+     "code": "SCSL PQ80",
+     "label": "State of Incorporation",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ80"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ81",
+     "code": "SCSL PQ81",
+     "label": "State of Incorporation (SCSL PQ80) Prior State of Incorporation",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ81"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ29",
+     "code": "SCSL PQ29",
+     "label": "Or Country (if foreign) of Incorporation",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ29"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ30",
+     "code": "SCSL PQ30",
+     "label": "Or Country (if foreign) of Incorporation (SCSL PQ29) Or Prior Country (if foreign) of Incorporation",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ30"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9950",
+     "code": "SCSL 9950",
+     "label": "Date Opened: 5. Fiscal Year End (SLHCs Only",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9950"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9054",
+     "code": "SCSL 9054",
+     "label": "Date Opened: 5. Fiscal Year End (SLHCs Only",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9054"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9056",
+     "code": "SCSL 9056",
+     "label": "SEC Reporting Status",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9056"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9161",
+     "code": "SCSL 9161",
+     "label": "See instructions for when applicable leading six digits only",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9161"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "6191",
+     "code": "SCSL 6191",
+     "label": "See instructions for when applicable leading six digits only",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 6191"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9224",
+     "code": "SCSL 9224",
+     "label": "b. Legal Entity Identifier (LEI",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9224"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9216",
+     "code": "SCSL 9216",
+     "label": "Savings and Loan Type",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9216"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PP34",
+     "code": "SCSL PP34",
+     "label": "Other, describe",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PP34"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9047",
+     "code": "SCSL 9047",
+     "label": "Business Organization Type",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9047"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PP48",
+     "code": "SCSL PP48",
+     "label": "Other, describe",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PP48"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9139",
+     "code": "SCSL 9139",
+     "label": "only reportable for foreign investments",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9139"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ47",
+     "code": "SCSL PQ47",
+     "label": "Legal Name",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ47"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ10",
+     "code": "SCSL PQ10",
+     "label": "Legal Name (SCSL PQ47) City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ10"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ74",
+     "code": "SCSL PQ74",
+     "label": "Legal Name (SCSL PQ47) City (SCSL PQ10) State / Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ74"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ21",
+     "code": "SCSL PQ21",
+     "label": "Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ21"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9086",
+     "code": "SCSL 9086",
+     "label": "a. Percentage of a Class of Voting Shares: % 14. Control by Direct Holder",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9086"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9087",
+     "code": "SCSL 9087",
+     "label": "a. Percentage of a Class of Voting Shares: % 14. Control by Direct Holder: Yes No",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9087"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ02",
+     "code": "SCSL PQ02",
+     "label": "b. Percentage of Nonvoting Equity: % 15. Control by Reporter",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ02"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ17",
+     "code": "SCSL PQ17",
+     "label": "b. Percentage of Nonvoting Equity: % 15. Control by Reporter: Yes No",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ17"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PP49",
+     "code": "SCSL PP49",
+     "label": "c. Other Interest",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PP49"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ50",
+     "code": "SCSL PQ50",
+     "label": "liability company as indicated in Item 10 above, please indi- Legal Name of Former Direct Holder",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ50"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PP50",
+     "code": "SCSL PP50",
+     "label": "cate the appropriate ownership interest of the direct holder",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PP50"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ13",
+     "code": "SCSL PQ13",
+     "label": "SCSL PP50) City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ13"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ75",
+     "code": "SCSL PQ75",
+     "label": "SCSL PP50) City (SCSL PQ13) State / Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ75"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ24",
+     "code": "SCSL PQ24",
+     "label": "Limited Partner/Non-Managing Member Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ24"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9108",
+     "code": "SCSL 9108",
+     "label": "a. Primary Activity",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9108"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "9132",
+     "code": "SCSL 9132",
+     "label": "a. Primary Activity",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL 9132"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PP96",
+     "code": "SCSL PP96",
+     "label": "SCSL 9108",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PP96"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ44",
+     "code": "SCSL PQ44",
+     "label": "SLHCs only",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ44"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PP97",
+     "code": "SCSL PP97",
+     "label": "SLHCs only",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PP97"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PP98",
+     "code": "SCSL PP98",
+     "label": "SLHCs only) (SCSL PQ44",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PP98"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ01",
+     "code": "SCSL PQ01",
+     "label": "c. Termination of Activity",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ01"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ99",
+     "code": "SCSL PQ99",
+     "label": "c. Termination of Activity",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ99"
+    },
+    {
+     "schedule": "Savings and Loan Schedule",
+     "item": "PQ00",
+     "code": "SCSL PQ00",
+     "label": "SCSL PQ01",
+     "how": "typed",
+     "worked": null,
+     "key": "SCSL PQ00"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PP27",
+     "code": "SCNB PP27",
+     "label": "associations should be reported on the Savings and Loan Schedule",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PP27"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PP55",
+     "code": "SCNB PP55",
+     "label": "a. Event Type (check all that apply",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PP55"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9007",
+     "code": "SCNB 9007",
+     "label": "a. Event Type (check all that apply): 1.b. Date of Event",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9007"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PP58",
+     "code": "SCNB PP58",
+     "label": "Other, describe",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PP58"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9017",
+     "code": "SCNB 9017",
+     "label": "Legal Name of Nonbanking Company",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9017"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ49",
+     "code": "SCNB PQ49",
+     "label": "Legal Name of Nonbanking Company (SCNB 9017) Prior Legal Name of Nonbanking Company",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ49"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9130",
+     "code": "SCNB 9130",
+     "label": "City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9130"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9160",
+     "code": "SCNB 9160",
+     "label": "City (SCNB 9130) County",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9160"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ12",
+     "code": "SCNB PQ12",
+     "label": "City (SCNB 9130) County (SCNB 9160) Prior City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ12"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ36",
+     "code": "SCNB PQ36",
+     "label": "City (SCNB 9130) County (SCNB 9160) Prior City (SCNB PQ12) Prior County",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ36"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ68",
+     "code": "SCNB PQ68",
+     "label": "State / Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ68"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9005",
+     "code": "SCNB 9005",
+     "label": "State / Province (SCNB PQ68) Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9005"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ72",
+     "code": "SCNB PQ72",
+     "label": "State / Province (SCNB PQ68) Country (SCNB 9005) Prior State / Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ72"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ23",
+     "code": "SCNB PQ23",
+     "label": "State / Province (SCNB PQ68) Country (SCNB 9005) Prior State / Province (SCNB PQ72) Prior Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ23"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9220",
+     "code": "SCNB 9220",
+     "label": "Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9220"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ94",
+     "code": "SCNB PQ94",
+     "label": "Zip / Postal Code (SCNB 9220) Prior Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ94"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ80",
+     "code": "SCNB PQ80",
+     "label": "State of Incorporation",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ80"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ81",
+     "code": "SCNB PQ81",
+     "label": "State of Incorporation (SCNB PQ80) Prior State of Incorporation",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ81"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ29",
+     "code": "SCNB PQ29",
+     "label": "Or Country (if foreign) of Incorporation",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ29"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ30",
+     "code": "SCNB PQ30",
+     "label": "Or Country (if foreign) of Incorporation (SCNB PQ29) Or Prior Country (if foreign) of Incorporation",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ30"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9060",
+     "code": "SCNB 9060",
+     "label": "a. If the Nonbanking Company is a functionally regulated subsidiary, indicate its functional regulator",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9060"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9138",
+     "code": "SCNB 9138",
+     "label": "b. Is the Nonbanking Company a Financial Subsidiary of an insured depository institution?",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9138"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9054",
+     "code": "SCNB 9054",
+     "label": "MM/DD",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9054"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9056",
+     "code": "SCNB 9056",
+     "label": "SEC Reporting Status",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9056"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9161",
+     "code": "SCNB 9161",
+     "label": "See instructions for when applicable leading six digits only",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9161"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "6191",
+     "code": "SCNB 6191",
+     "label": "See instructions for when applicable leading six digits only",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 6191"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9224",
+     "code": "SCNB 9224",
+     "label": "b. Legal Entity Identifier (LEI",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9224"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PP35",
+     "code": "SCNB PP35",
+     "label": "Nonbanking Company Type (See instructions for list",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PP35"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PP36",
+     "code": "SCNB PP36",
+     "label": "Other, describe",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PP36"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9047",
+     "code": "SCNB 9047",
+     "label": "Business Organization Type",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9047"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PP48",
+     "code": "SCNB PP48",
+     "label": "Other, describe",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PP48"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9139",
+     "code": "SCNB 9139",
+     "label": "Is the Nonbanking Company consolidated in the reporter's financial statements?",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9139"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ47",
+     "code": "SCNB PQ47",
+     "label": "Legal Name",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ47"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ10",
+     "code": "SCNB PQ10",
+     "label": "Legal Name (SCNB PQ47) City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ10"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ74",
+     "code": "SCNB PQ74",
+     "label": "Legal Name (SCNB PQ47) City (SCNB PQ10) State / Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ74"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ21",
+     "code": "SCNB PQ21",
+     "label": "Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ21"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9142",
+     "code": "SCNB 9142",
+     "label": "a. Percentage of a Class of Voting Shares",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9142"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9086",
+     "code": "SCNB 9086",
+     "label": "a. Percentage of a Class of Voting Shares: (SCNB 9142) 14. Control by Direct Holder",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9086"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9157",
+     "code": "SCNB 9157",
+     "label": ">50% to <80% 25% to 50% 15. Regulation K, Subpart A Investments",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9157"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PP49",
+     "code": "SCNB PP49",
+     "label": "b. Other Interest",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PP49"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ50",
+     "code": "SCNB PQ50",
+     "label": "liability company as indicated in Item 10 above, please indi- Legal Name of Former Direct Holder",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ50"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PP50",
+     "code": "SCNB PP50",
+     "label": "cate the appropriate ownership interest of the direct holder",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PP50"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ13",
+     "code": "SCNB PQ13",
+     "label": "SCNB PP50) City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ13"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ75",
+     "code": "SCNB PQ75",
+     "label": "SCNB PP50) City (SCNB PQ13) State / Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ75"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ24",
+     "code": "SCNB PQ24",
+     "label": "Limited Partner/Non-Managing Member Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ24"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9108",
+     "code": "SCNB 9108",
+     "label": "a. Primary Activity",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9108"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "9132",
+     "code": "SCNB 9132",
+     "label": "a. Primary Activity",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB 9132"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PP96",
+     "code": "SCNB PP96",
+     "label": "SCNB 9108",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PP96"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ44",
+     "code": "SCNB PQ44",
+     "label": "b. Secondary Activity",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ44"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PP97",
+     "code": "SCNB PP97",
+     "label": "b. Secondary Activity",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PP97"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PP98",
+     "code": "SCNB PP98",
+     "label": "SCNB PQ44",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PP98"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ01",
+     "code": "SCNB PQ01",
+     "label": "c. Termination of Activity",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ01"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ99",
+     "code": "SCNB PQ99",
+     "label": "c. Termination of Activity",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ99"
+    },
+    {
+     "schedule": "Nonbanking Schedule",
+     "item": "PQ00",
+     "code": "SCNB PQ00",
+     "label": "SCNB PQ01",
+     "how": "typed",
+     "worked": null,
+     "key": "SCNB PQ00"
+    },
+    {
+     "schedule": "Merger Schedule",
+     "item": "PP27",
+     "code": "SCMG PP27",
+     "label": "Use this schedule to report certain types of mergers involving a reporter or company within the reporter's organizational structure",
+     "how": "typed",
+     "worked": null,
+     "key": "SCMG PP27"
+    },
+    {
+     "schedule": "Merger Schedule",
+     "item": "9062",
+     "code": "SCMG 9062",
+     "label": "First Full Calendar Date the Nonsurvivor No Longer Exists",
+     "how": "typed",
+     "worked": null,
+     "key": "SCMG 9062"
+    },
+    {
+     "schedule": "Merger Schedule",
+     "item": "PQ18",
+     "code": "SCMG PQ18",
+     "label": "City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCMG PQ18"
+    },
+    {
+     "schedule": "Merger Schedule",
+     "item": "PQ77",
+     "code": "SCMG PQ77",
+     "label": "City (SCMG PQ18) State / Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCMG PQ77"
+    },
+    {
+     "schedule": "Merger Schedule",
+     "item": "PQ33",
+     "code": "SCMG PQ33",
+     "label": "Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCMG PQ33"
+    },
+    {
+     "schedule": "Merger Schedule",
+     "item": "PQ15",
+     "code": "SCMG PQ15",
+     "label": "City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCMG PQ15"
+    },
+    {
+     "schedule": "Merger Schedule",
+     "item": "PQ84",
+     "code": "SCMG PQ84",
+     "label": "City (SCMG PQ15) State / Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCMG PQ84"
+    },
+    {
+     "schedule": "Merger Schedule",
+     "item": "PQ26",
+     "code": "SCMG PQ26",
+     "label": "Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCMG PQ26"
+    },
+    {
+     "schedule": "Merger Schedule",
+     "item": "PP95",
+     "code": "SCMG PP95",
+     "label": "Did the head office of the nonsurvivor become a branch of the survivor?",
+     "how": "typed",
+     "worked": null,
+     "key": "SCMG PP95"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PP27",
+     "code": "SCDB PP27",
+     "label": "Branches of Edge and agreement corporations",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PP27"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PP55",
+     "code": "SCDB PP55",
+     "label": "a. Event Type (check all that apply",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PP55"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "9007",
+     "code": "SCDB 9007",
+     "label": "a. Event Type (check all that apply): 1.b. Date of Event",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB 9007"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PP58",
+     "code": "SCDB PP58",
+     "label": "Other, describe",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PP58"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PP90",
+     "code": "SCDB PP90",
+     "label": "Check Applicable Service Type",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PP90"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ57",
+     "code": "SCDB PQ57",
+     "label": "Popular Name",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ57"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ66",
+     "code": "SCDB PQ66",
+     "label": "Popular Name (SCDB PQ57) If Name Change, Prior Popular Name",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ66"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "9028",
+     "code": "SCDB 9028",
+     "label": "Current Street Address (Physical Location",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB 9028"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ87",
+     "code": "SCDB PQ87",
+     "label": "Current Street Address (Physical Location) (SCDB 9028) Prior Street Address (Physical Location",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ87"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "9130",
+     "code": "SCDB 9130",
+     "label": "City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB 9130"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "9160",
+     "code": "SCDB 9160",
+     "label": "City (SCDB 9130) County",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB 9160"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ12",
+     "code": "SCDB PQ12",
+     "label": "City (SCDB 9130) County (SCDB 9160) Prior City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ12"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ36",
+     "code": "SCDB PQ36",
+     "label": "City (SCDB 9130) County (SCDB 9160) Prior City (SCDB PQ12) Prior County",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ36"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "9200",
+     "code": "SCDB 9200",
+     "label": "State",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB 9200"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "9005",
+     "code": "SCDB 9005",
+     "label": "State (SCDB 9200) Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB 9005"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ74",
+     "code": "SCDB PQ74",
+     "label": "State (SCDB 9200) Country (SCDB 9005) Prior State",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ74"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ23",
+     "code": "SCDB PQ23",
+     "label": "State (SCDB 9200) Country (SCDB 9005) Prior State (SCDB PQ74) Prior Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ23"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "9220",
+     "code": "SCDB 9220",
+     "label": "Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB 9220"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ94",
+     "code": "SCDB PQ94",
+     "label": "Zip / Postal Code (SCDB 9220) Prior Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ94"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ51",
+     "code": "SCDB PQ51",
+     "label": "Head Office Legal Name",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ51"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ14",
+     "code": "SCDB PQ14",
+     "label": "City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ14"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ76",
+     "code": "SCDB PQ76",
+     "label": "City (SCDB PQ14) State",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ76"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ25",
+     "code": "SCDB PQ25",
+     "label": "City (SCDB PQ14) State (SCDB PQ76) Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ25"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ95",
+     "code": "SCDB PQ95",
+     "label": "City (SCDB PQ14) State (SCDB PQ76) Country (SCDB PQ25) Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ95"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ67",
+     "code": "SCDB PQ67",
+     "label": "Name of Other Depository Institution that Sold or Purchased Branches",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ67"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PP38",
+     "code": "SCDB PP38",
+     "label": "Name of Other Depository Institution that Sold or Purchased Branches (SCDB PQ67) Number of Branches Sold or Purchased",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PP38"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ82",
+     "code": "SCDB PQ82",
+     "label": "City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ82"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ83",
+     "code": "SCDB PQ83",
+     "label": "City (SCDB PQ82) State",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ83"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ85",
+     "code": "SCDB PQ85",
+     "label": "City (SCDB PQ82) State (SCDB PQ83) Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ85"
+    },
+    {
+     "schedule": "Domestic Branch Schedule",
+     "item": "PQ88",
+     "code": "SCDB PQ88",
+     "label": "City (SCDB PQ82) State (SCDB PQ83) Country (SCDB PQ85) Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCDB PQ88"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "PP27",
+     "code": "SCFB PP27",
+     "label": "Report all offices, including inactive offices that continue to retain their license",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB PP27"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "PP55",
+     "code": "SCFB PP55",
+     "label": "a. Event Type (check all that apply",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB PP55"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "9007",
+     "code": "SCFB 9007",
+     "label": "a. Event Type (check all that apply): 1.b. Date of Event",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB 9007"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "PP58",
+     "code": "SCFB PP58",
+     "label": "Other, describe",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB PP58"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "PQ89",
+     "code": "SCFB PQ89",
+     "label": "Office Type",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB PQ89"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "PP33",
+     "code": "SCFB PP33",
+     "label": "Date of Board Consent or Prior Notification (if applicable",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB PP33"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "PQ57",
+     "code": "SCFB PQ57",
+     "label": "Popular Name",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB PQ57"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "9028",
+     "code": "SCFB 9028",
+     "label": "Current Street Address (Physical Location",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB 9028"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "PQ87",
+     "code": "SCFB PQ87",
+     "label": "Current Street Address (Physical Location) (SCFB 9028) Prior Street Address (Physical Location",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB PQ87"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "9130",
+     "code": "SCFB 9130",
+     "label": "City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB 9130"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "9192",
+     "code": "SCFB 9192",
+     "label": "City (SCFB 9130) Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB 9192"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "PQ12",
+     "code": "SCFB PQ12",
+     "label": "City (SCFB 9130) Province (SCFB 9192) Prior City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB PQ12"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "PQ62",
+     "code": "SCFB PQ62",
+     "label": "City (SCFB 9130) Province (SCFB 9192) Prior City (SCFB PQ12) Prior Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB PQ62"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "9005",
+     "code": "SCFB 9005",
+     "label": "Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB 9005"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "9220",
+     "code": "SCFB 9220",
+     "label": "Country (SCFB 9005) Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB 9220"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "PQ23",
+     "code": "SCFB PQ23",
+     "label": "Country (SCFB 9005) Zip / Postal Code (SCFB 9220) Prior Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB PQ23"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "PQ94",
+     "code": "SCFB PQ94",
+     "label": "Country (SCFB 9005) Zip / Postal Code (SCFB 9220) Prior Country (SCFB PQ23) Prior Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB PQ94"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "PQ51",
+     "code": "SCFB PQ51",
+     "label": "Head Office Legal Name",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB PQ51"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "PQ14",
+     "code": "SCFB PQ14",
+     "label": "City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB PQ14"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "PQ76",
+     "code": "SCFB PQ76",
+     "label": "City (SCFB PQ14) State",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB PQ76"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "PQ25",
+     "code": "SCFB PQ25",
+     "label": "City (SCFB PQ14) State (SCFB PQ76) Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB PQ25"
+    },
+    {
+     "schedule": "Foreign Branch of U.S. Banking Organizations Schedule",
+     "item": "PQ95",
+     "code": "SCFB PQ95",
+     "label": "City (SCFB PQ14) State (SCFB PQ76) Country (SCFB PQ25) Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCFB PQ95"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "PP27",
+     "code": "SCBA PP27",
+     "label": "Report all offices, including inactive offices that continue to retain their license",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA PP27"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "PP55",
+     "code": "SCBA PP55",
+     "label": "a. Event Type (check all that apply",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA PP55"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "9007",
+     "code": "SCBA 9007",
+     "label": "a. Event Type (check all that apply): 1.b. Date of Event",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA 9007"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "PP58",
+     "code": "SCBA PP58",
+     "label": "Other, describe",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA PP58"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "PP43",
+     "code": "SCBA PP43",
+     "label": "Office Type (including managed non-U.S. branches",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA PP43"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "PQ57",
+     "code": "SCBA PQ57",
+     "label": "Popular Name",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA PQ57"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "9028",
+     "code": "SCBA 9028",
+     "label": "Current Street Address (Physical Location",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA 9028"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "PQ87",
+     "code": "SCBA PQ87",
+     "label": "Current Street Address (Physical Location) (SCBA 9028) Prior Street Address (Physical Location",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA PQ87"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "9130",
+     "code": "SCBA 9130",
+     "label": "City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA 9130"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "9160",
+     "code": "SCBA 9160",
+     "label": "City (SCBA 9130) County",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA 9160"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "PQ12",
+     "code": "SCBA PQ12",
+     "label": "City (SCBA 9130) County (SCBA 9160) Prior City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA PQ12"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "PQ36",
+     "code": "SCBA PQ36",
+     "label": "City (SCBA 9130) County (SCBA 9160) Prior City (SCBA PQ12) Prior County",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA PQ36"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "9200",
+     "code": "SCBA 9200",
+     "label": "State",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA 9200"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "9005",
+     "code": "SCBA 9005",
+     "label": "State (SCBA 9200) Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA 9005"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "PQ74",
+     "code": "SCBA PQ74",
+     "label": "State (SCBA 9200) Country (SCBA 9005) Prior State",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA PQ74"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "PQ23",
+     "code": "SCBA PQ23",
+     "label": "State (SCBA 9200) Country (SCBA 9005) Prior State (SCBA PQ74) Prior Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA PQ23"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "9220",
+     "code": "SCBA 9220",
+     "label": "Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA 9220"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "PQ94",
+     "code": "SCBA PQ94",
+     "label": "Zip / Postal Code (SCBA 9220) Prior Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA PQ94"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "PQ51",
+     "code": "SCBA PQ51",
+     "label": "Head Office Legal Name",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA PQ51"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "PQ14",
+     "code": "SCBA PQ14",
+     "label": "City",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA PQ14"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "PQ64",
+     "code": "SCBA PQ64",
+     "label": "City (SCBA PQ14) Province",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA PQ64"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "PQ25",
+     "code": "SCBA PQ25",
+     "label": "City (SCBA PQ14) Province (SCBA PQ64) Country",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA PQ25"
+    },
+    {
+     "schedule": "Branch, Agency, and Representative Office of Foreign Banking Organizations (BARO) Schedule",
+     "item": "PQ95",
+     "code": "SCBA PQ95",
+     "label": "City (SCBA PQ14) Province (SCBA PQ64) Country (SCBA PQ25) Zip / Postal Code",
+     "how": "typed",
+     "worked": null,
+     "key": "SCBA PQ95"
+    }
+   ],
+   "checks": []
+  }
+ }
+}
