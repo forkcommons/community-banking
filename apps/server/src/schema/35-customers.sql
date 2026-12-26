@@ -17,7 +17,7 @@ create table cust_owner (
 create table cust_doubt (customer text primary key references customer, why text not null, day date not null, by_staff text references staff);
 create table cust_fraud (
   id bigint generated always as identity primary key, customer text not null references customer, found boolean not null, remarks text,
-  day date not null, by_staff text references staff, refused date
+  day date not null, by_staff text references staff, refused date, decided date
 );
 create index on cust_fraud (customer);
 -- What the bank knows about an account beyond its owners.
@@ -32,7 +32,7 @@ create table cust_actor (
 );
 create index on cust_actor (customer);
 create index on cust_actor (agent);
-create table cust_death (customer text primary key references customer, died date not null, day date not null, by_staff text references staff, estate text references customer, tax_secret text, tax_last4 text);
+create table cust_death (customer text primary key references customer, died date not null, day date not null, by_staff text references staff, estate text references customer, tax_secret text, tax_last4 text, settled date);
 -- Papers that a case needs, one line each.
 create table cust_need (id bigint generated always as identity primary key, customer text not null references customer, text text not null, done date, done_by text references staff);
 create index on cust_need (customer);

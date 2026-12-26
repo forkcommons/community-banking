@@ -20,3 +20,9 @@ export const by = (c: Ctx): string | null => (c.staff === "system" ? null : c.st
 export const isDead = async (q: Q, customer: string): Promise<boolean> => !!(await one(q, "select 1 from cust_death where customer = $1", [customer]));
 /** The open accounts where this customer is the main owner. */
 export const accountsOf = (q: Q, customer: string): Promise<{ id: string }[]> => many(q, "select id from deposit where customer = $1 and status = 'open' order by id", [customer]);
+/** Money that moves by force still waits when another freeze or court order is on the account. */
+export async function noOtherStop(c: Ctx, deposit: string, notOrder = 0): Promise<void> {
+  const block = await one(c.q, "select 1 from block where deposit = $1 and lifted is null and (until is null or until >= $2)", [deposit, c.day]);
+  const order = await one(c.q, "select 1 from cust_order where deposit = $1 and status = 'open' and id <> $2", [deposit, notOrder]);
+  if (block || order) throw new RuleError(`Another freeze or court order is on account ${deposit}. Lift it first. Money cannot go out yet.`);
+}

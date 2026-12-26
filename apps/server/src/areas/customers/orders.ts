@@ -8,7 +8,7 @@ import { many, one } from "../../db.ts";
 import { getDeposit, post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { addBlock, addLetter, addTask, finishTask, liftBlock, sendLetter } from "../../shared.ts";
-import { by, customerOf, roleOf, rule } from "./common.ts";
+import { by, customerOf, noOtherStop, roleOf, rule } from "./common.ts";
 
 export const ORDER_WORDS: Record<string, string> = { death: "Death of the owner", "court-levy": "Court levy", "tax-levy": "Tax levy (IRS)", bankruptcy: "Bankruptcy", "court-order": "Court order", "customer-wish": "The customer asked", crime: "Possible crime", other: "Frozen" };
 /** Who may lift each kind. A death ends on its own page, with the papers. */
@@ -71,8 +71,8 @@ export const orderCommands = {
     input: z.strictObject({ deposit: id, kind: z.enum(["court-levy", "tax-levy"]), amount: money, source: text, reference: text, federalNotice: z.boolean().default(false) }),
     run: async (c, x) => {
       const d = await getDeposit(c, x.deposit), who = await customerOf(c.q, d.customer);
-      // The account is looked at one time for each order, also when the order is served again.
-      if (await one(c.q, "select 1 from cust_order where deposit = $1 and source = $2 and reference = $3", [x.deposit, x.source, x.reference])) throw new RuleError("This order was entered before. The account is looked at only one time.");
+      // The account is looked at one time for each order, also when the order is served again. One order covers all accounts of the person, so it cannot hold the same money twice.
+      if (await one(c.q, "select 1 from cust_order o join deposit a on a.id = o.deposit where a.customer = $1 and o.source = $2 and o.reference = $3", [d.customer, x.source, x.reference])) throw new RuleError("This order was entered before for this customer. It is looked at only one time.");
       // An order that carries the federal or child support notice, and an IRS levy, do not follow the benefit rule.
       const protects = x.kind === "court-levy" && !x.federalNotice, benefits = protects ? await benefitsIn(c, d.number) : { total: 0, list: [] };
       const other = (await one<{ n: Cents }>(c.q, "select coalesce(sum(amount), 0)::bigint n from hold where deposit = $1 and until > $2", [d.id, c.day]))!.n;
@@ -111,7 +111,11 @@ export const orderCommands = {
     },
   }),
   "order.pay": def({
-    title: "Pay the money of a levy", who: OFFICE, second: () => "Sending money to a court or the IRS needs a second person.",
+    title: "Pay the money of a levy", who: OFFICE,
+    second: async (c, x) => {
+      const o = await one<{ deposit: string; source: string | null; reference: string | null; held: Cents | null }>(c.q, "select deposit, source, reference, held from cust_order where id = $1", [x.order]);
+      return o ? `Sending ${usd(o.held ?? 0)} from account ${o.deposit} to ${o.source} (${o.reference}) needs a second person.` : "Sending money to a court or the IRS needs a second person.";
+    },
     input: z.strictObject({ order: z.number().int().positive(), how: z.enum(["check", "transfer"]), routing: z.string().refine(routingOk, "That is not a good routing number.").optional(), account: z.string().regex(/^[0-9A-Za-z-]{1,17}$/).optional() }),
     run: async (c, x) => {
       const o = await orderOf(c, x.order);
@@ -119,6 +123,7 @@ export const orderCommands = {
       if (o.pay_after && c.day <= o.pay_after) throw new RuleError(`The law says to wait. The money can go after ${o.pay_after}.`);
       if (x.how === "transfer" && !(x.routing && x.account)) throw new RuleError("Give the routing number and the account number.");
       if (o.kind === "court-levy" && (await one(c.q, "select 1 from cust_order where id = $1 and letter in (select id from letter where sent is null)", [o.id]))) throw new RuleError("Send the letter to the customer first. Then write down here that it went out.");
+      await noOtherStop(c, o.deposit, o.id);
       await c.q.query("delete from hold where id = $1", [o.hold]);
       const d = await getDeposit(c, o.deposit), pay = Math.min(o.held, Math.max(0, d.balance));
       if (pay <= 0) throw new RuleError("The account has no money left.");

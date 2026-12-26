@@ -10,7 +10,21 @@ import { notePaid } from "../../close.ts";
 import { hide, sha256 } from "../../secrets.ts";
 import { addBlock, addDocument, addLetter, addTask, finishTask, liftBlock } from "../../shared.ts";
 import { nextNo, no } from "../../work.ts";
-import { accountsOf, by, customerOf, isDead } from "./common.ts";
+import { accountsOf, by, customerOf, isDead, noOtherStop } from "./common.ts";
+
+const BAD_NAME = /\.(hta|htm|html|xhtml|svg|js|mjs|exe|bat|cmd|com|scr|pif|vbs|vbe|jse|wsf|wsh|ps1|msi|jar|cpl|reg|lnk)$/i;
+const isText = (b: Buffer): boolean => { if (b.includes(0)) return false; try { new TextDecoder("utf-8", { fatal: true }).decode(b); return true; } catch { return false; } };
+/** The browser says what kind of file it is. The bytes and the name must agree. */
+function checkPaper(name: string, type: string, data: string): void {
+  if (BAD_NAME.test(name)) throw new RuleError("The file name ends with a kind that can run a program. Give it a safe name such as .txt or .pdf.");
+  const b = Buffer.from(data, "base64");
+  if (!b.length) return;
+  const ok = type === "application/pdf" ? b.subarray(0, 5).toString("latin1") === "%PDF-"
+    : type === "image/png" ? b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    : type === "image/jpeg" ? b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff
+    : isText(b);
+  if (!ok) throw new RuleError("The file is not the kind of file that it says it is. Use a real PDF, PNG, JPEG or plain text file.");
+}
 
 const EVERY = [...new Set([...TELLERS, ...LENDERS, ...OFFICE, ...WATCH])];
 export const ROLE_WORDS = { attorney: "Holds a power of attorney", guardian: "Guardian", conservator: "Conservator", trustee: "Trustee", payee: "Gets benefits for this person", parent: "Parent of a child" } as const;
@@ -134,7 +148,8 @@ export const peopleCommands = {
       for (const p of papers) await c.q.query("insert into cust_need (customer, text) values ($1,$2)", [x.customer, p]);
       await addLetter(c, { customer: x.customer, about: x.customer, kind: "death", title: "To the family: what we need now", body: [
         `We are sorry about the death of ${who.name}.`, ...lines, `Please bring these papers: ${[...papers].join("; ")}.`, "Until we have them, money cannot leave the accounts that are frozen."] });
-      await addTask(c, { area: "customers", text: "Settle the accounts after a death", due: addBusinessDays(c.day, 30), who: "operations", page: "blocks", about: x.customer });
+      await addTask(c, { area: "customers", text: "Settle the accounts after a death", due: addBusinessDays(c.day, 30), who: "operations", page: "blocks", about: `death-${x.customer}` });
+      await done(c, x.customer);
       return { customer: x.customer };
     },
   }),
@@ -168,7 +183,11 @@ export const peopleCommands = {
     },
   }),
   "death.pay": def({
-    title: "Pay the beneficiaries in equal parts", who: OFFICE, input: z.strictObject({ deposit: id }), second: () => "Paying out an account needs a second person.",
+    title: "Pay the beneficiaries in equal parts", who: OFFICE, input: z.strictObject({ deposit: id }),
+    second: async (c, x) => {
+      const d = await one<{ balance: Cents }>(c.q, "select -a.balance balance from deposit d join acct a on a.id = d.id where d.id = $1", [x.deposit]);
+      return `Paying out account ${x.deposit}${d ? ` (${usd(Math.max(0, d.balance))})` : ""} needs a second person.`;
+    },
     run: async (c, x) => {
       const d = await deathOf(c, x.deposit), to = await living(c, x.deposit, "beneficiary");
       if (!to.length) throw new RuleError("No living beneficiary is named. The money belongs to the estate.");
@@ -179,6 +198,7 @@ export const peopleCommands = {
       const interest = Math.max(0, toCents(dec(full.accrued))), total = full.balance + interest;
       if (total <= 0) throw new RuleError("There is no money to pay.");
       await endDeathBlock(c, x.deposit, "Paid to the beneficiaries");
+      await noOtherStop(c, x.deposit);
       // A death is no early end of a certificate, so there is no penalty. Each beneficiary gets a bank check.
       const entry = await post(c, { kind: "close", memo: `Account ${x.deposit} paid to the beneficiaries`, customer: d.customer, forced: true }, [[x.deposit, full.balance], [GL.depositInterest, interest], ["2310", -total]]);
       await c.q.query("update deposit set status = 'closed', closed = $2, accrued = 0 where id = $1", [x.deposit, c.day]);
@@ -211,6 +231,24 @@ export const peopleCommands = {
       for (const a of mine) { await endDeathBlock(c, a, "Moved to the estate"); await c.q.query("delete from deposit_owner where deposit = $1", [a]); await c.q.query("update deposit set customer = $2 where id = $1", [a, estate]); }
       await done(c, x.customer);
       return { customer: estate };
+    },
+  }),
+  "death.wrong": def({
+    title: "Undo a death written down by mistake", who: OFFICE, input: z.strictObject({ customer: id, why: longText }), second: () => "Undoing a death report needs a second person.",
+    run: async (c, x) => {
+      const d = await one<{ estate: string | null }>(c.q, "select estate from cust_death where customer = $1 for update", [x.customer]);
+      if (!d) throw new RuleError("This customer is not written down as dead.");
+      if (d.estate) throw new RuleError("The accounts already moved to the estate. This cannot be undone here.");
+      if (await one(c.q, "select 1 from cust_payout p join deposit a on a.id = p.deposit where a.customer = $1", [x.customer])) throw new RuleError("Money was paid out already. This cannot be undone here.");
+      for (const o of await many<{ id: number; block: number | null }>(c.q, "select id, block from cust_order where kind = 'death' and status = 'open' and deposit in (select id from deposit where customer = $1) order by id", [x.customer])) {
+        if (o.block) await liftBlock(c, o.block);
+        await c.q.query("update cust_order set status = 'lifted', ended = $2, ended_by = $3, ended_why = $4 where id = $1", [o.id, c.day, by(c), `Death written down by mistake: ${x.why}`]);
+      }
+      await c.q.query("delete from cust_need where customer = $1", [x.customer]);
+      await c.q.query("update cust_actor set ended = null, why_ended = null where why_ended = 'Died' and (customer = $1 or agent = $1)", [x.customer]);
+      await c.q.query("delete from cust_death where customer = $1", [x.customer]);
+      await finishTask(c, "customers", `death-${x.customer}`);
+      return { customer: x.customer };
     },
   }),
 
@@ -249,11 +287,15 @@ export const peopleCommands = {
       if (!x.customer === !x.about) throw new RuleError("Say whose paper this is: one customer, account or loan.");
       const customer = x.about ? await noteAbout(c, x.about) : (await customerOf(c.q, x.customer!)).id;
       if (x.keepUntil && x.keepUntil < c.day) throw new RuleError("The keep-until day is in the past.");
+      if (["application/pdf", "image/png", "image/jpeg", "text/plain"].includes(x.type)) checkPaper(x.name, x.type, x.data);
       return { paper: await addDocument(c, { customer, about: x.about ?? null, name: x.name, type: x.type, data: x.data, keepUntil: x.keepUntil ?? null }) };
     },
   }),
 };
-/** Closes the task of a death case when no account of the person waits any more. */
+/** Closes the death case when no open account of the person is left in their name. */
 async function done(c: Ctx, customer: string): Promise<void> {
-  if (!(await one(c.q, "select 1 from cust_order o join deposit d on d.id = o.deposit where d.customer = $1 and o.kind = 'death' and o.status = 'open'", [customer]))) await finishTask(c, "customers", customer);
+  if ((await accountsOf(c.q, customer)).length) return;
+  if (await one(c.q, "select 1 from cust_order o join deposit d on d.id = o.deposit where d.customer = $1 and o.kind = 'death' and o.status = 'open'", [customer])) return;
+  await c.q.query("update cust_death set settled = $2 where customer = $1 and settled is null", [customer, c.day]);
+  await finishTask(c, "customers", `death-${customer}`);
 }

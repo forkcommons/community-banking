@@ -7,28 +7,36 @@ import { area } from "../registry.ts";
 import type { Look } from "../registry.ts";
 import type { Ctx } from "../ledger.ts";
 import { customerOf, isDead, rule, SEE } from "./customers/common.ts";
-import { identityCommands, identityOn, passed } from "./customers/identity.ts";
+import { blockWait, identityCommands, identityOn, mustKnow } from "./customers/identity.ts";
 import { peopleCommands, ROLE_WORDS } from "./customers/people.ts";
 import { ASK, LIFTERS, ORDER_WORDS, orderCommands } from "./customers/orders.ts";
 import { allOver, insured } from "./customers/insurance.ts";
 import { practice } from "./customers/practice.ts";
 
+const SLIP_KINDS = ["cash-out", "move", "transfer-out", "close", "loan-pay"];
+
 async function look(c: Ctx, x: Look): Promise<void> {
   if (x.what === "open") {
     if (await isDead(c.q, x.customer)) throw new RuleError("This customer has died. No new account can open.");
-    if ((await one<{ refused: Day | null }>(c.q, "select refused from cust_fraud where customer = $1 order by id desc limit 1", [x.customer]))?.refused) throw new RuleError("A manager refused this customer because of the account history.");
+    if (await one(c.q, "select 1 from cust_fraud where customer = $1 and refused is not null", [x.customer])) throw new RuleError("A manager refused this customer because of the account history.");
+    if (await one(c.q, "select 1 from cust_fraud where customer = $1 and found and decided is null", [x.customer])) throw new RuleError("A manager must decide about this customer's bad account history first.");
     if (!(await identityOn(c))) return;
     const who = await customerOf(c.q, x.customer);
-    if (!(await passed(c, x.customer)) && !(await one(c.q, "select 1 from cust_wait where customer = $1 and due >= $2", [x.customer, c.day])))
-      throw new RuleError("First check who this customer is, on the page New customers to check. Or a manager writes why the check can wait.");
+    await mustKnow(c, x.customer);
     if (who.kind !== "business" && who.kind !== "nonprofit") return;
     if (await one(c.q, "select 1 from cust_doubt where customer = $1", [x.customer])) throw new RuleError("The owners of this company may have changed. Write down again who owns it.");
     // Owners are asked for at the first account, and again when something is in doubt (FIN-2026-R001).
     if (!(await one(c.q, "select 1 from cust_cert where customer = $1 union all select 1 from deposit where customer = $1", [x.customer]))) throw new RuleError("First write down who owns this company.");
+    return;
   }
-  if (x.what !== "out") return;
-  if (await one(c.q, "select 1 from cust_wait where customer = $1", [x.deposit.customer])) throw new RuleError("Money cannot leave until the identity check of this customer is done.");
-  if (["cash-out", "move", "transfer-out"].includes(x.kind) && await one(c.q, "select 1 from cust_account where deposit = $1 and together", [x.deposit.id])) {
+  // Money coming in gives a new account of a waiting customer the same stop that the other accounts have.
+  if (x.what === "in") {
+    if (await one(c.q, "select 1 from cust_wait where customer = $1", [x.deposit.customer])) await blockWait(c, x.deposit.id);
+    return;
+  }
+  if (x.what !== "out" || !SLIP_KINDS.includes(x.kind)) return;
+  if (x.kind === "loan-pay" && c.command && await one(c.q, "select 1 from command where key = $1 and type = 'day.close'", [c.command])) return; // automatic payment, not a withdrawal by an owner
+  if (await one(c.q, "select 1 from cust_account where deposit = $1 and together", [x.deposit.id])) {
     const used = await c.q.query("update cust_slip set used = true where id = (select id from cust_slip where deposit = $1 and day = $2 and amount >= $3 and not used order by amount, id limit 1)", [x.deposit.id, c.day, x.amount]);
     if (!used.rowCount) throw new RuleError("The owners of this account must act together. Write down first that all of them signed the slip.");
   }
@@ -52,7 +60,15 @@ export default area({
   proof: async (q) => [
     ...(await many<{ id: number }>(q, "select o.id from cust_order o where o.status = 'open' and o.held > 0 and not exists (select 1 from hold h where h.id = o.hold and h.deposit = o.deposit and h.amount = o.held)")).map((o) => `Court order ${o.id}: the money that it holds is not on hold.`),
     ...(await many<{ id: number }>(q, "select o.id from cust_order o join block b on b.id = o.block where o.status = 'open' and b.lifted is not null")).map((o) => `Freeze ${o.id}: it is open, but the block was lifted.`),
+    ...(await many<{ id: number }>(q, "select o.id from cust_order o join block b on b.id = o.block where o.status = 'open' and b.lifted is null and b.until is not null and b.until < (select day from bank_day)")).map((o) => `Freeze ${o.id}: it is open, but its last day has passed.`),
   ],
+  night: async (c, n) => {
+    const rows = await many<{ id: number; block: number | null }>(c.q, "select o.id, o.block from cust_order o join block b on b.id = o.block where o.status = 'open' and b.lifted is null and b.until is not null and b.until < $1 order by o.id", [n.next]);
+    for (const o of rows) {
+      if (o.block) await c.q.query("update block set lifted = $1, lifted_by = $2 where id = $3 and lifted is null", [c.day, c.staff === "system" ? null : c.staff, o.block]);
+      await c.q.query("update cust_order set status = 'lifted', ended = $1, ended_by = $2, ended_why = 'Reached its last day.' where id = $3", [c.day, c.staff === "system" ? null : c.staff, o.id]);
+    }
+  },
   reports: {
     "insurance": { title: "Money above the insurance limit", who: SEE, run: async (q, bank) => {
       const x = await allOver(q, bank);
@@ -72,12 +88,12 @@ export default area({
         one(q, "select why, day, due, by_staff from cust_wait where customer = $1", [id]),
         one(q, "select c.reason, c.signed_by, c.day, c.by_staff, (select jsonb_agg(jsonb_build_object('name', o.name, 'born', o.born, 'address', o.address, 'last4', o.tax_last4, 'percent', o.percent, 'control', o.control) order by o.n) from cust_owner o where o.cert = c.id) owners from cust_cert c where c.customer = $1 order by c.id desc limit 1", [id]),
         one(q, "select why, day from cust_doubt where customer = $1", [id]),
-        one(q, "select found, remarks, day, refused from cust_fraud where customer = $1 order by id desc limit 1", [id]),
+        one(q, "select found, remarks, day, (select max(x.refused) from cust_fraud x where x.customer = $1) refused from cust_fraud where customer = $1 order by id desc limit 1", [id]),
         many<{ role: keyof typeof ROLE_WORDS }>(q, "select a.id, a.customer, c.name customer_name, a.agent, g.name agent_name, a.role, a.may, a.from_day, a.until, a.paper, a.ended, a.why_ended from cust_actor a join customer c on c.id = a.customer join customer g on g.id = a.agent where a.customer = $1 or a.agent = $1 order by a.id", [id]),
         many(q, "select kind, text, day, by_staff from cust_note where customer = $1 order by id desc limit 100", [id]),
         many(q, "select id, title, day, sent, way from letter where customer = $1 order by id desc limit 100", [id]),
         many(q, `${PAPERS} where customer = $1 order by id desc limit 100`, [id]),
-        many(q, "select text, due, who from task where done is null and (about = $1 or about in (select id from deposit where customer = $1) or about in (select 'order-' || o.id from cust_order o join deposit d on d.id = o.deposit where d.customer = $1)) order by due nulls last", [id]),
+        many(q, "select text, due, who from task where done is null and (about = $1 or about in ('id-' || $1, 'owners-' || $1, 'fraud-' || $1, 'death-' || $1) or about in (select id from deposit where customer = $1) or about in (select 'order-' || o.id from cust_order o join deposit d on d.id = o.deposit where d.customer = $1)) order by due nulls last", [id]),
         many(q, "select id, name from customer where (id = $1 or linked_to = $1) and id <> $2 order by id", [head, id]),
         many<OrderRow>(q, `${ORDERS} where d.customer = $1 order by o.id desc`, [id]),
         one(q, "select died, day, estate from cust_death where customer = $1", [id]),
@@ -104,7 +120,7 @@ export default area({
       const [waiting, unchecked, decide, doubts] = await Promise.all([
         many(b.pool, "select w.customer, c.name, w.why, w.due from cust_wait w join customer c on c.id = w.customer order by w.due, w.customer limit 100"),
         many(b.pool, "select c.id, c.name, c.kind, c.since, (select result from cust_id i where i.customer = c.id order by i.id desc limit 1) result from customer c where c.kind <> 'government' and not exists (select 1 from cust_id i where i.customer = c.id and i.result = 'passed') and not exists (select 1 from cust_fraud f where f.customer = c.id and f.refused is not null) order by c.since desc, c.id desc limit 50"),
-        many(b.pool, "select f.customer, c.name, f.remarks, f.day from cust_fraud f join customer c on c.id = f.customer where f.found and f.refused is null and exists (select 1 from task t where t.area = 'customers' and t.text = 'Decide about a bad account history' and t.about = f.customer and t.done is null) order by f.id limit 100"),
+        many(b.pool, "select distinct on (f.customer) f.customer, c.name, f.remarks, f.day from cust_fraud f join customer c on c.id = f.customer where f.found and f.decided is null order by f.customer, f.id desc limit 100"),
         many(b.pool, "select x.customer, c.name, x.why from cust_doubt x join customer c on c.id = x.customer order by x.day, x.customer limit 100"),
       ]);
       return { on: await identityOn({ q: b.pool as never }), waiting, unchecked, decide, doubts };
@@ -112,7 +128,7 @@ export default area({
     t.read("cust/blocks", SEE, async (b, w) => {
       await t.log(b, w.id, "looked at frozen accounts and court orders");
       const open = await many<OrderRow>(b.pool, `${ORDERS} where o.status = 'open' order by o.id desc limit 200`), closed = await many<OrderRow>(b.pool, `${ORDERS} where o.status <> 'open' order by o.ended desc, o.id desc limit 30`);
-      const deaths = await many(b.pool, "select x.customer, c.name, x.died, (select jsonb_agg(jsonb_build_object('id', n.id, 'text', n.text, 'done', n.done) order by n.id) from cust_need n where n.customer = x.customer) needs, (select jsonb_agg(d.id order by d.id) from deposit d where d.customer = x.customer and d.status = 'open') accounts from cust_death x join customer c on c.id = x.customer where exists (select 1 from task t where t.area = 'customers' and t.about = x.customer and t.done is null) order by x.day desc, x.customer limit 100");
+      const deaths = await many(b.pool, "select x.customer, c.name, x.died, (select jsonb_agg(jsonb_build_object('id', n.id, 'text', n.text, 'done', n.done) order by n.id) from cust_need n where n.customer = x.customer) needs, (select jsonb_agg(d.id order by d.id) from deposit d where d.customer = x.customer and d.status = 'open') accounts from cust_death x join customer c on c.id = x.customer where x.settled is null order by x.day desc, x.customer limit 100");
       return { open: open.map((o) => veil(o, w.role)), closed: closed.map((o) => veil(o, w.role)), deaths, lifters: LIFTERS };
     });
     t.read("cust/insurance", SEE, async (b, w) => { await t.log(b, w.id, "looked at deposit insurance"); return allOver(b.pool, b); });

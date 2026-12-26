@@ -6,13 +6,27 @@ import { one } from "../../db.ts";
 import type { Ctx } from "../../ledger.ts";
 import { hide, show } from "../../secrets.ts";
 import { addLetter, addTask, finishTask } from "../../shared.ts";
-import { by, customerOf, rule } from "./common.ts";
+import { accountsOf, by, customerOf, rule } from "./common.ts";
 
 const KINDS = ["license", "state-id", "passport", "company-papers", "court-papers", "old-records"] as const;
 const last4 = (s: string): string => s.slice(-4);
+export const WAIT_WHY = "Money cannot leave until the identity check of this customer is done.";
 export const passed = async (c: Pick<Ctx, "q">, customer: string): Promise<boolean> => (await one<{ result: string }>(c.q, "select result from cust_id where customer = $1 order by id desc limit 1", [customer]))?.result === "passed";
 /** The rule is on only where the bank set it. So a bank that was made without it keeps working. */
 export const identityOn = async (c: Pick<Ctx, "q">): Promise<boolean> => (await one<{ value: unknown }>(c.q, "select value from setting where key = 'identity-check'"))?.value === true;
+/** The customer may open an account or be a joint owner, because the check is done or a manager let it wait. */
+export async function mustKnow(c: Pick<Ctx, "q" | "day">, customer: string): Promise<void> {
+  if (!(await identityOn(c))) return;
+  if (!(await passed(c, customer)) && !(await one(c.q, "select 1 from cust_wait where customer = $1 and due >= $2", [customer, c.day])))
+    throw new RuleError("First check who this customer is, on the page New customers to check. Or a manager writes why the check can wait.");
+}
+/** Puts the identity-wait stop on one account. It is a block, so work at night sees it. */
+export async function blockWait(c: Ctx, deposit: string): Promise<void> {
+  await c.q.query("insert into block (deposit, way, kind, why, from_day, made_by) select $1, 'out', 'identity-wait', $2, $3, $4 where not exists (select 1 from block where deposit = $1 and kind = 'identity-wait' and lifted is null)", [deposit, WAIT_WHY, c.day, by(c)]);
+}
+export async function clearWait(c: Ctx, customer: string): Promise<void> {
+  await c.q.query("update block set lifted = $2, lifted_by = $3 where kind = 'identity-wait' and lifted is null and deposit in (select id from deposit where customer = $1)", [customer, c.day, by(c)]);
+}
 
 /** A pretend service. A real one would be asked over a network. Its answer here follows a fixed rule on the made-up tax number. */
 export const fraudService = {
@@ -32,7 +46,7 @@ export const identityCommands = {
       if (who.kind === "person" && !["license", "state-id", "passport"].includes(x.kind)) throw new RuleError("For a person, use a license, a state ID or a passport.");
       if (who.kind === "person" && !x.expires) throw new RuleError("Write the day when the ID runs out.");
       await c.q.query("insert into cust_id (customer, kind, number_secret, last4, place, expires, method, result, day, by_staff) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [x.customer, x.kind, hide(x.number), last4(x.number), x.place, x.expires ?? null, x.method, x.result, c.day, by(c)]);
-      if (x.result === "passed") { await c.q.query("delete from cust_wait where customer = $1", [x.customer]); await finishTask(c, "customers", x.customer); }
+      if (x.result === "passed") { await clearWait(c, x.customer); await c.q.query("delete from cust_wait where customer = $1", [x.customer]); await finishTask(c, "customers", `id-${x.customer}`); }
       return { customer: x.customer };
     },
   }),
@@ -43,7 +57,8 @@ export const identityCommands = {
       if (await passed(c, x.customer)) throw new RuleError("The check is done already.");
       const due = addBusinessDays(c.day, x.days);
       await c.q.query("insert into cust_wait values ($1,$2,$3,$4,$5) on conflict (customer) do update set why = excluded.why, day = excluded.day, due = excluded.due, by_staff = excluded.by_staff", [x.customer, x.why, c.day, due, by(c)]);
-      await addTask(c, { area: "customers", text: "Finish an identity check", due, who: "teller", page: "identity", about: x.customer });
+      for (const a of await accountsOf(c.q, x.customer)) await blockWait(c, a.id);
+      await addTask(c, { area: "customers", text: "Finish an identity check", due, who: "teller", page: "identity", about: `id-${x.customer}` });
       return { customer: x.customer, due };
     },
   }),
@@ -62,7 +77,7 @@ export const identityCommands = {
       const cert = (await one<{ id: number }>(c.q, "insert into cust_cert (customer, reason, signed_by, day, by_staff) values ($1,$2,$3,$4,$5) returning id", [x.customer, x.reason, x.signedBy, c.day, by(c)]))!.id;
       for (const [i, o] of x.owners.entries()) await c.q.query("insert into cust_owner values ($1,$2,$3,$4,$5,$6,$7,$8,$9)", [cert, i + 1, o.name, o.born, o.address, hide(o.idNumber), last4(o.idNumber), o.percent, o.control]);
       await c.q.query("delete from cust_doubt where customer = $1", [x.customer]);
-      await finishTask(c, "customers", x.customer);
+      await finishTask(c, "customers", `owners-${x.customer}`);
       return { customer: x.customer };
     },
   }),
@@ -71,7 +86,7 @@ export const identityCommands = {
     run: async (c, x) => {
       if (!(await one(c.q, "select 1 from cust_cert where customer = $1", [x.customer]))) throw new RuleError("Nothing is written down about the owners yet.");
       await c.q.query("insert into cust_doubt values ($1,$2,$3,$4) on conflict (customer) do update set why = excluded.why, day = excluded.day", [x.customer, x.why, c.day, by(c)]);
-      await addTask(c, { area: "customers", text: "Ask again who owns a company", who: "teller", page: "identity", about: x.customer });
+      await addTask(c, { area: "customers", text: "Ask again who owns a company", who: "teller", page: "identity", about: `owners-${x.customer}` });
       return { customer: x.customer };
     },
   }),
@@ -83,7 +98,7 @@ export const identityCommands = {
       if (!t?.tax_secret) throw new RuleError("The service needs a tax number. This customer has none.");
       const a = fraudService.check(show(t.tax_secret));
       await c.q.query("insert into cust_fraud (customer, found, remarks, day, by_staff) values ($1,$2,$3,$4,$5)", [x.customer, a.found, a.remarks, c.day, by(c)]);
-      if (a.found) await addTask(c, { area: "customers", text: "Decide about a bad account history", due: addBusinessDays(c.day, 3), who: "manager", page: "identity", about: x.customer });
+      if (a.found) await addTask(c, { area: "customers", text: "Decide about a bad account history", due: addBusinessDays(c.day, 3), who: "manager", page: "identity", about: `fraud-${x.customer}` });
       return { found: a.found };
     },
   }),
@@ -91,18 +106,18 @@ export const identityCommands = {
     title: "Decide about a bad account history", who: BOSSES, input: z.strictObject({ customer: id, refuse: z.boolean() }),
     run: async (c, x) => {
       const who = await customerOf(c.q, x.customer);
-      const f = await one<{ id: number; found: boolean; remarks: string }>(c.q, "select id, found, remarks from cust_fraud where customer = $1 order by id desc limit 1", [x.customer]);
+      const f = await one<{ id: number; found: boolean; remarks: string }>(c.q, "select id, found, remarks from cust_fraud where customer = $1 and found and decided is null order by id desc limit 1", [x.customer]);
       if (!f?.found) throw new RuleError("The service told of nothing bad. There is nothing to decide.");
       let letter: number | null = null;
       if (x.refuse) {
-        await c.q.query("update cust_fraud set refused = $2 where id = $1", [f.id, c.day]);
+        await c.q.query("update cust_fraud set refused = $2, decided = $2 where id = $1", [f.id, c.day]);
         const days = await rule(c, "adverse-free-report");
         letter = await addLetter(c, { customer: x.customer, about: x.customer, kind: "adverse-action", title: "We did not open your account", body: [
           `Dear ${who.name},`, `We did not open an account for you. We decided this in whole or in part because of a report from ${fraudService.name}, ${fraudService.address}, phone ${fraudService.phone}. It is a pretend company.`,
           `${fraudService.name} did not make this decision and cannot tell you why we made it.`, `You can ask ${fraudService.name} for a free copy of your report within ${days} days.`,
           "If something in the report is wrong or not complete, you can dispute it with that company."] });
-      } else await c.q.query("update cust_fraud set refused = null where id = $1", [f.id]);
-      await finishTask(c, "customers", x.customer);
+      } else await c.q.query("update cust_fraud set refused = null, decided = $2 where id = $1", [f.id, c.day]);
+      await finishTask(c, "customers", `fraud-${x.customer}`);
       return { customer: x.customer, ...(letter ? { letter } : {}) };
     },
   }),

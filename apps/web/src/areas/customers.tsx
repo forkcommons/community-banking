@@ -123,6 +123,7 @@ function CustomerFile({ id }: { id: string }): ReactNode {
     <h2>If this person dies</h2>
     {!d.death && d.kind === "person" && <Act type="death.report" title="Write down a death" fixed={{ customer: id }} fields={[{ name: "died", label: "Day of death", kind: "date" }]} />}
     {d.death && <p>The papers and the next steps are on the court orders page.</p>}
+    {d.death && <Act type="death.wrong" title="This death was written down by mistake" fixed={{ customer: id }} fields={[WHY]} />}
     <h2>Counted together</h2><p>{d.links.length ? d.links.map((l) => <span key={l.id}><Link page="people" id={l.id}>{l.name}</Link>. </span>) : "Nobody else."}</p>
     <Act type="customer.link" title="Count together with another customer" fixed={{ customer: id }} fields={[{ name: "with", label: "Customer number" }]} />
     <Act type="customer.unlink" title="Stop counting with others" fixed={{ customer: id }} fields={[]} />
@@ -157,6 +158,7 @@ interface Identity { on: boolean; waiting: { customer: string; name: string; why
 function IdentityPage({ id }: { id: string }): ReactNode {
   const { data: d, error } = useBank<Identity>("cust/identity");
   if (!d) return <Load error={error} />;
+  id = id.replace(/^(id|owners|fraud)-/, "");
   const chosen = d.unchecked.find((c) => c.id === id);
   return <>
     {!d.on && <p className="note">The rule that stops new accounts without a check is off here.</p>}
@@ -179,6 +181,7 @@ function BlocksPage(): ReactNode {
       <Act type="death.joint" title="Joint account: put the other owner first" fields={[{ name: "deposit", label: "Account", kind: "choice", options: (x.accounts ?? []).map((a) => [a, a]) }]} />
       <Act type="death.pay" title="Pay the beneficiaries in equal parts" fields={[{ name: "deposit", label: "Account", kind: "choice", options: (x.accounts ?? []).map((a) => [a, a]) }]} />
       <Act type="death.estate" title="Move the rest to the estate" fixed={{ customer: x.customer }} fields={[{ name: "executor", label: "Who handles the estate" }]} />
+      <Act type="death.wrong" title="This death was written down by mistake" fixed={{ customer: x.customer }} fields={[WHY]} />
     </div>)}</>}
     <h2>Open</h2>{d.open.map((o) => <OrderCard key={o.id} o={o} />)}{!d.open.length && <p>Nothing is frozen.</p>}
     <h2>Ended</h2><Table heads={["Account", "Kind", "Ended", "Why"]} rows={d.closed.map((o) => [<Link page="people" id={o.deposit}>{o.deposit}</Link>, o.word, date(o.ended), o.status === "paid" ? "Paid" : o.ended_why])} />
@@ -209,7 +212,7 @@ export default webArea({
   actions: {
     "id.check": "Identity check", "id.wait": "Let an identity check wait", "company.owners": "Owners of a company", "company.changed": "Owners may have changed", "fraud.ask": "Ask the history service", "fraud.decide": "Decide about a bad history",
     "owner.remove": "Take a name off an account", "account.rights": "How owners may act", "account.card": "Signature card", "account.signed": "All owners signed", "account.retirement": "Retirement account", "actor.add": "Let a person act for another", "actor.end": "Stop a person acting",
-    "death.report": "Death of a customer", "death.paper": "Paper for a death case", "death.number": "Tax number of an estate", "death.joint": "Joint owner goes first", "death.pay": "Pay the beneficiaries", "death.estate": "Move accounts to the estate",
+    "death.report": "Death of a customer", "death.paper": "Paper for a death case", "death.number": "Tax number of an estate", "death.joint": "Joint owner goes first", "death.pay": "Pay the beneficiaries", "death.estate": "Move accounts to the estate", "death.wrong": "Undo a death written down by mistake",
     "note.add": "Note about a customer", "customer.link": "Count customers together", "customer.unlink": "Stop counting together", "paper.add": "Keep a paper",
     "order.hold": "Freeze at the customer's wish", "order.freeze": "Freeze by court or bankruptcy", "order.crime": "Freeze for a possible crime", "order.lift": "Lift a freeze", "order.levy": "Enter a levy", "order.notice": "Letter about protected money sent", "order.pay": "Pay a levy",
   },
