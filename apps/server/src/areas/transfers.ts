@@ -5,7 +5,7 @@ import { z } from "zod";
 import { def, id, money, OFFICE, TELLERS, text } from "../define.ts";
 import { canPay, DEPOSIT, getDeposit, mustHave, post } from "../ledger.ts";
 import { overdraftFee, takeFee } from "../fees.ts";
-import { blockOn } from "../shared.ts";
+import { addTask, blockOn } from "../shared.ts";
 import { kindStop } from "./products/guard.ts";
 import type { Ctx, DepositRow } from "../ledger.ts";
 import { one } from "../db.ts";
@@ -39,7 +39,7 @@ async function receiveAch(c: Ctx, content: string): Promise<object> {
   if (!file) throw new RuleError("This file was loaded before. Nothing was posted twice.");
   // Lock every account in the file first. Then nobody can empty or close one between our look and our entry.
   await c.q.query("select 1 from acct where id in (select id from deposit where number = any($1) union select deposit from transfer where trace = any($2)) order by id for update", [all.map((x) => x.e.account), all.flatMap((x) => x.e.returns?.trace ?? [])]);
-  let done = 0, refused = 0, n = 0;
+  let done = 0, refused = 0, waiting = 0, n = 0;
   for (const { e, b } of all) {
     n++;
     let result = "posted", entry: number | null = null;
@@ -54,14 +54,19 @@ async function receiveAch(c: Ctx, content: string): Promise<object> {
       else if (d.type === "certificate") result = "R03";
       // A blocked or special account sends the money back. A refusal here would throw away the whole file.
       else if ((await blockOn(c, d.id, credit ? "in" : "out")) || (await kindStop(c, d, credit ? "in" : "out", credit ? "transfer-in" : "transfer-debit"))) result = "R16";
-      else if (!credit && !canPay(d, e.amount, true)) { result = "R01"; await takeFee(c, d.id, "returned", `${b.company}: ${b.what}`); }
+      else if (!credit && !canPay(d, e.amount, true)) {
+        // The limit does not cover this payment. A person says pay or send back before the close.
+        const row = await one<{ id: number }>(c.q, "insert into ach_decision (file, n, trace, account, deposit, name, company, what, amount, day, state, reason) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'waiting','Not enough money') returning id", [file.id, n, e.trace, e.account, d.id, e.name, b.company, b.what, e.amount, c.day]);
+        await addTask(c, { area: "products", text: `Decide on a payment of ${usd(e.amount)} from account ${d.id} today: pay it or send it back. No answer sends it back.`, due: c.day, who: "operations", page: "overdrawn", about: `ach-${row!.id}` });
+        result = "decision"; waiting++;
+      }
       else {
         entry = await post(c, { kind: credit ? "transfer-in" : "transfer-debit", memo: `${b.company}: ${b.what}`, customer: d.customer }, credit ? [[GL.fed, e.amount], [d.id, -e.amount]] : [[d.id, e.amount], [GL.fed, -e.amount]]);
         if (!credit) await overdraftFee(c, d.id, `${b.company}: ${b.what}`);
       }
     }
-    if (entry) done++; else refused++;
+    if (result !== "decision") { if (entry) done++; else refused++; }
     await c.q.query("insert into ach_item values ($1,$2,$3,$4,$5,$6,$7,$8,$9)", [file.id, n, e.trace, e.code, e.account, e.name, e.amount, result, entry]);
   }
-  return { file: file.id, posted: done, sentBack: refused };
+  return { file: file.id, posted: done, sentBack: refused, waiting };
 }

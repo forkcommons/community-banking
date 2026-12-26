@@ -1,10 +1,11 @@
 // Kinds of account: making and changing them, rates by balance, and the fee list.
-import { addDays, RuleError, usd } from "@cb/engine";
-import type { Cents, Day } from "@cb/engine";
+import { addDays, RuleError, tierYields, usd } from "@cb/engine";
+import type { Cents, Day, Tier, TierWay } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, date, def, money, rate, text } from "../../define.ts";
 import type { Ctx } from "../../ledger.ts";
 import { many, one } from "../../db.ts";
+import type { Q } from "../../db.ts";
 import { addLetter } from "../../shared.ts";
 import { feeNow, FEE_NAMES } from "../../fees.ts";
 import { infoOf, ruleNumber } from "./common.ts";
@@ -28,6 +29,20 @@ async function setTiers(c: Ctx, product: string, from: Day, way: "whole" | "each
   await c.q.query("delete from rate_tier where product = $1 and from_day = $2", [product, from]);
   for (const t of tiers) await c.q.query("insert into rate_tier values ($1,$2,$3,$4,$5)", [product, from, t.floor, t.rate, way]);
 }
+export interface Tiers { way: TierWay | null; tiers: { floor: Cents; rate: string; low: string; high: string }[] }
+/** The rates by balance that count on a day, for each kind that has them. */
+export async function tiersOn(q: Q, day: Day): Promise<Map<string, Tiers>> {
+  const steps = await many<{ product: string; from_day: Day; floor: Cents; rate: string; way: TierWay }>(q, "select * from rate_tier order by from_day desc, floor");
+  const flat = await many<{ product: string; from_day: Day }>(q, "select product, max(from_day) from_day from product_rate where from_day <= $1 group by 1", [day]);
+  const out = new Map<string, Tiers>();
+  for (const product of new Set(steps.map((s) => s.product))) {
+    const mine = steps.filter((s) => s.product === product && s.from_day <= day), since = mine[0]?.from_day;
+    const use = since && since >= (flat.find((f) => f.product === product)?.from_day ?? "") ? mine.filter((s) => s.from_day === since) : [];
+    const list: Tier[] = use.map((s) => ({ floor: s.floor, rate: s.rate }));
+    out.set(product, { way: use[0]?.way ?? null, tiers: use.length ? tierYields(use[0]!.way, list) : [] });
+  }
+  return out;
+}
 interface ProductRow { id: string; name: string; type: string; months: number | null; penalty_days: number; min_balance: Cents; min_open: Cents | null; active: boolean }
 const product = async (c: Ctx, id: string): Promise<ProductRow> => { const p = await one<ProductRow>(c.q, "select * from product where id = $1", [id]); if (!p) throw new RuleError("There is no such kind of account."); return p; };
 
@@ -48,7 +63,7 @@ async function noticeFirst(c: Ctx, id: string, from: Day, what: string): Promise
 const CHANGE = { name: text.optional(), minOpen: cents.optional(), minKeep: cents.optional(), penaltyDays: z.number().int().min(0).max(1000).optional(), months: z.number().int().min(1).max(120).optional(), active: z.boolean().optional(), who: z.array(WHO).min(1).optional(), ageUnder: z.number().int().min(1).max(100).optional() };
 export type Change = z.infer<z.ZodObject<typeof CHANGE>>;
 export async function applyChange(c: Ctx, id: string, x: Change): Promise<void> {
-  await c.q.query("update product set name = coalesce($2, name), min_open = coalesce($3, min_open), min_balance = coalesce($4, min_balance), penalty_days = coalesce($5, penalty_days), months = coalesce($6, months), active = coalesce($7, active) where id = $1",
+  await c.q.query("update product set name = coalesce($2, name), min_balance = coalesce($4, min_balance), min_open = greatest(coalesce($3, min_open, min_balance), coalesce($4, min_balance)), penalty_days = coalesce($5, penalty_days), months = coalesce($6, months), active = coalesce($7, active) where id = $1",
     [id, x.name ?? null, x.minOpen ?? null, x.minKeep ?? null, x.penaltyDays ?? null, x.months ?? null, x.active ?? null]);
   if (x.who || x.ageUnder !== undefined) await c.q.query("insert into product_info (product, who, age_under) values ($1, coalesce($2::text[], '{person,business,nonprofit,government}'), $3) on conflict (product) do update set who = coalesce($2::text[], product_info.who), age_under = coalesce($3, product_info.age_under)", [id, x.who ?? null, x.ageUnder ?? null]);
 }

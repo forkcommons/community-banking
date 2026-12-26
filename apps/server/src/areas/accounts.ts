@@ -10,7 +10,8 @@ import { notePaid } from "../close.ts";
 import { hide } from "../secrets.ts";
 import { area, guard } from "../registry.ts";
 import { undoInterest } from "./products/interest.ts";
-import { infoOf } from "./products/common.ts";
+import { infoOf, touch } from "./products/common.ts";
+import { undoRecovery } from "./products/money.ts";
 import { mustKnow } from "./customers/identity.ts";
 
 const UNDO = new Set(["cash-in", "cash-out", "check-in", "move"]);
@@ -61,6 +62,7 @@ export default area({ id: "accounts", commands: {
       if (d.balance !== 0 || interest !== 0) await post(c, { kind: "close", memo: `Account ${deposit} closed${kept ? `, early penalty ${usd(kept)}` : ""}`, customer: d.customer }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.inFees, -kept], [await cashOf(c), -out]]);
       await c.q.query("update deposit set status = 'closed', closed = $2, accrued = 0 where id = $1", [deposit, c.day]);
       await notePaid(c, [deposit], [pay]);
+      await touch(c, d.customer, "Closed an account");
       return { paid: out, interest: pay, penalty: kept };
     },
   }),
@@ -117,6 +119,7 @@ export default area({ id: "accounts", commands: {
         if (diff !== 0) await post(c, { kind: "interest-fix", memo: `Interest changed: entry ${e.id} was undone`, customer: d.customer }, [[GL.coDeposits, diff], [GL.depositInterest, -diff]]);
       }
       await c.q.query("delete from hold where entry = $1", [x.entry]);
+      await undoRecovery(c, e.id);
       // Cash goes back to the drawer of the person who does this now. A check that is still on its way comes off that list.
       const cash = await cashOf(c);
       return { entry: await post(c, { kind: "undo", memo: `Undo of entry ${e.id}: ${x.why}`, customer: e.customer, undoes: e.id }, lines.map((l) => [/^(1000|T-)/.test(l.acct) ? cash : l.acct, -l.amount])) };
@@ -127,6 +130,8 @@ export default area({ id: "accounts", commands: {
     run: async (c, x) => {
       if (x.from <= c.day) throw new RuleError("A new rate must start after today.");
       if (!(await one(c.q, "select 1 from product where id = $1", [x.product]))) throw new RuleError("There is no such kind of account.");
+      // One rate on this day replaces any rates by balance that start on the same day.
+      await c.q.query("delete from rate_tier where product = $1 and from_day = $2", [x.product, x.from]);
       await c.q.query("insert into product_rate values ($1,$2,$3) on conflict (product, from_day) do update set rate = excluded.rate", [x.product, x.from, x.rate]);
       return { product: x.product };
     },

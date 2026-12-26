@@ -32,4 +32,8 @@ export async function tryMove(c: Ctx, work: () => Promise<unknown>): Promise<boo
   try { await work(); await c.q.query("release savepoint night_move"); return true; }
   catch (e) { if (!(e instanceof RuleError)) throw e; await c.q.query("rollback to savepoint night_move"); return false; }
 }
+/** Remembers something that the owner did at the bank, for the activity that keeps an account awake. */
+export async function touch(c: Ctx, customer: string, what: string): Promise<void> {
+  await c.q.query("insert into customer_touch values ($1,$2,$3) on conflict (customer) do update set day = greatest(customer_touch.day, excluded.day), what = excluded.what", [customer, c.day, what]);
+}
 export type Cent = Cents;

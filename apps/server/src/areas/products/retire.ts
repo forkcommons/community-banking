@@ -32,15 +32,43 @@ async function checkLimit(c: Ctx, customer: string, birth: Day, taxYear: number,
 const record = async (c: Ctx, deposit: string, way: "in" | "out", taxYear: number, amount: Cents, entry: number, code: string | null = null, withheld: Cents = 0): Promise<void> =>
   void (await c.q.query("insert into ira_move (deposit, day, way, tax_year, amount, code, withheld, entry) values ($1,$2,$3,$4,$5,$6,$7,$8)", [deposit, c.day, way, taxYear, amount, code, withheld, entry]));
 
-/** What must still be paid out this year, and by which day. */
-export async function forced(q: Q, x: IraRow, year: number): Promise<{ must: Cents; taken: Cents; due: Day } | null> {
+/** What must still be paid out, from this year and from any year that is still open, and by which day. */
+const dueFor = (x: IraRow, year: number): { must: Cents; due: Day } | null => {
   if (x.kind !== "traditional" || !x.born || x.prior_year !== year - 1) return null;
   const must = forcedPayout(x.born, year, x.prior_value ?? 0);
   if (!must) return null;
-  const taken = (await one<{ n: Cents }>(q, "select coalesce(sum(amount), 0)::bigint n from ira_move where deposit = $1 and way = 'out' and tax_year = $2", [x.deposit, year]))!.n;
   // The first forced payout can wait until April 1 of the next year.
   const first = !forcedPayout(x.born, year - 1, 1);
-  return { must, taken, due: first ? `${year + 1}-04-01` : `${year}-12-31` };
+  return { must, due: first ? `${year + 1}-04-01` : `${year}-12-31` };
+};
+async function ensureDue(c: Ctx, x: IraRow, year: number): Promise<void> {
+  const d = dueFor(x, year);
+  if (d) await c.q.query("insert into ira_due (deposit, year, must, paid, due) values ($1,$2,$3,0,$4) on conflict (deposit, year) do nothing", [x.deposit, year, d.must, d.due]);
+}
+export async function forced(q: Q, x: IraRow, year: number): Promise<{ must: Cents; taken: Cents; due: Day } | null> {
+  if (x.kind !== "traditional" || !x.born) return null;
+  const all = await many<{ year: number; must: Cents; paid: Cents; due: Day }>(q, "select year, must, paid, due from ira_due where deposit = $1 order by year", [x.deposit]);
+  if (!all.some((r) => r.year === year)) { const d = dueFor(x, year); if (d) all.push({ year, must: d.must, paid: 0, due: d.due }); }
+  const open = all.filter((r) => r.paid < r.must);
+  if (!open.length) return null;
+  return { must: open.reduce((t, r) => t + r.must, 0), taken: open.reduce((t, r) => t + r.paid, 0), due: open.map((r) => r.due).sort()[0]! };
+}
+/** Applies a payout to the oldest open year first, so a deferred first payout is paid before a later one. */
+async function applyDue(c: Ctx, x: IraRow, amount: Cents): Promise<void> {
+  await ensureDue(c, x, yearOf(c.day));
+  let left = amount;
+  for (const r of await many<{ year: number; must: Cents; paid: Cents }>(c.q, "select year, must, paid from ira_due where deposit = $1 and paid < must order by year for update", [x.deposit])) {
+    if (left <= 0) break;
+    const put = Math.min(left, r.must - r.paid);
+    await c.q.query("update ira_due set paid = paid + $2 where deposit = $1 and year = $3", [x.deposit, put, r.year]);
+    left -= put;
+  }
+}
+/** Moves between retirement accounts are not built: refuse them with a plain sentence. */
+async function refuseIraMove(c: Ctx, acct: string): Promise<void> {
+  if (acct === "cash" || acct === "fed") return;
+  const d = await one<{ product: string }>(c.q, "select product from deposit where id = $1", [acct]);
+  if (d && (await infoOf(c.q, d.product)).ira) throw new RuleError("Moves between retirement accounts are not built.");
 }
 
 /** The 1099-R codes: IRS Instructions for Forms 1099-R and 5498. */
@@ -57,10 +85,12 @@ async function payout(c: Ctx, x: IraRow, amount: Cents, code: string, to: string
   const d: DepositRow = await getDeposit(c, x.deposit);
   mustHave(d, amount);
   const tax = toCents(dec(amount).times(pct).div(100)), net = amount - tax;
-  if (to !== "cash") await getDeposit(c, to);
+  if (to !== "cash") await payoutTarget(c, d.customer, to);
   const entry = await post(c, { kind: "ira-out", memo, customer: d.customer }, [[d.id, amount], [GL.taxHeld, -tax], [to === "cash" ? await cashOf(c) : to, -net]]);
   await record(c, d.id, "out", yearOf(c.day), amount, entry, code, tax);
-  if ((await forced(c.q, x, yearOf(c.day)).then((f) => f && f.taken >= f.must))) await finishTask(c, "products", x.deposit);
+  await applyDue(c, x, amount);
+  const f = await forced(c.q, x, yearOf(c.day));
+  if (!f || f.taken >= f.must) await finishTask(c, "products", x.deposit);
   return { entry, tax, paid: net };
 }
 async function payoutTarget(c: Ctx, customer: string, target: string): Promise<void> {
@@ -77,6 +107,7 @@ export const commands = {
     run: async (c, x) => {
       const i = await infoOf(c.q, x.product), k = await one<{ born: Day | null }>(c.q, "select born from customer where id = $1", [x.customer]);
       if (!i.ira) throw new RuleError("That is not a retirement kind of account.");
+      await refuseIraMove(c, x.from);
       await checkLimit(c, x.customer, born(k?.born ?? null), x.taxYear, x.amount);
       const deposit = await openDeposit(c, x);
       // No tax is held back from a Roth account unless the owner asks, because most of it was taxed before.
@@ -91,6 +122,7 @@ export const commands = {
     title: "Put money in a retirement account", who: TELLERS, input: z.strictObject({ deposit: id, amount: money, from: from.default("cash"), taxYear: z.number().int() }),
     run: async (c, x) => {
       const r = await iraOf(c, x.deposit), d = await getDeposit(c, x.deposit);
+      await refuseIraMove(c, x.from);
       await checkLimit(c, r.customer, born(r.born), x.taxYear, x.amount);
       const src = await source(c, x.from, x.amount);
       const entry = await post(c, { kind: "ira-in", memo: `Retirement money for ${x.taxYear}`, customer: d.customer }, [[src, x.amount], [d.id, -x.amount]]);
@@ -102,6 +134,7 @@ export const commands = {
     title: "Take money out of a retirement account", who: TELLERS, input: z.strictObject({ deposit: id, amount: money, reason: z.enum(["normal", "early", "exception", "disability", "death"]), to: from.default("cash"), withhold: pct.optional() }),
     second: (c, x) => (x.to === "cash" && x.amount > c.bank.cfg.tellerLimit ? `More than ${usd(c.bank.cfg.tellerLimit)} in cash needs a second person.` : null),
     run: async (c, x) => {
+      await refuseIraMove(c, x.to);
       const r = await iraOf(c, x.deposit), code = payoutCode({ kind: r.kind, born: born(r.born), opened: r.opened }, x.reason, c.day);
       return payout(c, r, x.amount, code, x.to, x.withhold ?? r.withhold, `Retirement payout, code ${code}`);
     },
@@ -123,6 +156,7 @@ export const commands = {
 export async function forcedNight(c: Ctx, next: Day): Promise<void> {
   const year = yearOf(c.day);
   for (const x of await many<IraRow>(c.q, `${IRA} where d.status = 'open' order by i.deposit`)) {
+    await ensureDue(c, x, year);
     const f = await forced(c.q, x, year);
     if (!f || f.taken >= f.must) continue;
     await addTask(c, { area: "products", text: "Forced retirement payout to make", due: f.due, who: "teller", page: "people", about: x.deposit });

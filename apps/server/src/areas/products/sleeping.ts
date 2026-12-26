@@ -14,11 +14,41 @@ import { depositRow, ruleNumber } from "./common.ts";
 
 /** The bank marks an account after this many months. This is the bank's own choice, not a law. */
 export const SLEEP_MONTHS = 12;
-/** Entries that the program makes by itself do not show that the customer remembers the account. */
-const NOT_THE_CUSTOMER = ["interest", "interest-fix", "start", "undo", "fee", "fee-back", "charge-off", "close"];
-/** Each open account with the last day that its customer did something with it. */
-export const LAST = `select d.id, d.customer, greatest(coalesce(o.last_day, d.opened), coalesce((select max(e.day) from line l join entry e on e.id = l.entry where l.acct = d.id and e.kind <> all($1) and (o.noted is null or e.day > o.noted)), coalesce(o.last_day, d.opened))) last_day
-  from deposit d left join old_activity o on o.deposit = d.id where d.status = 'open'`;
+/** Work of the bank itself shows no sign from the owner (C.R.S. 38-13-210). */
+export const NOT_THE_CUSTOMER = ["interest", "interest-fix", "start", "undo", "fee", "fee-back", "charge-off", "close", "sweep", "club-payout"];
+/** Each open account with the last day that its owner did something at the bank: any account or loan (C.R.S. 38-13-210). */
+export const LAST = `with act as (
+  select d.customer, max(e.day) day from line l join entry e on e.id = l.entry join deposit d on d.id = l.acct
+    where e.kind <> all($1) and e.memo not like 'First deposit,%' group by d.customer
+  union all select l.customer, max(le.day) from loan_event le join loan l on l.id = le.loan where le.type = 'pay' group by l.customer
+  union all select d.customer, max(o.day) from od_consent o join deposit d on d.id = o.deposit group by d.customer
+  union all select customer, max(day) from customer_touch group by customer
+), cust as (select customer, max(day) last_day from act group by customer)
+select d.id, d.customer, greatest(coalesce(o.last_day, d.opened), coalesce(c.last_day, coalesce(o.last_day, d.opened))) last_day
+  from deposit d left join old_activity o on o.deposit = d.id left join cust c on c.customer = d.customer where d.status = 'open'`;
+
+/** The last day that the owner did something at the bank, for one customer. */
+async function latestActivity(q: Q, customer: string): Promise<Day | null> {
+  const r = await one<{ d: Day | null }>(q, `select max(day) d from (
+    select max(e.day) day from line l join entry e on e.id = l.entry join deposit d on d.id = l.acct where d.customer = $1 and e.kind <> all($2) and e.memo not like 'First deposit,%'
+    union all select max(le.day) from loan_event le join loan l on l.id = le.loan where l.customer = $1 and le.type = 'pay'
+    union all select max(o.day) from od_consent o join deposit d on d.id = o.deposit where d.customer = $1
+    union all select max(day) from customer_touch where customer = $1
+    union all select max(o.last_day) from old_activity o join deposit d on d.id = o.deposit where d.customer = $1
+    union all select max(d.opened) from deposit d where d.customer = $1 and d.status = 'open'
+  ) x`, [customer, NOT_THE_CUSTOMER]);
+  return r?.d ?? null;
+}
+/** Takes one account out of an unpaid report, because its owner came back before the money moved. */
+async function leaveReport(c: Ctx, report: number, deposit: string, amount: Cents): Promise<void> {
+  await c.q.query("delete from unclaimed_item where report = $1 and deposit = $2 and moved is null", [report, deposit]);
+  await c.q.query("update unclaimed_report set items = greatest(0, items - 1), amount = greatest(0, amount - $2) where id = $1", [report, amount]);
+}
+/** A customer who came back leaves the report before any money moves. */
+export async function returnedItems(c: Ctx): Promise<void> {
+  for (const r of await many<{ report: number; deposit: string; amount: Cents; day: Day; customer: string }>(c.q, "select i.report, i.deposit, i.amount, r.day, d.customer from unclaimed_item i join unclaimed_report r on r.id = i.report join deposit d on d.id = i.deposit where i.moved is null"))
+    if (await latestActivity(c.q, r.customer).then((last) => !!last && last >= r.day)) await leaveReport(c, r.report, r.deposit, r.amount);
+}
 
 export async function markSleeping(c: Ctx, next: Day): Promise<void> {
   const rows = await many<{ id: string; customer: string; holder: string; last_day: Day }>(c.q, `select x.id, x.customer, k.name holder, x.last_day from (${LAST}) x join deposit d on d.id = x.id join product p on p.id = d.product join acct a on a.id = d.id join customer k on k.id = d.customer left join product_info i on i.product = d.product
@@ -67,15 +97,15 @@ export async function noticeNight(c: Ctx, next: Day): Promise<void> {
     if (x.balance >= w.small && (!x.notice || old) && c.day >= addDays(filing, -w.most) && c.day <= addDays(filing, -w.least)) await ownerLetter(c, x);
   }
 }
-/** A candidate can go in a report today when its letter is old enough and not too old, or it is too small to need one. */
-export const ready = (x: Candidate, today: Day, w: { least: number; most: number; small: Cents }): boolean => x.balance < w.small || (!!x.notice && daysBetween(x.notice, today) >= w.least && daysBetween(x.notice, today) <= w.most);
+/** A candidate can go in a report today when its letter is old enough and not too old, or it is too small to need one; and the five years have passed by today. */
+export const ready = (x: Candidate, today: Day, w: { least: number; most: number; small: Cents }): boolean => x.abandoned <= today && (x.balance < w.small || (!!x.notice && daysBetween(x.notice, today) >= w.least && daysBetween(x.notice, today) <= w.most));
 export const windows = window_;
 
 /** Moves one account's money to "money to send to the state" and closes it. */
 async function toState(c: Ctx, deposit: string, report: number): Promise<Cents> {
   const d = (await depositRow(c.q, deposit))!, a = (await one<{ accrued: string }>(c.q, "select accrued from deposit where id = $1", [deposit]))!;
   const interest = toCents(dec(a.accrued)), pay = Math.max(0, interest), out = d.balance + pay;
-  await post(c, { kind: "close", memo: `Unclaimed property: account ${deposit} to the State of Colorado`, customer: d.customer, forced: true }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.toState, -out]]);
+  if (d.balance !== 0 || interest !== 0) await post(c, { kind: "close", memo: `Unclaimed property: account ${deposit} to the State of Colorado`, customer: d.customer, forced: true }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.toState, -out]]);
   await c.q.query("update deposit set status = 'closed', closed = $2, accrued = 0, od_limit = 0 where id = $1", [deposit, c.day]);
   await notePaid(c, [deposit], [pay]);
   await c.q.query("update unclaimed_item set amount = $3, moved = $4 where report = $1 and deposit = $2", [report, deposit, out, c.day]);
@@ -83,8 +113,11 @@ async function toState(c: Ctx, deposit: string, report: number): Promise<Cents> 
 }
 /** A certificate is paid to the state on the day that it ends, so that there is no penalty (C.R.S. 38-13-603(2)). Runs before certificates renew. */
 export async function endedCertificates(c: Ctx, next: Day): Promise<void> {
-  for (const r of await many<{ report: number; deposit: string }>(c.q, "select u.report, u.deposit from unclaimed_item u join deposit d on d.id = u.deposit where u.moved is null and d.status = 'open' and d.matures <= $1", [next]))
+  for (const r of await many<{ report: number; deposit: string; amount: Cents; day: Day; customer: string }>(c.q, "select u.report, u.deposit, u.amount, r.day, d.customer from unclaimed_item u join unclaimed_report r on r.id = u.report join deposit d on d.id = u.deposit where u.moved is null and u.paid is null and d.status = 'open' and d.matures <= $1", [next])) {
+    const last = await latestActivity(c.q, r.customer);
+    if (last && last >= r.day) { await leaveReport(c, r.report, r.deposit, r.amount); continue; }
     if (!(await blockOn(c, r.deposit, "out"))) await toState(c, r.deposit, r.report);
+  }
 }
 
 const csv = (x: string): string => (/[",\n]/.test(x) ? `"${x.replaceAll('"', '""')}"` : x);
@@ -97,6 +130,8 @@ export const commands = {
       await liftBlock(c, s.block);
       await c.q.query("delete from sleeping where deposit = $1", [x.deposit]);
       await c.q.query("delete from unclaimed_notice where deposit = $1", [x.deposit]);
+      const item = await one<{ report: number; amount: Cents }>(c.q, "select report, amount from unclaimed_item where deposit = $1 and moved is null", [x.deposit]);
+      if (item) await leaveReport(c, item.report, x.deposit, item.amount);
       await c.q.query("insert into old_activity values ($1,$2,$2) on conflict (deposit) do update set last_day = excluded.last_day, noted = excluded.noted", [x.deposit, c.day]);
       return { deposit: x.deposit };
     },
@@ -152,10 +187,13 @@ export const commands = {
       const r = await one<{ paid: Day | null }>(c.q, "select paid from unclaimed_report where id = $1 for update", [x.report]);
       if (!r) throw new RuleError("There is no such report.");
       if (r.paid) throw new RuleError("This report was paid before.");
-      const sum = (await one<{ n: Cents }>(c.q, "select coalesce(sum(amount), 0)::bigint n from unclaimed_item where report = $1 and moved is not null", [x.report]))!.n;
+      const ready_ = await many<{ deposit: string; amount: Cents }>(c.q, "select deposit, amount from unclaimed_item where report = $1 and moved is not null and paid is null order by deposit", [x.report]);
+      const sum = ready_.reduce((t, i) => t + i.amount, 0);
       if (!sum) throw new RuleError("No money of this report is ready to pay yet.");
       await post(c, { kind: "unclaimed-pay", memo: `Unclaimed property report ${x.report} paid to the State Treasurer` }, [[GL.toState, sum], [GL.fed, -sum]]);
-      await c.q.query("update unclaimed_report set paid = $2 where id = $1", [x.report, c.day]);
+      await c.q.query("update unclaimed_item set paid = $2 where report = $1 and moved is not null and paid is null", [x.report, c.day]);
+      const left = await one<{ n: number }>(c.q, "select count(*) n from unclaimed_item where report = $1 and paid is null", [x.report]);
+      if (!left!.n) await c.q.query("update unclaimed_report set paid = $2 where id = $1", [x.report, c.day]);
       return { paid: sum };
     },
   }),

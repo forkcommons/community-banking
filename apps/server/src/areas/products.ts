@@ -39,15 +39,13 @@ function reads(t: Tools): void {
     const rows = await many<{ id: string; rate: string; type: string }>(q, `select p.*, coalesce(i.template, '') template, coalesce(i.who, '{person,business,nonprofit,government}') who, i.age_under, i.payout, i.ira, coalesce(i.trust, false) trust, coalesce(i.analysis, false) analysis,
       coalesce((select r.rate from product_rate r where r.product = p.id and r.from_day <= $1 order by r.from_day desc limit 1), 0) rate, (select count(*) from deposit d where d.product = p.id and d.status = 'open') accounts
       from product p left join product_info i on i.product = p.id order by p.id`, [day]);
-    const steps = await many<{ product: string; from_day: Day; floor: Cents; rate: string; way: TierWay }>(q, "select * from rate_tier order by from_day desc, floor");
-    const flat = await many<{ product: string; from_day: Day }>(q, "select product, max(from_day) from_day from product_rate where from_day <= $1 group by 1", [day]);
+    const tiers = await kinds.tiersOn(q, day);
     const fees = await many(q, "select distinct on (product, kind) * from fee where from_day <= $1 order by product, kind, from_day desc", [day]);
     const later = await many(q, "select product, from_day, amount, kind from fee where from_day > $1 order by from_day", [day]);
     return {
       rows: rows.map((p) => {
-        const mine = steps.filter((s) => s.product === p.id && s.from_day <= day), since = mine[0]?.from_day, tiers = since && since >= (flat.find((f) => f.product === p.id)?.from_day ?? "") ? mine.filter((s) => s.from_day === since) : [];
-        const list: Tier[] = tiers.map((s) => ({ floor: s.floor, rate: s.rate }));
-        return { ...p, yield: apyOfRate(p.rate), way: tiers[0]?.way ?? null, tiers: tiers.length ? tierYields(tiers[0]!.way, list) : [] };
+        const t_ = tiers.get(p.id) ?? { way: null, tiers: [] };
+        return { ...p, yield: apyOfRate(p.rate), way: t_.way, tiers: t_.tiers };
       }),
       fees, later, changes: await many(q, "select product, from_day, data from product_change where done is null order by from_day, id"),
       prices: await many(q, "select * from analysis_price order by product"), templates: Object.entries(kinds.TEMPLATES).map(([id, x]) => [id, x.name]),
@@ -61,7 +59,7 @@ function reads(t: Tools): void {
     return {
       info, odLimit: d.od_limit, balance: d.balance,
       consent: await one(q, "select yes, day, way from od_consent where deposit = $1 order by id desc limit 1", [d.id]) ?? null,
-      flags: await one(q, "select paper, student from account_flag where deposit = $1", [d.id]) ?? { paper: false, student: false },
+      flags: await one(q, "select paper, student, paper_by, paper_day, student_by, student_day from account_flag where deposit = $1", [d.id]) ?? { paper: false, student: false, paper_by: null, paper_day: null, student_by: null, student_day: null },
       totals: await feeTotals(q, d.id, from, to < day ? to : day),
       fees: await many(q, "select id, day, kind, about, amount, back from fee_taken where deposit = $1 order by id desc limit 50", [d.id]),
       signers: await many(q, "select id, name, limit_amount from signer where deposit = $1 and active order by id", [d.id]),
@@ -82,7 +80,13 @@ function reads(t: Tools): void {
     const day = await t.today(b), limit = await ruleNumber(b.pool, b.cfg.kind, "od-charge-off", day);
     await t.log(b, w.id, "looked at accounts below zero");
     const rows = await many<{ since: Day; id: string }>(b.pool, "select d.id, c.name holder, a.balance owed, d.od_limit, coalesce(o.since, $1) since from deposit d join acct a on a.id = d.id join customer c on c.id = d.customer left join overdrawn o on o.deposit = d.id where d.status = 'open' and a.balance > 0 order by o.since nulls last, d.id", [day]);
-    return { limit, rows: rows.map((r) => ({ ...r, days: daysBetween(r.since, day) })), losses: await many(b.pool, "select l.id, l.deposit, c.name holder, l.day, l.amount, l.recovered from od_loss l join deposit d on d.id = l.deposit join customer c on c.id = d.customer order by l.id desc limit 100") };
+    const picked = "select o.*, c.name holder from ach_decision o join deposit d on d.id = o.deposit join customer c on c.id = d.customer";
+    return {
+      limit, rows: rows.map((r) => ({ ...r, days: daysBetween(r.since, day) })),
+      losses: await many(b.pool, "select l.id, l.deposit, c.name holder, l.day, l.amount, l.recovered from od_loss l join deposit d on d.id = l.deposit join customer c on c.id = d.customer order by l.id desc limit 100"),
+      waiting: await many(b.pool, `${picked} where o.state = 'waiting' order by o.id`),
+      recent: await many(b.pool, `${picked} where o.state in ('paid','returned') order by o.id desc limit 40`),
+    };
   });
 
   t.read("sleeping", SEE, async (b, w) => {
@@ -91,7 +95,7 @@ function reads(t: Tools): void {
     const found = await sleeping.candidates(b.pool, b.cfg.kind, day);
     return {
       months: sleeping.SLEEP_MONTHS, year: sleeping.reportYear(day),
-      asleep: await many(b.pool, `select s.deposit, s.marked, c.name holder, -a.balance balance, x.last_day from sleeping s join deposit d on d.id = s.deposit join customer c on c.id = d.customer join acct a on a.id = d.id join (${sleeping.LAST.replace("$1", "$1::text[]")}) x on x.id = d.id order by s.marked, s.deposit limit 200`, [["interest", "interest-fix", "start", "undo", "fee", "fee-back", "charge-off", "close"]]),
+      asleep: await many(b.pool, `select s.deposit, s.marked, c.name holder, -a.balance balance, x.last_day from sleeping s join deposit d on d.id = s.deposit join customer c on c.id = d.customer join acct a on a.id = d.id join (${sleeping.LAST.replace("$1", "$1::text[]")}) x on x.id = d.id order by s.marked, s.deposit limit 200`, [sleeping.NOT_THE_CUSTOMER]),
       unclaimed: found.map((x) => ({ deposit: x.deposit, holder: x.holder, kind: x.product_name, balance: x.balance, last: x.last_day, abandoned: x.abandoned, notice: x.notice, ready: sleeping.ready(x, day, win) })),
       reports: await many(b.pool, "select id, year, day, items, amount, paid from unclaimed_report order by id desc"),
     };
@@ -127,10 +131,10 @@ const reports: Record<string, { title: string; who: Role[]; run: (q: Parameters<
 export default area({
   id: "products",
   commands: { ...kinds.commands, ...money.commands, ...sleeping.commands, ...retire.commands, ...business.commands, ...moves.commands },
-  tables: [["product_info", "product"], ["product_change", "id"], ["rate_tier", "product, from_day, floor"], ["fee", "product, kind, from_day"], ["account_flag", "deposit"], ["fee_taken", "id"], ["od_consent", "id"], ["overdrawn", "deposit"], ["od_loss", "id"],
-    ["old_activity", "deposit"], ["sleeping", "deposit"], ["unclaimed_notice", "deposit"], ["unclaimed_report", "id"], ["unclaimed_item", "report, deposit"], ["ira", "deposit"], ["ira_move", "id"], ["signer", "id"], ["sign_rule", "deposit"], ["slip", "id"],
+  tables: [["product_info", "product"], ["product_change", "id"], ["rate_tier", "product, from_day, floor"], ["fee", "product, kind, from_day"], ["account_flag", "deposit"], ["fee_taken", "id"], ["od_consent", "id"], ["overdrawn", "deposit"], ["od_loss", "id"], ["od_recovery", "entry"], ["ach_decision", "id"],
+    ["old_activity", "deposit"], ["customer_touch", "customer"], ["sleeping", "deposit"], ["unclaimed_notice", "deposit"], ["unclaimed_report", "id"], ["unclaimed_item", "report, deposit"], ["ira", "deposit"], ["ira_move", "id"], ["ira_due", "deposit, year"], ["signer", "id"], ["sign_rule", "deposit"], ["slip", "id"],
     ["analysis_price", "product"], ["analysis", "deposit, month"], ["trust_client", "id"], ["trust_line", "id"], ["coltaf_interest", "deposit, day"], ["sweep", "deposit"], ["club_link", "deposit"]],
-  sequences: ["product_change_id_seq", "fee_taken_id_seq", "od_consent_id_seq", "od_loss_id_seq", "unclaimed_report_id_seq", "ira_move_id_seq", "signer_id_seq", "slip_id_seq", "trust_client_id_seq", "trust_line_id_seq"],
+  sequences: ["product_change_id_seq", "fee_taken_id_seq", "od_consent_id_seq", "od_loss_id_seq", "ach_decision_id_seq", "unclaimed_report_id_seq", "ira_move_id_seq", "signer_id_seq", "slip_id_seq", "trust_client_id_seq", "trust_line_id_seq"],
   secrets: { unclaimed_report: { content: "report_text" } },
   reads,
   reports,
@@ -140,6 +144,8 @@ export default area({
     // An automatic loan payment cannot come from these accounts. Without this, the refusal would stop the close.
     const stopped = await many<{ id: string }>(c.q, "update loan set autopay = null where autopay in (select d.id from deposit d join product_info i on i.product = d.product where i.trust or i.ira is not null or i.payout is not null) returning id");
     for (const l of stopped) await addTask(c, { area: "products", text: "Choose another account for a loan's automatic payment", due: n.next, who: "teller", page: "loans", about: l.id });
+    await money.closeDecisions(c);
+    await sleeping.returnedItems(c);
     await sleeping.endedCertificates(c, n.next);
   },
   night: async (c, n) => {
@@ -164,7 +170,7 @@ export default area({
     for (const r of await many<{ id: number }>(q, "select k.id from trust_client k left join trust_line l on l.client = k.id group by k.id having k.balance <> coalesce(sum(l.amount), 0)")) bad.push(`Trust client ${r.id} does not agree with its lines.`);
     for (const r of await many<{ id: number }>(q, "select f.id from fee_taken f left join line l on l.entry = f.entry and l.acct = f.deposit where l.amount is distinct from f.amount")) bad.push(`Fee ${r.id} does not agree with its entry.`);
     const state = await one<{ books: Cents; list: Cents }>(q, `select coalesce((select -sum(l.amount) from line l join entry e on e.id = l.entry join acct a on a.id = l.acct where a.gl = '${GL.toState}' and (e.kind = 'unclaimed-pay' or (e.kind = 'close' and e.memo like 'Unclaimed property:%'))), 0)::bigint books,
-      coalesce((select sum(i.amount) from unclaimed_item i join unclaimed_report r on r.id = i.report where i.moved is not null and r.paid is null), 0)::bigint list`);
+      coalesce((select sum(i.amount) from unclaimed_item i join unclaimed_report r on r.id = i.report where i.moved is not null and i.paid is null), 0)::bigint list`);
     if (state!.books !== state!.list) bad.push(`Unclaimed money: the books say ${state!.books}, but the reports say ${state!.list}.`);
     return bad;
   },
@@ -172,6 +178,8 @@ export default area({
     const out: { text: string; page: string; bad?: boolean; who?: Role[] }[] = [];
     const below = (await one<{ n: number }>(q, "select count(*) n from deposit d join acct a on a.id = d.id where d.status = 'open' and a.balance > 0"))!.n;
     if (below) out.push({ text: `${below} accounts are below zero`, page: "overdrawn", who: ["teller", "manager", "auditor"] });
+    const waits = (await one<{ n: number }>(q, "select count(*) n from ach_decision where state = 'waiting'"))!.n;
+    if (waits) out.push({ text: `${waits} incoming ${waits === 1 ? "payment waits" : "payments wait"} for a decision today. No answer sends them back.`, page: "overdrawn", who: ["operations", "manager"] });
     const unpaid = (await one<{ n: number }>(q, "select count(*) n from unclaimed_report where paid is null"))!.n;
     if (unpaid) out.push({ text: "An unclaimed property report waits to be paid to the state", page: "sleeping", who: ["operations", "manager", "auditor"] });
     return out;

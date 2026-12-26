@@ -15,6 +15,7 @@ export const creditLine: { pay?: (c: Ctx, deposit: DepositRow, amount: Cents) =>
 export const commands = {
   "sweep.set": def({
     title: "Move spare money each night", who: TELLERS, input: z.strictObject({ deposit: id, other: id, target: z.number().int().min(0).max(100_000_000_000), refill: z.boolean().default(false) }),
+    second: async (c, x) => (await one(c.q, "select 1 from signer where deposit = $1 and active", [x.deposit])) ? "A nightly move from an account with signers needs a second person." : null,
     run: async (c, x) => {
       if (x.deposit === x.other) throw new RuleError("Choose two different accounts.");
       const a = await getDeposit(c, x.deposit), b = await getDeposit(c, x.other);
@@ -41,6 +42,7 @@ export const commands = {
 };
 
 const night = async (c: Ctx, src: string, to: string, amount: Cents, kind: string, memo: string): Promise<boolean> => {
+  if (amount <= 0) return false;
   if ((await blockOn(c, src, "out")) || (await blockOn(c, to, "in"))) return false;
   return tryMove(c, async () => { const d = await getDeposit(c, src); await getDeposit(c, to); await post(c, { kind, memo, customer: d.customer }, [[src, amount], [to, -amount]]); });
 };

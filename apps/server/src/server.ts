@@ -17,7 +17,9 @@ import { proof } from "./close.ts";
 import { loadRules, many, one } from "./db.ts";
 import type { Bank } from "./db.ts";
 import { deliver } from "./deliver.ts";
+import { feeTotals } from "./fees.ts";
 import { available, DEPOSIT, overdrawn, totals, trial } from "./ledger.ts";
+import { tiersOn } from "./areas/products/kinds.ts";
 import type { DepositRow } from "./ledger.ts";
 import { LOAN } from "./loans.ts";
 import type { LoanRow } from "./loans.ts";
@@ -122,12 +124,18 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
     await log(b, w.id, "looked at a customer", params["id"]!);
     return { ...c, deposits: await many(b.pool, `${DEPOSIT} where d.customer = $1 or d.id in (select deposit from deposit_owner where customer = $1) order by d.id`, [params["id"]]), loans: (await many<LoanRow>(b.pool, `${LOAN} where l.customer = $1 order by l.id`, [params["id"]])).map(loanLine) };
   });
-  read("products", "all", async (b) => { const d = await today(b); return (await many<{ id: string; rate: string }>(b.pool, "select p.*, coalesce((select r.rate from product_rate r where r.product = p.id and r.from_day <= $1 order by r.from_day desc limit 1), 0) rate from product p order by p.id", [d])).map((p) => ({ ...p, yield: apyOfRate(p.rate) })); });
+  read("products", "all", async (b) => {
+    const d = await today(b), tiers = await tiersOn(b.pool, d);
+    return (await many<{ id: string; rate: string }>(b.pool, "select p.*, coalesce((select r.rate from product_rate r where r.product = p.id and r.from_day <= $1 order by r.from_day desc limit 1), 0) rate from product p order by p.id", [d])).map((p) => {
+      const t_ = tiers.get(p.id) ?? { way: null, tiers: [] };
+      return { ...p, yield: apyOfRate(p.rate), way: t_.way, tiers: t_.tiers };
+    });
+  });
   read("deposits", SEE, async (b, _w, { query }) => ({ rows: await many(b.pool, `select x.id, x.number, x.holder, x.product_name, x.balance, x.status, count(*) over () total from (${DEPOSIT}) x where x.holder ilike $1 or x.id ilike $1 or x.number like $1 order by x.id limit ${PAGE} offset $2`, [like(query["find"]), skip(query["skip"])]) }));
   read("deposits/:id", SEE, async (b, w, { params, query }) => {
     const d = need(await one<DepositRow>(b.pool, `${DEPOSIT} where d.id = $1`, [params["id"]]), "account"), [from, to] = await dates(b, query);
     await log(b, w.id, "looked at an account", d.id);
-    return { ...d, available: d.type === "certificate" ? 0 : available(d), statement: await statement(b.pool, d.id, from, to), holds: await many(b.pool, "select amount, until, why from hold where deposit = $1 and until > (select day from bank_day) order by until", [d.id]), owners: await many(b.pool, "select c.id, c.name, o.role from deposit_owner o join customer c on c.id = o.customer where o.deposit = $1", [d.id]) };
+    return { ...d, available: d.type === "certificate" ? 0 : available(d), statement: await statement(b.pool, d.id, from, to), fees: await feeTotals(b.pool, d.id, from, to), holds: await many(b.pool, "select amount, until, why from hold where deposit = $1 and until > (select day from bank_day) order by until", [d.id]), owners: await many(b.pool, "select c.id, c.name, o.role from deposit_owner o join customer c on c.id = o.customer where o.deposit = $1", [d.id]) };
   });
   const loanLine = (l: LoanRow): object => { const s = l.state; return { id: l.id, customer: l.customer, borrower: l.borrower, purpose: l.purpose, status: l.status, rate: s?.rate ?? l.terms.rate, amount: l.terms.principal, owed: s?.principal ?? 0, daysLate: s ? daysLate(s) : 0, shared: l.weights.length > 1, ownPart: l.own_part }; };
   read("loans", SEE, async (b, _w, { query }) => {

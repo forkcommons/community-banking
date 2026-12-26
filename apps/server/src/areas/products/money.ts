@@ -6,11 +6,11 @@ import { def, from, id, money, TELLERS, text } from "../../define.ts";
 import { getDeposit, post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { many, one } from "../../db.ts";
-import { addLetter } from "../../shared.ts";
+import { addLetter, finishTask } from "../../shared.ts";
 import { source } from "../../work.ts";
-import { feeNow, takeFee } from "../../fees.ts";
+import { feeNow, overdraftFee, takeFee } from "../../fees.ts";
 import type { FeeRow } from "../../fees.ts";
-import { plainAccount } from "./common.ts";
+import { depositRow, plainAccount, touch } from "./common.ts";
 
 /** One person can give back this much in one day. More needs a second person. */
 export const GIVE_BACK_ALONE: Cents = 5_000;
@@ -32,10 +32,19 @@ export const commands = {
       return n!.n > GIVE_BACK_ALONE ? `Giving back more than ${usd(GIVE_BACK_ALONE)} in one day needs a second person.` : null;
     },
     run: async (c, x) => {
-      const f = await one<{ deposit: string; amount: Cents; back: Day | null }>(c.q, "select deposit, amount, back from fee_taken where id = $1 for update", [x.fee]);
+      const f = await one<{ deposit: string; amount: Cents; day: Day; entry: number; back: Day | null }>(c.q, "select deposit, amount, day, entry, back from fee_taken where id = $1 for update", [x.fee]);
       if (!f) throw new RuleError("There is no such fee.");
       if (f.back) throw new RuleError("That fee was given back before.");
       const d = await getDeposit(c, f.deposit);
+      // A fee that was part of a written-off balance only lowers the debt. It puts no money in the account.
+      const writtenOff = await one<{ id: number }>(c.q, "select e.id from entry e where e.kind = 'charge-off' and e.day >= $2 and e.id > $3 and e.memo like $4 order by e.id limit 1", [f.deposit, f.day, f.entry, `%account ${f.deposit}%`]);
+      const loss = writtenOff ? await one<{ id: number; amount: Cents; recovered: Cents }>(c.q, "select id, amount, recovered from od_loss where deposit = $1 and day >= $2 order by day, id limit 1 for update", [f.deposit, f.day]) : undefined;
+      if (loss) {
+        const reduce = Math.min(f.amount, Math.max(0, loss.amount - loss.recovered));
+        if (reduce > 0) await c.q.query("update od_loss set amount = amount - $2 where id = $1", [loss.id, reduce]);
+        await c.q.query("update fee_taken set back = $2, back_entry = null where id = $1", [x.fee, c.day]);
+        return { reduced: reduce };
+      }
       const entry = await post(c, { kind: "fee-back", memo: `Fee given back: ${x.why}`, customer: d.customer, forced: true }, [[GL.inAccountFees, f.amount], [d.id, -f.amount]]);
       await c.q.query("update fee_taken set back = $2, back_entry = $3 where id = $1", [x.fee, c.day, entry]);
       return { entry };
@@ -43,7 +52,19 @@ export const commands = {
   }),
   "account.flag": def({
     title: "Set paper statements or student", who: TELLERS, input: z.strictObject({ deposit: id, paper: z.boolean(), student: z.boolean() }),
-    run: async (c, x) => { await getDeposit(c, x.deposit); await c.q.query("insert into account_flag values ($1,$2,$3) on conflict (deposit) do update set paper = excluded.paper, student = excluded.student", [x.deposit, x.paper, x.student]); return { deposit: x.deposit }; },
+    second: async (c, x) => {
+      const cur = await one<{ student: boolean }>(c.q, "select student from account_flag where deposit = $1", [x.deposit]);
+      return (cur?.student ?? false) !== x.student ? "Changing the student flag stops or starts a fee, so it needs a second person." : null;
+    },
+    run: async (c, x) => {
+      const d = await getDeposit(c, x.deposit);
+      const cur = await one<{ paper: boolean; student: boolean; paper_by: string | null; paper_day: Day | null; student_by: string | null; student_day: Day | null }>(c.q, "select * from account_flag where deposit = $1", [d.id]);
+      const paperChanged = !cur || cur.paper !== x.paper, studentChanged = !cur || cur.student !== x.student;
+      await c.q.query("insert into account_flag (deposit, paper, student, paper_by, paper_day, student_by, student_day) values ($1,$2,$3,$4,$5,$6,$7) on conflict (deposit) do update set paper = excluded.paper, student = excluded.student, paper_by = excluded.paper_by, paper_day = excluded.paper_day, student_by = excluded.student_by, student_day = excluded.student_day",
+        [d.id, x.paper, x.student, paperChanged ? c.staff : cur?.paper_by ?? null, paperChanged ? c.day : cur?.paper_day ?? null, studentChanged ? c.staff : cur?.student_by ?? null, studentChanged ? c.day : cur?.student_day ?? null]);
+      await touch(c, d.customer, "Changed paper statements or student flag");
+      return { deposit: d.id };
+    },
   }),
   "overdraft.set": def({
     title: "Set an overdraft limit", who: TELLERS, input: z.strictObject({ deposit: id, limit: z.number().int().min(0).max(1_000_000) }),
@@ -60,6 +81,7 @@ export const commands = {
     run: async (c, x) => {
       const d = await getDeposit(c, x.deposit);
       await c.q.query("insert into od_consent (deposit, day, way, yes) values ($1,$2,$3,$4)", [d.id, c.day, x.way, x.yes]);
+      await touch(c, d.customer, "Answered yes or no for card overdrafts");
       // The customer gets the choice back in writing, with the right to change it (12 CFR 1005.17(b)(1)(iv)).
       await addLetter(c, { customer: d.customer, about: d.id, kind: "overdraft-choice", title: "Your choice about card overdrafts", body: [`Dear ${d.holder},`,
         x.yes ? `On ${c.day} you said yes. When account ${d.id} does not have enough money, we may pay a card or cash machine payment and charge an overdraft fee.` : `On ${c.day} you said no. We charge no overdraft fee for card or cash machine payments on account ${d.id}.`,
@@ -76,10 +98,58 @@ export const commands = {
       const src = await source(c, x.from, x.amount);
       const entry = await post(c, { kind: x.from === "cash" ? "cash-in" : "move", memo: `Money for a written-off overdraft of ${l.deposit}`, customer: l.customer }, [[src, x.amount], [GL.reserve, -x.amount]]);
       await c.q.query("update od_loss set recovered = recovered + $2 where id = $1", [x.loss, x.amount]);
+      await c.q.query("insert into od_recovery values ($1,$2,$3)", [entry, x.loss, x.amount]);
+      await touch(c, l.customer, "Paid on a written-off overdraft");
       return { entry };
     },
   }),
+  "payment.decide": def({
+    title: "Pay or send back a payment that waits", who: ["operations", "manager"], input: z.strictObject({ item: z.number().int().positive(), pay: z.boolean(), why: text.optional() }),
+    second: async (c, x) => {
+      if (!x.pay) return null;
+      const it = await one<{ amount: Cents }>(c.q, "select amount from ach_decision where id = $1", [x.item]);
+      return it && it.amount > c.bank.cfg.tellerLimit ? `Paying a payment of ${usd(it.amount)} after not enough money needs a second person.` : null;
+    },
+    run: async (c, x) => {
+      const o = await one<{ id: number; file: number; n: number; deposit: string; company: string; what: string; amount: Cents; state: string }>(c.q, "select * from ach_decision where id = $1 for update", [x.item]);
+      if (!o) throw new RuleError(`There is no payment ${x.item} in the list.`);
+      if (o.state !== "waiting") throw new RuleError("This payment does not wait for an answer.");
+      const d = await depositRow(c.q, o.deposit);
+      if (x.pay) {
+        if (!d || d.status !== "open") throw new RuleError("The account is closed. Send the payment back instead.");
+        if (d.type === "certificate") throw new RuleError("A payment cannot be paid from a certificate account. Send it back instead.");
+        const entry = await post(c, { kind: "transfer-debit", memo: `${o.company}: ${o.what}`, customer: d.customer }, [[d.id, o.amount], [GL.fed, -o.amount]]);
+        const fee = await overdraftFee(c, d.id, `${o.company}: ${o.what}`);
+        await c.q.query("update ach_item set result = 'posted', entry = $3 where file = $1 and n = $2", [o.file, o.n, entry]);
+        await c.q.query("update ach_decision set state = 'paid', entry = $2, reason = $3, decided_by = $4, decided = $5 where id = $1", [o.id, entry, x.why ?? "Paid anyway, overdraft", c.staff, c.day]);
+        await finishTask(c, "products", `ach-${o.id}`);
+        return { item: o.id, state: "paid", entry, fee };
+      }
+      const fee = await takeFee(c, o.deposit, "returned", `${o.company}: ${o.what}`);
+      await c.q.query("update ach_item set result = 'R01' where file = $1 and n = $2", [o.file, o.n]);
+      await c.q.query("update ach_decision set state = 'returned', reason = $2, fee = $3, decided_by = $4, decided = $5 where id = $1", [o.id, x.why ?? "Not enough money", fee, c.staff, c.day]);
+      await finishTask(c, "products", `ach-${o.id}`);
+      return { item: o.id, state: "returned", fee };
+    },
+  }),
 };
+
+/** An incoming payment with no answer by the close goes back to the other bank. Runs before the return file is written. */
+export async function closeDecisions(c: Ctx): Promise<void> {
+  for (const o of await many<{ id: number; file: number; n: number; deposit: string; company: string; what: string }>(c.q, "select * from ach_decision where state = 'waiting' order by id for update")) {
+    const fee = await takeFee(c, o.deposit, "returned", `${o.company}: ${o.what}`);
+    await c.q.query("update ach_item set result = 'R01' where file = $1 and n = $2", [o.file, o.n]);
+    await c.q.query("update ach_decision set state = 'returned', reason = 'No answer by the close', fee = $2 where id = $1", [o.id, fee]);
+    await finishTask(c, "products", `ach-${o.id}`);
+  }
+}
+/** An undo of money for a written-off overdraft puts the debt back. */
+export async function undoRecovery(c: Ctx, entry: number): Promise<void> {
+  const r = await one<{ loss: number; amount: Cents }>(c.q, "select loss, amount from od_recovery where entry = $1 for update", [entry]);
+  if (!r) return;
+  await c.q.query("update od_loss set recovered = greatest(0, recovered - $2) where id = $1", [r.loss, r.amount]);
+  await c.q.query("delete from od_recovery where entry = $1", [entry]);
+}
 
 /** What the month looked like for each account: the lowest and the average end-of-day balance, and whether pay came in by transfer. */
 export async function monthOf(c: Ctx, ids: string[]): Promise<Map<string, { low: Cents; average: Cents; direct: boolean }>> {

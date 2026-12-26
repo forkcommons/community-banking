@@ -50,7 +50,7 @@ async function payLoans(c: Ctx): Promise<number> {
     const soon = s.owed.some((o) => o.due > c.day && o.due <= addDays(c.day, BILL_DAYS) && o.paid < o.amount), due = Math.min(payoff(s), bills + (soon ? 0 : s.fees));
     if (due <= 0) continue;
     const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [l.autopay]);
-    if (d?.status !== "open" || available(d) < due) continue; // it stays unpaid, and the late rules start
+    if (d?.status !== "open" || d.customer !== l.customer || available(d) < due) continue; // it stays unpaid, and the late rules start
     if (await blockOn(c, d.id, "out")) continue; // the same for a blocked account
     const entry = await moveLoan(c, l, pay(s, l.terms, due), l.autopay!, { kind: "loan-pay", memo: `Automatic payment, loan ${l.id}` });
     await addEvent(c, l.id, { type: "pay", day: c.day, amount: due }, l.autopay, entry);
@@ -72,9 +72,9 @@ async function nightOnLoans(c: Ctx, next: Day): Promise<number> {
   return late;
 }
 async function nightOnDeposits(c: Ctx, monthEnd: boolean): Promise<void> {
-  const rows = await many<{ id: string; product: string; balance: Cents; accrued: string; rate: string | null; trust: boolean }>(c.q, `select d.id, d.product, -a.balance balance, d.accrued, d.rate, coalesce(i.trust, false) trust
+  const rows = await many<{ id: string; product: string; balance: Cents; accrued: string; rate: string | null; trust: boolean; ira: string | null; template: string }>(c.q, `select d.id, d.product, -a.balance balance, d.accrued, d.rate, coalesce(i.trust, false) trust, i.ira, coalesce(i.template, '') template
     from deposit d join acct a on a.id = d.id left join product_info i on i.product = d.product where d.status = 'open' order by d.id`);
-  const rates = await ratesByProduct(c.q), ids: string[] = [], left: string[] = [], paid: Cents[] = [], theirs: boolean[] = [];
+  const rates = await ratesByProduct(c.q), ids: string[] = [], left: string[] = [], paid: Cents[] = [], theirs: boolean[] = [], reportable: boolean[] = [];
   let more = 0;
   for (const r of rows) {
     const old = dec(r.accrued), now = old.plus(r.rate === null ? rates.get(r.product)?.night(c.day, r.balance) ?? dec(0) : nightInterest(r.balance, r.rate));
@@ -82,6 +82,8 @@ async function nightOnDeposits(c: Ctx, monthEnd: boolean): Promise<void> {
     const out = monthEnd ? Math.max(0, toCents(now)) : 0;
     // The part of a cent that is left goes with the payment. It does not carry over.
     ids.push(r.id); left.push(out > 0 ? "0" : now.toString()); paid.push(out); theirs.push(!r.trust);
+    // Interest of a retirement account or a health savings account does not go on a Form 1099-INT.
+    reportable.push(!r.trust && r.ira === null && r.template !== "hsa");
   }
   if (more !== 0) await post(c, { kind: "deposit-interest", memo: "One night of deposit interest" }, [[GL.coDeposits, more], [GL.depositInterest, -more]]);
   await c.q.query("update deposit set accrued = x.a from unnest($1::text[], $2::numeric[]) x(id, a) where deposit.id = x.id and deposit.accrued <> x.a", [ids, left]);
@@ -91,7 +93,7 @@ async function nightOnDeposits(c: Ctx, monthEnd: boolean): Promise<void> {
     const away = ids.flatMap((id, i) => (!theirs[i] && paid[i] ? [{ id, amount: paid[i]! }] : [])), sent = add(away.map((x) => x.amount));
     await post(c, { kind: "interest", memo: "Interest for the month" }, [[GL.depositInterest, total], [GL.fed, -sent], ...ids.map((id, i): [string, Cents] => [id, theirs[i] ? -paid[i]! : 0])]);
     for (const x of away) await c.q.query("insert into coltaf_interest values ($1,$2,$3)", [x.id, c.day, x.amount]);
-    await notePaid(c, ids, paid.map((v, i) => (theirs[i] ? v : 0)));
+    await notePaid(c, ids, paid.map((v, i) => (reportable[i] ? v : 0)));
   }
 }
 async function nightOnBonds(c: Ctx, monthEnd: boolean, next: Day): Promise<void> {

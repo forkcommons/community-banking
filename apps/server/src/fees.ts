@@ -22,6 +22,12 @@ export async function takeFee(c: Ctx, deposit: string, kind: string, about: stri
   let take = amount ?? (await feeNow(c.q, d.product, kind, c.day))?.amount ?? 0;
   if (kind === "monthly" || kind === "statement" || kind === "analysis") take = Math.min(take, Math.max(0, d.balance));
   if (take <= 0) return 0;
+  // Returned item and overdraft fees share one daily limit.
+  if (kind === "overdraft" || kind === "returned") {
+    const od = await feeNow(c.q, d.product, "overdraft", c.day), ret = await feeNow(c.q, d.product, "returned", c.day);
+    const limit = od?.per_day ?? ret?.per_day ?? null;
+    if (limit !== null && (await one<{ n: number }>(c.q, "select count(*) n from fee_taken where deposit = $1 and kind in ('overdraft','returned') and day = $2 and back is null", [deposit, c.day]))!.n >= limit) return 0;
+  }
   const name = FEE_NAMES[kind] ?? "Fee";
   const entry = await post(c, { kind: "fee", memo: `${name}: ${about}`, customer: d.customer, forced: true }, [[deposit, take], [GL.inAccountFees, -take]]);
   await c.q.query("insert into fee_taken (deposit, kind, about, day, amount, entry) values ($1,$2,$3,$4,$5,$6)", [deposit, kind, about, c.day, take, entry]);
@@ -38,7 +44,6 @@ export async function overdraftFee(c: Ctx, deposit: string, about: string, card 
   if (!d || d.balance >= 0 || (card && !(await cardOverdraftOk(c.q, deposit)))) return 0;
   const f = await feeNow(c.q, d.product, "overdraft", c.day);
   if (!f) return 0;
-  if (f.per_day !== null && (await one<{ n: number }>(c.q, "select count(*) n from fee_taken where deposit = $1 and kind = 'overdraft' and day = $2 and back is null", [deposit, c.day]))!.n >= f.per_day) return 0;
   return takeFee(c, deposit, "overdraft", `${about} (the account is ${usd(-d.balance)} below zero)`);
 }
 
