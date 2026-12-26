@@ -1,0 +1,503 @@
+// Debit cards, card payments, card error cases, and the link to a partner's credit cards.
+import { add, addBusinessDays, addDays, addMonths, cardNumber, daysBetween, GL, isBusinessDay, RuleError, ruleOn, usd } from "@cb/engine";
+import type { Cents, Day } from "@cb/engine";
+import { z } from "zod";
+import { BOSSES, date, def, id, money, OFFICE, TELLERS, text } from "../../define.ts";
+import type { Role } from "../../define.ts";
+import { loadRules, many, one } from "../../db.ts";
+import { available, getDeposit, post } from "../../ledger.ts";
+import type { Ctx } from "../../ledger.ts";
+import { area } from "../../registry.ts";
+import type { PracticeKit, Tools } from "../../registry.ts";
+import { hide } from "../../secrets.ts";
+import { addLetter, addTask, finishTask } from "../../shared.ts";
+import { INTERCHANGE_PER_MILLE, NETWORK, NETWORK_NAME } from "./network.ts";
+
+const SEE: Role[] = ["teller", "lender", "manager", "operations", "compliance", "auditor"];
+const CARD_WORK: Role[] = ["teller", "operations", "manager"];
+const CARD_SELL: Role[] = ["teller", "lender", "manager", "operations"];
+const MERCHANTS = ["Alder Bakery", "Main Street Grocery", "Blue Spruce Cafe", "Foothill Hardware", "Sagebrush Books", "River Auto Repair", "Cedar Dental", "Prairie Print Shop"];
+
+interface CardRow { id: string; number_secret: string; last4: string; deposit: string; status: "ordered" | "active" | "locked" | "replaced" | "closed" | "ended"; ordered: Day; activated: Day | null; ends: Day; replaces: string | null; replace_why: string | null; locked: Day | null; lock_why: string | null; closed: Day | null; limit_atm: Cents; limit_shop: Cents; limit_online: Cents }
+interface AuthRow { id: number; card: string; deposit: string; day: Day; posted: Day | null; kind: "shop" | "online" | "atm"; place: "own" | "other" | null; merchant: string; amount: Cents; final: Cents | null; fee: Cents; status: string; forced: boolean; entry: number | null; settle_on: Day | null; settled: Day | null }
+interface TopRow { atm: Cents; shop: Cents; online: Cents }
+interface DisputeRow { id: string; card: string; deposit: string; customer: string; day: Day; why: string; amount: Cents; state: "open" | "provisional" | "closed"; result: "right" | "wrong" | null; due: Day; long_due: Day; credited: Cents; withheld: Cents; entry: number | null; closed: Day | null; chargeback: "none" | "sent" | "won" | "lost"; written_off: Cents; cb_entry: number | null; letters_case: string | null; max_liable: Cents | null }
+interface AppRow { id: string; customer: string; partner: string; status: "sent" | "approved" | "declined"; asked: Day; decided: Day | null; why: string | null; limit_amount: Cents | null; share_percent: string }
+
+const getCard = async (c: Ctx, cardId: string): Promise<CardRow> => {
+  const card = await one<CardRow>(c.q, "select * from card where id = $1 for update", [cardId]);
+  if (!card) throw new RuleError(`There is no card ${cardId}.`);
+  return card;
+};
+const getTop = async (c: Ctx): Promise<TopRow> => (await one<TopRow>(c.q, "select atm, shop, online from card_limit_top"))!;
+const getAuth = async (c: Ctx, auth: number): Promise<AuthRow> => {
+  const a = await one<AuthRow>(c.q, "select * from card_auth where id = $1 for update", [auth]);
+  if (!a) throw new RuleError(`There is no card payment ${auth}.`);
+  return a;
+};
+const getDispute = async (c: Ctx, dispute: string): Promise<DisputeRow> => {
+  const d = await one<DisputeRow>(c.q, "select * from card_dispute where id = $1 for update", [dispute]);
+  if (!d) throw new RuleError(`There is no card case ${dispute}.`);
+  return d;
+};
+
+/** Orders a card at the pretend maker and writes the letter to the customer. */
+async function orderCard(c: Ctx, x: { deposit: { id: string; number: string; customer: string }; limits: TopRow; replaces?: string; replaceWhy?: "lost" | "damaged" | "endsSoon" }): Promise<{ id: string; letter: number }> {
+  const n = (await one<{ n: number }>(c.q, "select nextval('card_no') n"))!.n, cardId = `K-${String(n).padStart(5, "0")}`;
+  const number = cardNumber(n), last4 = number.slice(-4), ends = addMonths(c.day, 48);
+  await c.q.query("insert into card (id, number_secret, last4, deposit, status, ordered, ends, replaces, replace_why, limit_atm, limit_shop, limit_online) values ($1,$2,$3,$4,'ordered',$5,$6,$7,$8,$9,$10,$11)",
+    [cardId, hide(number), last4, x.deposit.id, c.day, ends, x.replaces ?? null, x.replaceWhy ?? null, x.limits.atm, x.limits.shop, x.limits.online]);
+  const letter = await addLetter(c, {
+    customer: x.deposit.customer, about: cardId, kind: "card", title: "Your new debit card is on the way",
+    body: [
+      `${c.bank.cfg.name} ordered a new debit card for account ${x.deposit.number}. The card ends in ${last4}.`,
+      "The card comes from our card maker in 5 to 7 business days. This is a practice card. It works only in this program.",
+      "Turn the card on when it comes. You can lock it at any time on the Cards page.",
+      "A real debit card has a personal number (PIN) and a security code. The bank never keeps the security code. Keep both secret.",
+    ],
+  });
+  return { id: cardId, letter };
+}
+
+/** Calls the letters area's openCase if that area is in this build. Otherwise the card case stays in its own table. */
+type OpenCase = (c: Ctx, x: Record<string, unknown>) => Promise<unknown>;
+let lettersLooked = false, lettersOpen: OpenCase | null = null;
+async function findOpenCase(): Promise<OpenCase | null> {
+  if (lettersLooked) return lettersOpen;
+  lettersLooked = true;
+  for (const path of ["../letters.ts", "../letters/index.ts"]) {
+    try {
+      const mod = await import(path) as Record<string, unknown>;
+      if (typeof mod["openCase"] === "function") { lettersOpen = mod["openCase"] as OpenCase; break; }
+    } catch { /* the letters area is not in this build */ }
+  }
+  return lettersOpen;
+}
+async function tryLettersCase(c: Ctx, x: { id: string; customer: string; deposit: string; amount: Cents; day: Day; why: string; auths: number[] }): Promise<string | null> {
+  const open = await findOpenCase();
+  if (!open) return null;
+  await c.q.query("savepoint letters_case");
+  try {
+    const out = await open(c, { customer: x.customer, deposit: x.deposit, amount: x.amount, day: x.day, why: x.why, kind: "card", what: "Card payment the customer says they did not make", case: x.id, auths: x.auths });
+    await c.q.query("release savepoint letters_case");
+    if (typeof out === "string") return out;
+    if (out && typeof out === "object") {
+      const o = out as Record<string, unknown>, id = o["id"] ?? o["case"] ?? o["caseId"] ?? o["number"];
+      if (typeof id === "string") return id;
+    }
+    return x.id;
+  } catch { await c.q.query("rollback to savepoint letters_case"); return null; }
+}
+
+function businessDaysBetween(a: Day, b: Day): number {
+  let n = 0;
+  for (let d = addDays(a, 1); d <= b; d = addDays(d, 1)) if (isBusinessDay(d)) n++;
+  return n;
+}
+
+/** The daily match between our posted card payments and the pretend network's file. */
+async function dailyMatch(c: Ctx): Promise<number> {
+  const ours = await many<{ ref: string; amount: Cents }>(c.q, "select 'auth-' || id ref, final amount from card_auth where posted = $1 and status = 'posted' and final is not null union all select 'ret-' || id ref, -amount from card_return where day = $1", [c.day]);
+  const theirs = await NETWORK.file(c, c.day), map = new Map<string, Cents>(), net = new Map<string, Cents>();
+  for (const x of ours) map.set(x.ref, (map.get(x.ref) ?? 0) + x.amount);
+  for (const x of theirs) net.set(x.ref, (net.get(x.ref) ?? 0) + x.amount);
+  const notes: string[] = [];
+  for (const ref of [...new Set([...map.keys(), ...net.keys()])].sort()) {
+    const a = map.get(ref), b = net.get(ref);
+    if (a === undefined) notes.push(`${ref}: the network has ${usd(b!)}, but we do not`);
+    else if (b === undefined) notes.push(`${ref}: we have ${usd(a)}, but the network does not`);
+    else if (a !== b) notes.push(`${ref}: we have ${usd(a)}, but the network says ${usd(b)}`);
+  }
+  const oursTotal = add(ours.map((x) => x.amount)), netTotal = add(theirs.map((x) => x.amount));
+  await c.q.query("insert into card_match (day, items, ours, net, diffs, note) values ($1,$2,$3,$4,$5,$6) on conflict (day) do update set items = excluded.items, ours = excluded.ours, net = excluded.net, diffs = excluded.diffs, note = excluded.note", [c.day, theirs.length, oursTotal, netTotal, notes.length, notes.join("; ")]);
+  if (notes.length) await addTask(c, { area: "cards", text: `Card daily match for ${c.day} has ${notes.length} ${notes.length === 1 ? "difference" : "differences"}`, who: "operations", page: "cards", about: `match-${c.day}`, due: addBusinessDays(c.day, 1) });
+  return notes.length;
+}
+
+export default area({
+  id: "cards",
+  tables: [["card_limit_top", "one"], ["card", "id"], ["card_auth", "id"], ["card_return", "id"], ["card_net_txn", "id"], ["card_match", "day"], ["card_dispute", "id"], ["card_dispute_item", "dispute, auth"], ["card_credit_app", "id"], ["card_credit_month", "app, month"]],
+  sequences: ["card_no", "card_auth_id_seq", "card_return_id_seq", "card_net_txn_id_seq", "card_dispute_no", "card_credit_no"],
+  secrets: { card: { number_secret: "card_number" } },
+  commands: {
+    "card.issue": def({
+      title: "Order a debit card", who: TELLERS, input: z.strictObject({ deposit: id }),
+      run: async (c, x) => {
+        const d = await getDeposit(c, x.deposit);
+        if (d.type === "certificate") throw new RuleError("A certificate cannot have a debit card. Choose a checking or savings account.");
+        if (await one(c.q, "select 1 from card where deposit = $1 and status in ('ordered','active','locked')", [d.id])) throw new RuleError("This account has a card already. Replace it or close it first.");
+        const top = await getTop(c), r = await orderCard(c, { deposit: d, limits: { atm: Math.min(30_000, top.atm), shop: Math.min(100_000, top.shop), online: Math.min(50_000, top.online) } });
+        return { card: r.id, letter: r.letter };
+      },
+    }),
+    "card.activate": def({
+      title: "Turn a card on", who: TELLERS, input: z.strictObject({ card: id }),
+      run: async (c, x) => {
+        const k = await getCard(c, x.card);
+        if (k.status === "active") throw new RuleError("This card is on already.");
+        if (k.status !== "ordered") throw new RuleError(`This card is ${k.status}. You can turn on only a new card.`);
+        if (k.ends < c.day) throw new RuleError("This card has ended. Order a new one.");
+        await c.q.query("update card set status = 'active', activated = $2 where id = $1", [k.id, c.day]);
+        return { card: k.id };
+      },
+    }),
+    "card.lock": def({
+      title: "Lock a card", who: TELLERS, input: z.strictObject({ card: id, why: text.optional() }),
+      run: async (c, x) => {
+        const k = await getCard(c, x.card);
+        if (k.status === "locked") throw new RuleError("This card is locked already.");
+        if (k.status !== "active") throw new RuleError("Only a card that is on can be locked.");
+        await c.q.query("update card set status = 'locked', locked = $2, lock_why = $3 where id = $1", [k.id, c.day, x.why ?? "Locked by the customer"]);
+        return { card: k.id };
+      },
+    }),
+    "card.unlock": def({
+      title: "Unlock a card", who: TELLERS, input: z.strictObject({ card: id }),
+      run: async (c, x) => {
+        const k = await getCard(c, x.card);
+        if (k.status !== "locked") throw new RuleError("This card is not locked.");
+        if (k.ends < c.day) throw new RuleError("This card has ended. Order a new one.");
+        await c.q.query("update card set status = 'active', locked = null, lock_why = null where id = $1", [k.id]);
+        return { card: k.id };
+      },
+    }),
+    "card.replace": def({
+      title: "Replace a card", who: TELLERS, input: z.strictObject({ card: id, why: z.enum(["lost", "damaged", "endsSoon"]) }),
+      run: async (c, x) => {
+        const k = await getCard(c, x.card);
+        if (!["ordered", "active", "locked"].includes(k.status)) throw new RuleError("This card cannot be replaced. Order a new card for the account.");
+        if (x.why === "endsSoon" && k.ends > addDays(c.day, 60)) throw new RuleError("This card does not end in the next 60 days. Choose lost or damaged.");
+        if (await one(c.q, "select 1 from card where replaces = $1 and status <> 'closed'", [k.id])) throw new RuleError("A new card is on the way already.");
+        const d = await getDeposit(c, k.deposit), r = await orderCard(c, { deposit: d, limits: { atm: k.limit_atm, shop: k.limit_shop, online: k.limit_online }, replaces: k.id, replaceWhy: x.why });
+        if (x.why !== "endsSoon") await c.q.query("update card set status = 'replaced', replace_why = $2 where id = $1", [k.id, x.why]);
+        return { card: r.id, replaces: k.id, letter: r.letter };
+      },
+    }),
+    "card.close": def({
+      title: "Close a card", who: TELLERS, input: z.strictObject({ card: id }),
+      run: async (c, x) => {
+        const k = await getCard(c, x.card);
+        if (k.status === "closed") throw new RuleError("This card is closed already.");
+        if (k.status === "replaced") throw new RuleError("This card was replaced already.");
+        if (k.status === "ended") throw new RuleError("This card has ended already.");
+        await c.q.query("update card set status = 'closed', closed = $2 where id = $1", [k.id, c.day]);
+        return { card: k.id };
+      },
+    }),
+    "card.limits": def({
+      title: "Change daily card limits", who: TELLERS,
+      input: z.strictObject({ card: id, atm: z.number().int().min(0).max(100_000_000).optional(), shop: z.number().int().min(0).max(100_000_000).optional(), online: z.number().int().min(0).max(100_000_000).optional() }),
+      second: async (c, x) => {
+        const top = await getTop(c), over: string[] = [];
+        if (x.atm !== undefined && x.atm > top.atm) over.push(`cash machine ${usd(x.atm)}`);
+        if (x.shop !== undefined && x.shop > top.shop) over.push(`shopping ${usd(x.shop)}`);
+        if (x.online !== undefined && x.online > top.online) over.push(`online ${usd(x.online)}`);
+        return over.length ? `A limit above the bank-wide top (${over.join(", ")}) needs a second person.` : null;
+      },
+      run: async (c, x) => {
+        const k = await getCard(c, x.card);
+        if (!["ordered", "active", "locked"].includes(k.status)) throw new RuleError("This card is not open for changes.");
+        if (x.atm === undefined && x.shop === undefined && x.online === undefined) throw new RuleError("Give at least one new limit.");
+        await c.q.query("update card set limit_atm = coalesce($2, limit_atm), limit_shop = coalesce($3, limit_shop), limit_online = coalesce($4, limit_online) where id = $1", [k.id, x.atm ?? null, x.shop ?? null, x.online ?? null]);
+        return { card: k.id };
+      },
+    }),
+    "card.top": def({
+      title: "Change the bank-wide card limit top", who: BOSSES, input: z.strictObject({ atm: money, shop: money, online: money }), second: () => "A new bank-wide top needs a second person.",
+      run: async (c, x) => { await c.q.query("update card_limit_top set atm = $1, shop = $2, online = $3", [x.atm, x.shop, x.online]); return { atm: x.atm, shop: x.shop, online: x.online }; },
+    }),
+    "card.pretend": def({
+      title: "Pretend a purchase", who: CARD_SELL,
+      input: z.strictObject({ card: id, kind: z.enum(["shop", "online", "atm"]), merchant: text, amount: money, final: money.optional(), place: z.enum(["own", "other"]).default("other") }),
+      run: async (c, x) => {
+        if (!c.bank.cfg.demo) throw new RuleError("This command works only in the demo.");
+        const r = { card: x.card, kind: x.kind, merchant: x.merchant, amount: x.amount, ...(x.kind === "atm" ? { place: x.place } : {}) };
+        const a = await NETWORK.authorize(c, r);
+        if (!a.yes) return { yes: false, reason: a.reason ?? "Refused.", auth: null };
+        if (x.kind === "atm") return { yes: true, auth: a.auth, posted: true };
+        const f = await NETWORK.final(c, a.auth!, x.final ?? x.amount);
+        return { yes: true, auth: a.auth, posted: true, final: f.final, entry: f.entry };
+      },
+    }),
+    "card.final": def({
+      title: "Post the final amount of a card payment", who: OFFICE, input: z.strictObject({ auth: z.number().int().positive(), final: money }),
+      run: async (c, x) => { const r = await NETWORK.final(c, x.auth, x.final); return { auth: x.auth, entry: r.entry, final: r.final }; },
+    }),
+    "card.present": def({
+      title: "Post a card payment that came without a yes", who: OFFICE,
+      input: z.strictObject({ card: id, kind: z.enum(["shop", "online", "atm"]), merchant: text, amount: money, place: z.enum(["own", "other"]).optional() }),
+      run: async (c, x) => { const a = await NETWORK.present(c, { card: x.card, kind: x.kind, merchant: x.merchant, amount: x.amount, ...(x.place ? { place: x.place } : {}) }); return { auth: a.auth }; },
+    }),
+    "card.return": def({
+      title: "Take a return of goods", who: OFFICE, input: z.strictObject({ auth: z.number().int().positive(), amount: money, why: text }),
+      run: async (c, x) => { const r = await NETWORK.returnGoods(c, x.auth, x.amount, x.why); return { return: r.id, entry: r.entry }; },
+    }),
+    "card.dispute.open": def({
+      title: "Open a card error case", who: CARD_WORK, input: z.strictObject({ auths: z.array(z.number().int().positive()).min(1).max(20), why: text, learned: date.optional() }),
+      run: async (c, x) => {
+        const uniq = [...new Set(x.auths)];
+        if (uniq.length !== x.auths.length) throw new RuleError("A payment is in the list twice.");
+        const rows = await many<AuthRow>(c.q, "select * from card_auth where id = any($1) order by id", [uniq]);
+        if (rows.length !== uniq.length) throw new RuleError("There is a payment in the list that we do not have.");
+        const cardId = rows[0]!.card;
+        if (rows.some((r) => r.card !== cardId)) throw new RuleError("Choose payments from one card.");
+        const k = await getCard(c, cardId);
+        for (const r of rows) {
+          if (r.status !== "posted" || r.final === null) throw new RuleError(`Payment ${r.id} is not posted yet. Wait until it posts.`);
+          if (await one(c.q, "select 1 from card_dispute_item i join card_dispute d on d.id = i.dispute where i.auth = $1 and d.state in ('open','provisional')", [r.id])) throw new RuleError(`Payment ${r.id} is in an open case already.`);
+        }
+        const d = await getDeposit(c, k.deposit), amount = add(rows.map((r) => r.final!)), newAccount = daysBetween(d.opened, c.day) <= 30, shop = rows.some((r) => r.kind === "shop");
+        const due = addBusinessDays(c.day, newAccount ? 20 : 10), longDue = addBusinessDays(c.day, shop || newAccount ? 90 : 45);
+        let maxLiable: Cents | null = null;
+        if (x.learned) {
+          if (x.learned > c.day) throw new RuleError("The day learned cannot be after today.");
+          const rules = await loadRules(c.q, c.bank.cfg.kind), kd = c.bank.cfg.kind;
+          const small = Number(ruleOn(rules, "card-lost-50", kd, c.day)?.value ?? 5000), late = Number(ruleOn(rules, "card-lost-500", kd, c.day)?.value ?? 50000), days = Number(ruleOn(rules, "card-lost-days", kd, c.day)?.value ?? 2);
+          maxLiable = Math.min(amount, businessDaysBetween(x.learned, c.day) <= days ? small : late);
+        }
+        if (k.status === "active") await c.q.query("update card set status = 'locked', locked = $2, lock_why = $3 where id = $1", [k.id, c.day, "Reported by the customer: I did not buy this"]);
+        const n = (await one<{ n: number }>(c.q, "select nextval('card_dispute_no') n"))!.n, caseId = `D-${String(n).padStart(4, "0")}`;
+        await c.q.query("insert into card_dispute (id, card, deposit, customer, day, why, amount, due, long_due, max_liable) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [caseId, k.id, d.id, d.customer, c.day, x.why, amount, due, longDue, maxLiable]);
+        for (const r of rows) await c.q.query("insert into card_dispute_item values ($1,$2)", [caseId, r.id]);
+        const lettersCase = await tryLettersCase(c, { id: caseId, customer: d.customer, deposit: d.id, amount, day: c.day, why: x.why, auths: uniq });
+        if (lettersCase) await c.q.query("update card_dispute set letters_case = $2 where id = $1", [caseId, lettersCase]);
+        await addTask(c, { area: "cards", text: `Card dispute ${caseId}: decide within ${newAccount ? 20 : 10} business days`, who: "operations", page: "card-disputes", about: caseId, due });
+        await addLetter(c, { customer: d.customer, about: caseId, kind: "card-dispute", title: "We received your card payment report", body: [
+          `${c.bank.cfg.name} received your report about ${usd(amount)} in card payments on account ${d.number}. Case ${caseId}.`,
+          `We locked the card at once. We will look into the payments within ${newAccount ? 20 : 10} business days.`,
+          "Keep this letter. You can ask us for the papers we use.",
+        ] });
+        return { dispute: caseId, due, longDue, amount, card: k.id };
+      },
+    }),
+    "card.dispute.credit": def({
+      title: "Put the disputed money back for now", who: OFFICE, input: z.strictObject({ case: id, withhold: z.number().int().min(0).max(50_000).default(0) }),
+      run: async (c, x) => {
+        const d = await getDispute(c, x.case);
+        if (d.state === "closed") throw new RuleError("This case is closed.");
+        if (d.state === "provisional") throw new RuleError("This case got money back for now already.");
+        const rules = await loadRules(c.q, c.bank.cfg.kind), most = Number(ruleOn(rules, "card-error-withhold", c.bank.cfg.kind, c.day)?.value ?? 5000);
+        if (x.withhold > most) throw new RuleError(`We may hold back at most ${usd(most)} from the money we put back.`);
+        const credit = d.amount - x.withhold;
+        if (credit <= 0) throw new RuleError("The money we put back must be more than zero.");
+        const dep = await getDeposit(c, d.deposit);
+        const entry = await post(c, { kind: "error-credit", memo: `Card dispute ${d.id}: money back for now`, customer: d.customer }, [[dep.id, -credit], [GL.owedToUs, credit]]);
+        await c.q.query("update card_dispute set state = 'provisional', credited = credited + $2, withheld = $3, entry = coalesce(entry, $4) where id = $1", [d.id, credit, x.withhold, entry]);
+        await finishTask(c, "cards", d.id);
+        await addTask(c, { area: "cards", text: `Card dispute ${d.id}: finish by ${d.long_due}`, who: "operations", page: "card-disputes", about: d.id, due: d.long_due });
+        await addLetter(c, { customer: d.customer, about: d.id, kind: "card-dispute", title: "We put money back in your account for now", body: [
+          `We put ${usd(credit)} back in account ${dep.number} while we look into case ${d.id}. This is on ${c.day}.`,
+          `We must finish by ${d.long_due}. If we find no error, we will tell you before we take the money back.`,
+          "You can use the money while we look into the case.",
+        ] });
+        return { credit, entry, due: d.long_due };
+      },
+    }),
+    "card.dispute.decide": def({
+      title: "Decide a card error case", who: OFFICE, input: z.strictObject({ case: id, right: z.boolean(), why: text }),
+      run: async (c, x) => {
+        const d = await getDispute(c, x.case);
+        if (d.state === "closed") throw new RuleError("This case is closed already.");
+        if (x.right) {
+          const more = d.amount - d.credited;
+          let entry = d.entry;
+          if (more > 0) {
+            const dep = await getDeposit(c, d.deposit);
+            const e = await post(c, { kind: "error-credit", memo: `Card dispute ${d.id}: the customer was right`, customer: d.customer }, [[dep.id, -more], [GL.owedToUs, more]]);
+            entry = entry ?? e;
+          }
+          await c.q.query("update card_dispute set state = 'closed', result = 'right', closed = $2, credited = $3, entry = $4 where id = $1", [d.id, c.day, d.amount, entry]);
+          await addLetter(c, { customer: d.customer, about: d.id, kind: "card-dispute", title: "We fixed the problem with your card payment", body: [
+            `We looked into case ${d.id} and found that you were right. The amount is ${usd(d.amount)}.`,
+            `The money is in your account. If we put money back for now, that money now stays.`,
+            "You can ask us for the papers we used.",
+          ] });
+        } else {
+          if (d.chargeback === "won") throw new RuleError("The network already said the customer was right. Close this case as right.");
+          if (d.credited > 0) {
+            const dep = await getDeposit(c, d.deposit), back = d.credited;
+            const lines: [string, Cents][] = d.written_off > 0 ? [[dep.id, back], [GL.coFraud, -d.written_off], [GL.owedToUs, -(back - d.written_off)]] : [[dep.id, back], [GL.owedToUs, -back]];
+            await post(c, { kind: "card-dispute-takeback", memo: `Card dispute ${d.id}: money taken back`, customer: d.customer }, lines);
+          }
+          await c.q.query("update card_dispute set state = 'closed', result = 'wrong', closed = $2, credited = 0, written_off = 0 where id = $1", [d.id, c.day]);
+          await addLetter(c, { customer: d.customer, about: d.id, kind: "card-dispute", title: "We found no error on your card payment", body: [
+            `We looked into case ${d.id}. We found no error.`,
+            d.credited > 0 ? `We took back ${usd(d.credited)} that we put in your account for now.` : "No money was put in your account for this case.",
+            "For 5 business days after this letter we will honor your checks and payments without an overdraft fee. You can ask us for the papers we used.",
+          ] });
+        }
+        await finishTask(c, "cards", d.id);
+        return { case: d.id, result: x.right ? "right" : "wrong" };
+      },
+    }),
+    "card.chargeback.send": def({
+      title: "Send a chargeback to the network", who: OFFICE, input: z.strictObject({ case: id }),
+      run: async (c, x) => {
+        const d = await getDispute(c, x.case);
+        if (d.chargeback !== "none") throw new RuleError("This chargeback went to the network already.");
+        if (d.state === "closed" && d.result === "wrong") throw new RuleError("The case is closed as no error. A chargeback is not needed.");
+        await c.q.query("update card_dispute set chargeback = 'sent' where id = $1", [d.id]);
+        return { case: d.id, chargeback: "sent" };
+      },
+    }),
+    "card.chargeback.answer": def({
+      title: "Record the network's answer to a chargeback", who: OFFICE, input: z.strictObject({ case: id, won: z.boolean() }),
+      run: async (c, x) => {
+        const d = await getDispute(c, x.case);
+        if (d.chargeback !== "sent") throw new RuleError("This chargeback is not waiting for an answer.");
+        let entry: number | null = null;
+        if (x.won) {
+          if (d.credited > 0) entry = await post(c, { kind: "card-chargeback", memo: `Card dispute ${d.id}: chargeback won`, customer: d.customer }, [[GL.fed, d.credited], [GL.owedToUs, -d.credited]]);
+          await c.q.query("update card_dispute set chargeback = 'won', cb_entry = $2, written_off = 0 where id = $1", [d.id, entry]);
+        } else {
+          if (d.credited > 0) entry = await post(c, { kind: "card-chargeback-loss", memo: `Card dispute ${d.id}: chargeback lost`, customer: d.customer }, [[GL.coFraud, d.credited], [GL.owedToUs, -d.credited]]);
+          await c.q.query("update card_dispute set chargeback = 'lost', cb_entry = $2, written_off = $3 where id = $1", [d.id, entry, d.credited]);
+        }
+        return { case: d.id, chargeback: x.won ? "won" : "lost" };
+      },
+    }),
+    "card.credit.apply": def({
+      title: "Send a credit card application to the partner", who: TELLERS, input: z.strictObject({ customer: id }),
+      run: async (c, x) => {
+        if (!(await one(c.q, "select 1 from customer where id = $1", [x.customer]))) throw new RuleError(`There is no customer ${x.customer}.`);
+        if (await one(c.q, "select 1 from card_credit_app where customer = $1 and status in ('sent','approved')", [x.customer])) throw new RuleError("This customer has a credit card application or card with the partner already.");
+        const n = (await one<{ n: number }>(c.q, "select nextval('card_credit_no') n"))!.n, appId = `CC-${String(n).padStart(4, "0")}`;
+        await c.q.query("insert into card_credit_app (id, customer, partner, status, asked) values ($1,$2,$3,'sent',$4)", [appId, x.customer, "Prairie Card Services (pretend)", c.day]);
+        await addLetter(c, { customer: x.customer, about: appId, kind: "card-credit", title: "We sent your credit card application to our partner", body: [
+          `${c.bank.cfg.name} sent your credit card application ${appId} to Prairie Card Services. This company is a pretend partner in this program.`,
+          "The partner makes the credit card. It is not on our books. We will tell you what the partner says.",
+        ] });
+        return { app: appId };
+      },
+    }),
+    "card.credit.answer": def({
+      title: "Record the partner's answer", who: OFFICE, input: z.strictObject({ app: id, yes: z.boolean(), limit: money.optional(), why: text.optional() }),
+      run: async (c, x) => {
+        const a = await one<AppRow>(c.q, "select * from card_credit_app where id = $1 for update", [x.app]);
+        if (!a) throw new RuleError(`There is no credit card application ${x.app}.`);
+        if (a.status !== "sent") throw new RuleError("The partner answered this application already.");
+        if (x.yes && !x.limit) throw new RuleError("Give the credit limit that the partner said.");
+        if (!x.yes && !x.why) throw new RuleError("Write down why the partner said no.");
+        await c.q.query("update card_credit_app set status = $2, decided = $3, limit_amount = $4, why = $5 where id = $1", [a.id, x.yes ? "approved" : "declined", c.day, x.yes ? x.limit! : null, x.why ?? null]);
+        return { app: a.id, status: x.yes ? "approved" : "declined" };
+      },
+    }),
+    "card.credit.report": def({
+      title: "Record the partner's monthly credit card report", who: OFFICE,
+      input: z.strictObject({ app: id, month: date, balance: z.number().int().min(0).max(100_000_000_000), income: z.number().int().min(0).max(100_000_000_000) }),
+      run: async (c, x) => {
+        const a = await one<AppRow>(c.q, "select * from card_credit_app where id = $1", [x.app]);
+        if (!a) throw new RuleError(`There is no credit card application ${x.app}.`);
+        if (a.status !== "approved") throw new RuleError("The partner has not approved this credit card.");
+        if (x.month > c.day) throw new RuleError("The month cannot be after today.");
+        const share = Math.floor((x.income * Number(a.share_percent)) / 100);
+        await c.q.query("insert into card_credit_month (app, month, balance, income, share, day) values ($1,$2,$3,$4,$5,$6) on conflict (app, month) do update set balance = excluded.balance, income = excluded.income, share = excluded.share, day = excluded.day", [a.id, x.month, x.balance, x.income, share, c.day]);
+        return { app: a.id, share };
+      },
+    }),
+  },
+  night: async (c, n) => {
+    // A card gets a new card ordered 30 days before its end date. When it ends, it stops working.
+    const ending = await many<{ id: string; deposit: string; number: string; customer: string; atm: Cents; shop: Cents; online: Cents }>(c.q, `select k.id, k.deposit, d.number, d.customer, k.limit_atm atm, k.limit_shop shop, k.limit_online online from card k join deposit d on d.id = k.deposit
+      where k.status = 'active' and d.status = 'open' and k.ends >= $1 and k.ends <= $2 and not exists (select 1 from card x where x.replaces = k.id and x.status <> 'closed') order by k.id`, [c.day, addDays(n.next, 30)]);
+    for (const k of ending) await orderCard(c, { deposit: { id: k.deposit, number: k.number, customer: k.customer }, limits: { atm: k.atm, shop: k.shop, online: k.online }, replaces: k.id, replaceWhy: "endsSoon" });
+    await c.q.query("update card set status = 'ended' where status in ('ordered','active','locked') and ends <= $1", [c.day]);
+    // A hold ends by itself after its days.
+    const exp = await many<{ id: number }>(c.q, "select id from card_auth where status = 'held' and until <= $1 for update", [n.next]);
+    if (exp.length) {
+      const ids = exp.map((x) => x.id);
+      await c.q.query("delete from hold where auth = any($1)", [ids]);
+      await c.q.query("update card_auth set status = 'expired', hold = null where id = any($1)", [ids]);
+    }
+    // The network takes the settled money from our Fed account on the next business day.
+    const auths = await many<{ id: number; final: Cents; kind: string }>(c.q, "select id, final, kind from card_auth where status = 'posted' and settled is null and settle_on <= $1 for update", [c.day]);
+    const rets = await many<{ id: number; auth: number; amount: Cents }>(c.q, "select id, auth, amount from card_return where settled is null and settle_on <= $1 for update", [c.day]);
+    let totalOut: Cents = 0, interchange: Cents = 0;
+    if (auths.length || rets.length) {
+      const byAuth = new Map<number, Cents>();
+      for (const r of rets) byAuth.set(r.auth, (byAuth.get(r.auth) ?? 0) + r.amount);
+      totalOut = add(auths.map((a) => a.final!)) - add(rets.map((r) => r.amount));
+      if (totalOut > 0) for (const a of auths) if (a.kind === "shop" || a.kind === "online") interchange += Math.floor((Math.max(0, a.final! - (byAuth.get(a.id) ?? 0)) * INTERCHANGE_PER_MILLE) / 1000);
+      if (totalOut <= 0) interchange = 0;
+      const entry = totalOut !== 0 || interchange !== 0 ? await post(c, { kind: "card-settle", memo: `Card network settlement: ${auths.length + rets.length} items` }, [[GL.cardsToSettle, totalOut], [GL.fed, -(totalOut - interchange)], [GL.inCards, -interchange]]) : null;
+      if (auths.length) await c.q.query("update card_auth set settled = $1, settle_entry = $2 where id = any($3)", [c.day, entry, auths.map((a) => a.id)]);
+      if (rets.length) await c.q.query("update card_return set settled = $1 where id = any($2)", [c.day, rets.map((r) => r.id)]);
+    }
+    const diffs = await dailyMatch(c);
+    return { cardSettled: totalOut, cardInterchange: interchange, cardMatchDiffs: diffs };
+  },
+  proof: async (q) => {
+    const bad: string[] = [], cs = await one<{ balance: Cents }>(q, "select balance from acct where id = $1", [GL.cardsToSettle]);
+    const out = (await one<{ n: Cents }>(q, `select coalesce((select sum(final) from card_auth where status = 'posted' and settled is null), 0)::bigint - coalesce((select sum(amount) from card_return where settled is null), 0)::bigint n`))!.n;
+    if ((cs?.balance ?? 0) + out !== 0) bad.push(`Card payments not settled yet: the books say ${cs?.balance ?? 0}, but the card payments say ${-out}.`);
+    const wrong = await many<{ auth: number }>(q, "select a.id auth from card_auth a left join hold h on h.auth = a.id where a.status = 'held' and (h.id is null or h.amount <> a.amount) union all select h.auth from hold h join card_auth a on a.id = h.auth where a.status <> 'held'");
+    if (wrong.length) bad.push(`Card holds: ${wrong.length} rows do not agree with card payments.`);
+    return bad;
+  },
+  reads: (t: Tools) => {
+    t.read("cards", SEE, async (b, w, r) => {
+      const deposit = r.query["deposit"] ?? "";
+      if (deposit) await t.log(b, w.id, "looked at cards for an account", deposit);
+      const cards = await many(b.pool, `select k.id, k.last4, k.deposit, d.number account_no, d.customer, c.name holder, k.status, k.ordered, k.activated, k.ends, k.replaces, k.replace_why, k.locked, k.lock_why, k.closed,
+          k.limit_atm "limitAtm", k.limit_shop "limitShop", k.limit_online "limitOnline" from card k join deposit d on d.id = k.deposit join customer c on c.id = d.customer where ($1 = '' or k.deposit = $1) order by k.id desc`, [deposit]);
+      const auths = await many(b.pool, `select a.id, a.card, k.last4, a.deposit, a.day, a.posted, a.kind, a.place, a.merchant, a.amount, a.final, a.fee, a.status, a.reason, a.forced, a.until, a.entry, a.settled,
+          exists (select 1 from card_dispute_item i join card_dispute x on x.id = i.dispute where i.auth = a.id and x.state in ('open','provisional')) disputed
+          from card_auth a join card k on k.id = a.card where ($1 = '' or a.deposit = $1) order by a.id desc limit 150`, [deposit]);
+      const returns = await many(b.pool, "select r.id, r.card, r.auth, r.deposit, r.day, r.amount, r.why, r.entry, r.settled from card_return r where ($1 = '' or r.deposit = $1) order by r.id desc limit 60", [deposit]);
+      const top = await one(b.pool, "select atm, shop, online from card_limit_top");
+      const matches = await many(b.pool, "select day, items, ours, net, diffs, note from card_match order by day desc limit 30");
+      const net = await many(b.pool, "select id, day, ref, kind, amount, merchant from card_net_txn order by id desc limit 60");
+      const credit = await many(b.pool, `select a.id, a.customer, c.name, a.partner, a.status, a.asked, a.decided, a.why, a.limit_amount "limit", a.share_percent "sharePercent", m.month, m.balance, m.income, m.share
+          from card_credit_app a join customer c on c.id = a.customer left join lateral (select * from card_credit_month m where m.app = a.id order by m.month desc limit 1) m on true
+          where ($1 = '' or exists (select 1 from deposit d where d.customer = a.customer and d.id = $1)) order by a.id desc`, [deposit]);
+      return { cards, auths, returns, top, matches, net, credit, pretend: b.cfg.demo, network: NETWORK_NAME };
+    });
+    t.read("card-disputes", SEE, async (b, w, r) => {
+      const day = await t.today(b), id = r.params["id"] ?? "";
+      if (id) await t.log(b, w.id, "looked at a card case", id);
+      const rows = await many<DisputeRow & { last4: string; holder: string }>(b.pool, `select d.*, k.last4, c.name holder from card_dispute d join card k on k.id = d.card join customer c on c.id = d.customer where ($1 = '' or d.id = $1) order by d.id desc limit 200`, [id]);
+      const items = await many<{ dispute: string; auth: number; day: Day; merchant: string; kind: string; amount: Cents; final: Cents | null }>(b.pool, "select i.dispute, i.auth, a.day, a.merchant, a.kind, a.amount, a.final from card_dispute_item i join card_auth a on a.id = i.auth order by i.dispute desc, i.auth", []);
+      return { day, rows: rows.map((x) => ({ ...x, items: items.filter((i) => i.dispute === x.id), overdue: x.state !== "closed" && x.due < day })) };
+    });
+  },
+  practice: {
+    start: async (k: PracticeKit) => {
+      if (k.b.cfg.kind === "city") return;
+      const accts = await many<{ id: string }>(k.b.pool, `select d.id from deposit d join product p on p.id = d.product join customer c on c.id = d.customer
+        where d.status = 'open' and p.type <> 'certificate' and c.kind <> 'government' and not exists (select 1 from card x where x.deposit = d.id) order by md5(d.id || 'card') limit 40`);
+      for (const a of accts) {
+        const made = await k.act("demo-teller", "card.issue", { deposit: a.id }, false);
+        if (made && typeof made["card"] === "string") await k.act("demo-teller", "card.activate", { card: made["card"] }, false);
+      }
+      // The link to the credit card partner: two approved cards with a monthly report, one application waiting.
+      const people = await many<{ id: string }>(k.b.pool, "select id from customer where kind = 'person' order by md5(id || 'cardcredit') limit 3");
+      for (const [i, p] of people.entries()) {
+        const made = await k.act("demo-teller", "card.credit.apply", { customer: p.id }, false), app = made?.["app"];
+        if (typeof app !== "string" || i === 2) continue;
+        await k.act("demo-operations", "card.credit.answer", { app, yes: true, limit: 500_000 + i * 250_000 }, false);
+        await k.act("demo-operations", "card.credit.report", { app, month: `${k.day.slice(0, 8)}01`, balance: 12_000 + i * 5_000, income: 3_000 + i * 1_000 }, false);
+      }
+    },
+    day: async (k: PracticeKit) => {
+      if (k.b.cfg.kind === "city") return;
+      const active = await many<{ id: string }>(k.b.pool, `select x.id from card x join deposit d on d.id = x.deposit join acct a on a.id = d.id join product p on p.id = d.product
+        where x.status = 'active' and d.status = 'open' order by md5(x.id || $1) limit 60`, [k.day]);
+      if (active.length) {
+        for (let i = 0; i < 6; i++) {
+          const card = k.dice.pick(active), kind = k.dice.pick(["shop", "shop", "online", "atm"] as const);
+          const own = kind === "atm" && k.dice.next() < 0.5, merchant = kind === "atm" ? (own ? "Our cash machine" : "Other bank cash machine") : k.dice.pick(MERCHANTS);
+          const amount = kind === "atm" ? k.dice.int(2_000, 12_000) : i === 0 && k.dice.next() < 0.4 ? k.dice.int(80_000, 200_000) : k.dice.int(500, 9_000);
+          await k.act("demo-teller", "card.pretend", { card: card.id, kind, merchant, amount, ...(kind === "atm" ? { place: own ? "own" : "other" } : {}) }, false);
+        }
+      }
+      // One lost card and one open case, so that a visitor has something to do.
+      if (k.day === "2026-09-28") {
+        const pay = await one<{ id: number }>(k.b.pool, `select a.id from card_auth a join card x on x.id = a.card where a.status = 'posted' and a.kind in ('shop','online') and a.amount >= 500 and x.status = 'active'
+          and not exists (select 1 from card_dispute_item i join card_dispute d on d.id = i.dispute where i.auth = a.id and d.state in ('open','provisional')) order by a.id limit 1`);
+        if (pay) await k.act("demo-teller", "card.dispute.open", { auths: [pay.id], why: "I did not buy this payment." }, false);
+        const other = await one<{ id: string }>(k.b.pool, "select x.id from card x where x.status = 'active' and not exists (select 1 from card_dispute d where d.card = x.id and d.state <> 'closed') order by md5(x.id) limit 1");
+        if (other) await k.act("demo-teller", "card.replace", { card: other.id, why: "lost" }, false);
+      }
+    },
+  },
+});
