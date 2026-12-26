@@ -14,7 +14,7 @@ export const ICON = { pass: "✓", watch: "!", fail: "✕" } as const;
 export const Tile = ({ label, value, note }: { label: string; value: string; note?: string | undefined }): ReactNode => <div className="tile"><span>{label}</span><strong>{value}</strong>{note && <small>{note}</small>}</div>;
 /** A heading that starts with ">" is a column of numbers. */
 export function Table({ heads, rows, className }: { heads: string[]; rows: ReactNode[][]; className?: string }): ReactNode {
-  return <div className="scroll"><table className={className}><thead><tr>{heads.map((h, i) => <th key={i} className={h.startsWith(">") ? "n" : undefined}>{h.replace(/^>/, "")}</th>)}</tr></thead>
+  return <div className="scroll"><table className={className}><thead><tr>{heads.map((h, i) => <th key={i} scope="col" className={h.startsWith(">") ? "n" : undefined}>{h.replace(/^>/, "")}</th>)}</tr></thead>
     <tbody>{rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j} className={heads[j]!.startsWith(">") ? "n" : undefined}>{c}</td>)}</tr>)}{!rows.length && <tr><td colSpan={heads.length}>Nothing here.</td></tr>}</tbody></table></div>;
 }
 export const Load = ({ error }: { error: ApiError | null }): ReactNode => (error ? <p className="say fail" role="alert">{error.message}</p> : <p className="note" role="status">Loading…</p>);

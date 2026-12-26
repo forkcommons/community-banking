@@ -9,6 +9,7 @@ import { cashOf, getDeposit, mustHave, post } from "../ledger.ts";
 import { many, one } from "../db.ts";
 import { GRACE_DAYS, notePaid } from "../close.ts";
 import { hide } from "../secrets.ts";
+import { holdBack, noteHeld } from "./letters/backup.ts";
 import { area, guard } from "../registry.ts";
 import { undoInterest } from "./products/interest.ts";
 import { infoOf, touch } from "./products/common.ts";
@@ -96,6 +97,7 @@ export default area({ id: "accounts", commands: {
       const d = await getDeposit(c, deposit);
       if (await one(c.q, "select 1 from pay_instant where deposit = $1 and direction = 'out' and status = 'notsure'", [deposit])) throw new RuleError("An instant payment from this account is not sure yet. Wait for the answer before closing it.");
       if (await one(c.q, "select 1 from card_dispute where deposit = $1 and state <> 'closed'", [deposit])) throw new RuleError("This account has an open card case. Finish the case first.");
+      if (await one(c.q, "select 1 from dispute where deposit = $1 and (status in ('open','credited') or (status in ('wrong','right') and credited > 0 and takeback_entry is null and (status = 'wrong' or credited > amount - max_loss))) limit 1", [deposit])) throw new RuleError("This account has an open “this is wrong” case, or money will be taken back on it. Finish the case first.");
       if (d.held > 0) throw new RuleError("Some money is still on hold.");
       if (d.balance < 0) throw new RuleError("This account is below zero.");
       if (await one(c.q, "select 1 from loan where autopay = $1 and status = 'active'", [deposit])) throw new RuleError("A loan is paid from this account. Change that first.");
@@ -117,8 +119,9 @@ export default area({ id: "accounts", commands: {
       // A certificate that started again has some days in which it can be closed without a penalty.
       const start = d.term_start ?? d.opened, grace = start > d.opened && c.day <= addDays(start, GRACE_DAYS);
       const kept = d.type === "certificate" && d.matures && d.rate && !grace ? Math.min(d.balance + pay, earlyPenalty(d.balance, d.rate, d.penalty_days, start, c.day, d.matures)) : 0;
-      const out = d.balance + pay - kept;
-      if (d.balance !== 0 || interest !== 0) await post(c, { kind: "close", memo: `Account ${deposit} closed${kept ? `, early penalty ${usd(kept)}` : ""}`, customer: d.customer }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.inFees, -kept], [out !== 0 ? await cashOf(c) : GL.cash, -out]]);
+      const tax = await holdBack(c, d, pay), out = d.balance + pay - kept - tax;
+      if (d.balance !== 0 || interest !== 0) await post(c, { kind: "close", memo: `Account ${deposit} closed${kept ? `, early penalty ${usd(kept)}` : ""}`, customer: d.customer }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.inFees, -kept], [GL.taxHeld, -tax], [out !== 0 ? await cashOf(c) : GL.cash, -out]]);
+      await noteHeld(c, d, pay, tax);
       await c.q.query("update deposit set status = 'closed', closed = $2, accrued = 0 where id = $1", [deposit, c.day]);
       await notePaid(c, [deposit], [pay]);
       await touch(c, d.customer, "Closed an account");

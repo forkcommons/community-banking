@@ -1,0 +1,10 @@
+.paper{background:var(--surface);border-radius:10px;padding:32px 36px;max-width:760px;margin-bottom:12px}
+.paper h2{margin-top:18px}.paper address{font-style:normal;white-space:pre-line;margin:14px 0}.paper .sign{margin-top:36px;border-top:1px solid var(--ink);width:280px;padding-top:4px}
+.paper.large{font-size:21px;line-height:1.65}.paper.large small,.paper.large .note,.paper.large th{font-size:18px}
+.paper table{margin:8px 0 12px}.paper th,.paper td{padding-left:0}
+.pick{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.pick button[aria-pressed=true]{background:var(--accent);color:var(--on);font-weight:600}.pick .check{align-items:center;margin:0}
+@media print{
+  body:has(.paper) .fake,body:has(.paper) header,body:has(.paper) nav,body:has(.paper) .explain,body:has(.paper) .act,body:has(.paper) .back,body:has(.paper) .noprint,body:has(.paper) main>.act,body:has(.paper) main>h1,body:has(.paper) main>.lead,body:has(.paper) main>p{display:none!important}
+  body:has(.paper) .shell{display:block!important}body:has(.paper) main{padding:0!important}
+  .paper{padding:0;max-width:none;color:#000}.scroll{overflow:visible}
+}

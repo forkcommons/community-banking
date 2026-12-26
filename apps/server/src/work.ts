@@ -61,6 +61,10 @@ export async function change(c: Ctx, loan: string, e: LoanEvent, memo: string): 
 }
 export async function payLoan(c: Ctx, loan: string, amount: Cents, src: string, principalOnly = false, memo = "Loan payment"): Promise<number | null> {
   const l = await activeLoan(c, loan), cash = await source(c, src, amount), e: LoanEvent = { type: "pay", day: c.day, amount, ...(principalOnly ? { principalOnly } : {}) };
+  if (l.state.status === "lost") {
+    const forgiven = (await one<{ n: Cents }>(c.q, "select coalesce(sum(amount), 0)::bigint n from forgiven_debt where loan = $1", [loan]))!.n, left = l.state.lost - l.state.recovered - forgiven;
+    if (amount > left) throw new RuleError(left <= 0 ? "This debt was forgiven. There is nothing left to collect." : `This debt was forgiven in part. At most ${usd(left)} is still owed.`);
+  }
   const entry = await moveLoan(c, l, apply(l.state, l.terms, e), cash, { kind: src === "cash" ? "loan-cash" : "loan-pay", memo: `${memo}, loan ${loan}` });
   await addEvent(c, loan, e, cash, entry);
   return entry;
