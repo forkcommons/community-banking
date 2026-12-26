@@ -154,7 +154,7 @@ export class Practice {
       const e = await one<{ id: number }>(q, "select e.id from entry e where e.kind = 'cash-in' and e.day >= $1 and not exists (select 1 from entry u where u.undoes = e.id) order by md5(e.id::text) limit 1", [addDays(day, -5)]);
       if (e) await this.act(b, "demo-teller", "entry.undo", { entry: e.id, why: "It went to the wrong account" }, false);
       const x = await one<{ loan: string; n: number }>(q, "select e.loan, e.n from loan_event e where e.type = 'pay' and (e.cash = '1000' or e.cash like 'T-%') and e.day >= $1 and not exists (select 1 from loan_event u where u.loan = e.loan and (u.undoes = e.n or u.n > e.n)) order by md5(e.loan) limit 1", [addDays(day, -5)]);
-      if (x) await this.act(b, "demo-lender", "loan.undo", { ...x, why: "The check came back" });
+      if (x) await this.act(b, "demo-lender", "loan.undo", { ...x, why: "The check came back" }, false);
     }
     if (isMonthEnd(day)) {
       // Running costs come from the books area: payroll, bills and wear.
