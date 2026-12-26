@@ -10,10 +10,10 @@ import type { Report } from "./reports.ts";
 export interface Who { id: string; name: string; role: Role }
 /** Before something happens, each area may look at it. An area stops it with a RuleError. */
 export type Look =
-  | { what: "customer"; name: string; customer: string }          // a new customer, or a new name
-  | { what: "open"; customer: string; product: string }            // a new account
-  | { what: "in" | "out"; deposit: DepositRow; amount: Cents; kind: string } // money comes into, or leaves, a customer's account
-  | { what: "payee"; name: string; amount: Cents; kind: string; customer: string | null }; // someone outside gets or sends money
+  | { what: "customer"; name: string; customer: string; kind?: string; born?: string | null; address?: string | null } // a new customer, or a new name
+  | { what: "open"; customer: string; product: string }            // a new account or loan
+  | { what: "in" | "out"; deposit: DepositRow; amount: Cents; kind: string; cash?: boolean; customer?: string | null } // money comes into, or leaves, a customer's account
+  | { what: "payee"; name: string; amount: Cents; kind: string; customer: string | null; routing?: string; account?: string }; // someone outside gets or sends money
 export interface Night { next: Day; monthEnd: boolean; yearEnd: boolean; businessDay: boolean }
 export interface LoanLook { customer: string; ownPart: Cents; rate: string; id?: string }
 export interface Ask { params: Record<string, string>; query: Record<string, string | undefined> }

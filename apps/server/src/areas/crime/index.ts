@@ -7,7 +7,7 @@ import { BadRequest, date, def, Hold, id, longText, money, OFFICE, TELLERS, text
 import type { Role } from "../../define.ts";
 import { loadRules, many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
-import { available, cashOf, getDeposit, post } from "../../ledger.ts";
+import { available, cashOf, getDeposit, mustHave, post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { area } from "../../registry.ts";
 import type { Tools } from "../../registry.ts";
@@ -16,10 +16,9 @@ import { hide, sha256, show } from "../../secrets.ts";
 import { usd } from "../../work.ts";
 import { ctrDraft, sarDraft } from "./xml.ts";
 
-const CASH_KINDS = ["cash-in", "cash-out", "loan-cash", "loan-out-cash", "fee", "close"];
-const LOOK_KINDS = ["cash-in", "cash-out", "loan-out-cash"];
 const DEFAULT_THRESHOLD = 0.88;
 const THRESHOLD_KEY = "sanctions_threshold";
+const EXEMPT_REASONS = ["Government", "Bank", "Listed company", "Business for at least 2 months", "Payroll customer"];
 
 const ALERT_DEFS: Record<string, { name: string; plain: string; settings: Record<string, number | boolean> }> = {
   "cash-below": { name: "Cash just below the limit", plain: "Cash deposits on several days, each just below the report limit.", settings: { percent: 80, days: 3, window: 30 } },
@@ -39,36 +38,96 @@ const thresholdOf = async (q: Q): Promise<number> => {
   const r = await one<{ value: number }>(q, "select value from crime_setting where key = $1", [THRESHOLD_KEY]);
   return typeof r?.value === "number" ? r.value : DEFAULT_THRESHOLD;
 };
-const currentList = (q: Q) => one<{ version: number; loaded: Day; source: string; count: number }>(q, "select version, loaded, source, count from sanctions_list order by version desc limit 1");
+const currentList = (q: Q) => one<{ version: number; loaded: Day; source: string; count: number; hash: string }>(q, "select version, loaded, source, count, hash from sanctions_list order by version desc limit 1");
 const SDN_COLS = `select ent_num "entNum", name, sdn_type type, program, title, call_sign "callSign", vessel_type "vesselType", tonnage, grt, vessel_flag "vesselFlag", vessel_owner "vesselOwner", remarks`;
 const entriesOf = (q: Q, version: number): Promise<SdnEntry[]> => many<SdnEntry>(q, `${SDN_COLS} from sanctions_entry where version = $1 order by ent_num`, [version]);
+/** Prepared lists stay in memory for each list hash, so a name check does not build the index again. */
+const matchers = new Map<string, NameMatcher>();
+function rememberMatcher(hash: string, m: NameMatcher): void {
+  matchers.delete(hash); matchers.set(hash, m);
+  while (matchers.size > 4) matchers.delete(matchers.keys().next().value!);
+}
+async function matcherFor(q: Q, list: { version: number; hash: string }): Promise<NameMatcher> {
+  const old = matchers.get(list.hash);
+  if (old) return old;
+  const m = new NameMatcher(await entriesOf(q, list.version));
+  rememberMatcher(list.hash, m);
+  return m;
+}
 
 async function recordCheck(c: Ctx, x: { day: Day; version: number; what: string; subject: string | null; name: string; score?: number | null; entry?: SdnEntry | null; result: "clear" | "match" | "cleared"; caseId?: number | null }): Promise<void> {
   await c.q.query("insert into sanctions_check (day, version, what, subject, name, score, entry_ent_num, entry_name, result, case_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
     [x.day, x.version, x.what, x.subject, x.name, x.score ?? null, x.entry?.entNum ?? null, x.entry?.name ?? null, x.result, x.caseId ?? null]);
 }
 
-interface SanctionsHold { kind: "sanctions"; what: "customer" | "payee"; customer: string | null; name: string; norm: string; entry: SdnEntry; score: number; version: number; amount: Cents | null; payeeKind: string | null }
+interface SanctionsHold { kind: "sanctions"; what: "customer" | "payee"; customer: string | null; name: string; norm: string; entry: SdnEntry; score: number; version: number; amount: Cents | null; payeeKind: string | null; scopeKind: string; scopeValue: string }
 
+/** Every account where this person is the main owner or a joint owner. */
+const personAccounts = (q: Q, person: string): Promise<{ id: string; balance: Cents }[]> => many<{ id: string; balance: Cents }>(q, `select d.id, -a.balance::bigint balance from deposit d join acct a on a.id = d.id
+  where d.status = 'open' and (d.customer = $1 or exists (select 1 from deposit_owner o where o.deposit = d.id and o.customer = $1 and o.role = 'joint')) order by d.id`, [person]);
+/** A person with an open or blocked sanctions match cannot open accounts or take loans. */
+async function personBlocked(q: Q, person: string): Promise<boolean> {
+  return !!(await one(q, `select 1 from case_file where kind = 'sanctions' and status in ('open','blocked') and customer = $1 and amount is null
+    union all
+    select 1 from block b join deposit d on d.id = b.deposit where b.kind = 'sanctions' and b.lifted is null and (b.until is null or b.until >= (select day from bank_day))
+      and (d.customer = $1 or exists (select 1 from deposit_owner o where o.deposit = d.id and o.customer = $1 and o.role = 'joint'))
+    limit 1`, [person]));
+}
+async function blockPersonAccounts(c: Ctx, person: string, caseId: number): Promise<{ id: string; balance: Cents }[]> {
+  const accts = await personAccounts(c.q, person), why = `Sanctions case ${caseId}`;
+  for (const d of accts) {
+    if (!(await one(c.q, "select 1 from block where deposit = $1 and kind = 'sanctions' and lifted is null and why = $2", [d.id, why]))) await addBlock(c, { deposit: d.id, way: "both", kind: "sanctions", why, until: null });
+  }
+  return accts;
+}
+async function liftCaseBlocks(c: Ctx, caseId: number): Promise<void> {
+  await c.q.query("update block set lifted = $2, lifted_by = $3 where kind = 'sanctions' and why = $4 and lifted is null", [c.day, c.staff, `Sanctions case ${caseId}`]);
+}
+
+/** All cash lines of one day, counted for each person: the person the entry names, the account owner and each joint owner. */
+const CASH_LINES = `with cash as (
+    select e.id, e.kind, e.customer, sum(l.amount)::bigint amount
+    from entry e join line l on l.entry = e.id join acct a on a.id = l.acct and a.gl = '1000'
+    where e.day = $1 and e.undoes is null and e.kind <> 'start'
+      and not exists (select 1 from entry u where u.undoes = e.id)
+      and not exists (select 1 from loan_event v join loan_event u on u.loan = v.loan and u.undoes = v.n where v.entry = e.id)
+    group by 1,2,3 having sum(l.amount) <> 0
+  ), people as (
+    select c.id entry, c.customer person from cash c where c.customer is not null
+    union
+    select c.id entry, d.customer person from cash c join line l2 on l2.entry = c.id join deposit d on d.id = l2.acct
+    union
+    select c.id entry, o.customer person from cash c join line l2 on l2.entry = c.id join deposit_owner o on o.deposit = l2.acct and o.role = 'joint'
+  )`;
+async function cashByPerson(q: Q, day: Day): Promise<{ customer: string; cin: Cents; cout: Cents }[]> {
+  return many<{ customer: string; cin: Cents; cout: Cents }>(q, `${CASH_LINES}
+    select p.person customer, coalesce(sum(case when c.amount > 0 then c.amount else 0 end),0)::bigint cin, coalesce(sum(case when c.amount < 0 then -c.amount else 0 end),0)::bigint cout
+    from people p join cash c on c.id = p.entry join customer cu on cu.id = p.person group by p.person order by p.person`, [day]);
+}
 async function cashTotals(q: Q, day: Day, customer: string): Promise<{ cin: Cents; cout: Cents }> {
-  const r = await one<{ cin: Cents; cout: Cents }>(q, `select coalesce(sum(case when l.amount < 0 then -l.amount else 0 end),0)::bigint cin, coalesce(sum(case when l.amount > 0 then l.amount else 0 end),0)::bigint cout
-    from entry e join line l on l.entry = e.id join deposit d on d.id = l.acct
-    where e.day = $1 and d.customer = $2 and e.kind = any($3::text[]) and not exists (select 1 from entry u where u.undoes = e.id)`, [day, customer, CASH_KINDS]);
+  const r = (await cashByPerson(q, day)).find((x) => x.customer === customer);
   return { cin: r?.cin ?? 0, cout: r?.cout ?? 0 };
 }
 async function ensureCtr(c: Ctx, day: Day, customer: string, due: Day): Promise<number> {
-  const r = await one<{ id: number; status: string }>(c.q, "insert into ctr (day, customer, due_day) values ($1,$2,$3) on conflict (day, customer) do update set due_day = ctr.due_day returning id, status", [day, customer, due]);
-  if (r!.status !== "filed") await addTask(c, { area: "crime", text: "Large cash report", due, who: "compliance", page: "large-cash", about: `ctr-${r!.id}` });
-  return r!.id;
+  const open = await one<{ id: number; status: string }>(c.q, "select id, status from ctr where day = $1 and customer = $2 and status in ('open','dismissed') order by id desc limit 1", [day, customer]);
+  let id = open?.id;
+  if (open) {
+    if (open.status === "dismissed") await c.q.query("update ctr set status = 'open', due_day = $2, dismissed_day = null, dismissed_by = null, dismiss_reason = null where id = $1", [open.id, due]);
+  } else id = (await one<{ id: number }>(c.q, "insert into ctr (day, customer, due_day) values ($1,$2,$3) returning id", [day, customer, due]))!.id;
+  await addTask(c, { area: "crime", text: "Large cash report", due, who: "compliance", page: "large-cash", about: `ctr-${id}` });
+  return id!;
 }
 
-async function maybeLargeCash(c: Ctx, x: { what: "in" | "out"; deposit: { id: string; customer: string }; amount: Cents; kind: string }): Promise<void> {
-  if (!LOOK_KINDS.includes(x.kind)) return;
-  const customer = x.deposit.customer;
-  if (await one(c.q, "select 1 from exempt where customer = $1 and active", [customer])) return;
+async function maybeLargeCash(c: Ctx, x: { what: "in" | "out"; deposit: { id: string; customer: string }; amount: Cents; customer?: string | null }): Promise<void> {
   const limit = await ruleValue(c.q, c.bank.cfg.kind, c.day, "cash-report", 1_000_000), days = await ruleValue(c.q, c.bank.cfg.kind, c.day, "ctr-days", 15);
-  const t = await cashTotals(c.q, c.day, customer), total = x.what === "in" ? t.cin + x.amount : t.cout + x.amount;
-  if (total > limit) await ensureCtr(c, c.day, customer, addDays(c.day, days));
+  const people = new Set<string>([x.deposit.customer, ...(x.customer ? [x.customer] : [])]);
+  for (const o of await many<{ customer: string }>(c.q, "select customer from deposit_owner where deposit = $1 and role = 'joint'", [x.deposit.id])) people.add(o.customer);
+  const totals = new Map((await cashByPerson(c.q, c.day)).map((r) => [r.customer, r]));
+  for (const customer of people) {
+    if (await one(c.q, "select 1 from exempt where customer = $1 and active", [customer])) continue;
+    const t = totals.get(customer) ?? { customer, cin: 0, cout: 0 }, total = x.what === "in" ? t.cin + x.amount : t.cout + x.amount;
+    if (total > limit) await ensureCtr(c, c.day, customer, addDays(c.day, days));
+  }
 }
 
 const ALERT_COLS = "id, name, plain, on_off, settings";
@@ -83,7 +142,12 @@ const alertRulesOf = async (q: Q): Promise<AlertRuleRow[]> => {
   if (rows.length) return rows;
   return Object.entries(ALERT_DEFS).map(([id, d]) => ({ id, name: d.name, plain: d.plain, on_off: true, settings: { ...d.settings } }));
 };
-const settingsNum = (s: Record<string, number | boolean>, k: string, fallback: number): number => (typeof s[k] === "number" ? (s[k] as number) : fallback);
+/** Days and counts are whole numbers. Amounts and shares are whole numbers too. A bound keeps old bad data from breaking the night. */
+const settingMax = (k: string): number => (["days", "window", "count", "months", "ageDays", "quietDays"].includes(k) ? 36_500 : 1_000_000_000_000);
+const settingsNum = (s: Record<string, number | boolean>, k: string, fallback: number): number => {
+  const v = s[k];
+  return typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(settingMax(k), Math.trunc(v))) : fallback;
+};
 
 async function raiseAlert(c: Ctx, rule: string, customer: string | null, deposit: string | null, facts: string, amount: Cents): Promise<number> {
   const had = await one(c.q, "select 1 from alert where rule = $1 and customer is not distinct from $2 and status <> 'closed'", [rule, customer]);
@@ -191,18 +255,11 @@ async function runAlerts(c: Ctx): Promise<number> {
 
 async function scanLargeCash(c: Ctx): Promise<number> {
   const limit = await ruleValue(c.q, c.bank.cfg.kind, c.day, "cash-report", 1_000_000), days = await ruleValue(c.q, c.bank.cfg.kind, c.day, "ctr-days", 15);
-  const rows = await many<{ customer: string; cin: Cents; cout: Cents }>(c.q, `select e.customer,
-      coalesce(sum(case when l.amount > 0 then l.amount else 0 end),0)::bigint cin,
-      coalesce(sum(case when l.amount < 0 then -l.amount else 0 end),0)::bigint cout
-    from entry e join line l on l.entry = e.id join acct a on a.id = l.acct and a.gl = '1000'
-    where e.day = $1 and e.customer is not null and e.kind = any($2::text[]) and not exists (select 1 from entry u where u.undoes = e.id)
-      and not exists (select 1 from loan_event v join loan_event u on u.loan = v.loan and u.undoes = v.n where v.entry = e.id)
-    group by e.customer having coalesce(sum(case when l.amount > 0 then l.amount else 0 end),0) > $3 or coalesce(sum(case when l.amount < 0 then -l.amount else 0 end),0) > $3`,
-    [c.day, CASH_KINDS, limit]);
   let made = 0;
-  for (const r of rows) {
+  for (const r of await cashByPerson(c.q, c.day)) {
+    if (r.cin <= limit && r.cout <= limit) continue;
     if (await one(c.q, "select 1 from exempt where customer = $1 and active", [r.customer])) continue;
-    made += await ensureCtr(c, c.day, r.customer, addDays(c.day, days));
+    made += (await ensureCtr(c, c.day, r.customer, addDays(c.day, days))) > 0 ? 1 : 0;
   }
   return made;
 }
@@ -263,18 +320,16 @@ async function annualBlockedTask(c: Ctx): Promise<void> {
 }
 
 async function ctrTransactions(q: Q, day: Day, customer: string): Promise<{ way: "in" | "out"; amount: Cents; kind: string }[]> {
-  return many<{ way: "in" | "out"; amount: Cents; kind: string }>(q, `select case when l.amount > 0 then 'in' else 'out' end way, abs(l.amount)::bigint amount, e.kind
-    from entry e join line l on l.entry = e.id join acct a on a.id = l.acct and a.gl = '1000'
-    where e.day = $1 and e.customer = $2 and e.kind = any($3::text[]) and not exists (select 1 from entry u where u.undoes = e.id)
-      and not exists (select 1 from loan_event v join loan_event u on u.loan = v.loan and u.undoes = v.n where v.entry = e.id)
-    order by e.id`, [day, customer, CASH_KINDS]);
+  return many<{ way: "in" | "out"; amount: Cents; kind: string }>(q, `${CASH_LINES}
+    select case when c.amount > 0 then 'in' else 'out' end way, abs(c.amount)::bigint amount, c.kind
+    from people p join cash c on c.id = p.entry where p.person = $2 order by p.entry`, [day, customer]);
 }
 
-interface CtrRow { id: number; day: Day; due_day: Day; customer: string; customer_name: string | null; conductor: string | null; id_type: string | null; id_last4: string | null; on_behalf: string | null; status: string; filed_day: Day | null; keep_until: Day | null }
+interface CtrRow { id: number; day: Day; due_day: Day; customer: string; customer_name: string | null; conductor: string | null; id_type: string | null; id_last4: string | null; on_behalf: string | null; status: string; filed_day: Day | null; keep_until: Day | null; dismissed_day: Day | null; dismiss_reason: string | null }
 
 async function ctrDraftFor(q: Q, bank: { name: string; routing: string }, row: CtrRow, filingDay: Day): Promise<string> {
   const c = await one<{ name: string; address: string | null }>(q, "select name, address from customer where id = $1", [row.customer]);
-  const acct = await one<{ number: string }>(q, "select number from deposit where customer = $1 order by (status = 'open') desc, id limit 1", [row.customer]);
+  const acct = await one<{ number: string }>(q, "select number from deposit where customer = $1 or id in (select deposit from deposit_owner where customer = $1 and role = 'joint') order by (status = 'open') desc, id limit 1", [row.customer]);
   const t = await ctrTransactions(q, row.day, row.customer);
   const cashIn = t.filter((x) => x.way === "in").reduce((s, x) => s + x.amount, 0), cashOut = t.filter((x) => x.way === "out").reduce((s, x) => s + x.amount, 0);
   const secret = await one<{ id_secret: string | null }>(q, "select id_secret from ctr where id = $1", [row.id]);
@@ -286,14 +341,14 @@ async function sarDraftFor(q: Q, bank: { name: string; routing: string }, id: nu
   if (!s) throw new RuleError("There is no such report.");
   const c = s.customer ? await one<{ name: string; address: string | null }>(q, "select name, address from customer where id = $1", [s.customer]) : undefined;
   const narrative = [s.narrative, s.people ? `People involved: ${s.people}` : ""].filter(Boolean).join("\n\n");
-  return sarDraft({ bank, filingDay: s.filed_day ?? filingDay, detectedDay: s.detected_day, fromDay: s.detected_day, toDay: s.filed_day ?? filingDay, category: s.category, subjectName: c?.name ?? s.customer ?? "Unknown", subjectAddress: c?.address ?? null, amount: s.amount, narrative, priorBsaId: s.bsa_id });
+  return sarDraft({ bank, filingDay: s.filed_day ?? filingDay, detectedDay: s.detected_day, fromDay: s.detected_day, toDay: s.filed_day ?? filingDay, category: s.category, subjectName: c?.name ?? s.customer ?? "Unknown", subjectAddress: c?.address ?? null, amount: s.amount, narrative });
 }
 
 export default area({
   id: "crime",
   tables: [
     ["case_file", "id"], ["sar", "id"], ["sanctions_list", "version"], ["sanctions_entry", "version, ent_num"], ["sanctions_check", "id"],
-    ["blocked_property", "id"], ["crime_setting", "key"], ["alert_rule", "id"], ["alert", "id"], ["alert_note", "id"],
+    ["blocked_property", "id"], ["blocked_annual", "year"], ["crime_setting", "key"], ["alert_rule", "id"], ["alert", "id"], ["alert_note", "id"],
     ["ctr", "id"], ["exempt", "customer"], ["risk", "customer"], ["gov_request", "id"], ["gov_request_name", "request, n"],
     ["gov_match", "id"], ["fraud", "id"], ["fraud_note", "id"], ["fraud_posting", "id"],
   ],
@@ -301,17 +356,20 @@ export default area({
   secrets: { ctr: { id_secret: "id_number" } },
   commands: {
     "sanctions.load": def({
-      title: "Load a sanctions list", who: WATCH, hide: (x) => ({ source: x.source ?? "sdn.csv", csv: `(a list of ${x.csv.length} letters)` }),
+      title: "Load a sanctions list", who: WATCH, secret: false, hide: (x) => ({ source: x.source ?? "sdn.csv", csv: `(a list of ${x.csv.length} letters)` }),
+      second: () => "Loading a new sanctions list needs a second person.",
       input: z.strictObject({ csv: z.string().min(1).max(5_000_000), source: text.optional() }),
       run: async (c, x) => {
         const entries = parseSdnCsv(x.csv);
         if (!entries.length) throw new RuleError("There are no names in that file.");
         const version = ((await one<{ n: number }>(c.q, "select coalesce(max(version), 0)::int n from sanctions_list"))!.n) + 1;
-        await c.q.query("insert into sanctions_list (version, loaded, source, count, hash) values ($1,$2,$3,$4,$5)", [version, c.day, x.source ?? "sdn.csv", entries.length, sha256(x.csv)]);
+        const hash = sha256(x.csv);
+        await c.q.query("insert into sanctions_list (version, loaded, source, count, hash) values ($1,$2,$3,$4,$5)", [version, c.day, x.source ?? "sdn.csv", entries.length, hash]);
         await c.q.query(`insert into sanctions_entry (version, ent_num, name, sdn_type, program, title, call_sign, vessel_type, tonnage, grt, vessel_flag, vessel_owner, remarks, norm)
           select $1, * from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[])`,
           [version, entries.map((e) => e.entNum), entries.map((e) => e.name), entries.map((e) => e.type), entries.map((e) => e.program), entries.map((e) => e.title), entries.map((e) => e.callSign), entries.map((e) => e.vesselType), entries.map((e) => e.tonnage), entries.map((e) => e.grt), entries.map((e) => e.vesselFlag), entries.map((e) => e.vesselOwner), entries.map((e) => e.remarks), entries.map((e) => normalizeName(e.name))]);
         const threshold = await thresholdOf(c.q), matcher = new NameMatcher(entries);
+        rememberMatcher(hash, matcher);
         const subjects = await many<{ id: string; name: string; what: "customer" | "joint" }>(c.q, `select id, name, 'customer'::text what from customer union all select c.id, c.name, 'joint'::text what from deposit_owner o join customer c on c.id = o.customer order by 1, 3`);
         const checks: { subject: string; name: string; what: string; score: number | null; entNum: string | null; entName: string | null; result: string; caseId: number | null }[] = [];
         const cases = new Map<string, number>();
@@ -319,13 +377,15 @@ export default area({
         for (const s of subjects) {
           const m = matcher.best(s.name, threshold);
           if (!m) { checks.push({ subject: s.id, name: s.name, what: s.what, score: null, entNum: null, entName: null, result: "clear", caseId: null }); continue; }
-          const key = `${normalizeName(s.name)}|${m.entry.entNum}`;
+          const key = `${s.id}|${m.entry.entNum}`;
           let caseId = cases.get(key);
           if (caseId === undefined) {
-            caseId = (await one<{ id: number }>(c.q, "insert into case_file (kind, subject, customer, name, summary, status, opened, opened_by, list_version, entry_ent_num, entry_name, score, command_key) values ('sanctions',$1,$2,$3,$4,'open',$5,$6,$7,$8,$9,$10,$11) returning id",
+            caseId = (await one<{ id: number }>(c.q, "insert into case_file (kind, subject, customer, name, summary, status, opened, opened_by, list_version, entry_ent_num, entry_name, score, command_key, scope_kind, scope_value) values ('sanctions',$1,$2,$3,$4,'open',$5,$6,$7,$8,$9,$10,$11,'customer',$2) returning id",
               [normalizeName(s.name), s.id, s.name, `New sanctions list (version ${version}): ${s.what === "joint" ? "joint owner" : "customer"} name matched.`, c.day, c.staff, version, m.entry.entNum, m.entry.name, m.score, c.command]))!.id;
             cases.set(key, caseId); matches++;
           }
+          // A strong match is held at once, until the rules officer decides.
+          await blockPersonAccounts(c, s.id, caseId);
           checks.push({ subject: s.id, name: s.name, what: s.what, score: m.score, entNum: m.entry.entNum, entName: m.entry.name, result: "match", caseId });
         }
         if (checks.length) {
@@ -336,32 +396,35 @@ export default area({
       },
     }),
     "sanctions.threshold": def({
-      title: "Set the name match score", who: WATCH, input: z.strictObject({ value: z.number().min(0.5).max(1) }),
+      title: "Set the name match score", who: WATCH, second: () => "Changing the name match score needs a second person.",
+      input: z.strictObject({ value: z.number().min(0.5).max(1) }),
       run: async (c, x) => { await c.q.query("insert into crime_setting (key, value) values ($1, $2::jsonb) on conflict (key) do update set value = excluded.value", [THRESHOLD_KEY, JSON.stringify(x.value)]); return { threshold: x.value }; },
     }),
     "case.decide": def({
-      title: "Decide a case", who: WATCH, hide: (x) => ({ ...x, reason: "(secret)" }),
+      title: "Decide a case", who: WATCH, hide: () => ({ work: "secret case work" }),
+      second: (_c, x) => (x.decision === "clear" ? "Clearing a sanctions match needs a second person." : null),
       input: z.strictObject({ case: z.number().int().positive(), decision: z.enum(["clear", "block", "close"]), reason: text }),
       run: async (c, x) => {
-        const cf = await one<{ id: number; kind: string; subject: string | null; customer: string | null; name: string | null; status: string; list_version: number | null; entry_ent_num: string | null; entry_name: string | null; score: number | null; amount: Cents | null }>(c.q, "select * from case_file where id = $1 for update", [x.case]);
+        const cf = await one<{ id: number; kind: string; subject: string | null; customer: string | null; name: string | null; status: string; list_version: number | null; entry_ent_num: string | null; entry_name: string | null; score: number | null; amount: Cents | null; scope_kind: string | null }>(c.q, "select * from case_file where id = $1 for update", [x.case]);
         if (!cf) throw new RuleError("There is no such case.");
         if (cf.status !== "open") throw new RuleError("This case was decided before.");
         if (cf.kind === "sanctions" && x.decision === "close") throw new RuleError("Choose clear or block for a sanctions case.");
         if (cf.kind !== "sanctions" && x.decision !== "close") throw new RuleError("This kind of case can only be closed.");
         if (cf.kind === "sanctions" && x.decision === "clear") {
           await c.q.query("update case_file set status = 'cleared', decision = 'clear', reason = $2, decided_day = $3, decided_by = $4 where id = $1", [cf.id, x.reason, c.day, c.staff]);
+          await liftCaseBlocks(c, cf.id);
           if (cf.list_version) await recordCheck(c, { day: c.day, version: cf.list_version, what: "case", subject: cf.customer, name: cf.name ?? cf.subject ?? "", score: cf.score, entry: cf.entry_ent_num ? { entNum: cf.entry_ent_num, name: cf.entry_name ?? "", type: "", program: "", title: "", callSign: "", vesselType: "", tonnage: "", grt: "", vesselFlag: "", vesselOwner: "", remarks: "" } : null, result: "cleared", caseId: cf.id });
           return { case: cf.id, status: "cleared" };
         }
         if (cf.kind === "sanctions" && x.decision === "block") {
-          const deposits = cf.customer ? await many<{ id: string; balance: Cents }>(c.q, "select d.id, -a.balance::bigint balance from deposit d join acct a on a.id = d.id where d.customer = $1 and d.status = 'open' order by d.id", [cf.customer]) : [];
+          const payee = cf.scope_kind === "payee" || cf.amount !== null;
           let amount = cf.amount ?? 0;
-          if (deposits.length) {
+          if (!payee && cf.customer) {
+            const deposits = await blockPersonAccounts(c, cf.customer, cf.id);
             amount = deposits.reduce((t, d) => t + Math.max(0, d.balance), 0);
-            for (const d of deposits) await addBlock(c, { deposit: d.id, way: "both", kind: "sanctions", why: `Sanctions case ${cf.id}`, until: null });
           }
           const due = addBusinessDays(c.day, await ruleValue(c.q, c.bank.cfg.kind, c.day, "ofac-block-days", 10));
-          const bp = await one<{ id: number }>(c.q, "insert into blocked_property (case_id, customer, name, amount, blocked_day, report_due) values ($1,$2,$3,$4,$5,$6) returning id", [cf.id, cf.customer, cf.name ?? cf.subject ?? "Unknown", amount, c.day, due]);
+          const bp = await one<{ id: number }>(c.q, "insert into blocked_property (case_id, customer, name, amount, blocked_day, report_due) values ($1,$2,$3,$4,$5,$6) returning id", [cf.id, payee ? null : cf.customer, cf.name ?? cf.subject ?? "Unknown", amount, c.day, due]);
           await c.q.query("update case_file set status = 'blocked', decision = 'block', reason = $2, decided_day = $3, decided_by = $4 where id = $1", [cf.id, x.reason, c.day, c.staff]);
           await addTask(c, { area: "crime", text: "OFAC blocked property report", due, who: "compliance", page: "sanctions", about: `ofac-${bp!.id}` });
           return { case: cf.id, status: "blocked", blocked: bp!.id, due };
@@ -371,12 +434,61 @@ export default area({
       },
     }),
     "blocked.report": def({
-      title: "Mark a blocked property report as sent", who: WATCH, input: z.strictObject({ blocked: z.number().int().positive(), note: text }),
+      title: "Mark a blocked property report as sent", who: WATCH, secret: true, hide: () => ({ work: "secret case work" }), input: z.strictObject({ blocked: z.number().int().positive(), note: text }),
       run: async (c, x) => {
         const r = await c.q.query("update blocked_property set reported_day = $2, reported_by = $3, note = $4 where id = $1 and reported_day is null", [x.blocked, c.day, c.staff, x.note]);
         if (!r.rowCount) throw new RuleError("There is no such blocked property, or it was reported before.");
         await finishTask(c, "crime", `ofac-${x.blocked}`);
         return { blocked: x.blocked };
+      },
+    }),
+    "blocked.annual": def({
+      title: "Record the yearly blocked property report", who: WATCH, input: z.strictObject({ year: z.number().int().min(2000).max(2100), note: text }),
+      run: async (c, x) => {
+        const heldOn = `${x.year}-06-30`, n = await one<{ n: number }>(c.q, "select count(*)::int n from blocked_property where blocked_day <= $1", [heldOn]);
+        if (!n!.n) throw new RuleError(`No blocked property was held on ${heldOn}.`);
+        const due = `${x.year}-09-30`;
+        await c.q.query("insert into blocked_annual (year, due_day, sent_day, sent_by, note) values ($1,$2,$3,$4,$5) on conflict (year) do update set due_day = excluded.due_day, sent_day = excluded.sent_day, sent_by = excluded.sent_by, note = excluded.note", [x.year, due, c.day, c.staff, x.note]);
+        await finishTask(c, "crime", `ofac-year-${x.year}`);
+        return { year: x.year, due };
+      },
+    }),
+    "block.release": def({
+      title: "Release a block on an account", who: WATCH, hide: (x) => ({ block: x.block, reason: "(secret)", ...(x.licence ? { licence: "(secret)" } : {}) }),
+      second: () => "Releasing a block needs a second person.",
+      input: z.strictObject({ block: z.number().int().positive(), reason: text, licence: text.optional() }),
+      run: async (c, x) => {
+        const bl = await one<{ id: number; kind: string; lifted: Day | null }>(c.q, "select id, kind, lifted from block where id = $1 for update", [x.block]);
+        if (!bl || bl.lifted) throw new RuleError("There is no such block, or it was released before.");
+        if (bl.kind === "sanctions" && !x.licence) throw new RuleError("A sanctions block needs an OFAC licence or compliance release reference first (31 CFR 501.801, 501.806).");
+        await c.q.query("update block set lifted = $2, lifted_by = $3 where id = $1", [bl.id, c.day, c.staff]);
+        await c.q.query("update fraud set hold_kind = null, block_ref = null, hold_until = null where block_ref = $1", [bl.id]);
+        return { block: bl.id, released: c.day, licence: x.licence ?? null };
+      },
+    }),
+    "hold.release": def({
+      title: "Release a hold on an account", who: WATCH, hide: (x) => ({ hold: x.hold, reason: "(secret)" }),
+      second: () => "Releasing a hold needs a second person.",
+      input: z.strictObject({ hold: z.number().int().positive(), reason: text }),
+      run: async (c, x) => {
+        const h = await one<{ id: number }>(c.q, "select id from hold where id = $1 for update", [x.hold]);
+        if (!h) throw new RuleError("There is no such hold.");
+        await c.q.query("delete from hold where id = $1", [h.id]);
+        await c.q.query("update fraud set hold_kind = null, hold_ref = null, hold_amount = null, hold_until = null where hold_ref = $1", [h.id]);
+        return { hold: h.id, released: c.day };
+      },
+    }),
+    "ctr.dismiss": def({
+      title: "Dismiss a large cash report that is no longer needed", who: WATCH, input: z.strictObject({ ctr: z.number().int().positive(), reason: text }),
+      run: async (c, x) => {
+        const k = await one<{ id: number; day: Day; customer: string; status: string }>(c.q, "select id, day, customer, status from ctr where id = $1 for update", [x.ctr]);
+        if (!k) throw new RuleError("There is no such large cash report.");
+        if (k.status !== "open") throw new RuleError("Only an open report can be dismissed.");
+        const limit = await ruleValue(c.q, c.bank.cfg.kind, c.day, "cash-report", 1_000_000), t = await cashTotals(c.q, k.day, k.customer);
+        if (t.cin > limit || t.cout > limit) throw new RuleError("The cash on that day is still over the limit.");
+        await c.q.query("update ctr set status = 'dismissed', dismissed_day = $2, dismissed_by = $3, dismiss_reason = $4 where id = $1", [k.id, c.day, c.staff, x.reason]);
+        await finishTask(c, "crime", `ctr-${k.id}`);
+        return { ctr: k.id, status: "dismissed" };
       },
     }),
     "ctr.fill": def({
@@ -386,6 +498,7 @@ export default area({
         const k = await one<{ status: string }>(c.q, "select status from ctr where id = $1 for update", [x.ctr]);
         if (!k) throw new RuleError("There is no such large cash report.");
         if (k.status === "filed") throw new RuleError("That report was filed already.");
+        if (k.status === "dismissed") throw new RuleError("That report was dismissed.");
         await c.q.query("update ctr set conductor = $2, id_type = $3, id_secret = $4, id_last4 = $5, on_behalf = $6 where id = $1", [x.ctr, x.conductor, x.idType, hide(x.idNumber), x.idNumber.slice(-4), x.onBehalf]);
         return { ctr: x.ctr };
       },
@@ -396,6 +509,7 @@ export default area({
         const k = await one<{ status: string; conductor: string | null; id_secret: string | null }>(c.q, "select status, conductor, id_secret from ctr where id = $1 for update", [x.ctr]);
         if (!k) throw new RuleError("There is no such large cash report.");
         if (k.status === "filed") throw new RuleError("That report was filed already.");
+        if (k.status === "dismissed") throw new RuleError("That report was dismissed.");
         if (!k.conductor || !k.id_secret) throw new RuleError("Fill in who brought the cash and the ID first.");
         const years = await ruleValue(c.q, c.bank.cfg.kind, c.day, "ctr-keep", 5);
         const keep = addMonths(c.day, years * 12);
@@ -405,9 +519,19 @@ export default area({
       },
     }),
     "exempt.add": def({
-      title: "Excuse a customer from large cash reports", who: WATCH, input: z.strictObject({ customer: id, reason: text }),
+      title: "Excuse a customer from large cash reports", who: WATCH, second: () => "Excusing a customer from large cash reports needs a second person.",
+      input: z.strictObject({ customer: id, reason: text }),
       run: async (c, x) => {
-        if (!(await one(c.q, "select 1 from customer where id = $1", [x.customer]))) throw new RuleError(`There is no customer ${x.customer}.`);
+        const cu = await one<{ id: string; kind: string }>(c.q, "select id, kind from customer where id = $1", [x.customer]);
+        if (!cu) throw new RuleError(`There is no customer ${x.customer}.`);
+        if (!EXEMPT_REASONS.includes(x.reason)) throw new RuleError("Choose one of the reasons on the form.");
+        if (cu.kind === "person") throw new RuleError("A natural person cannot be an excused person. 31 CFR 1020.315 lists banks, governments and businesses.");
+        if (x.reason === "Government" && cu.kind !== "government") throw new RuleError("Only a government department, agency or entity can be excused for this reason (31 CFR 1020.315(b)(2)).");
+        if (["Bank", "Listed company"].includes(x.reason) && cu.kind !== "business") throw new RuleError("That reason is for a bank or a listed company (31 CFR 1020.315(b)(1), (b)(4)).");
+        if (["Business for at least 2 months", "Payroll customer"].includes(x.reason)) {
+          const old = await one(c.q, "select 1 from deposit d join product p on p.id = d.product where d.customer = $1 and d.status = 'open' and p.type in ('checking','savings') and d.opened <= $2 limit 1", [x.customer, addMonths(c.day, -2)]);
+          if (!old) throw new RuleError("The law needs a transaction account at the bank for at least 2 months (31 CFR 1020.315(b)(6)).");
+        }
         const years = await ruleValue(c.q, c.bank.cfg.kind, c.day, "exempt-review", 1);
         await c.q.query("insert into exempt (customer, reason, since, reviewed, next_review, active, added_by) values ($1,$2,$3,$3,$4,true,$5) on conflict (customer) do update set reason = excluded.reason, since = excluded.since, reviewed = excluded.reviewed, next_review = excluded.next_review, active = true, added_by = excluded.added_by",
           [x.customer, x.reason, c.day, addMonths(c.day, years * 12), c.staff]);
@@ -427,7 +551,7 @@ export default area({
       },
     }),
     "alert.settings": def({
-      title: "Change an alert rule", who: WATCH,
+      title: "Change an alert rule", who: WATCH, second: () => "Changing an alert rule needs a second person.",
       input: z.strictObject({ rule: text, on: z.boolean().optional(), settings: z.record(z.string(), z.union([z.number(), z.boolean()])).optional() }),
       run: async (c, x) => {
         const d = ALERT_DEFS[x.rule];
@@ -438,7 +562,8 @@ export default area({
         for (const [k, v] of Object.entries(x.settings ?? {})) {
           if (!(k in d.settings)) throw new RuleError(`There is no setting called ${k}.`);
           if (typeof d.settings[k] === "boolean" && typeof v !== "boolean") throw new RuleError(`${k} must be yes or no.`);
-          if (typeof d.settings[k] === "number" && (typeof v !== "number" || v < 0)) throw new RuleError(`${k} must be a number of zero or more.`);
+          if (typeof d.settings[k] === "number" && (typeof v !== "number" || !Number.isInteger(v) || v < 0)) throw new RuleError(`${k} must be a whole number of zero or more.`);
+          if (typeof d.settings[k] === "number" && typeof v === "number" && v > settingMax(k)) throw new RuleError(`${k} is too large.`);
           next[k] = v;
         }
         await c.q.query("update alert_rule set on_off = $2, settings = $3::jsonb where id = $1", [x.rule, x.on ?? row.on_off, JSON.stringify(next)]);
@@ -479,7 +604,7 @@ export default area({
       },
     }),
     "sar.open": def({
-      title: "Open a suspicious activity report case", who: WATCH, hide: (x) => ({ ...x, narrative: "(secret)", people: "(secret)", amount: "(secret)" }),
+      title: "Open a suspicious activity report case", who: WATCH, secret: true, hide: () => ({ work: "secret case work" }),
       input: z.strictObject({ customer: id, detected: date, hasSuspect: z.boolean().default(true), category: z.enum(["structuring", "money-laundering", "fraud", "other"]).default("other"), narrative: longText, amount: money, people: text }),
       run: async (c, x) => {
         if (x.detected > c.day) throw new RuleError("The first day that the bank saw the facts cannot be after today.");
@@ -497,21 +622,20 @@ export default area({
       },
     }),
     "sar.update": def({
-      title: "Change a suspicious activity report case", who: WATCH, hide: (x) => ({ ...x, narrative: "(secret)", people: "(secret)", amount: "(secret)" }),
+      title: "Change a suspicious activity report case", who: WATCH, secret: true, hide: () => ({ work: "secret case work" }),
       input: z.strictObject({ sar: z.number().int().positive(), narrative: longText.optional(), amount: money.optional(), people: text.optional(), hasSuspect: z.boolean().optional() }),
       run: async (c, x) => {
-        const s = await one<{ id: number; status: string; detected_day: Day; has_suspect: boolean }>(c.q, "select id, status, detected_day, has_suspect from sar where id = $1 for update", [x.sar]);
+        const s = await one<{ id: number; status: string; detected_day: Day; due_day: Day; has_suspect: boolean }>(c.q, "select id, status, detected_day, due_day, has_suspect from sar where id = $1 for update", [x.sar]);
         if (!s) throw new RuleError("There is no such report.");
         if (s.status !== "open") throw new RuleError("This report was decided already.");
+        // The clock starts on the first day that the bank saw the facts. A later change to the suspect does not move it (31 CFR 1020.320(b)(3)).
         const hasSuspect = x.hasSuspect ?? s.has_suspect;
-        const base = await ruleValue(c.q, c.bank.cfg.kind, c.day, "sar-days", 30), extra = hasSuspect ? 0 : await ruleValue(c.q, c.bank.cfg.kind, c.day, "sar-days-no-suspect", 30), due = addDays(s.detected_day, base + extra);
-        await c.q.query("update sar set narrative = coalesce($2, narrative), amount = coalesce($3, amount), people = coalesce($4, people), has_suspect = $5, due_day = $6 where id = $1", [s.id, x.narrative ?? null, x.amount ?? null, x.people ?? null, hasSuspect, due]);
-        await c.q.query("update task set due = $2 where area = 'crime' and text = 'Suspicious activity report' and about = $1 and done is null", [`sar-${s.id}`, due]);
-        return { sar: s.id, due };
+        await c.q.query("update sar set narrative = coalesce($2, narrative), amount = coalesce($3, amount), people = coalesce($4, people), has_suspect = $5 where id = $1", [s.id, x.narrative ?? null, x.amount ?? null, x.people ?? null, hasSuspect]);
+        return { sar: s.id, due: s.due_day };
       },
     }),
     "sar.decide": def({
-      title: "Decide a suspicious activity report case", who: WATCH, hide: (x) => ({ ...x, reason: "(secret)", bsaId: x.bsaId ? "(secret)" : undefined }),
+      title: "Decide a suspicious activity report case", who: WATCH, secret: true, hide: () => ({ work: "secret case work" }),
       input: z.strictObject({ sar: z.number().int().positive(), file: z.boolean(), reason: text, bsaId: text.optional() }),
       run: async (c, x) => {
         const s = await one<{ id: number; status: string }>(c.q, "select id, status from sar where id = $1 for update", [x.sar]);
@@ -529,7 +653,7 @@ export default area({
       },
     }),
     "sar.review": def({
-      title: "Record the 90-day review of a report", who: WATCH, hide: (x) => ({ ...x, note: "(secret)" }),
+      title: "Record the 90-day review of a report", who: WATCH, secret: true, hide: () => ({ work: "secret case work" }),
       input: z.strictObject({ sar: z.number().int().positive(), continued: z.boolean(), note: longText }),
       run: async (c, x) => {
         const s = await one<{ id: number; status: string }>(c.q, "select id, status from sar where id = $1 for update", [x.sar]);
@@ -543,7 +667,7 @@ export default area({
       },
     }),
     "request.load": def({
-      title: "Load a government name request", who: WATCH, hide: (x) => ({ ...x, names: "(secret list)", note: "(secret)" }),
+      title: "Load a government name request", who: WATCH, secret: true, hide: () => ({ work: "secret case work" }),
       input: z.strictObject({ agency: text, posted: date, note: text.optional(), names: z.array(z.string().trim().min(2).max(200)).min(1).max(100) }),
       run: async (c, x) => {
         const days = await ruleValue(c.q, c.bank.cfg.kind, c.day, "req314-days", 14), due = addDays(x.posted, days);
@@ -569,16 +693,40 @@ export default area({
             await c.q.query("insert into gov_match (request, name, matched_name, kind, customer, deposit, day, amount, detail) values ($1,$2,$3,'account',$4,$5,$6,$7,$8)",
               [rid, h.name, h.customerName, h.customer, a.id, a.opened, a.balance, `Account ${a.number}, opened ${a.opened}${a.closed ? `, closed ${a.closed}` : ""}, ${a.status}.`]);
           }
-          const accIds = accounts.map((a) => a.id);
+          // Loans are accounts too.
+          const loans = await many<{ id: string; start: Day; status: string; principal: Cents }>(c.q, `select l.id, coalesce((l.terms->>'start')::date, l.asked) start, l.status,
+              coalesce((l.state->>'principal')::bigint, (l.terms->>'principal')::bigint, 0)::bigint principal
+            from loan l where l.customer = $1 and coalesce((l.terms->>'start')::date, l.asked) <= $2
+              and (l.status in ('asked','approved','active') or coalesce((select max(day) from loan_event e where e.loan = l.id), l.asked) >= $3) order by l.id`, [h.customer, x.posted, accStart]);
+          for (const l of loans) {
+            matchRows++;
+            await c.q.query("insert into gov_match (request, name, matched_name, kind, customer, deposit, day, amount, detail) values ($1,$2,$3,'account',$4,$5,$6,$7,$8)",
+              [rid, h.name, h.customerName, h.customer, l.id, l.start, l.principal, `Loan ${l.id}, opened ${l.start}, ${l.status}.`]);
+          }
+          const accIds = [...accounts.map((a) => a.id), ...loans.map((l) => l.id)];
           const txns = await many<{ id: number; day: Day; kind: string; memo: string; amount: Cents }>(c.q, `select e.id, e.day, e.kind, e.memo, coalesce((select sum(l.amount) from line l where l.entry = e.id and l.amount > 0),0)::bigint amount
             from entry e where e.day between $1 and $2 and e.kind not in ('interest','deposit-interest','start','undo','year-end','reserve')
               and (e.customer = $3 or exists (select 1 from line l where l.entry = e.id and l.acct = any($4::text[])))
-            order by e.day desc, e.id desc limit 300`, [txnStart, x.posted, h.customer, accIds]);
+            order by e.day desc, e.id desc`, [txnStart, x.posted, h.customer, accIds]);
           for (const t of txns) {
             matchRows++;
             await c.q.query("insert into gov_match (request, name, matched_name, kind, customer, entry, day, amount, detail) values ($1,$2,$3,'transaction',$4,$5,$6,$7,$8)",
               [rid, h.name, h.customerName, h.customer, t.id, t.day, t.amount, `Entry ${t.id}, ${t.kind}: ${t.memo}.`]);
           }
+        }
+        // People who only received a transfer from our customer are not customers. Their names are in the transfer file.
+        const transfers = await many<{ id: number; deposit: string; name: string; routing: string; account: string; amount: Cents }>(c.q, "select id, deposit, name, routing, account, amount from transfer order by id");
+        for (const t of transfers) {
+          const m = list.best(t.name, 0.92);
+          if (!m) continue;
+          const idx = Number(m.entry.entNum) - 1, requested = x.names[idx]!;
+          matchedNames.add(idx);
+          const e = await one<{ id: number; day: Day }>(c.q, `select e.id, e.day from entry e join command cm on cm.key = e.command join line l on l.entry = e.id
+            where cm.type = 'transfer.send' and cm.input->>'deposit' = $1 and cm.input->>'name' = $2 and cm.input->>'amount' ~ '^[0-9]+$' and (cm.input->>'amount')::bigint = $3
+              and l.acct = $1 and e.day between $4 and $5 order by e.id desc limit 1`, [t.deposit, t.name, t.amount, txnStart, x.posted]);
+          matchRows++;
+          await c.q.query("insert into gov_match (request, name, matched_name, kind, customer, entry, day, amount, detail) values ($1,$2,$3,'transaction',null,$4,$5,$6,$7)",
+            [rid, requested, t.name, e?.id ?? null, e?.day ?? x.posted, t.amount, `Transfer ${t.id} to ${t.name} at routing ${t.routing}, account ${t.account}.`]);
         }
         for (const i of matchedNames) await c.q.query("update gov_request_name set matched = true where request = $1 and n = $2", [rid, i + 1]);
         await addTask(c, { area: "crime", text: "Answer government name request", due, who: "compliance", page: "cases", about: `req-${rid}` });
@@ -586,7 +734,7 @@ export default area({
       },
     }),
     "request.answer": def({
-      title: "Record the answer to a government name request", who: WATCH, hide: (x) => ({ ...x, answer: "(secret)" }),
+      title: "Record the answer to a government name request", who: WATCH, secret: true, hide: () => ({ work: "secret case work" }),
       input: z.strictObject({ request: z.number().int().positive(), answer: text }),
       run: async (c, x) => {
         const g = await one<{ id: number; status: string }>(c.q, "select id, status from gov_request where id = $1 for update", [x.request]);
@@ -615,6 +763,8 @@ export default area({
           values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,null,null,$11)
           on conflict (customer) do update set country = excluded.country, cash_use = excluded.cash_use, business_type = excluded.business_type, points = excluded.points, level = excluded.level, reasons = excluded.reasons, assessed_day = excluded.assessed_day, next_review = excluded.next_review, extra_due = excluded.extra_due, extra_done = null, extra_note = null, assessed_by = excluded.assessed_by`,
           [x.customer, country, cashUse, businessType, r.points, r.level, JSON.stringify(r.reasons), c.day, next, extra, c.staff]);
+        await finishTask(c, "crime", `risk-${x.customer}`);
+        await finishTask(c, "crime", `riskx-${x.customer}`);
         if (r.level === "high") await addTask(c, { area: "crime", text: "Extra check for high-risk customer", due: extra ?? addDays(c.day, 30), who: "compliance", page: "crime", about: `riskx-${x.customer}` });
         return { customer: x.customer, points: r.points, level: r.level, reasons: r.reasons, nextReview: next };
       },
@@ -694,51 +844,89 @@ export default area({
       },
     }),
     "fraud.recover": def({
-      title: "Record money that came back after a fraud", who: WATCH,
+      title: "Record money that came back after a fraud", who: WATCH, second: () => "Recording money that came back needs a second person.",
       input: z.strictObject({ fraud: z.number().int().positive(), amount: money, from: z.union([z.literal("cash"), id]).default("cash") }),
       run: async (c, x) => {
-        const f = await one<{ id: number; customer: string | null; status: string }>(c.q, "select id, customer, status from fraud where id = $1", [x.fraud]);
+        const f = await one<{ id: number; customer: string | null; deposit: string | null; status: string }>(c.q, "select id, customer, deposit, status from fraud where id = $1", [x.fraud]);
         if (!f) throw new RuleError("There is no such fraud alert.");
-        const src = x.from === "cash" ? await cashOf(c) : (await getDeposit(c, x.from)).id;
+        if (f.status === "closed") throw new RuleError("That fraud alert is closed.");
+        let src: string;
+        if (x.from === "cash") src = await cashOf(c);
+        else {
+          if (x.from !== f.deposit) throw new RuleError("Money can come back only from the account of this fraud alert.");
+          const d = await getDeposit(c, x.from);
+          mustHave(d, x.amount);
+          src = d.id;
+        }
         const entry = await post(c, { kind: "fraud-recover", memo: `Fraud money came back, alert ${f.id}`, customer: f.customer }, [[src, x.amount], [GL.coFraud, -x.amount]]);
         await c.q.query("insert into fraud_posting (fraud, day, kind, amount, entry, made_by) values ($1,$2,'recovery',$3,$4,$5)", [f.id, c.day, x.amount, entry, c.staff]);
         return { fraud: f.id, entry };
       },
     }),
     "fraud.close": def({
-      title: "Close a fraud alert", who: WATCH, input: z.strictObject({ fraud: z.number().int().positive(), outcome: text }),
+      title: "Close a fraud alert", who: WATCH,
+      second: async (c, x) => {
+        const f = await one<{ block_ref: number | null; hold_ref: number | null }>(c.q, "select block_ref, hold_ref from fraud where id = $1", [x.fraud]);
+        return f && (f.block_ref !== null || f.hold_ref !== null) ? "Closing a fraud alert and releasing its hold needs a second person." : null;
+      },
+      input: z.strictObject({ fraud: z.number().int().positive(), outcome: text }),
       run: async (c, x) => {
-        const r = await c.q.query("update fraud set status = 'closed', closed_day = $2, outcome = $3 where id = $1 and status <> 'closed'", [x.fraud, c.day, x.outcome]);
-        if (!r.rowCount) throw new RuleError("There is no such open fraud alert.");
-        return { fraud: x.fraud };
+        const f = await one<{ id: number; status: string; block_ref: number | null; hold_ref: number | null }>(c.q, "select id, status, block_ref, hold_ref from fraud where id = $1 for update", [x.fraud]);
+        if (!f || f.status === "closed") throw new RuleError("There is no such open fraud alert.");
+        if (f.block_ref) await c.q.query("update block set lifted = $2, lifted_by = $3 where id = $1 and lifted is null", [f.block_ref, c.day, c.staff]);
+        if (f.hold_ref) await c.q.query("delete from hold where id = $1", [f.hold_ref]);
+        await c.q.query("update fraud set status = 'closed', closed_day = $2, outcome = $3, hold_kind = null, hold_ref = null, hold_amount = null, hold_until = null, block_ref = null where id = $1", [f.id, c.day, x.outcome]);
+        return { fraud: f.id };
       },
     }),
   },
   look: async (c, x) => {
+    if (x.what === "open") {
+      if (await personBlocked(c.q, x.customer)) throw new RuleError("This person is blocked under the sanctions rules. No new account or loan can be opened for them.");
+      return;
+    }
     if (x.what === "customer" || x.what === "payee") {
       const list = await currentList(c.q);
       if (!list) return;
-      const matcher = new NameMatcher(await entriesOf(c.q, list.version)), threshold = await thresholdOf(c.q), m = matcher.best(x.name, threshold);
+      const matcher = await matcherFor(c.q, list), threshold = await thresholdOf(c.q), m = matcher.best(x.name, threshold);
       if (!m) { await recordCheck(c, { day: c.day, version: list.version, what: x.what, subject: x.customer ?? null, name: x.name, result: "clear" }); return; }
       const norm = normalizeName(x.name);
-      const cleared = await one(c.q, "select 1 from case_file where kind = 'sanctions' and status = 'cleared' and list_version = $1 and entry_ent_num = $2 and subject = $3", [list.version, m.entry.entNum, norm]);
-      if (cleared) { await recordCheck(c, { day: c.day, version: list.version, what: x.what, subject: x.customer ?? null, name: x.name, score: m.score, entry: m.entry, result: "cleared" }); return; }
-      const data: SanctionsHold = { kind: "sanctions", what: x.what, customer: x.customer ?? null, name: x.name, norm, entry: m.entry, score: m.score, version: list.version, amount: x.what === "payee" ? x.amount : null, payeeKind: x.what === "payee" ? x.kind : null };
+      let scopeKind: string, scopeValue: string;
+      if (x.what === "payee") { scopeKind = "payee"; scopeValue = `${x.routing ?? ""}|${x.account ?? ""}`; }
+      else {
+        const exists = await one<{ id: string }>(c.q, "select id from customer where id = $1", [x.customer]);
+        if (exists) { scopeKind = "customer"; scopeValue = x.customer; }
+        else { scopeKind = "new"; scopeValue = `${norm}|${x.kind ?? ""}|${x.born ?? ""}|${x.address ?? ""}`; }
+      }
+      const cleared = await one<{ id: number }>(c.q, "select id from case_file where kind = 'sanctions' and status = 'cleared' and list_version = $1 and entry_ent_num = $2 and scope_kind = $3 and scope_value = $4 order by id desc limit 1 for update", [list.version, m.entry.entNum, scopeKind, scopeValue]);
+      if (cleared) {
+        if (x.what === "customer" && scopeKind === "new") {
+          // A clear counts for this one person. Bind it to the customer number that is about to be made.
+          await c.q.query("update case_file set scope_kind = 'customer', scope_value = $2, customer = $2 where id = $1", [cleared.id, x.customer]);
+        }
+        await recordCheck(c, { day: c.day, version: list.version, what: x.what, subject: x.customer ?? null, name: x.name, score: m.score, entry: m.entry, result: "cleared" });
+        return;
+      }
+      const data: SanctionsHold = { kind: "sanctions", what: x.what, customer: x.customer ?? null, name: x.name, norm, entry: m.entry, score: m.score, version: list.version, amount: x.what === "payee" ? x.amount : null, payeeKind: x.what === "payee" ? x.kind : null, scopeKind, scopeValue };
       throw new Hold("This needs a check by the rules officer.", data);
     }
-    if (x.what === "in" || x.what === "out") await maybeLargeCash(c, x);
+    if ((x.what === "in" || x.what === "out") && x.cash) await maybeLargeCash(c, x);
   },
   held: async (c, data) => {
     const d = data as SanctionsHold;
     if (d.kind !== "sanctions") return;
-    const old = await one<{ id: number }>(c.q, "select id from case_file where kind = 'sanctions' and status = 'open' and list_version = $1 and entry_ent_num = $2 and subject = $3 order by id limit 1", [d.version, d.entry.entNum, d.norm]);
+    const old = await one<{ id: number }>(c.q, "select id from case_file where kind = 'sanctions' and status = 'open' and list_version = $1 and entry_ent_num = $2 and scope_kind = $3 and scope_value = $4 order by id limit 1", [d.version, d.entry.entNum, d.scopeKind, d.scopeValue]);
     let id = old?.id;
     if (id === undefined) {
       const what = d.what === "customer" ? "New customer name" : "Payment name";
-      id = (await one<{ id: number }>(c.q, "insert into case_file (kind, subject, customer, name, summary, status, opened, opened_by, list_version, entry_ent_num, entry_name, score, amount, command_key) values ('sanctions',$1,$2,$3,$4,'open',$5,$6,$7,$8,$9,$10,$11,$12) returning id",
-        [d.norm, d.customer, d.name, `${what} matched the sanctions list (${d.entry.program || "list"}).`, c.day, c.staff, d.version, d.entry.entNum, d.entry.name, d.score, d.amount, c.command]))!.id;
+      id = (await one<{ id: number }>(c.q, "insert into case_file (kind, subject, customer, name, summary, status, opened, opened_by, list_version, entry_ent_num, entry_name, score, amount, command_key, scope_kind, scope_value) values ('sanctions',$1,$2,$3,$4,'open',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) returning id",
+        [d.norm, d.customer, d.name, `${what} matched the sanctions list (${d.entry.program || "list"}).`, c.day, c.staff, d.version, d.entry.entNum, d.entry.name, d.score, d.amount, c.command, d.scopeKind, d.scopeValue]))!.id;
     }
     await recordCheck(c, { day: c.day, version: d.version, what: d.what, subject: d.customer, name: d.name, score: d.score, entry: d.entry, result: "match", caseId: id });
+  },
+  loanChecks: async (c, x) => {
+    if (!(await personBlocked(c.q, x.customer))) return [];
+    return [{ id: "sanctions-block", name: "Sanctions block", plain: "This person is blocked under the sanctions rules and cannot take a new loan.", now: "Blocked", limit: "No new loan", status: "fail", cite: "31 CFR 501.201", url: "https://www.ecfr.gov/current/title-31/section-501.201" }];
   },
   night: async (c) => {
     await ensureAlertRules(c.q);
@@ -748,10 +936,18 @@ export default area({
   },
   reports: {
     "sar-summary": {
-      title: "Suspicious activity reports (count only)", who: ["board", "compliance", "auditor", "manager"],
+      title: "Suspicious activity reports (count only)", who: ["board", "compliance"],
       run: async (q) => {
         const rows = await many<{ yr: string; n: number }>(q, "select to_char(filed_day, 'YYYY') yr, count(*)::int n from sar where status = 'filed' group by 1 order by 1 desc");
         return { title: "Suspicious activity reports filed (count only)", note: "The board sees only the number of reports. No names or details are in this report.", heads: ["Year", "Reports filed"], rows: rows.map((r) => [r.yr, r.n]) };
+      },
+    },
+    "ofac-yearly": {
+      title: "OFAC yearly blocked property report", who: ["compliance"],
+      run: async (q, _bank, _from, to) => {
+        const year = Number(to.slice(0, 4)), heldOn = `${year}-06-30`;
+        const rows = await many<{ name: string; customer: string | null; amount: Cents; blocked_day: Day; report_due: Day; reported_day: Day | null }>(q, "select name, customer, amount, blocked_day, report_due, reported_day from blocked_property where blocked_day <= $1 order by id", [heldOn]);
+        return { title: `Blocked property held on ${heldOn}`, note: "Yearly OFAC blocked property report (31 CFR 501.603(b)(2)(i)). Due September 30.", heads: ["Name", "Customer", "Amount", "Blocked", "Report due", "Reported"], rows: rows.map((r) => [r.name, r.customer ?? "", usd(r.amount), r.blocked_day, r.report_due, r.reported_day ?? "not yet"]) };
       },
     },
   },
@@ -767,27 +963,30 @@ export default area({
   },
   reads: (t: Tools) => {
     const deny = (w: { role: string }): void => { if (w.role !== "compliance") throw new BadRequest("There is nothing here.", 404); };
-    t.read("crime", ["compliance", "auditor"], async (b, _w) => {
-      const q = b.pool, d = await t.today(b);
-      const tasks = await many<{ id: number; text: string; due: Day | null; about: string | null; page: string }>(q, "select id, text, due, about, page from task where area = 'crime' and done is null order by due nulls last, id");
+    t.read("crime", ["compliance", "auditor"], async (b, w) => {
+      const q = b.pool, d = await t.today(b), own = w.role === "compliance";
+      const tasks = await many<{ id: number; text: string; due: Day | null; about: string | null; page: string }>(q, `select id, text, due, about, page from task where area = 'crime' and done is null ${own ? "" : "and about not like 'sar-%' and about not like 'req-%'"} order by due nulls last, id`);
       const alerts = await many<{ id: number; rule: string; rule_name: string; customer: string | null; customer_name: string | null; deposit: string | null; day: Day; facts: string; amount: Cents; status: string; owner: string | null; owner_name: string | null; result: string | null; case_id: number | null }>(q,
         "select a.id, a.rule, r.name rule_name, a.customer, c.name customer_name, a.deposit, a.day, a.facts, a.amount, a.status, a.owner, s.name owner_name, a.result, a.case_id from alert a join alert_rule r on r.id = a.rule left join customer c on c.id = a.customer left join staff s on s.id = a.owner where a.status <> 'closed' order by a.day desc, a.id desc limit 100");
       const notes = alerts.length ? await many<{ alert: number; day: Day; staff: string | null; staff_name: string | null; note: string }>(q, "select n.alert, n.day, n.staff, s.name staff_name, n.note from alert_note n left join staff s on s.id = n.staff where n.alert = any($1::bigint[]) order by n.id", [alerts.map((a) => a.id)]) : [];
       const riskDue = await many<{ customer: string; name: string; level: string; next_review: Day; extra_due: Day | null; extra_done: Day | null }>(q, "select r.customer, c.name, r.level, r.next_review, r.extra_due, r.extra_done from risk r join customer c on c.id = r.customer where r.next_review <= $1 or (r.level = 'high' and r.extra_due is not null and r.extra_done is null) order by r.next_review limit 100", [d]);
       const counts = await one<{ ctr: number; sanctions: number; fraud: number; sar: number; requests: number }>(q, `select (select count(*)::int from ctr where status = 'open') ctr, (select count(*)::int from case_file where kind = 'sanctions' and status = 'open') sanctions, (select count(*)::int from fraud where status <> 'closed') fraud, (select count(*)::int from sar where status = 'open') sar, (select count(*)::int from gov_request where status = 'open') requests`);
-      return { day: d, tasks, rules: await alertRulesOf(q), alerts: alerts.map((a) => ({ ...a, notes: notes.filter((n) => n.alert === a.id) })), riskDue, counts };
+      return { day: d, tasks, rules: await alertRulesOf(q), alerts: alerts.map((a) => ({ ...a, case_id: own ? a.case_id : null, notes: notes.filter((n) => n.alert === a.id) })), riskDue, counts: { ...counts!, sar: own ? counts!.sar : 0, requests: own ? counts!.requests : 0 } };
     });
-    t.read("sanctions", ["compliance", "auditor"], async (b, _w) => {
-      const q = b.pool, list = await currentList(q), threshold = await thresholdOf(q);
+    t.read("sanctions", ["compliance", "auditor"], async (b, w) => {
+      const q = b.pool, list = await currentList(q), threshold = await thresholdOf(q), own = w.role === "compliance";
       const entries = list ? await many<{ ent_num: string; name: string; sdn_type: string | null; program: string | null }>(q, "select ent_num, name, sdn_type, program from sanctions_entry where version = $1 order by ent_num limit 500", [list.version]) : [];
       const checks = await many<{ id: number; day: Day; version: number; what: string; name: string; score: number | null; entry_name: string | null; result: string; case_id: number | null }>(q, "select id, day, version, what, name, score, entry_name, result, case_id from sanctions_check order by id desc limit 100");
       const blocked = await many<{ id: number; case_id: number; name: string; customer: string | null; customer_name: string | null; amount: Cents; blocked_day: Day; report_due: Day; reported_day: Day | null; note: string | null }>(q, "select b.id, b.case_id, b.name, b.customer, c.name customer_name, b.amount, b.blocked_day, b.report_due, b.reported_day, b.note from blocked_property b left join customer c on c.id = b.customer order by b.id desc");
-      const rules = await loadRules(q, b.cfg.kind);
-      return { list: list ?? null, threshold, entries, checks, blocked, annual: { held: ruleOn(rules, "ofac-annual-held", b.cfg.kind, await t.today(b))?.value ?? "June 30", due: ruleOn(rules, "ofac-annual-due", b.cfg.kind, await t.today(b))?.value ?? "September 30" } };
+      const blocks = await many<{ id: number; deposit: string; customer: string | null; customer_name: string | null; way: string; kind: string; why: string; from_day: Day; until: Day | null }>(q, "select b.id, b.deposit, d.customer, c.name customer_name, b.way, b.kind, b.why, b.from_day, b.until from block b join deposit d on d.id = b.deposit left join customer c on c.id = d.customer where b.lifted is null and (b.until is null or b.until >= (select day from bank_day)) order by b.id desc");
+      const rules = await loadRules(q, b.cfg.kind), day = await t.today(b), y = Number(day.slice(0, 4)), reportYear = day >= `${y}-06-30` ? y : y - 1;
+      const annualRows = await many<{ id: number; name: string; customer: string | null; customer_name: string | null; amount: Cents; blocked_day: Day; report_due: Day; reported_day: Day | null }>(q, "select b.id, b.name, b.customer, c.name customer_name, b.amount, b.blocked_day, b.report_due, b.reported_day from blocked_property b left join customer c on c.id = b.customer where b.blocked_day <= $1 order by b.id", [`${reportYear}-06-30`]);
+      const annualSent = await one<{ sent_day: Day; sent_by: string | null; note: string | null }>(q, "select sent_day, sent_by, note from blocked_annual where year = $1", [reportYear]);
+      return { list: list ?? null, threshold, entries, checks: checks.map((k) => ({ ...k, case_id: own ? k.case_id : null })), blocked: blocked.map((x) => ({ ...x, case_id: own ? x.case_id : null })), blocks, annual: { held: ruleOn(rules, "ofac-annual-held", b.cfg.kind, day)?.value ?? "June 30", due: ruleOn(rules, "ofac-annual-due", b.cfg.kind, day)?.value ?? "September 30", year: reportYear, rows: annualRows, sent: annualSent ?? null } };
     });
     t.read("large-cash", ["compliance", "auditor"], async (b) => {
       const q = b.pool, day = await t.today(b);
-      const raw = await many<CtrRow>(q, "select k.id, k.day, k.due_day, k.customer, c.name customer_name, k.conductor, k.id_type, k.id_last4, k.on_behalf, k.status, k.filed_day, k.keep_until from ctr k left join customer c on c.id = k.customer order by (k.status = 'open') desc, k.day desc, k.id desc limit 100");
+      const raw = await many<CtrRow>(q, "select k.id, k.day, k.due_day, k.customer, c.name customer_name, k.conductor, k.id_type, k.id_last4, k.on_behalf, k.status, k.filed_day, k.keep_until, k.dismissed_day, k.dismiss_reason from ctr k left join customer c on c.id = k.customer order by (k.status = 'open') desc, k.day desc, k.id desc limit 100");
       const rows = [];
       for (const k of raw) {
         const ts = await ctrTransactions(q, k.day, k.customer);
@@ -861,7 +1060,7 @@ export default area({
       await t.log(b, w.id, "looked at customer risk", customer);
       return { ...c, risk: (await one(b.pool, "select * from risk where customer = $1", [customer])) ?? null };
     });
-    t.read("sar-count", ["board", "compliance", "auditor", "manager"], async (b) => many(b.pool, "select to_char(filed_day, 'YYYY') yr, count(*)::int n from sar where status = 'filed' group by 1 order by 1 desc"));
+    t.read("sar-count", ["board", "compliance"], async (b) => many(b.pool, "select to_char(filed_day, 'YYYY') yr, count(*)::int n from sar where status = 'filed' group by 1 order by 1 desc"));
   },
   practice: {
     start: async (k) => {

@@ -133,10 +133,16 @@ async function writeFile(c: Ctx, way: "out" | "returns", effective: Day, entries
 const traceOf = (routing: string, n: number): string => routing.slice(0, 8) + String(n % 10_000_000).padStart(7, "0");
 async function sendTransfers(c: Ctx): Promise<number> {
   const { routing } = c.bank.cfg, effective = addBusinessDays(c.day, 1);
-  const out = await many<{ id: number; routing: string; account: string; code: number; amount: Cents; name: string }>(c.q, "select id, routing, account, code, amount, name from transfer where status = 'waiting' order by id for update");
+  const waiting = await many<{ id: number; deposit: string; routing: string; account: string; code: number; amount: Cents; name: string }>(c.q, "select id, deposit, routing, account, code, amount, name from transfer where status = 'waiting' order by id for update");
+  const out: typeof waiting = [];
+  for (const t of waiting) {
+    const why = await blockOn(c, t.deposit, "out");
+    if (why) { await c.q.query("update transfer set why = $2 where id = $1", [t.id, `Stopped: ${why}`]); continue; }
+    out.push(t);
+  }
   if (out.length) {
     const file = await writeFile(c, "out", effective, out.map((t) => entryTo(t, `T${t.id}`, traceOf(routing, t.id))));
-    for (const t of out) await c.q.query("update transfer set status = 'sent', file = $2, effective = $3, trace = $4 where id = $1", [t.id, file, effective, traceOf(routing, t.id)]);
+    for (const t of out) await c.q.query("update transfer set status = 'sent', file = $2, effective = $3, trace = $4, why = null where id = $1", [t.id, file, effective, traceOf(routing, t.id)]);
   }
   // Money that came for an account that we could not use goes back.
   const back = await many<{ file: number; n: number; trace: string; code: number; account: string; name: string; amount: Cents; result: string }>(c.q, "update ach_item set result = result || ' sent' where result ~ '^R[0-9][0-9]$' returning file, n, trace, code, account, name, amount, left(result, 3) result");

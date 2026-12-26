@@ -20,7 +20,11 @@ export async function post(c: Ctx, note: Note, lines: Posting | [string, Cents][
   if (!list.length) throw new Error(`${note.memo}: there is nothing to write`);
   if (add(list.map(([, v]) => v)) !== 0) throw new Error(`${note.memo}: the lines do not add up to zero`);
   if (new Set(list.map(([a]) => a)).size !== list.length) throw new Error(`${note.memo}: an account is there twice`);
-  if (!note.forced && !QUIET.has(note.kind)) for (const [a, v] of list) if (a.startsWith("A-")) { const d = await getDeposit(c, a); await guard(c, { what: v > 0 ? "out" : "in", deposit: d, amount: Math.abs(v), kind: note.kind }); }
+  if (!note.forced && !QUIET.has(note.kind)) {
+    // Some entries touch paper money. Tell the areas, so that a cash check sees every kind of cash move.
+    const cash = (await many<{ id: string }>(c.q, "select id from acct where id = any($1) and gl = '1000'", [list.map(([a]) => a)])).length > 0;
+    for (const [a, v] of list) if (a.startsWith("A-")) { const d = await getDeposit(c, a); await guard(c, { what: v > 0 ? "out" : "in", deposit: d, amount: Math.abs(v), kind: note.kind, cash, customer: note.customer ?? null }); }
+  }
   // Lock accounts in one fixed order, so two pieces of work cannot wait for each other.
   await c.q.query("select 1 from acct where id = any($1) order by id for update", [list.map(([a]) => a)]);
   const { rows } = await c.q.query<{ id: number }>("insert into entry (day, kind, memo, customer, command, undoes) values ($1,$2,$3,$4,$5,$6) returning id", [c.day, note.kind, note.memo, note.customer ?? null, c.command, note.undoes ?? null]);

@@ -51,7 +51,7 @@ export function Crime(): ReactNode {
     <h2>Risk reviews and extra checks</h2>
     <Table heads={["Customer", "Level", "Next review", "Extra check", ""]} rows={d.riskDue.map((r) => [<Link page="people" id={r.customer}>{r.name}</Link>, r.level, date(r.next_review), r.level === "high" ? (r.extra_done ? `Done ${date(r.extra_done)}` : `Due ${r.extra_due ? date(r.extra_due) : "soon"}`) : "—", <span key={r.customer}>{r.level === "high" && !r.extra_done && <Act type="risk.extra" title="Record the extra check" button="Save" fixed={{ customer: r.customer }} fields={[{ name: "note", label: "What we checked" }]} />}</span>])} />
     {can("risk.scan") && <Act type="risk.scan" title="Set risk levels for customers who have none" button="Run" fields={[]} />}
-    {can("risk.assess") && <Act type="risk.assess" title="Set a customer's risk level" button="Save level" fields={[{ name: "customer", label: "Customer number, like C-00012" }, { name: "country", label: "Country", kind: "choice", options: [["United States", "United States"], ["Low-risk country", "Low-risk country"], ["Other country", "Other country"], ["High-risk country", "High-risk country"]] }, { name: "cashUse", label: "Cash use", kind: "choice", options: [["low", "Low"], ["medium", "Medium"], ["high", "High"]] }, { name: "businessType", label: "Business type", kind: "choice", options: [["none", "None or ordinary"], ["cash business", "Cash business"], ["money services", "Money services"], ["nonprofit", "Nonprofit"]] }]} />}
+    {can("risk.assess") && <Act type="risk.assess" title="Set a customer's risk level" button="Save level" fields={[{ name: "customer", label: "Customer number, like C-00012" }, { name: "country", label: "Country", kind: "choice", optional: true, options: [["", "Keep current (or United States)"], ["United States", "United States"], ["Low-risk country", "Low-risk country"], ["Other country", "Other country"], ["High-risk country", "High-risk country"]] }, { name: "cashUse", label: "Cash use", kind: "choice", optional: true, options: [["", "Keep current (or low)"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]] }, { name: "businessType", label: "Business type", kind: "choice", optional: true, options: [["", "Keep current (or none)"], ["none", "None or ordinary"], ["cash business", "Cash business"], ["money services", "Money services"], ["nonprofit", "Nonprofit"]] }]} />}
     <h2>Alert rules</h2><p className="note">These run each night over the last days of the ledger only. Each setting is a number.</p>
     <div className="cards">{d.rules.map((r) => <RuleForm key={r.id} rule={r} />)}</div>
   </>;
@@ -62,7 +62,8 @@ interface SanctionsData {
   entries: { ent_num: string; name: string; sdn_type: string | null; program: string | null }[];
   checks: { id: number; day: string; version: number; what: string; name: string; score: number | null; entry_name: string | null; result: string; case_id: number | null }[];
   blocked: { id: number; case_id: number; name: string; customer: string | null; customer_name: string | null; amount: number; blocked_day: string; report_due: string; reported_day: string | null; note: string | null }[];
-  annual: { held: string; due: string };
+  blocks: { id: number; deposit: string; customer: string | null; customer_name: string | null; way: string; kind: string; why: string; from_day: string; until: string | null }[];
+  annual: { held: string; due: string; year: number; rows: { id: number; name: string; customer: string | null; customer_name: string | null; amount: number; blocked_day: string; report_due: string; reported_day: string | null }[]; sent: { sent_day: string; sent_by: string | null; note: string | null } | null };
 }
 function LoadSanctions(): ReactNode {
   const app = useApp(), [text, setText] = useState(""), [source, setSource] = useState("sdn.csv"), [say, setSay] = useState<{ cls: string; text: string } | null>(null), [busy, setBusy] = useState(false);
@@ -99,10 +100,17 @@ export function Sanctions(): ReactNode {
     <h2>Blocked property</h2>
     <Table heads={["Blocked", "Name", "Customer", ">Amount", "Report due", "Report sent", "Note"]} rows={d.blocked.map((b) => [date(b.blocked_day), b.name, b.customer ? <Link page="people" id={b.customer}>{b.customer_name ?? b.customer}</Link> : "—", full(b.amount), date(b.report_due), b.reported_day ? date(b.reported_day) : "not yet", b.note ?? ""])} />
     {d.blocked.some((b) => !b.reported_day) && app.me.can.includes("blocked.report") && <Act type="blocked.report" title="Mark a blocked property report as sent" fields={[{ name: "blocked", label: "Blocked property number", kind: "number" }, { name: "note", label: "What was sent and to whom" }]} />}
+    <h2>Yearly blocked property report ({d.annual.year})</h2>
+    <p className="note">Property held on {d.annual.held} is reported on the yearly report, due {d.annual.due} (31 CFR 501.603(b)(2)(i)). {d.annual.sent ? `Report sent ${date(d.annual.sent.sent_day)}${d.annual.sent.note ? `: ${d.annual.sent.note}` : ""}.` : "Not sent yet."}</p>
+    <Table heads={["Name", "Customer", ">Amount", "Blocked", "Report due", "Report sent"]} rows={d.annual.rows.map((b) => [b.name, b.customer ? <Link page="people" id={b.customer}>{b.customer_name ?? b.customer}</Link> : "—", full(b.amount), date(b.blocked_day), date(b.report_due), b.reported_day ? date(b.reported_day) : "not yet"])} />
+    {app.me.can.includes("blocked.annual") && d.annual.rows.length > 0 && <Act type="blocked.annual" title="Mark the yearly blocked property report as sent" fields={[{ name: "year", label: "Report year (June 30 of that year)", kind: "number", value: String(d.annual.year) }, { name: "note", label: "What was sent and to whom" }]} />}
+    <h2>Blocks on accounts</h2>
+    <p className="note">A sanctions block can be released only with an OFAC licence or a compliance release for a mistaken match (31 CFR 501.801, 501.806). Release needs a second person and a reason.</p>
+    <Table heads={["Block", "Account", "Customer", "Kind", "Stops", "Why", "From", "Until", ""]} rows={d.blocks.map((b) => [b.id, b.deposit, b.customer ? <Link page="people" id={b.customer}>{b.customer_name ?? b.customer}</Link> : "—", b.kind, b.way, b.why, date(b.from_day), b.until ? date(b.until) : "no end", app.me.can.includes("block.release") && <Act key={b.id} type="block.release" title="Release this block" button="Release" fixed={{ block: b.id }} fields={[{ name: "reason", label: "Why" }, ...(b.kind === "sanctions" ? [{ name: "licence", label: "OFAC licence or release reference", optional: false }] : [])]} />])} />
   </>;
 }
 
-interface CtrView { id: number; day: string; due_day: string; customer: string; customer_name: string | null; conductor: string | null; id_type: string | null; id_last4: string | null; on_behalf: string | null; status: string; filed_day: string | null; keep_until: string | null; cash_in: number; cash_out: number; moves: number; same_conductor: number }
+interface CtrView { id: number; day: string; due_day: string; customer: string; customer_name: string | null; conductor: string | null; id_type: string | null; id_last4: string | null; on_behalf: string | null; status: string; filed_day: string | null; keep_until: string | null; dismissed_day: string | null; dismiss_reason: string | null; cash_in: number; cash_out: number; moves: number; same_conductor: number }
 interface LargeCashData { day: string; rows: CtrView[]; exempt: { customer: string; customer_name: string | null; reason: string; since: string; reviewed: string; next_review: string; active: boolean }[] }
 export function LargeCash(): ReactNode {
   const app = useApp(), { data: d, error } = useBank<LargeCashData>("large-cash");
@@ -112,14 +120,15 @@ export function LargeCash(): ReactNode {
     <p className="note">Cash above $10,000 in one day, for the account owner and for the person who brought it, counts together (31 CFR 1010.311, 1010.313). A report is due within 15 days (31 CFR 1010.306). The XML is a draft, not for filing.</p>
     <h2>Reports to fill or send</h2>
     <Table heads={["Report", "Day", "Due", "Owner", "Cash in", "Cash out", "Moves", "Who brought it", "ID ends in", "For whom", "State", "Actions"]} rows={d.rows.map((r) => [
-      r.id, date(r.day), <span key={r.id} className={r.due_day < d.day && r.status === "open" ? "fail" : undefined}>{date(r.due_day)}</span>, r.customer_name ? <Link page="people" id={r.customer}>{r.customer_name}</Link> : r.customer, full(r.cash_in), full(r.cash_out), r.moves, <>{r.conductor ?? "not filled"}{r.same_conductor > 0 && <><br /><small className="fail">Also on {r.same_conductor} other report{r.same_conductor === 1 ? "" : "s"} today</small></>}</>, r.id_last4 ?? "—", r.on_behalf ?? "—", r.status === "filed" ? `Filed ${date(r.filed_day)}, keep until ${date(r.keep_until)}` : "Open",
+      r.id, date(r.day), <span key={r.id} className={r.due_day < d.day && r.status === "open" ? "fail" : undefined}>{date(r.due_day)}</span>, r.customer_name ? <Link page="people" id={r.customer}>{r.customer_name}</Link> : r.customer, full(r.cash_in), full(r.cash_out), r.moves, <>{r.conductor ?? "not filled"}{r.same_conductor > 0 && <><br /><small className="fail">Also on {r.same_conductor} other report{r.same_conductor === 1 ? "" : "s"} today</small></>}</>, r.id_last4 ?? "—", r.on_behalf ?? "—", r.status === "filed" ? `Filed ${date(r.filed_day)}, keep until ${date(r.keep_until)}` : r.status === "dismissed" ? `Dismissed ${date(r.dismissed_day ?? "")}: ${r.dismiss_reason ?? ""}` : "Open",
       <div key={r.id} className="stack">
         {r.status === "open" && <Act type="ctr.fill" title="Fill in the rest of this report" fixed={{ ctr: r.id }} fields={[{ name: "conductor", label: "Name of the person who brought the cash", value: r.conductor ?? "" }, { name: "idType", label: "Kind of ID", kind: "choice", options: ID_TYPES }, { name: "idNumber", label: "ID number (only the last four show later)" }, { name: "onBehalf", label: "For whom was the cash", value: r.on_behalf ?? "" }]} />}
         {r.status === "open" && can("ctr.file") && <Act type="ctr.file" title="Mark this report as filed" button="Mark as filed" fixed={{ ctr: r.id }} fields={[]} />}
+        {r.status === "open" && can("ctr.dismiss") && <Act type="ctr.dismiss" title="Dismiss this report" button="Dismiss" fixed={{ ctr: r.id }} fields={[{ name: "reason", label: "Why no report is needed" }]} />}
         {can("ctr.file") && <a href={`/api/${app.me.bank.id}/large-cash/${r.id}/xml`}>Download draft XML</a>}
       </div>])} />
     <h2>Excused customers</h2>
-    <p className="note">A bank does not report cash for an exempt person (31 CFR 1020.315). Each one is reviewed at least once a year.</p>
+    <p className="note">A bank does not report cash for an exempt person (31 CFR 1020.315). Only banks, governments, listed companies and certain businesses with a transaction account at the bank for at least two months qualify. A natural person cannot be excused. Each one is reviewed at least once a year.</p>
     <Table heads={["Customer", "Why excused", "On the list", "Last review", "Next review", "Active"]} rows={d.exempt.map((e) => [<Link key={e.customer} page="people" id={e.customer}>{e.customer_name ?? e.customer}</Link>, e.reason, date(e.since), date(e.reviewed), date(e.next_review), e.active ? "Yes" : "No"])} />
     {can("exempt.add") && <Act type="exempt.add" title="Excuse a customer from large cash reports" button="Add to excused list" fields={[{ name: "customer", label: "Customer number, like C-00012" }, { name: "reason", label: "Why excused", kind: "choice", options: REASONS }]} />}
     {can("exempt.review") && <Act type="exempt.review" title="Review an excused customer" button="Save review" fields={[{ name: "customer", label: "Customer number" }, { name: "keep", label: "Keep on the excused list", kind: "check", value: "yes" }, { name: "reason", label: "Note", optional: true }]} />}
@@ -155,7 +164,7 @@ function SarView({ id }: { id: number }): ReactNode {
     <p><b>People:</b> {s.people}</p><p><b>Text:</b> {s.narrative}</p>
     <p className="note">Type: {s.category}. Suspect known: {s.has_suspect ? "yes" : "no"}. {s.status === "filed" ? `Filed ${date(s.filed_day)}${s.bsa_id ? `, BSA ID ${s.bsa_id}` : ""}.` : ""}</p>
     {s.review_due && <p className="note">Repeat review due {date(s.review_due)}{s.reviewed_day ? `, last done ${date(s.reviewed_day)}` : ""}{s.review_note ? `: ${s.review_note}` : ""}.</p>}
-    {s.status === "filed" && <p><a href={`/api/${app.me.bank.id}/sars/${s.id}/xml`}>Download draft SAR XML</a></p>}
+    <p><a href={`/api/${app.me.bank.id}/sars/${s.id}/xml`}>Download draft SAR XML</a></p>
     {s.status === "open" && <>
       <Act type="sar.update" title="Change the case text or amount" fields={[{ name: "narrative", label: "New text", optional: true }, { name: "amount", label: "New amount", kind: "money", optional: true }, { name: "people", label: "People", optional: true }]} shape={(x) => ({ ...x, sar: s.id })} />
       <Act type="sar.decide" title="Decide this report" button="Save decision" fields={[{ name: "action", label: "Decision", kind: "choice", options: [["file", "File the report"], ["no-file", "Do not file"]] }, { name: "reason", label: "Why" }, { name: "bsaId", label: "BSA ID if filing", optional: true }]} shape={({ action, ...x }) => ({ ...x, sar: s.id, file: action === "file" })} />
@@ -220,7 +229,7 @@ function CasesList(): ReactNode {
   </>;
 }
 
-interface FraudRow { id: number; day: string; customer: string | null; customer_name: string | null; deposit: string | null; source: string; kind: string; summary: string; amount: number; status: string; owner: string | null; owner_name: string | null; closed_day: string | null; outcome: string | null; hold_kind: string | null; hold_amount: number | null; hold_until: string | null; loss: number; recovered: number; notes: { day: string; staff_name: string | null; note: string }[]; postings: { day: string; kind: string; amount: number; entry: number }[] }
+interface FraudRow { id: number; day: string; customer: string | null; customer_name: string | null; deposit: string | null; source: string; kind: string; summary: string; amount: number; status: string; owner: string | null; owner_name: string | null; closed_day: string | null; outcome: string | null; hold_kind: string | null; hold_ref: number | null; block_ref: number | null; hold_amount: number | null; hold_until: string | null; loss: number; recovered: number; notes: { day: string; staff_name: string | null; note: string }[]; postings: { day: string; kind: string; amount: number; entry: number }[] }
 interface FraudData { day: string; rows: FraudRow[]; totals: { loss: number; recovered: number } }
 export function Fraud(): ReactNode {
   const app = useApp(), { data: d, error } = useBank<FraudData>("fraud");
@@ -240,6 +249,8 @@ export function Fraud(): ReactNode {
           <Act type="fraud.loss" title="Record a loss (needs a second person)" button="Record loss" fixed={{ fraud: f.id }} fields={[{ name: "amount", label: "Amount", kind: "money" }, { name: "payTo", label: "Pay to cash, or an account like A-00012", value: "cash" }]} />
           <Act type="fraud.recover" title="Record money that came back" button="Record recovery" fixed={{ fraud: f.id }} fields={[{ name: "amount", label: "Amount", kind: "money" }, { name: "from", label: "From cash, or an account like A-00012", value: "cash" }]} />
           <Act type="fraud.close" title="Close this alert" button="Close" fixed={{ fraud: f.id }} fields={[{ name: "outcome", label: "What happened in the end" }]} />
+          {f.hold_kind === "block" && f.block_ref && <Act type="block.release" title="Release the account block now" button="Release block" fixed={{ block: f.block_ref }} fields={[{ name: "reason", label: "Why" }]} />}
+          {f.hold_kind === "hold" && f.hold_ref && <Act type="hold.release" title="Release the hold now" button="Release hold" fixed={{ hold: f.hold_ref }} fields={[{ name: "reason", label: "Why" }]} />}
         </>}
       </div>])} />
   </>;
@@ -260,7 +271,7 @@ function CustomerRiskData({ id }: { id: string }): ReactNode {
   if (error) return null;
   if (!d) return <Load error={null} />;
   return <><h2>Risk level</h2>{d.risk ? <><p><b>{d.risk.level}</b> ({d.risk.points} points). Next review {date(d.risk.next_review)}. {d.risk.level === "high" ? (d.risk.extra_done ? `Extra check done ${date(d.risk.extra_done)}: ${d.risk.extra_note ?? ""}` : `Extra check due ${d.risk.extra_due ? date(d.risk.extra_due) : "soon"}.`) : ""}</p><ul>{d.risk.reasons.map((r) => <li key={r.text}>{r.text}: {r.points} points</li>)}</ul></> : <p className="note">No risk level yet. <Link page="crime">Run a risk level on the Crime checks page</Link>.</p>}
-    {app.me.can.includes("risk.assess") && <Act type="risk.assess" title="Set this customer's risk level" button="Save level" fixed={{ customer: id }} fields={[{ name: "country", label: "Country", kind: "choice", options: [["United States", "United States"], ["Low-risk country", "Low-risk country"], ["Other country", "Other country"], ["High-risk country", "High-risk country"]] }, { name: "cashUse", label: "Cash use", kind: "choice", options: [["low", "Low"], ["medium", "Medium"], ["high", "High"]] }, { name: "businessType", label: "Business type", kind: "choice", options: [["none", "None or ordinary"], ["cash business", "Cash business"], ["money services", "Money services"], ["nonprofit", "Nonprofit"]] }]} />}
+    {app.me.can.includes("risk.assess") && <Act type="risk.assess" title="Set this customer's risk level" button="Save level" fixed={{ customer: id }} fields={[{ name: "country", label: "Country", kind: "choice", optional: true, options: [["", `Keep current (${d.risk?.country ?? "United States"})`], ["United States", "United States"], ["Low-risk country", "Low-risk country"], ["Other country", "Other country"], ["High-risk country", "High-risk country"]] }, { name: "cashUse", label: "Cash use", kind: "choice", optional: true, options: [["", `Keep current (${d.risk?.cash_use ?? "low"})`], ["low", "Low"], ["medium", "Medium"], ["high", "High"]] }, { name: "businessType", label: "Business type", kind: "choice", optional: true, options: [["", `Keep current (${d.risk?.business_type ?? "none"})`], ["none", "None or ordinary"], ["cash business", "Cash business"], ["money services", "Money services"], ["nonprofit", "Nonprofit"]] }]} />}
   </>;
 }
 
@@ -286,8 +297,8 @@ export default webArea({
     { id: "fraud", group: "Safety and rules", name: "Fraud", asks: "What fraud alerts are open, and what did we lose?", explain: (k) => explainCrime("fraud", k), view: () => <Fraud />, who: ["compliance", "auditor", "manager"] },
   ],
   actions: {
-    "sanctions.load": "Load a sanctions list", "sanctions.threshold": "Set the sanctions match score", "case.decide": "Decide a case", "blocked.report": "Mark a blocked property report as sent",
-    "ctr.fill": "Fill in a large cash report", "ctr.file": "Mark a large cash report as filed", "exempt.add": "Excuse a customer from large cash reports", "exempt.review": "Review an excused customer",
+    "sanctions.load": "Load a sanctions list", "sanctions.threshold": "Set the sanctions match score", "case.decide": "Decide a case", "blocked.report": "Mark a blocked property report as sent", "blocked.annual": "Record the yearly blocked property report", "block.release": "Release a block on an account", "hold.release": "Release a hold on an account",
+    "ctr.fill": "Fill in a large cash report", "ctr.file": "Mark a large cash report as filed", "ctr.dismiss": "Dismiss a large cash report that is no longer needed", "exempt.add": "Excuse a customer from large cash reports", "exempt.review": "Review an excused customer",
     "alert.settings": "Change an alert rule", "alert.take": "Take an alert", "alert.note": "Add a note to an alert", "alert.finish": "Finish an alert",
     "sar.open": "Open a suspicious activity report case", "sar.update": "Change a suspicious activity report case", "sar.decide": "Decide a suspicious activity report case", "sar.review": "Record the 90-day review of a report",
     "request.load": "Load a government name request", "request.answer": "Record the answer to a government name request",

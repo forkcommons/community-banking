@@ -10,7 +10,7 @@ create table session (token_hash text primary key, staff text not null reference
 
 -- Every change starts as a command. This table is also the action log.
 create table command (
-  key uuid primary key, type text not null, input jsonb not null, status text not null check (status in ('waiting','done','refused','declined')),
+  key uuid primary key, type text not null, input jsonb not null, work_input jsonb, status text not null check (status in ('waiting','done','refused','declined')),
   why text, result jsonb, error text, day date not null, made_by text not null references staff, decided_by text references staff,
   made_at timestamptz not null default now(), decided_at timestamptz, check (decided_by is null or decided_by <> made_by)
 );

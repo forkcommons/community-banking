@@ -8,7 +8,7 @@ import { cashOf, getDeposit, post } from "../ledger.ts";
 import { activeLoan, firstDueFor, getLoan, moveLoan, mustPass, send, testLoan, testPart, undoEvent } from "../loans.ts";
 import type { BoughtRow } from "../loans.ts";
 import { loadRules, many, one } from "../db.ts";
-import { area } from "../registry.ts";
+import { area, guard } from "../registry.ts";
 
 export default area({ id: "lending", commands: {
   "loan.ask": def({
@@ -21,6 +21,7 @@ export default area({ id: "lending", commands: {
       if (x.parts.some((p) => !c.bank.cfg.partners.some((k) => k.id === p.lender))) throw new RuleError("That lender is not a partner.");
       if (c.bank.cfg.kind === "cu" && !(await isMember(c, x.customer))) throw new RuleError("A credit union lends to its members. Open a share account first.");
       if (x.fee >= x.amount) throw new RuleError("The fee is larger than the loan.");
+      await guard(c, { what: "open", customer: x.customer, product: "loan" });
       const own = x.amount - shared, checks = await testLoan(c, { customer: x.customer, ownPart: own, rate: x.rate });
       const terms: LoanTerms = { principal: x.amount, rate: x.rate, basis: x.basis as Basis, start: c.day, firstDue: firstDueFor(c.day, x.dueDay), count: x.count, dueDay: x.dueDay, lateFee: x.lateFee, graceDays: x.graceDays, order: ["interest", "principal", "fees"] };
       const lid = no(await nextNo(c, "loan_no"), "L", 4);

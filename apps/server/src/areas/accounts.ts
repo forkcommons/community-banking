@@ -19,7 +19,7 @@ export default area({ id: "accounts", commands: {
       const cid = no(await nextNo(c, "customer_no"), "C", 5);
       const root = x.linkedTo ? (await one<{ root: string }>(c.q, "select coalesce(linked_to, id) root from customer where id = $1", [x.linkedTo]))?.root : null;
       if (x.linkedTo && !root) throw new RuleError(`There is no customer ${x.linkedTo}.`);
-      await guard(c, { what: "customer", name: x.name, customer: cid });
+      await guard(c, { what: "customer", name: x.name, customer: cid, kind: x.kind, born: x.born ?? null, address: x.address ?? null });
       await c.q.query("insert into customer (id, name, kind, tax_secret, tax_last4, born, address, phone, email, insider, linked_to, since) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
         [cid, x.name, x.kind, x.taxId ? hide(x.taxId) : null, x.taxId?.slice(-4) ?? null, x.born ?? null, x.address ?? null, x.phone ?? null, x.email ?? null, x.insider, root, c.day]);
       return { customer: cid };
@@ -35,6 +35,7 @@ export default area({ id: "accounts", commands: {
       const d = await getDeposit(c, x.deposit);
       if (d.customer === x.customer) throw new RuleError("This person is already the main owner.");
       if (!(await one(c.q, "select 1 from customer where id = $1", [x.customer]))) throw new RuleError(`There is no customer ${x.customer}.`);
+      await guard(c, { what: "open", customer: x.customer, product: d.product });
       await c.q.query("insert into deposit_owner values ($1,$2,$3) on conflict (deposit, customer) do update set role = excluded.role", [x.deposit, x.customer, x.role]);
       return { deposit: x.deposit };
     },

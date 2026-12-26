@@ -8,7 +8,8 @@ create table case_file (
   status text not null default 'open' check (status in ('open','cleared','blocked','closed')),
   decision text, reason text, decided_day date, decided_by text references staff,
   opened date not null, opened_by text references staff,
-  list_version int, entry_ent_num text, entry_name text, score double precision, amount bigint, command_key uuid references command
+  list_version int, entry_ent_num text, entry_name text, score double precision, amount bigint, command_key uuid references command,
+  scope_kind text, scope_value text
 );
 create index on case_file (kind, status);
 
@@ -49,6 +50,8 @@ create table blocked_property (
   case_id bigint not null references case_file, customer text, name text not null, amount bigint not null default 0,
   blocked_day date not null, report_due date not null, reported_day date, reported_by text references staff, note text
 );
+-- The yearly report of property held on June 30, due September 30.
+create table blocked_annual (year int primary key, due_day date not null, sent_day date, sent_by text references staff, note text);
 
 create table crime_setting (key text primary key, value jsonb not null);
 
@@ -70,10 +73,11 @@ create table ctr (
   id bigint generated always as identity primary key,
   day date not null, customer text not null, due_day date not null,
   conductor text, id_type text, id_secret text, id_last4 text, on_behalf text,
-  status text not null default 'open' check (status in ('open','filed')),
-  filed_day date, filed_by text references staff, keep_until date,
-  unique (day, customer)
+  status text not null default 'open' check (status in ('open','filed','dismissed')),
+  dismissed_day date, dismissed_by text references staff, dismiss_reason text,
+  filed_day date, filed_by text references staff, keep_until date
 );
+create index on ctr (day, customer);
 -- Customers whose cash we do not report, with a review at least once a year.
 create table exempt (
   customer text primary key, reason text not null, since date not null, reviewed date not null, next_review date not null,

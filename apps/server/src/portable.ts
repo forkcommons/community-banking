@@ -30,7 +30,7 @@ const turn = (table: string, row: string, out: boolean): string => {
 };
 const SEQUENCES = ["customer_no", "deposit_no", "loan_no", "bought_no", "entry_id_seq", "log_id_seq", "hold_id_seq", "transfer_id_seq", "ach_file_id_seq", "notice_out_seq_seq", ...AREAS.flatMap((a) => a.sequences ?? [])];
 /** `tx` belongs to one database only. Passwords do not leave. */
-const columns = async (q: Q, table: string): Promise<string[]> => (await many<{ c: string }>(q, "select column_name c from information_schema.columns where table_schema = 'public' and table_name = $1 and not (table_name = 'entry' and column_name = 'tx') and not (table_name = 'staff' and column_name in ('password','totp','totp_step','failed','locked_until')) order by ordinal_position", [table])).map((r) => r.c);
+const columns = async (q: Q, table: string): Promise<string[]> => (await many<{ c: string }>(q, "select column_name c from information_schema.columns where table_schema = 'public' and table_name = $1 and not (table_name = 'entry' and column_name = 'tx') and not (table_name = 'command' and column_name = 'work_input') and not (table_name = 'staff' and column_name in ('password','totp','totp_step','failed','locked_until')) order by ordinal_position", [table])).map((r) => r.c);
 
 export async function* exportAll(pool: pg.Pool): AsyncGenerator<string> {
   const q = await pool.connect();

@@ -29,11 +29,18 @@ export function jaroWinkler(a: string, b: string): number {
   return jaro + p * 0.1 * (1 - jaro);
 }
 
-const tokenScore = (wa: readonly string[], wb: readonly string[]): number => {
-  let total = 0, n = 0;
-  for (const x of wa) { let best = 0; for (const y of wb) best = Math.max(best, jaroWinkler(x, y)); total += best; n++; }
-  for (const y of wb) { let best = 0; for (const x of wa) best = Math.max(best, jaroWinkler(x, y)); total += best; n++; }
-  return n ? total / n : 0;
+/** Compares the shorter name with the longer one word by word, so that extra middle names do not lower the score. */
+const tokenScore = (wa: readonly string[], wb: readonly string[], min = 0): number => {
+  if (!wa.length || !wb.length) return 0;
+  const [short, long] = wa.length <= wb.length ? [wa, wb] : [wb, wa];
+  let total = 0;
+  for (let i = 0; i < short.length; i++) {
+    let best = 0;
+    for (const y of long) { const s = jaroWinkler(short[i]!, y); if (s > best) best = s; }
+    total += best;
+    if (min > 0 && (total + (short.length - 1 - i)) / short.length < min) return 0;
+  }
+  return total / short.length;
 };
 
 /** Score of two names, from 0 to 1. Equal normal forms give 1. */
@@ -112,8 +119,7 @@ export class NameMatcher {
     let best: { entry: SdnEntry; score: number } | null = null;
     for (const i of cand) {
       const x = this.list[i]!;
-      if (Math.abs(x.norm.length - norm.length) > 8 && x.tokens.length !== tokens.length) continue;
-      const score = tokenScore(tokens, x.tokens);
+      const score = tokenScore(tokens, x.tokens, threshold);
       if (score >= threshold && (!best || score > best.score)) best = { entry: x.e, score };
     }
     return best;
