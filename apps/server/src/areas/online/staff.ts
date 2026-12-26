@@ -3,7 +3,7 @@ import { readCsv, RuleError, usd } from "@cb/engine";
 import type { Day } from "@cb/engine";
 import { z } from "zod";
 import { many, one } from "../../db.ts";
-import { def, id, longText, money, TELLERS, text } from "../../define.ts";
+import { date, def, id, longText, money, TELLERS, text } from "../../define.ts";
 import type { Role } from "../../define.ts";
 import type { Ctx } from "../../ledger.ts";
 import type { Q } from "../../db.ts";
@@ -14,7 +14,7 @@ import { depositByPicture } from "../checks.ts";
 import { clearTries, sendCode } from "./auth.ts";
 import { applyCommands } from "./apply.ts";
 import { commandOf, notify, userRow, watchers } from "./core.ts";
-import { closeUser, newUser } from "./act.ts";
+import { closeUser, newUser, personFor } from "./act.ts";
 
 const HELP: Role[] = [...new Set<Role>([...TELLERS, "operations"])];
 const userId = z.string().regex(/^U-\d{5,8}$/, "An online customer number looks like U-00001.");
@@ -38,10 +38,16 @@ export async function listWords(q: Q, request: number, sha: string): Promise<str
   return `${r.what}, ${usd(r.amount)} in all: ${lines.join("; ")}. ${r.made} made it and ${r.yes ?? "nobody yet"} of the business said yes.`;
 }
 
+/** What the bank reads before it says yes to a person of a business. */
+export async function personWords(q: Q, user: string): Promise<string> {
+  const u = await one<{ name: string; born: string | null; customer: string | null; business: string }>(q, "select p.name, p.born, p.customer, b.name business from online_user u join online_person p on p.id = u.person join customer b on b.id = u.customer where u.id = $1", [user]);
+  return u ? `${u.name}, born ${u.born ?? "not given"}${u.customer ? `, customer ${u.customer}` : ", not a customer"}, is to say yes to payments or sign for ${u.business}.` : "There is no such person.";
+}
+
 export const staffCommands = {
   ...applyCommands,
   "online.invite": def({
-    title: "Give a customer online banking", who: HELP, input: z.strictObject({ customer: id, name: text.optional() }),
+    title: "Give a customer online banking", who: HELP, input: z.strictObject({ customer: id, name: text.optional(), born: date.optional(), person: id.optional() }),
     second: () => "Online banking opens a way to the money. It needs a second person.",
     run: async (c, x) => {
       const who = await one<{ name: string; kind: string; phone: string | null }>(c.q, "select name, kind, phone from customer where id = $1", [x.customer]);
@@ -50,7 +56,11 @@ export const staffCommands = {
       await mustKnow(c, x.customer);
       const role = who.kind === "person" ? "person" : "owner", name = x.name ?? who.name;
       if (await one(c.q, "select 1 from online_user where customer = $1 and role = $2 and status <> 'closed'", [x.customer, role])) throw new RuleError("This customer has online banking already. Send a new code if it was lost.");
+      // For a business, the bank writes down which person the owner's sign-in belongs to.
+      const person = role === "owner" ? await personFor(c.q, { name, born: x.born, customer: x.person }) : null;
+      if (role === "owner" && person === null) throw new RuleError("Give the name of the person who signs in, with the day of birth or the customer number.");
       const user = await newUser(c.q, x.customer, name, role, who.phone, c.staff === "online" ? "online" : c.staff);
+      if (person !== null) await c.q.query("update online_user set person = $2, checked = true where id = $1", [user, person]);
       await sendCode(c, user);
       return { user, customer: x.customer };
     },
@@ -109,6 +119,15 @@ export const staffCommands = {
       await c.q.query('insert into online_deposit (check_item, "user", hold, later, day) values ($1,$2,$3,$4,$5)', [made.check, user, hold, JSON.stringify(later), c.day]);
       await notify(c.q, user, "Your check arrived", `We received your check for ${usd(x.amount)}. The money is yours to use after we looked at the pictures.`);
       return { check: made.check, free: made.free };
+    },
+  }),
+  "my.approver": def({
+    title: "A person of a business who may say yes or sign, from online banking", who: [], yes: HELP, input: z.strictObject({ user: userId }), second: () => "A new person who may say yes to payments needs a yes by the bank.",
+    run: async (c, x) => {
+      const u = await need(c, x.user);
+      await c.q.query("update online_user set checked = true where id = $1", [u.id]);
+      await notify(c.q, u.id, "The bank said yes", "You may now do what your business gave you.");
+      return { user: u.id };
     },
   }),
   "my.batch": def({

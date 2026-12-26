@@ -6,7 +6,7 @@ import { deflateSync, crc32 } from "node:zlib";
 import { many, one, tx } from "../../db.ts";
 import type { PracticeKit } from "../../registry.ts";
 import { hashPassword, sha256 } from "../../secrets.ts";
-import { ACTIONS, newUser } from "./act.ts";
+import { ACTIONS, newUser, personFor } from "./act.ts";
 import type { Action } from "./act.ts";
 import { consentPaper } from "./alerts.ts";
 import { applyFor, signWords } from "./apply.ts";
@@ -32,7 +32,8 @@ async function does(k: PracticeKit, u: User, name: keyof typeof ACTIONS, input: 
 }
 const make = (k: PracticeKit, customer: string, name: string, role: User["role"], login_: string): Promise<string> => tx(k.b.pool, async (q) => {
   const id = await newUser(q, customer, name, role, "303-555-0142");
-  await q.query("update online_user set status = 'active', login = $2, password = $3 where id = $1", [id, login_, hashPassword(sha256(`${k.b.id}-${login_}-practice`))]);
+  const person = role === "person" ? null : await personFor(q, { name, born: role === "owner" ? "1975-04-04" : "1991-09-09" });
+  await q.query("update online_user set status = 'active', login = $2, password = $3, person = $4, checked = true where id = $1", [id, login_, hashPassword(sha256(`${k.b.id}-${login_}-practice`)), person]);
   return id;
 });
 const accounts = (k: PracticeKit, customer: string): Promise<{ id: string; number: string; free: Cents }[]> => many(k.b.pool,

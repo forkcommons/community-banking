@@ -142,7 +142,7 @@ export async function requests(b: Bank, u: User): Promise<object> {
        from online_request r join online_user m on m.id = r."user" left join command c on c.key = r.command where r.customer = $1 and r.account = any($2) order by r.state <> 'waiting', r.id desc limit 40`, [u.customer, ids, u.id]))
       .map((r) => ({ id: r.id, what: r.what, amount: r.amount, account: r.account, day: r.day, who: r.who,
         state: r.state === "waiting" ? "Waiting for a second person" : r.state === "declined" ? "Not paid" : r.result === "waiting" ? "Waiting for the bank" : r.result === "done" ? "Paid" : "Not paid",
-        canYes: r.state === "waiting" && r.user !== u.id && (u.role === "owner" || r.approve), canNo: r.state === "waiting" && (r.user === u.id || u.role === "owner" || r.approve) })),
+        canYes: r.state === "waiting" && r.user !== u.id && (u.role === "owner" || (r.approve && u.checked)), canNo: r.state === "waiting" && (r.user === u.id || u.role === "owner" || r.approve) })),
   };
 }
 export async function users(b: Bank, u: User): Promise<object> {

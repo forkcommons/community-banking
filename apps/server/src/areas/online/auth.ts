@@ -54,7 +54,7 @@ export async function enter(b: Bank, r: FastifyRequest, reply: FastifyReply, u: 
   await b.pool.query("delete from online_session where expires < now()");
   await b.pool.query(`insert into online_session (token_hash, "user", expires) values ($1, $2, now() + interval '${IDLE}')`, [sha256(t), u.id]);
   const old = cookies(r, `cbdev_${b.id}`), known = old && await one(b.pool, 'select 1 from online_device where "user" = $1 and hash = $2', [u.id, sha256(old)]);
-  const device = old && /^[\w-]{32}$/.test(old) ? old : randomBytes(24).toString("base64url");
+  const device = known ? old! : randomBytes(24).toString("base64url");
   const set = [cookie(b, `cbmy_${b.id}`, t, 7200, secure), cookie(b, `cbdev_${b.id}`, device, 31_536_000, secure)];
   reply.header("set-cookie", set);
   const first = !(await one(b.pool, 'select 1 from online_device where "user" = $1', [u.id]));
