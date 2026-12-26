@@ -167,7 +167,8 @@ export class Practice {
     const r = await this.act(b, "demo-lender", "loan.ask", { customer: who.customer, purpose: kind === "cu" ? "Car" : "Business", amount: kind === "cu" ? d.int(800_000, 4_000_000) : d.int(3_000_000, 30_000_000), rate: (PLANS[kind].loanRate + d.next()).toFixed(2), count: kind === "cu" ? 60 : 120, dueDay: d.int(1, 28), fee: kind === "cu" ? 0 : 25_000 });
     const loan = r!["loan"];
     if (!(await this.act(b, "demo-manager", "loan.decide", { loan, yes: true }, false))) return;
-    await this.act(b, "demo-lender", "loan.fund", { loan, to: who.id });
+    // A bank that pays out in cash can run short in its vault. Then the loan waits.
+    if (!(await this.act(b, "demo-lender", "loan.fund", { loan, to: who.id }, who.id !== "cash"))) return;
     if (who.id !== "cash") await this.act(b, "demo-teller", "loan.autopay", { loan, deposit: who.id });
   }
   /** A file from other banks: pay for workers, bills, one wrong number, and now and then a transfer that came back. */
