@@ -493,10 +493,10 @@ test("HMDA: a home loan that got new terms is in the file once, with the value o
 });
 /** Gives each paper when its time comes: the estimate, seven days, the yes, the closing paper, three days, the money. */
 const payOut = async (b: Bank, l: string, to: string): Promise<void> => {
-  const give = async (): Promise<void> => { for (const p of await many<{ id: number }>(b.pool, "select id from letter where about = $1 and sent is null order by id", [l])) await act(b, "lender", "papers.give", { letter: p.id, way: "window" }); };
-  await give(); await until(b, specificDays(await dayOf(b), 7));
+  const give = async (kind: string): Promise<void> => { await ok(b, "lender", "papers.give", { letter: (await one<{ id: number }>(b.pool, "select id from letter where about = $1 and kind = $2 order by id desc limit 1", [l, kind]))!.id, way: "window" }); };
+  await give("loan-estimate"); await until(b, specificDays(await dayOf(b), 7));
   await ok(b, "boss", "loan.decide", { loan: l, yes: true });
-  await give(); await until(b, specificDays(await dayOf(b), 3));
+  await give("closing-disclosure"); await until(b, specificDays(await dayOf(b), 3));
   await ok(b, "lender", "papers.sign", { loan: l });
   await ok(b, "lender", "loan.fund", { loan: l, to });
 };
