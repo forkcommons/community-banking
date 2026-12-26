@@ -169,7 +169,7 @@ function Parent({ id }: { id: string }): ReactNode {
     <p className="note">A top-tier holding company files FR Y-10 within 30 calendar days after one of these events. The list is from the FR Y-10 instructions.</p>
     <Table heads={["Event", "What happened", "Day", "Due", "Days left", "State", ""]} rows={d.events.map((e) => [e.label, e.name + (e.note ? ` (${e.note})` : ""), date(e.day), date(e.due), e.filed ? "" : e.daysLeft, EV_STATE[e.state] ?? e.state, e.filed ? `${e.filed_by ?? "someone"} sent it ${date(e.filed)}` : <Act key={e.id} type="parent.filed" title={`Mark event ${e.id} as sent`} fixed={{ event: e.id }} fields={[]} button="Mark as sent" />])} />
     <Act type="parent.event" title="Record a change in the owner company" fields={[{ name: "kind", label: "Kind of change", kind: "choice", options: d.eventKinds }, { name: "name", label: "What happened" }, { name: "day", label: "Day", kind: "date", value: d.day }, { name: "note", label: "Note", optional: true }]} />
-    {d.cityBank || !d.papers ? null : <>
+    {d.cityBank ? null : <>
       <h2>A paper of each form to print (draft)</h2>
       <p className="note">Each paper lists every item of the form in the order of the form. The program fills what it knows; staff type the rest. A paper for a period that has ended uses the books of its last day.</p>
       <p>Period: {d.periods.map((p) => <span key={p}>{" "}<Link page="parent" id={p}>{date(p)}</Link></span>)}</p>

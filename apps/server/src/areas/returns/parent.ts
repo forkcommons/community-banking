@@ -212,7 +212,7 @@ export async function parentRead(q: Q, bank: Bank, day: Day, want?: string): Pro
   if (cityBank) return {
     day, owner, example, cityBank, ownerKind: "This bank is owned by the city directly. It has no holding company, so it has neither FR Y-6 nor FR Y-9SP and no FR Y-10 structure reports.",
     assets, equity, income, underLimit, limit, needsAudit, audit, overdue: 0, forms: [], numbers: [], notHeld: ["A city-owned bank has no holding company forms (FR Y-6, FR Y-9SP or FR Y-10)."],
-    papers: null, parentFields: null, periods: [], events: [], eventKinds: EVENT_KINDS, source: PARENT_SOURCE
+    papers: Object.fromEntries((["Y-6", "Y-9SP", "Y-10"] as const).map((f) => [f, { title: FORMS_DATA.forms[f].title, period: "", draft: DRAFT, basis: "", rows: [], checks: [] }])), parentFields: null, periods: [], events: [], eventKinds: EVENT_KINDS, source: PARENT_SOURCE
   };
   // Period ends that have passed since the books began, and the next one that is due.
   const first = (await one<{ d: Day | null }>(q, "select min(day) d from day_balance"))?.d ?? null;

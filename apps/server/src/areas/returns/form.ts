@@ -11,7 +11,7 @@ import type { Totals } from "../../ledger.ts";
 
 export type FormId = "051" | "5300";
 export type Unit = "cents" | "percent" | "count" | "yesno" | "text" | "date";
-export interface LineDef { code: string; line: string; name: string; how: string | null; report?: "zero"; why?: string; zeroRule?: string; unit?: Unit; note?: string; /** Lines a person types that this worked line must not count again. */ less?: string[] }
+export interface LineDef { code: string; line: string; name: string; how: string | null; report?: "zero"; why?: string; zeroRule?: string; unit?: Unit; note?: string; /** Lines a person types that this worked line must not count again. */ less?: string[]; /** A typed line that is 0 by itself while the books have none of the money it splits. */ zeroIf?: string }
 export interface ScheduleDef { id: string; name: string; lines: LineDef[] }
 export interface ValidityCheck { id: string; kind: "sum" | "formula" | "equal" | "lte"; schedule: string; total?: string; left?: string; right?: string; parts?: string[]; expression?: string; text: string; source: string }
 export interface FormDef { form: FormId; title: string; source: string; note: string; schedules: ScheduleDef[]; validityChecks?: ValidityCheck[]; sendFormat?: { accepted: string; public: string; missing: string } }
@@ -121,6 +121,7 @@ class Calc {
 
 const r4 = (x: number): number => Math.round(x * 10000) / 10000;
 const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
+  governmentDeposits: (c) => c.depositWhere((d) => d.kind === "government"),
   // Balance sheet (the books at the end of the report day)
   cashAndCoin: (c) => c.sum(["1000", "1006"]),
   interestBearingAtBanks: (c) => c.sum(["1005", "1008"]),
@@ -707,7 +708,11 @@ export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, peri
   const typed = await loadTyped(q, form, period);
   for (const s of def.schedules) for (const l of s.lines) {
     const unit = l.unit ?? "cents", base = { code: l.code, schedule: s.id, line: l.line, name: l.name, how: l.how, unit, ...(l.note ? { note: l.note } : {}), ...(l.zeroRule ? { zeroRule: l.zeroRule } : {}) };
-    if (l.how === "typed") { lines.push(typedLine(base, typed.get(l.code))); continue; }
+    if (l.how === "typed") {
+      if (l.zeroIf && !typed.get(l.code) && (await F[l.zeroIf]!(c)) === 0) lines.push({ ...base, why: "the books have no government deposits", state: "filled", value: 0 });
+      else lines.push(typedLine(base, typed.get(l.code)));
+      continue;
+    }
     if (l.how === null) {
       if (l.report === "zero") lines.push({ ...base, why: l.why ?? "we do not do this", state: "zero", value: 0 });
       else lines.push({ ...base, why: l.why ?? "we do not have this", state: "unknown", value: null });

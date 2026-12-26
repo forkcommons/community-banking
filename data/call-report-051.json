@@ -3096,14 +3096,16 @@
      "line": "RC-13 2 column A",
      "name": "TOTAL TRANSACTION ACCOUNTS - DEPOSITS OF U.S. GOVERNMENT",
      "how": "typed",
-     "unit": "cents"
+     "unit": "cents",
+     "zeroIf": "governmentDeposits"
     },
     {
      "code": "RCON 2520",
      "line": "RC-13 2 column C",
      "name": "TOTAL NONTRANSACTION ACCOUNTS OF UNITED STATES GOVERNMENT",
      "how": "typed",
-     "unit": "cents"
+     "unit": "cents",
+     "zeroIf": "governmentDeposits"
     },
     {
      "code": "RCON 2203",

@@ -10,7 +10,7 @@ import { buildServer } from "../src/server.ts";
 import { buildReport, checksFor, loadDefs } from "../src/areas/returns/form.ts";
 import { irisFile } from "../src/areas/letters/tax.ts";
 import { hmdaReport } from "../src/areas/origination/hmda.ts";
-import { parentRead } from "../src/areas/returns/parent.ts";
+import { PARENT_FIELDS, parentRead } from "../src/areas/returns/parent.ts";
 import { militaryOf, specificDays } from "../src/areas/origination/math.ts";
 import { act, answer, bank, clean, customer, dayOf, ok, open, refused, until } from "./helpers.ts";
 
@@ -182,30 +182,31 @@ test("N7: owner company forms are filled from the program and staff fields, with
   const b = await bank("resta_parent", "npo", "2026-12-26");
   b.cfg.owner = "Larkspur Test Owner (made up)";
   try {
+    const field = (form: "Y-9SP" | "Y-10", code: string): string => PARENT_FIELDS[form].find((f) => f.code === code)!.name;
     await refused(b, "office", "parent.fill", { form: "Y-9SP", period: "2026-12-31", values: { notAField: "x" } }, /not a field/);
-    await ok(b, "office", "parent.fill", { form: "Y-9SP", period: "2026-12-31", values: { deposits: "1000000", dividendsPaid: "25000" } });
-    await ok(b, "office", "parent.fill", { form: "Y-9SP", period: "2026-12-31", values: { otherNote: "No nonbank subsidiaries." } });
+    await ok(b, "office", "parent.fill", { form: "Y-9SP", period: "2026-12-31", values: { [field("Y-9SP", "BHSP 0508")]: "1000", [field("Y-9SP", "BHSP 3158")]: "25" } });
+    await ok(b, "office", "parent.fill", { form: "Y-9SP", period: "2026-12-31", values: { [field("Y-9SP", "BHSP C490")]: "A made-up officer" } });
     const ev = await ok<{ event: number }>(b, "office", "parent.event", { kind: "domestic-branch", name: "Moved the main office", day: "2026-12-26" });
-    type P = { papers: Record<"Y-6" | "Y-9SP" | "Y-10", { title: string; period: string; draft: string; rows: { label: string; value: string; source: string }[] }> };
+    type P = { papers: Record<"Y-6" | "Y-9SP" | "Y-10", { title: string; period: string; draft: string; rows: { name?: string; code?: string; label: string; value: string; source: string }[] }> };
     const p = await parentRead(b.pool, b, await dayOf(b)) as unknown as P;
     assert.match(p.papers["Y-6"].title, /FR Y-6/); assert.match(p.papers["Y-6"].draft, /DRAFT/);
-    assert.ok(p.papers["Y-6"].rows.some((r) => r.label === "Top-tier holding company" && r.value === "Larkspur Test Owner (made up)" && r.source === "from the program"));
+    assert.ok(p.papers["Y-6"].rows.some((r) => r.code === "RSSD 9017" && r.value === "Larkspur Test Owner (made up)" && r.source === "from the program"));
     const y9 = p.papers["Y-9SP"]; assert.equal(y9.period, "2026-12-31");
-    assert.ok(y9.rows.some((r) => r.label.includes("Investment in bank subsidiary") && r.source === "from the program"));
-    assert.ok(y9.rows.some((r) => r.label.includes("Deposits (item 6)") && r.value === "1000000" && r.source === "typed by staff"));
-    assert.ok(y9.rows.some((r) => r.label.includes("Dividends paid to the company's own owners") && r.value === "25000" && r.source === "typed by staff"));
-    assert.ok(y9.rows.some((r) => r.label.includes("Other items") && r.value === "No nonbank subsidiaries." && r.source === "typed by staff"));
-    assert.ok(p.papers["Y-10"].rows.some((r) => r.label.startsWith(`Event ${ev.event}`) && r.source === "from the program"));
+    const has = (code: string, value: string): boolean => y9.rows.some((r) => r.code === code && r.value === value && r.source === "typed by staff");
+    assert.ok(y9.rows.some((r) => r.code === "BHSP 3239" && r.source === "from the program"));
+    assert.ok(has("BHSP 0508", "1000") && has("BHSP 3158", "25") && has("BHSP C490", "A made-up officer"));
+    assert.ok(p.papers["Y-10"].rows.some((r) => r.label.startsWith(`Recorded event ${ev.event}`) && r.source === "from the program"));
     assert.match(p.papers["Y-10"].title, /FR Y-10/); assert.match(p.papers["Y-10"].draft, /DRAFT/);
-    await ok(b, "office", "parent.fill", { form: "Y-10", period: "2026", values: { company: "Larkspur Test Owner (made up), RSSD 123456" } });
+    const address = field("Y-10", "SCCP 9028");
+    await ok(b, "office", "parent.fill", { form: "Y-10", period: "2026", values: { [address]: "12 Made Up Street" } });
     const p2 = await parentRead(b.pool, b, await dayOf(b)) as unknown as P;
-    assert.ok(p2.papers["Y-10"].rows.some((r) => r.label.includes("Company name") && r.value.includes("RSSD 123456") && r.source === "typed by staff"));
+    assert.ok(p2.papers["Y-10"].rows.some((r) => r.name === address && r.value === "12 Made Up Street" && r.source === "typed by staff"));
     assert.equal(p2.papers["Y-10"].period, "2026", "Y-10 values are kept for each year");
-    // The form on the page sends every field, so that a typed value can be taken out again.
-    assert.match(readFileSync("apps/web/src/areas/returns.tsx", "utf8"), /d\.parentFields\[f\]\.map\(\(x\) => \[x\.name, ""\]\)/);
-    await ok(b, "office", "parent.fill", { form: "Y-10", period: "2026", values: { company: "" } });
+    // A typed value can be taken out again, on the server and on the page.
+    assert.match(readFileSync("apps/web/src/areas/returns.tsx", "utf8"), /button="Clear the item"/);
+    await ok(b, "office", "parent.fill", { form: "Y-10", period: "2026", values: { [address]: "" } });
     const p3 = await parentRead(b.pool, b, await dayOf(b)) as unknown as P;
-    assert.ok(p3.papers["Y-10"].rows.some((r) => r.label.includes("Company name") && r.source === "not filled"));
+    assert.ok(p3.papers["Y-10"].rows.some((r) => r.name === address && r.source === "not filled"));
     const p4 = await parentRead(b.pool, b, "2027-01-04") as unknown as P;
     assert.equal(p4.papers["Y-10"].period, "2027");
     await clean(b);
