@@ -10,6 +10,8 @@ import type { BoughtRow } from "../loans.ts";
 import type { Ctx } from "../ledger.ts";
 import { loadRules, many, one } from "../db.ts";
 import { area, AREAS, guard } from "../registry.ts";
+import { mustKeepCap } from "./origination/core.ts";
+import { giveBackSecond } from "./products/money.ts";
 import { boardAmount, boardSaidYes, boughtTotal, committee, isInsider, needsBoard, noteChange, otherOwner, overToday } from "../limits.ts";
 import { usd } from "../work.ts";
 import { windowReceipt } from "./cash/helpers.ts";
@@ -137,6 +139,7 @@ export default area({ id: "lending", commands: {
       const rules = await loadRules(c.q, c.bank.cfg.kind), top = ruleOn(rules, "top-rate", c.bank.cfg.kind, c.day);
       if (top && Number(x.rate) > Number(top.value)) throw new RuleError(`The law does not allow this. The highest rate is ${top.value}%.`);
       const l = await getLoan(c, x.loan);
+      await mustKeepCap(c, l.id, x.rate);
       if (await isInsider(c, l.customer)) {
         // The new rate must pass the same test as the first one.
         const terms = (await testLoan(c, { customer: l.customer, ownPart: 0, rate: x.rate, id: l.id })).filter((f) => f.id === "insider-terms");
@@ -147,7 +150,7 @@ export default area({ id: "lending", commands: {
       return change(c, x.loan, { type: "rate", day: c.day, rate: x.rate }, `New rate ${x.rate}%`);
     },
   }),
-  "loan.waive": def({ title: "Take off a late fee", who: LENDERS, input: z.strictObject({ loan: id, amount: money }), second: (c, x) => overToday(c, "waive", x.amount, "in late fees taken off"), run: (c, x) => change(c, x.loan, { type: "waive", day: c.day, amount: x.amount }, "Late fee taken off") }),
+  "loan.waive": def({ title: "Take off a late fee", who: LENDERS, input: z.strictObject({ loan: id, amount: money }), second: async (c, x) => (await giveBackSecond(c, x.amount)) ?? overToday(c, "waive", x.amount, "in late fees taken off"), run: (c, x) => change(c, x.loan, { type: "waive", day: c.day, amount: x.amount }, "Late fee taken off") }),
   "loan.resume": def({ title: "Count interest again", who: LENDERS, input: z.strictObject({ loan: id }), second: () => "This needs a second person.", run: (c, x) => change(c, x.loan, { type: "resume", day: c.day }, "Interest counts as income again") }),
   "loan.lose": def({ title: "Write off a loan", who: LENDERS, input: z.strictObject({ loan: id, why: text }), second: () => "A write-off needs a second person.", run: (c, x) => change(c, x.loan, { type: "lose", day: c.day }, "Loan written off") }),
   "loan.autopay": def({

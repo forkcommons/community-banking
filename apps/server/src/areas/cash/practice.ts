@@ -82,6 +82,7 @@ export default {
       await q.query("insert into staff_branch (staff, branch) values ($1,$2) on conflict (staff) do update set branch = excluded.branch", [staff, branch]);
     }
     await q.query(`insert into customer_branch (customer, branch) select id, case when $1 and mod(abs(hashtext(id)), 2) = 1 then 'BR-02' else 'BR-01' end from customer on conflict (customer) do nothing`, [!city]);
+    await q.query("insert into deposit_branch select d.id, b.branch from deposit d join customer_branch b on b.customer = d.customer on conflict (deposit) do nothing");
     for (const [name, cents] of [["vault_limit", 500_000_000], ["over_short_sign", 5000], ["drawer_limit", 10_000_000], ["box_late_fee", 2000]] as const)
       await k.act("demo-manager", "cash.setting", { name, cents });
     await k.act("demo-operations", "drawer.add", { teller: "demo-teller", branch: "BR-01", limit: 1_000_000_000 });

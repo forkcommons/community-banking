@@ -317,6 +317,23 @@ function explainFor(page: "window" | "cash" | "bank-checks" | "boxes", kind: Kin
   };
   return all[page];
 }
+interface BranchOf { customer: string | null; accounts: { id: string; name: string | null }[]; branches: { id: string; name: string }[] }
+/** The home branch on the customer page and on the account page, with a way to change it. */
+function HomeBranch({ id, of }: { id: string; of: "customer" | "account" }): ReactNode {
+  const { me } = useApp(), { data: d, error } = useBank<BranchOf>(`branch-of/${id}`);
+  if (!WHO.includes(me.role)) return null;
+  if (!d) return <Load error={error} />;
+  const options: [string, string][] = d.branches.map((b) => [b.id, b.name]);
+  return <>
+    <h2>Home branch</h2>
+    {of === "customer" ? <><p>This customer: <b>{d.customer ?? "not set"}</b></p>
+      <Table heads={["Account", "Home branch"]} rows={d.accounts.map((a) => [a.id, a.name ?? "not set"])} />
+      <Act type="branch.customer" title="Set the customer's home branch" fixed={{ customer: id }} fields={[{ name: "branch", label: "Branch", kind: "choice", options }]} /></>
+      : <><p>This account: <b>{d.accounts[0]?.name ?? "not set"}</b></p>
+        <Act type="branch.account" title="Change this account's home branch" fixed={{ deposit: id }} fields={[{ name: "branch", label: "Branch", kind: "choice", options }]} /></>}
+  </>;
+}
+
 const pages: AreaPage[] = [
   { id: "window", group: "Every day", name: "At the window", asks: "What did the teller just do for this customer?", who: WHO, explain: (k) => explainFor("window", k), view: ({ id }) => <Window id={id} /> },
   { id: "cash", group: "Money that moves", name: "Drawers and vault", asks: "Does the cash in each drawer and in the vault match the books?", who: WHO, explain: (k) => explainFor("cash", k), view: () => <Cash /> },
@@ -325,7 +342,10 @@ const pages: AreaPage[] = [
 ];
 export default webArea({
   id: "cash", pages,
+  customer: ({ id }) => <HomeBranch id={id} of="customer" />,
+  account: ({ id }) => <HomeBranch id={id} of="account" />,
   actions: {
+    "branch.account": "Set an account's home branch",
     "branch.add": "Add a branch", "branch.staff": "Put a staff member at a branch", "branch.customer": "Set a customer's home branch", "cash.setting": "Change a cash limit",
     "drawer.add": "Add a teller drawer", "drawer.open": "Open a drawer with a count", "drawer.close": "Close a drawer with a count",
     "vault.count": "Count the vault", "vault.confirm": "Confirm the vault count", "vault.move": "Move cash between the vault and a drawer",

@@ -77,7 +77,9 @@ create table complaint (
   id text primary key, customer text references customer, name text not null, day date not null, how text not null check (how in ('person','phone','writing','online','regulator')),
   about text not null check (about in ('account','loan','card','payment','fee','staff','other')), what text not null, owner text references staff,
   due date not null, longest date not null, longer_why text, fair boolean not null default false, fair_why text,
-  closed date, outcome text check (outcome in ('agreed','partly','not agreed')), answer text, made_by text references staff
+  closed date, outcome text check (outcome in ('agreed','partly','not agreed')), answer text, made_by text references staff,
+  -- The complaint note on the customer that this entry is about.
+  note bigint
 );
 create index on complaint (day);
 

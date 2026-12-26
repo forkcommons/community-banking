@@ -8,13 +8,16 @@ create index on task (area, about);
 -- A letter never changes after it is made. Only the day and the way that it went out are added.
 create table letter (
   id bigint generated always as identity primary key, customer text references customer, about text, kind text not null, title text not null, body text not null,
-  day date not null, made_by text references staff, sent date, way text check (way in ('mail','online','window')), check ((sent is null) = (way is null))
+  day date not null, made_by text references staff, sent date, way text check (way in ('mail','online','window')), check ((sent is null) = (way is null)),
+  keep_until date
 );
 create index on letter (customer);
 create index on letter (kind, about);
 create table document (
   id bigint generated always as identity primary key, customer text references customer, about text, name text not null, type text not null, size int not null check (size > 0),
-  sha256 text not null, data bytea not null, day date not null, keep_until date, made_by text references staff
+  sha256 text not null, data bytea not null, day date not null, keep_until date, made_by text references staff,
+  -- True when the program chose the keep-until day, not a person.
+  keep_auto boolean not null default false
 );
 create index on document (customer);
 create index on document (about);

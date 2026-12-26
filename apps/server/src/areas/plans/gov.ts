@@ -1,4 +1,5 @@
 // Government-backed loans: the promised part, the fees and the monthly report to the government.
+import { olderLoans } from "../origination/core.ts";
 import { add, addMonths, GL, isMonthEnd, maturity, nextDue, RuleError, ruleOn, usd as money } from "@cb/engine";
 import type { Cents, Day, Kind, LoanState, Rule } from "@cb/engine";
 import { z } from "zod";
@@ -33,7 +34,9 @@ export const govCommands: Commands = {
     input: z.strictObject({ loan: id, program: z.enum(["sba", "fsa"]), percent: rate, number: text, firstFee: z.number().int().min(0).max(1_000_000_000).default(0), yearly: rate.default("0") }),
     run: async (c, x) => {
       const l = await getLoan(c, x.loan), kind = c.bank.cfg.kind, rules = await loadRules(c.q, kind);
-      if (!["asked", "approved"].includes(l.status)) throw new RuleError("Put the promise on the loan before it is paid out.");
+      // After new terms the loan is paid out already. Its guarantee can be written again when an older loan of the chain had one.
+      const again = l.status === "active" && !!(await one(c.q, "select 1 from gov_loan where loan = any($1)", [await olderLoans(c.q, l.id)]));
+      if (!again && !["asked", "approved"].includes(l.status)) throw new RuleError("Put the promise on the loan before it is paid out.");
       if (l.weights.length > 1) throw new RuleError("A shared loan cannot have a government promise here.");
       if (x.program === "sba") {
         if (!/^\d{10}$/.test(x.number)) throw new RuleError("The SBA number of a loan has 10 digits.");
@@ -54,6 +57,7 @@ export const govCommands: Commands = {
       if (Number(x.percent) <= 0) throw new RuleError("The promised part must be more than zero.");
       await c.q.query("insert into gov_loan (loan, program, percent, number, first_fee, yearly) values ($1,$2,$3,$4,$5,$6) on conflict (loan) do update set program = excluded.program, percent = excluded.percent, number = excluded.number, first_fee = excluded.first_fee, yearly = excluded.yearly",
         [x.loan, x.program, x.percent, x.number, x.firstFee, x.yearly]);
+      await finishTask(c, "plans", `${x.loan}-guarantee`);
       return { loan: x.loan };
     },
   }),

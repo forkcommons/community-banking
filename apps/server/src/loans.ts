@@ -1,4 +1,5 @@
 // Moves a loan in the database: the engine works out the new state, and the ledger gets the difference.
+import { keepCapAfterUndo } from "./areas/origination/core.ts";
 import { add, addDays, addMonths, advance, apply, checkLoan, daysLate, loanPosting, parts, partPosting, replay, RuleError, split, GL } from "@cb/engine";
 import type { Cents, Day, Finding, LoanEvent, LoanState, LoanTerms, Part, Plan } from "@cb/engine";
 import { balance, cashOf, getDeposit, post, totals, trial } from "./ledger.ts";
@@ -116,6 +117,7 @@ export async function undoEvent(c: Ctx, loan: string, n: number): Promise<number
   const acct = e.cash === null ? GL.cash : e.cash.startsWith("A-") ? e.cash : openDrawer ? e.cash : e.cash === "cash" || /^(1000|[TM]-)/.test(e.cash) ? await cashOf(c) : e.cash;
   const entry = await moveLoan(c, l, next, acct, { kind: "loan-undo", memo: `Undo of ${e.type === "pay" ? "the payment" : "the change"} on ${e.day}, loan ${loan}` });
   await addEvent(c, loan, { type: "undo", day: c.day }, e.cash, entry, n);
+  await keepCapAfterUndo(c, loan);
   return entry;
 }
 export const advanceLoan = (l: LoanRow, to: Day): LoanState => advance(l.terms, l.state!, to);
