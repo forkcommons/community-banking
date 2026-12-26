@@ -69,8 +69,8 @@ export const practice = {
     // From now on a new account needs the identity check. Practice banks have this rule on.
     await k.b.pool.query("insert into setting values ('identity-check', 'true') on conflict (key) do update set value = excluded.value");
     if (k.b.cfg.kind === "city") return;
-    // The notice letter about the protected benefit money waits to be sent.
-    const pa = await one<{ id: string }>(k.b.pool, "select d.id from deposit d join customer c on c.id = d.customer where c.name = 'Wren Dunmore' and d.status = 'open' order by d.id limit 1");
+    // The notice letter about the protected benefit money waits to be sent. Names repeat, so the tax number is asked too.
+    const pa = await one<{ id: string }>(k.b.pool, "select d.id from deposit d join customer c on c.id = d.customer where c.name = 'Wren Dunmore' and c.tax_last4 = '0001' and d.status = 'open' order by d.id limit 1");
     if (pa) await k.act("demo-operations", "order.levy", { deposit: pa.id, kind: "court-levy", amount: 500_000, source: "Alder County Court", reference: "CV-0142" });
     await k.act("demo-teller", "customer.add", { name: "Quinn Eastwick", kind: "person", taxId: "900700001", born: "1998-03-08", address: "7 Made Up Street" });
     const bad = (await k.act("demo-teller", "customer.add", { name: "Victor Underhay", kind: "person", taxId: "900700007", born: "1987-11-30", address: "8 Made Up Street" }))!["customer"] as string;
