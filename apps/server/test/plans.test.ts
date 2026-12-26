@@ -255,12 +255,12 @@ test("autopay and an incoming transfer use an overdraft line, and a block never 
     const inside = await make("Block In", "in"), outside = await make("Block Out", "out"), covered = await make("Covered");
     await until(x, "2026-11-02");
     const lineState = async (id: string): Promise<{ principal: number }> => (await q<{ s: { principal: number } }>(x, "select state s from credit_line where id = $1", [id])).s;
-    assert.equal((await state(x, inside.l)).owed[0]!.paid, 0, "a block on money in skips the automatic payment");
+    assert.equal((await state(x, inside.l)).owed[0]!.paid, 0, "a block on money in stops the line, so there is not enough money");
     assert.equal((await state(x, outside.l)).owed[0]!.paid, 0, "a block on money out skips the automatic payment");
     assert.ok((await state(x, covered.l)).owed[0]!.paid > 0, "the overdraft line covers the automatic payment");
     assert.equal((await lineState(inside.od)).principal, 0); assert.equal((await lineState(outside.od)).principal, 0);
     assert.ok((await lineState(covered.od)).principal > 0);
-    assert.equal((await q<{ n: number }>(x, "select count(*) n from task where area = 'lending' and text like 'Automatic payment%' and done is null")).n, 2, "the close notes why it skipped");
+    assert.equal((await q<{ n: number }>(x, "select count(*) n from task where area = 'lending' and text like 'Automatic payment%' and done is null")).n, 1, "the close notes the block on money out");
     const achWho = await customer(x, "Ach Block", "business"), achAcct = await open(x, achWho, "checking", 10_000);
     const aod = (await ok<{ line: string }>(x, "lender", "line.ask", { customer: achWho, kind: "overdraft", purpose: "Cover", limit: 300_000, rate: "14", months: 24, deposit: achAcct })).line;
     await ok(x, "boss", "line.decide", { line: aod, yes: true });
@@ -276,9 +276,9 @@ test("autopay and an incoming transfer use an overdraft line, and a block never 
       { code: 22, routing: x.cfg.routing, account: await num(goodAcct), amount: 5_000, id: "2", name: "Good", trace: `${far.slice(0, 8)}0000002` },
       { code: 27, routing: x.cfg.routing, account: await num(payAcct), amount: 25_000, id: "3", name: "Cover", trace: `${far.slice(0, 8)}0000003` },
     ] }] });
-    const r = await ok<{ file: number; posted: number; sentBack: number }>(x, "office", "ach.receive", { content });
-    assert.equal(r.posted, 2); assert.equal(r.sentBack, 1);
-    assert.equal((await q<{ result: string }>(x, "select result from ach_item where account = $1 and code = 27", [await num(achAcct)])).result, "R01");
+    const r = await ok<{ file: number; posted: number; sentBack: number; waiting: number }>(x, "office", "ach.receive", { content });
+    assert.equal(r.posted, 2); assert.equal(r.sentBack, 0); assert.equal(r.waiting, 1, "a person decides about a payment without money");
+    assert.equal((await q<{ result: string }>(x, "select result from ach_item where account = $1 and code = 27", [await num(achAcct)])).result, "decision");
     assert.equal((await lineState(pod)).principal, 15_000, "the line filled the account");
     await clean(x);
   } finally { await x.pool.end(); }
