@@ -259,7 +259,7 @@ test("review 3: an identity paper is not deleted while the person still has a ro
   assert.equal((await row(p1))!.name, "ID"); assert.equal((await row(p2))!.name, "ID");
 });
 
-test("review 4 and 5: undo keeps the military cap, and after new terms the first loan's date counts", async () => {
+test("review 4: undo keeps the military cap", async () => {
   const una = await customer(b, "Una Undo", "person", { taxId: taxWith(true, 900400000) }), acct = await open(b, una, "checking", 500_000);
   const l = await personalLoan(una);
   await approveAndPay(l, acct);
@@ -270,6 +270,10 @@ test("review 4 and 5: undo keeps the military cap, and after new terms the first
   await ok(b, "lender", "loan.undo", { loan: l, n: ev, why: "Entered by mistake" });
   const rate = async (id: string): Promise<number> => Number((await one<{ r: string }>(b.pool, "select state->>'rate' r from loan where id = $1", [id]))!.r);
   assert.equal(await rate(l), 6);
+});
+
+test("review 5: after new terms the first loan's date counts for military protection", async () => {
+  const rate = async (id: string): Promise<number> => Number((await one<{ r: string }>(b.pool, "select state->>'rate' r from loan where id = $1", [id]))!.r);
   // A second person with service that is recorded only after the terms changed.
   const vic = await customer(b, "Vic Later", "person", { taxId: taxWith(true, 900500000) }), acct2 = await open(b, vic, "checking", 500_000);
   const l2 = await personalLoan(vic);
@@ -339,7 +343,7 @@ test("review 9: taking off a late fee needs a second person above the same amoun
   assert.equal((await act(b, "boss", "line.waive", { line: R, amount: 500 })).status, "waiting");
 });
 
-test("review 10: a credit line gets the military cap, and a complaint is linked to its note", async () => {
+test("review 10a: a credit line gets the military cap", async () => {
   const lee = await customer(b, "Lee Line", "person", { taxId: taxWith(true, 900700000) });
   const index = (await ok<{ index: string }>(b, "lender", "index.add", { name: "Line rate", source: "Made up" })).index;
   await ok(b, "office", "index.value", { index, day: "2026-10-01", value: "9" });
@@ -354,6 +358,9 @@ test("review 10: a credit line gets the military cap, and a complaint is linked 
   await next();
   const rates = await many<{ r: string }>(b.pool, "select state->>'rate' r from credit_line where id = any($1)", [[fixed, moving]]);
   assert.deepEqual(rates.map((x) => Number(x.r)), [6, 6]);
+});
+
+test("review 10b: a complaint is linked to its note", async () => {
   // Q1: a note written one day and logged the next counts once; two complaints on one day count twice.
   const day = await dayOf(b), m = day.slice(0, 7), base = (await packetNumbers(b.pool, b, day, m))["complaints"] as number;
   const quin = await customer(b, "Quin Two");
