@@ -36,7 +36,7 @@ export async function owes(c: Ctx, customer: string, notLoan = ""): Promise<Cent
 }
 /** Two people must not say yes to the same borrower at one moment, each without seeing the other loan. */
 const oneAtATime = (c: Ctx): Promise<unknown> => c.q.query("select pg_advisory_xact_lock(1)");
-export async function testLoan(c: Ctx, l: { customer: string; ownPart: Cents; rate: string; id?: string }): Promise<Finding[]> {
+export async function testLoan(c: Ctx, l: { customer: string; ownPart: Cents; rate: string; id?: string; count?: number }): Promise<Finding[]> {
   await oneAtATime(c);
   const who = await one<{ is_owner: boolean }>(c.q, "select c.is_owner or coalesce(r.is_owner, false) is_owner from customer c left join customer r on r.id = c.linked_to where c.id = $1", [l.customer]);
   if (!who) throw new RuleError(`There is no customer ${l.customer}.`);
@@ -73,15 +73,20 @@ export async function events(c: Ctx, loan: string, without = 0): Promise<LoanEve
 }
 /** Plays the loan again without one event. */
 export async function undoEvent(c: Ctx, loan: string, n: number): Promise<number | null> {
+  if (await one(c.q, "select 1 from loan_event e where e.loan = $1 and e.type = 'new-terms' and not exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n)", [loan]))
+    throw new RuleError("New terms cannot be undone by half. The new loan pays off this one; make a new change on the new loan instead.");
   const l = await getLoan(c, loan), e = await one<{ type: string; cash: string | null; day: Day }>(c.q, "select type, cash, day from loan_event e where loan = $1 and n = $2 and type <> 'undo' and not exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n)", [loan, n]);
   if (!e || !l.state) throw new RuleError("There is nothing to undo there, or it was undone before.");
+  if (e.type === "new-terms") throw new RuleError("New terms cannot be undone by half. The new loan pays off this one; make a new change on the new loan instead.");
   if (e.cash?.startsWith("A-")) await getDeposit(c, e.cash); // it must still be open
   let next: LoanState;
   try { next = replay(l.terms, await events(c, loan, n), c.day); } catch (x) {
     if (x instanceof RuleError) throw new RuleError(`Undo the later payments first. Without this one, a later one does not fit. ${x.message}`);
     throw x;
   }
-  const entry = await moveLoan(c, l, next, e.cash && !/^(1000|T-)/.test(e.cash) ? e.cash : await cashOf(c), { kind: "loan-undo", memo: `Undo of ${e.type === "pay" ? "the payment" : "the change"} on ${e.day}, loan ${loan}` });
+  const openDrawer = e.cash && /^T-/.test(e.cash) && await one(c.q, "select 1 from drawer_session where drawer = $1 and status = 'open'", [e.cash]);
+  const acct = e.cash === null ? GL.cash : e.cash.startsWith("A-") ? e.cash : openDrawer ? e.cash : e.cash === "cash" || /^(1000|[TM]-)/.test(e.cash) ? await cashOf(c) : e.cash;
+  const entry = await moveLoan(c, l, next, acct, { kind: "loan-undo", memo: `Undo of ${e.type === "pay" ? "the payment" : "the change"} on ${e.day}, loan ${loan}` });
   await addEvent(c, loan, { type: "undo", day: c.day }, e.cash, entry, n);
   return entry;
 }

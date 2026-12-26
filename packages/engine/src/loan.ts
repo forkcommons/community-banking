@@ -34,7 +34,9 @@ export type LoanEvent =
   | { type: "rate"; day: Day; rate: string }
   | { type: "waive"; day: Day; amount: Cents }
   | { type: "resume"; day: Day }
-  | { type: "lose"; day: Day };
+  | { type: "lose"; day: Day }
+  // New terms: a new loan takes over the whole payoff. It is not a payment in cash, and it cannot be undone by half.
+  | { type: "new-terms"; day: Day; amount: Cents; capitalized?: Cents };
 
 /** A payment this many days early still counts for the next bill. More than that goes to the principal. */
 export const BILL_DAYS = 21;
@@ -170,6 +172,14 @@ export function apply(from: LoanState, t: LoanTerms, e: LoanEvent): LoanState {
     case "lose": {
       if (from.status !== "active") throw new RuleError("Only an active loan can be written off.");
       return { ...copy(from), status: "lost", lost: from.principal, principal: 0, accrued: "0", fees: 0, stopped: false };
+    }
+    case "new-terms": {
+      if (from.status !== "active") throw new RuleError("Only an active loan can get new terms.");
+      // A stopped loan never counted its accrued interest as income. Capitalizing it does not make it income.
+      const wasStopped = from.stopped, accrued = interestDue(from);
+      const s = pay(from, t, e.amount);
+      if (wasStopped) { s.interestPaid -= accrued; s.stopped = true; }
+      return s;
     }
   }
 }

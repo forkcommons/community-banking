@@ -1,0 +1,17 @@
+/* Cash area: bill and coin count fields, and the two printable papers. */
+.counts{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px 12px;margin-top:10px}
+.counts label{font-size:14px;color:var(--soft)}
+.counts input{margin-top:3px;min-height:38px;text-align:right}
+.counts .note{grid-column:1/-1;margin:0;font-weight:600;color:var(--ink)}
+.receipt-print,.check-print{background:var(--surface);border:1px solid var(--rule);border-radius:10px;padding:24px;max-width:640px}
+.receipt-print h2,.check-print h2{margin-top:0}
+.check-print .sign{margin-top:32px}
+@media print{
+  .fake,header,nav,.next,.explain,.act,.back,.no-print,main>h1,main>.lead{display:none!important}
+  body{background:#fff}
+  .shell{display:block;max-width:none}
+  main{padding:0}
+  .receipt-print,.check-print{border:0;border-radius:0;padding:0;max-width:none}
+  .scroll{overflow:visible}
+  table{width:100%}
+}

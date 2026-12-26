@@ -7,6 +7,7 @@ import type { Role } from "../../define.ts";
 import { many, one } from "../../db.ts";
 import { getDeposit, post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
+import { writeBankCheck } from "../cash/helpers.ts";
 import { addBlock, addLetter, addTask, finishTask, liftBlock, sendLetter } from "../../shared.ts";
 import { by, customerOf, noOtherStop, roleOf, rule } from "./common.ts";
 
@@ -127,8 +128,9 @@ export const orderCommands = {
       await c.q.query("delete from hold where id = $1", [o.hold]);
       const d = await getDeposit(c, o.deposit), pay = Math.min(o.held, Math.max(0, d.balance));
       if (pay <= 0) throw new RuleError("The account has no money left.");
-      const line = x.how === "check" ? "2310" : GL.transfersOut;
+      const line = x.how === "check" ? GL.bankChecks : GL.transfersOut;
       const entry = await post(c, { kind: "levy-pay", memo: `${ORDER_WORDS[o.kind]} paid to ${o.source}, ${o.reference}`, customer: d.customer, forced: true }, [[d.id, pay], [line, -pay]]);
+      if (x.how === "check") await writeBankCheck(c, { amount: pay, payee: o.source ?? "The court", entry, about: `order-${o.id}`, customer: d.customer, from: d.id });
       if (x.how === "transfer") await c.q.query("insert into transfer (deposit, name, routing, account, code, amount) values ($1,$2,$3,$4,22,$5)", [d.id, o.source, x.routing, x.account, pay]);
       await c.q.query("update cust_order set status = 'paid', ended = $2, ended_by = $3, entry = $4, hold = null where id = $1", [o.id, c.day, by(c), entry]);
       await finishTask(c, "customers", `order-${o.id}`);

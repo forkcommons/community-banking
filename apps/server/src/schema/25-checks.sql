@@ -1,8 +1,7 @@
 -- Checks: money that customers put in, checks that customers write, stops, pictures, matching and checkbooks.
--- Shared clear items belong to every area that has an open item. The books area reads the same contract.
+-- Money that nobody can place goes to the table `unclear` in 24-unclear.sql.
 create sequence check_no;
 create sequence checkbook_no;
-create sequence unclear_no;
 
 create table check_file (
   id bigint generated always as identity primary key,
@@ -137,17 +136,4 @@ create table check_setting (
   picture_limit_day bigint not null default 300000 check (picture_limit_day > 0),
   picture_limit_item bigint not null default 100000 check (picture_limit_item > 0),
   checkbook_fee bigint not null default 1500 check (checkbook_fee >= 0)
-);
-
--- Shared clear items. Each open item has its own acct row X-000001, below GL.unclearOut or GL.unclearIn.
-create table unclear (
-  id text primary key,
-  side text not null check (side in ('in', 'out')),
-  amount bigint not null check (amount > 0),
-  memo text not null,
-  day date not null,
-  owner text,
-  cleared date,
-  cleared_entry bigint references entry,
-  about text
 );

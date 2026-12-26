@@ -8,6 +8,7 @@ import { getDeposit, post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { notePaid } from "../../close.ts";
 import { hide, sha256 } from "../../secrets.ts";
+import { writeBankCheck } from "../cash/helpers.ts";
 import { addBlock, addDocument, addLetter, addTask, finishTask, liftBlock } from "../../shared.ts";
 import { nextNo, no } from "../../work.ts";
 import { accountsOf, by, customerOf, isDead, noOtherStop } from "./common.ts";
@@ -200,13 +201,14 @@ export const peopleCommands = {
       await endDeathBlock(c, x.deposit, "Paid to the beneficiaries");
       await noOtherStop(c, x.deposit);
       // A death is no early end of a certificate, so there is no penalty. Each beneficiary gets a bank check.
-      const entry = await post(c, { kind: "close", memo: `Account ${x.deposit} paid to the beneficiaries`, customer: d.customer, forced: true }, [[x.deposit, full.balance], [GL.depositInterest, interest], ["2310", -total]]);
+      const entry = await post(c, { kind: "close", memo: `Account ${x.deposit} paid to the beneficiaries`, customer: d.customer, forced: true }, [[x.deposit, full.balance], [GL.depositInterest, interest], [GL.bankChecks, -total]]);
       await c.q.query("update deposit set status = 'closed', closed = $2, accrued = 0 where id = $1", [x.deposit, c.day]);
       await notePaid(c, [x.deposit], [interest]);
       const parts: Cents[] = split(total, to.map(() => 1));
       for (const [i, p] of to.entries()) {
+        const check = parts[i]! > 0 ? await writeBankCheck(c, { amount: parts[i]!, payee: p.name, entry, about: `death-${d.customer}`, customer: d.customer }) : null;
         await c.q.query("insert into cust_payout values ($1,$2,$3,$4)", [x.deposit, p.id, parts[i], c.day]);
-        await addLetter(c, { customer: p.id, about: x.deposit, kind: "beneficiary", title: "Your part of an account", body: [`Dear ${p.name},`, `You were named to get money from account ${x.deposit} after its owner died. Your part is ${usd(parts[i]!)}. A bank check for this amount is enclosed. The check is pretend.`] });
+        await addLetter(c, { customer: p.id, about: x.deposit, kind: "beneficiary", title: "Your part of an account", body: [`Dear ${p.name},`, `You were named to get money from account ${x.deposit} after its owner died. Your part is ${usd(parts[i]!)}. Bank check ${check} for this amount is enclosed. The check is pretend.`] });
       }
       await done(c, d.customer);
       return { entry, paid: total };

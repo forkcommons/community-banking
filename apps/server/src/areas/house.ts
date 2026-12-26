@@ -403,13 +403,7 @@ export default area({
         let logs = { n: 0, from_day: null as Day | null, to_day: null as Day | null };
         if (years > 0 || months > 0) {
           logs = (await one<{ n: number; from_day: Day | null; to_day: Day | null }>(c.q,
-            `with gone as (
-               delete from log
-               where what in ('looked at a customer', 'looked at an account', 'looked at a loan')
-                 and at < now() - make_interval(years => $1::int, months => $2::int)
-               returning at
-             )
-             select count(*)::int n, min((at at time zone 'America/Denver')::date) from_day, max((at at time zone 'America/Denver')::date) to_day from gone`,
+            "select n, from_day, to_day from purge_looks(make_interval(years => $1::int, months => $2::int))",
             [years, months]))!;
         }
         await c.q.query("insert into house_purge (day, papers, paper_from, paper_to, logs, log_from, log_to, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8)",
