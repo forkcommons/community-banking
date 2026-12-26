@@ -1,4 +1,5 @@
 // Practice data for cash. Same seed, same numbers, every run.
+import { NORMAL } from "../../shared.ts";
 import { addDays, isBusinessDay, weekday } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
 import { many, one } from "../../db.ts";
@@ -17,7 +18,7 @@ interface OpenAcct { id: string; customer: string; free: Cents }
 async function pickAccount(k: PracticeKit, salt: string, minFree: Cents): Promise<OpenAcct | null> {
   const rows = await many<OpenAcct>(k.b.pool, `select d.id, d.customer, (-a.balance - p.min_balance)::bigint free
     from deposit d join acct a on a.id = d.id join product p on p.id = d.product
-    where d.status = 'open' and p.type <> 'certificate' and -a.balance - p.min_balance > 0
+    where d.status = 'open' and p.type <> 'certificate'${NORMAL} and -a.balance - p.min_balance > 0
     order by md5(d.id || $1)`, [salt]);
   return rows.find((r) => r.free >= minFree) ?? null;
 }
@@ -93,7 +94,7 @@ export default {
         boxIds.push((await k.act("demo-operations", "box.add", { branch: "BR-01", size, rent }))!["box"] as string);
       const holders = await many<{ customer: string; id: string; free: Cents }>(q, `select distinct on (d.customer) d.customer, d.id, (-a.balance - p.min_balance)::bigint free
         from deposit d join acct a on a.id = d.id join product p on p.id = d.product
-        where d.status = 'open' and p.type <> 'certificate' and -a.balance - p.min_balance > 100_000 order by d.customer, md5(d.id || 'box')`);
+        where d.status = 'open' and p.type <> 'certificate'${NORMAL} and -a.balance - p.min_balance > 100_000 order by d.customer, md5(d.id || 'box')`);
       const picks = holders.slice(0, 4);
       if (picks.length >= 1) await k.act("demo-teller", "box.rentout", { box: boxIds[0]!, renters: picks[0]!.customer === picks[1]?.customer ? [picks[0]!.customer] : [picks[0]!.customer, picks[1]!.customer] });
       if (picks.length >= 2) await k.act("demo-teller", "box.rentout", { box: boxIds[1]!, renters: [picks[1]!.customer] });

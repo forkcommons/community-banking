@@ -1,4 +1,5 @@
 // Made-up wires, instant payments and bill payments for the four practice institutions.
+import { NORMAL } from "../../shared.ts";
 import { addDays, routing, weekday } from "@cb/engine";
 import type { Cents } from "@cb/engine";
 import { many, one } from "../../db.ts";
@@ -14,7 +15,7 @@ interface Acct { id: string; number: string; customer: string; name: string; pho
 const accounts = (k: PracticeKit, salt: string): Promise<Acct[]> => many<Acct>(k.b.pool,
   `select d.id, d.number, d.customer, c.name, c.phone, (-a.balance - p.min_balance)::bigint free
    from deposit d join acct a on a.id = d.id join product p on p.id = d.product join customer c on c.id = d.customer
-   where d.status = 'open' and p.type <> 'certificate' and ($2 = 'city' or c.kind <> 'government') and (-a.balance - p.min_balance) > 50000
+   where d.status = 'open' and p.type <> 'certificate'${NORMAL} and ($2 = 'city' or c.kind <> 'government') and (-a.balance - p.min_balance) > 50000
    order by md5(d.id || $1) limit 20`, [salt, k.b.cfg.kind]);
 
 export async function start(k: PracticeKit): Promise<void> {

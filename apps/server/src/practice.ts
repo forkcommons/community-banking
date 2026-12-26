@@ -1,4 +1,5 @@
 // The four made-up institutions, and what their staff do on a made-up day. Same start, same numbers, every time.
+import { NORMAL } from "./shared.ts";
 import { addDays, addMonths, isBusinessDay, isMonthEnd, routing, split, writeAch } from "@cb/engine";
 import type { AchEntry, Cents, Day, Kind } from "@cb/engine";
 import { COMMANDS, decide, run } from "./commands.ts";
@@ -131,7 +132,7 @@ export class Practice {
   async day(b: Bank, day: Day): Promise<void> {
     await this.areas(b, day, "open");
     const kind = b.cfg.kind, d = this.dice.get(b.id)!, p = PLANS[kind], q = b.pool, open = isBusinessDay(day);
-    const accts = kind === "city" ? [] : await many<{ id: string; number: string; free: Cents; type: string }>(q, "select d.id, d.number, p.type, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type <> 'certificate' order by md5(d.id || $1) limit 60", [day]);
+    const accts = kind === "city" ? [] : await many<{ id: string; number: string; free: Cents; type: string }>(q, "select d.id, d.number, p.type, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type <> 'certificate'" + NORMAL + " order by md5(d.id || $1) limit 60", [day]);
     const some = (): { id: string; number: string; free: Cents } => d.pick(accts), spend = (a: { free: Cents }): Cents => Math.max(100, Math.min(Math.floor(a.free * d.next() * 0.3), d.int(2_000, 300_000)));
     if (open && accts.length) {
       for (let i = 0; i < 12; i++) await this.act(b, "demo-teller", "cash.in", { deposit: some().id, amount: d.next() < 0.02 ? d.int(1_000_100, 1_400_000) : d.int(2_000, 300_000) }, false);
@@ -166,7 +167,7 @@ export class Practice {
     }
   }
   private async lend(b: Bank, day: Day, d: Dice): Promise<void> {
-    const kind = b.cfg.kind, acct = await one<{ customer: string; id: string }>(b.pool, "select d.customer, d.id from deposit d join product p on p.id = d.product join customer c on c.id = d.customer where d.status = 'open' and p.type <> 'certificate' and c.kind <> 'government' and c.id not in (select customer from staff where customer is not null) and not exists (select 1 from product_info i where i.product = d.product and (i.trust or i.ira is not null or i.payout is not null)) order by md5(d.id || $1) limit 1", [`lend${day}`]);
+    const kind = b.cfg.kind, acct = await one<{ customer: string; id: string }>(b.pool, "select d.customer, d.id from deposit d join product p on p.id = d.product join customer c on c.id = d.customer where d.status = 'open' and p.type <> 'certificate'" + NORMAL + " and c.kind <> 'government' and c.id not in (select customer from staff where customer is not null) and not exists (select 1 from product_info i where i.product = d.product and (i.trust or i.ira is not null or i.payout is not null)) order by md5(d.id || $1) limit 1", [`lend${day}`]);
     const who = acct ?? await one<{ customer: string; id: string }>(b.pool, "select id customer, 'cash' id from customer where kind = 'business' order by md5(id || $1) limit 1", [day]);
     if (!who) return;
     const amount = kind === "cu" ? d.int(800_000, 4_000_000) : d.int(3_000_000, 30_000_000);
@@ -215,7 +216,7 @@ export class Practice {
   /** Leaves some work open, so that a visitor has something to do. */
   async leaveWork(deliver: () => Promise<number>): Promise<void> {
     for (const b of this.banks.values()) {
-      const city = b.cfg.kind === "city", acct = await one<{ id: string; customer: string }>(b.pool, "select d.id, d.customer from deposit d join acct a on a.id = d.id join product p on p.id = d.product where p.type <> 'certificate' and d.status = 'open' order by a.balance limit 1");
+      const city = b.cfg.kind === "city", acct = await one<{ id: string; customer: string }>(b.pool, "select d.id, d.customer from deposit d join acct a on a.id = d.id join product p on p.id = d.product where p.type <> 'certificate'" + NORMAL + " and d.status = 'open' order by a.balance limit 1");
       await this.ask(b, "demo-teller", "transfer.send", { deposit: acct!.id, name: "Bluestem Roofing", routing: FAR, account: "5550142", type: "checking", amount: 1_250_000 });
       const biz = await one<{ id: string }>(b.pool, "select id from customer where kind in ('business','person') and not is_owner order by id limit 1"), t = b.cfg.kind === "cu" ? 12_000_000 : 0;
       await this.act(b, "demo-lender", "loan.ask", { customer: biz!.id, purpose: city ? "Small business" : "Business", amount: t || 24_000_000, rate: "6.9", count: 120, dueDay: 10 });
