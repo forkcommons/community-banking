@@ -108,6 +108,8 @@ export const ONLINE_WORDS: Record<string, { en: string; es: string }> = {
   // accounts and loans
   noAccounts: { en: "No accounts to show. The owner of the business decides what you can see.", es: "No hay cuentas para mostrar. El dueño del negocio decide qué puede ver." },
   freeToUse: { en: "{amount} free to use", es: "{amount} libres para usar" },
+  freeShort: { en: "{amount} free", es: "{amount} libres" },
+  belowZero: { en: "{amount} below zero", es: "{amount} bajo cero" },
   waitsUntil: { en: "{amount} waits until {when}", es: "{amount} espera hasta {when}" },
   bankLooked: { en: "the bank has looked at it", es: "que el banco lo revise" },
   loans: { en: "Loans", es: "Préstamos" },

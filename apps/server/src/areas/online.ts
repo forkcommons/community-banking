@@ -12,7 +12,8 @@ import type { Tools } from "../registry.ts";
 import { ACTIONS } from "./online/act.ts";
 import type { Action } from "./online/act.ts";
 import { consentPaper, deliverPapers, scan } from "./online/alerts.ts";
-import { addPapers, applyFor, applyInput, signWords, statusRow, textInput } from "./online/apply.ts";
+import { addPapers, applyFor, applyInput, kindOf, onlineProducts, signWords, statusRow, textInput } from "./online/apply.ts";
+import type { CustomerKind } from "./online/apply.ts";
 import { Again, changePassword, deviceOf, enter, limited, login, signedIn, signOut, signUp, stepUp, textCode, token } from "./online/auth.ts";
 import { plain } from "./online/core.ts";
 import type { User } from "./online/core.ts";
@@ -27,6 +28,10 @@ const bytes = z.string().max(2_800_000);
 
 /** Orders with one key run one after another, and each gets the first answer. */
 const busy = new Map<string, Promise<unknown>>();
+/** The kind of a signed-in customer; a person when nobody is signed in. The bank checks the kind again when the form is sent. */
+async function kindFromSession(b: Bank, r: FastifyRequest): Promise<CustomerKind> {
+  try { return await kindOf(b, await signedIn(r, b)); } catch { return "person"; }
+}
 async function once(b: Bank, u: User, key: string, hash: string, work: () => Promise<unknown>): Promise<unknown> {
   const name = `${b.id}|${u.id}|${key}`, before = busy.get(name) ?? Promise.resolve();
   const mine = before.catch(() => undefined).then(async () => {
@@ -60,7 +65,7 @@ function routes(app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools
   const param = (r: FastifyRequest, name: string): string => (r.params as Record<string, string>)[name] ?? "";
 
   // ----- before sign-in -----
-  open("get", "info", async (b) => ({ name: b.cfg.name, demo: b.cfg.demo, products: await many(b.pool, "select id, name, type from product where active order by id") }));
+  open("get", "info", async (b) => ({ name: b.cfg.name, demo: b.cfg.demo, products: await onlineProducts(b, "person") }));
   open("post", "login", async (b, r, reply) => {
     limited(`login:${b.id}:${r.ip}`, 30);
     const x = parse(z.strictObject({ user: z.string().max(50), password: z.string().max(200), code: z.string().max(10).optional() }), r.body);
@@ -85,7 +90,7 @@ function routes(app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools
     await enter(b, r, reply, u, t.secure);
     return { name: u.name };
   });
-  open("post", "apply/text", async (b, r) => { limited(`text:${b.id}:${r.ip}`, 60); return signWords(b, parse(textInput, r.body)); });
+  open("post", "apply/text", async (b, r) => { limited(`text:${b.id}:${r.ip}`, 60); return signWords(b, parse(textInput, r.body), await kindFromSession(b, r)); });
   open("post", "apply", async (b, r) => { limited(`apply:${b.id}:${r.ip}`, 10); return applyFor(b, parse(applyInput, r.body), null, r.ip); });
   // The applicant looks at their own form with the code that they got. More pictures go along when staff ask.
   open("post", "apply/status", async (b, r) => {

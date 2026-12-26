@@ -28,15 +28,32 @@ export const applyInput = z.strictObject({
 export type Application = z.infer<typeof applyInput>;
 export const textInput = z.strictObject({ ...terms, signName: text });
 
+export type CustomerKind = "person" | "business" | "nonprofit" | "government";
+/**
+ * The kinds of account that a customer of this kind may open online. Lawyer trust accounts are never opened online: they are opened at the bank only.
+ * A kind with no product_info row is open to every customer kind, as the product's default says.
+ */
+export async function offerable(b: Bank, product: string, kind: CustomerKind): Promise<{ id: string; name: string; type: string } | null> {
+  return (await one<{ id: string; name: string; type: string }>(b.pool, "select p.id, p.name, p.type from product p left join product_info i on i.product = p.id where p.id = $1 and p.active and not coalesce(i.trust, false) and $2 = any(coalesce(i.who, '{person,business,nonprofit,government}'))", [product, kind])) ?? null;
+}
+/** The kind of the customer that this user belongs to. */
+export async function kindOf(b: Bank, u: User): Promise<CustomerKind> {
+  return (await one<{ kind: CustomerKind }>(b.pool, "select kind from customer where id = $1", [u.customer]))?.kind ?? "person";
+}
+export async function onlineProducts(b: Bank, kind: CustomerKind): Promise<{ id: string; name: string; type: string }[]> {
+  return many(b.pool, "select p.id, p.name, p.type from product p left join product_info i on i.product = p.id where p.active and not coalesce(i.trust, false) and $1 = any(coalesce(i.who, '{person,business,nonprofit,government}')) order by p.id", [kind]);
+}
 /** The words that the person signs. The screen shows exactly these, and their fingerprint is kept. */
-export async function signWords(b: Bank, x: z.infer<typeof textInput>): Promise<{ text: string; sha: string }> {
+export async function signWords(b: Bank, x: z.infer<typeof textInput>, kind: CustomerKind = "person"): Promise<{ text: string; sha: string }> {
   let what: string;
   if (x.kind === "loan") {
     if (!x.purpose || !x.months) throw new BadRequest("Say what the loan is for, and for how many months.");
     what = `a loan of ${usd(x.amount)} for ${x.purpose}, to pay back over ${x.months} months`;
   } else {
-    const p = await one<{ name: string }>(b.pool, "select name from product where id = $1 and active", [x.product ?? ""]);
-    if (!p) throw new BadRequest("Choose a kind of account.");
+    const exists = await one<{ id: string }>(b.pool, "select id from product where id = $1 and active", [x.product ?? ""]);
+    if (!exists) throw new BadRequest("Choose a kind of account.");
+    const p = await offerable(b, exists.id, kind);
+    if (!p) throw new BadRequest("You cannot open that kind of account online. Please call the bank or come in.");
     what = `a new account (${p.name}) with a first deposit of ${usd(x.amount)}${x.fromAccount ? ` from my account ${x.fromAccount}` : ""}`;
   }
   const words = `I, ${x.signName}, ask ${b.cfg.name} for ${what}. What I wrote on this form is true. I know that the bank decides, and that nothing opens by itself. My typed name is my signature. Day: ${await today(b.pool)}.`;
@@ -63,9 +80,9 @@ export async function addPapers(b: Bank, apply: number, papers: { name: string; 
 
 /** Takes in a form from a new person, or from a signed-in customer. */
 export async function applyFor(b: Bank, x: Application, u: User | null, address?: string, key?: string): Promise<{ application: number; ticket?: string }> {
-  const words = await signWords(b, { kind: x.kind, product: x.product, amount: x.amount, months: x.months, purpose: x.purpose, fromAccount: x.fromAccount, signName: x.signName });
+  const me = u ? await one<{ name: string; born: string | null; address: string | null; phone: string | null; email: string | null; kind: CustomerKind }>(b.pool, "select name, born, address, phone, email, kind from customer where id = $1", [u.customer]) : null;
+  const words = await signWords(b, { kind: x.kind, product: x.product, amount: x.amount, months: x.months, purpose: x.purpose, fromAccount: x.fromAccount, signName: x.signName }, me?.kind ?? "person");
   if (words.sha !== x.signSha) throw new BadRequest("The words changed since you read them. Read them again and sign.");
-  const me = u ? await one<{ name: string; born: string | null; address: string | null; phone: string | null; email: string | null }>(b.pool, "select name, born, address, phone, email from customer where id = $1", [u.customer]) : null;
   const who = me ?? { name: x.name, born: x.born, address: x.address, phone: x.phone, email: x.email };
   if (!me && (!x.name || !x.born || !x.address || !x.phone || !x.taxId)) throw new BadRequest("Give your name, birth date, address, telephone and made-up tax number.");
   if (!u && x.fromAccount) throw new BadRequest("Sign in to use money of your account.");

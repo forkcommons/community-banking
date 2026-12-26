@@ -231,7 +231,9 @@ function useMy<T>(s: { bank: string; tick: number }, path: string): { data: T | 
   return { data: d.data, view: d.data ? null : <Load error={d.error} /> };
 }
 const short = (a: { name: string; number: string }): string => `${a.name} …${a.number.slice(-4)}`;
-const choices = (list: Account[], w: W, lang: OnlineLang): [string, string][] => list.map((a) => [a.id, `${short(a)} (${w("freeToUse", { amount: full(a.free) })})`]);
+/** Money free to use. An account below zero shows $0.00 here; the amount below zero is shown on its own line. */
+const freeTo = (free: number, w: W): string => w("freeToUse", { amount: full(Math.max(0, free)) });
+const choices = (list: Account[], w: W, lang: OnlineLang): [string, string][] => list.map((a) => [a.id, `${short(a)} (${a.free < 0 ? w("freeShort", { amount: full(0) }) : freeTo(a.free, w)})`]);
 
 function Start(s: Screen): ReactNode {
   const { w, lang } = useW();
@@ -239,7 +241,7 @@ function Start(s: Screen): ReactNode {
   if (open) return <><button className="back" onClick={() => setOpen("")}>{w("backAccounts")}</button><History {...s} id={open} /></>;
   return <>
     <h2>{w("tabAccounts")}</h2>{!s.home.accounts.length && <p>{w("noAccounts")}</p>}
-    <div className="mycards">{s.home.accounts.map((a) => <button key={a.id} className="mycard" onClick={() => setOpen(a.id)}><span>{short(a)}</span><strong>{full(a.balance)}</strong><span>{w("freeToUse", { amount: full(a.free) })}</span>
+    <div className="mycards">{s.home.accounts.map((a) => <button key={a.id} className="mycard" onClick={() => setOpen(a.id)}><span>{short(a)}</span><strong>{full(a.balance)}</strong><span>{freeTo(a.free, w)}</span>{a.free < 0 && <small className="warn">{w("belowZero", { amount: full(-a.free) })}</small>}
       {a.holds.map((h, i) => <small key={i}>{w("waitsUntil", { amount: full(h.amount), when: h.until ? dateIn(h.until, lang) : w("bankLooked") })}</small>)}{a.notice && <small className="warn">{a.notice}</small>}</button>)}</div>
     {s.home.loans.length > 0 && <><h2>{w("loans")}</h2><div className="mycards">{s.home.loans.map((l) => <button key={l.id} className="mycard" onClick={() => setOpen(l.id)}><span>{w("loanPurpose", { purpose: l.purpose })}</span><strong>{full(l.owed)}</strong>
       <span>{l.next ? w("nextPayment", { amount: full(l.next.amount - l.next.paid), date: dateIn(l.next.due, lang) }) : l.started ? w("nothingDue") : w("notPaidOut")}</span>{l.late && <small className="warn">{w("paymentLate")}</small>}</button>)}</div></>}
@@ -315,7 +317,7 @@ function Picture({ bank, done, accounts }: Screen & { accounts: Account[] }): Re
     <Photo key={`b${round}`} label={w("backSigned")} set={(p) => { setBack(p); setKey(newKey()); }} />
     <button className="go" disabled={busy}>{busy ? w("sending") : w("sendCheck")}</button><Say say={say} /></form></details>;
 }
-interface Papers { letters: { id: number; title: string; day: string }[]; statements: { id: number; from: string; to: string }[]; electronic: { on: boolean; asked: boolean; disclosure: string[] } | null }
+interface Papers { letters: { id: number; title: string; day: string }[]; statements: { id: number; from: string; to: string; accounts: { id: string; name: string; number: string }[] }[]; electronic: { on: boolean; asked: boolean; disclosure: string[] } | null }
 function PaperPage(s: Screen): ReactNode {
   const { w, lang } = useW();
   const d = useMy<Papers>(s, "papers"), [open, setOpen] = useState("");
@@ -326,7 +328,7 @@ function PaperPage(s: Screen): ReactNode {
       : <>{!e.asked && <><p>{w("paperByMail")}</p><Press bank={s.bank} action="consent.ask" input={{}} label={w("readAgree")} done={s.done} /></>}
         {e.asked && <><ul>{e.disclosure.map((x) => <li key={x}>{x}</li>)}</ul><p><a href={`/api/${s.bank}/my/consent/paper`} target="_blank" rel="noreferrer">{w("openTestPaper")}</a>. {w("testPaperCode")}</p>
           <Do bank={s.bank} action="consent.yes" title={w("iAgree")} fields={[{ name: "code", label: w("codeOnTest") }]} done={s.done} open /></>}</>}</section>}
-    <h2>{w("statements")}</h2><ul className="history">{d.data.statements.map((x) => <li key={x.id}><span>{dateIn(x.from, lang)} – {dateIn(x.to, lang)}</span><button className="link" onClick={() => setOpen(`statements/${x.id}`)}>{w("open")}</button></li>)}{!d.data.statements.length && <li>{w("noStatements")}</li>}</ul>
+    <h2>{w("statements")}</h2><ul className="history">{d.data.statements.flatMap((x) => x.accounts.map((a) => <li key={`${x.id}-${a.id}`}><span>{short(a)}<small>{dateIn(x.from, lang)} – {dateIn(x.to, lang)}</small></span><button className="link" onClick={() => setOpen(`statements/${x.id}`)}>{w("open")}</button></li>))}{!d.data.statements.some((x) => x.accounts.length) && <li>{w("noStatements")}</li>}</ul>
     <h2>{w("letters")}</h2><ul className="history">{d.data.letters.map((x) => <li key={x.id}><span>{x.title}<small>{dateIn(x.day, lang)}</small></span><button className="link" onClick={() => setOpen(`letters/${x.id}`)}>{w("open")}</button></li>)}{!d.data.letters.length && <li>{w("noLetters")}</li>}</ul></>}</>;
 }
 function Paper({ path, ...s }: Screen & { path: string }): ReactNode {

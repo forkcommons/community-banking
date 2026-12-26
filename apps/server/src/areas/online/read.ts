@@ -6,7 +6,7 @@ import type { Bank } from "../../db.ts";
 import { BadRequest } from "../../define.ts";
 import { DEFAULTS, page } from "../letters/core.ts";
 import { consentOf, DISCLOSURE, paperless, scanUser } from "./alerts.ts";
-import { statusRow } from "./apply.ts";
+import { kindOf, onlineProducts, statusRow } from "./apply.ts";
 import { commandOf, mine, RISKY_ABOVE, seen, today } from "./core.ts";
 import { NEVER } from "./staff.ts";
 import { CUSTOMER_LOCK } from "../cards/index.ts";
@@ -95,7 +95,7 @@ async function letterRows(b: Bank, u: User, one_?: number): Promise<{ id: number
   return many(b.pool, `select id, title, day, sent, way from letter where customer = $1 and sent is not null and kind <> 'online-code' and ($2 or coalesce(about, '') = any($3) or body ~ $4) and ($5::bigint is null or id = $5) order by id desc limit 100`,
     [u.customer, u.role !== "member", ids, ids.length ? `\\m(${ids.join("|")})\\M` : "^$a", one_ ?? null]);
 }
-interface Facts { accounts: { id: string }[]; [k: string]: unknown }
+interface Facts { accounts: { id: string; product: string; number: string }[]; [k: string]: unknown }
 async function statementRows(b: Bank, u: User, only?: number): Promise<{ id: number; from_day: Day; to_day: Day; facts: Facts }[]> {
   const ids = await visible(b, u);
   const rows = await many<{ id: number; from_day: Day; to_day: Day; facts: Facts }>(b.pool, "select s.id, s.from_day, s.to_day, s.facts from statement s where exists (select 1 from statement_account a where a.statement = s.id and a.deposit = any($1)) and ($2::bigint is null or s.id = $2) order by s.id desc limit 36", [ids, only ?? null]);
@@ -105,7 +105,7 @@ export async function papers(b: Bank, u: User): Promise<object> {
   const c = u.role === "member" ? undefined : await consentOf(b.pool, u.customer);
   return {
     letters: await letterRows(b, u),
-    statements: (await statementRows(b, u)).map((s) => ({ id: s.id, from: s.from_day, to: s.to_day, accounts: s.facts.accounts.map((a) => a.id) })),
+    statements: (await statementRows(b, u)).map((s) => ({ id: s.id, from: s.from_day, to: s.to_day, accounts: s.facts.accounts.map((a) => ({ id: a.id, name: a.product, number: a.number })) })),
     electronic: u.role === "member" ? null : { on: await paperless(b.pool, u.customer), asked: c?.state === "asked", disclosure: DISCLOSURE },
   };
 }
@@ -132,7 +132,7 @@ export async function settings(b: Bank, u: User): Promise<object> {
     // Asked changes of the address, and what became of them.
     changes: u.role === "member" ? [] : await many(b.pool, "select input->>'address' address, day, case status when 'done' then 'Changed' when 'waiting' then 'Waiting for the bank' else 'Not changed. Please call us.' end state from command where type = 'my.address' and input->>'customer' = $1 order by made_at desc limit 3", [u.customer]),
     applications: u.role === "member" ? [] : (await many<{ id: number; kind: string; day: string; state: string; note: string | null; amount: number }>(b.pool, "select id, kind, day, state, note, amount from online_apply where customer = $1 order by id desc limit 10", [u.customer])).map(statusRow),
-    products: await many(b.pool, "select id, name, type from product where active order by id"),
+    products: await onlineProducts(b, await kindOf(b, u)),
   };
 }
 export async function requests(b: Bank, u: User): Promise<object> {
