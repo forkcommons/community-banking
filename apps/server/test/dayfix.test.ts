@@ -252,7 +252,7 @@ const together = async (x: Bank, acct: string): Promise<void> => {
   await ok(x, "teller", "deposit.owner", { deposit: acct, customer: second.id, role: "joint" });
   await ok(x, "teller", "account.rights", { deposit: acct, rights: "together" });
 };
-const onUs = async (x: Bank, checkNo: string): Promise<{ id: number; state: string; reason: string; deposit: string | null; day: string; answer_day: string | null }> => (await one(x.pool, "select id, state, reason, deposit, day, answer_day from on_us where check_no = $1", [checkNo]))!;
+const onUs = async (x: Bank, checkNo: string): Promise<{ id: number; state: string; reason: string; deposit: string | null; day: string; answer_day: string | null }> => (await one(x.pool, "select * from on_us where check_no = $1", [checkNo]))!;
 const file = async (x: Bank, who: "office" | "boss", ...lines: [string, string, number][]): Promise<{ waiting: number; paid: number; returned: number }> => {
   const day = await dayOf(x);
   return ok(x, who, "check.file", { content: `CHECKFILE 1 ${day}\n${lines.map(([no, acct, amount]) => `${no}|${acct}|${amount}|Someone|${day}`).join("\n")}\n` });
