@@ -339,7 +339,7 @@ export default area({
       windows: await many(b.pool, "select n, file from ach_window where day = (select day from bank_day) order by n"),
       transfers: await many(b.pool, "select id, deposit, name, routing, right(account, 4) last4, amount, status, effective, why, same_day, source from transfer order by id desc limit 100"),
       files: await many(b.pool, "select id, way, day, items, debit, credit from ach_file order by id desc limit 60"),
-      problems: await many(b.pool, "select i.file, i.n, i.name, i.amount, i.code, left(i.result, 3) result, f.day from ach_item i join ach_file f on f.id = i.file where i.entry is null and i.result not in ('test ok','note only','return used','change noted') order by i.file desc, i.n limit 50"),
+      problems: await many(b.pool, "select i.file, i.n, i.name, i.amount, i.code, left(i.result, 3) result, f.day from ach_item i join ach_file f on f.id = i.file where i.entry is null and i.result not in ('test ok','note only','return used','change noted','decision') order by i.file desc, i.n limit 50"),
       notes: await many(b.pool, "select i.file, i.n, i.name, i.company, i.note, i.amount, f.day from ach_item i join ach_file f on f.id = i.file where i.note is not null order by i.file desc, i.n limit 30"),
     }));
     t.read("transfer-returns", SEE, async (b, w, { query }) => {

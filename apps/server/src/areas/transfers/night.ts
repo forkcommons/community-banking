@@ -9,6 +9,7 @@ import { guard } from "../../registry.ts";
 import { sha256 } from "../../secrets.ts";
 import { addTask, blockOn } from "../../shared.ts";
 import { payLoan } from "../../work.ts";
+import { closeDecisions } from "../products/money.ts";
 import { attempt, makeTransfer, rule, senderOf, traceOf } from "./common.ts";
 
 type Item = { entry: AchEntry; company: string; companyId: string; secc: string; what: string };
@@ -101,6 +102,8 @@ async function runBatches(c: Ctx): Promise<void> {
 export async function early(c: Ctx, businessDay: boolean): Promise<void> {
   // Before the night work on loans, because a payment must happen on the loan's own day.
   await payFromPulls(c);
+  // A payment that nobody answered goes back, so it must be in line before the return file is made.
+  await closeDecisions(c);
   if (!businessDay) return;
   const effective = addBusinessDays(c.day, 1);
   await runRepeats(c); await runBatches(c);

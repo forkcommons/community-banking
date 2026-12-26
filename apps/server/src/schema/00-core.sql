@@ -73,13 +73,13 @@ create index on customer (lower(name));
 
 create table product (
   id text primary key, name text not null, type text not null check (type in ('checking','savings','certificate')),
-  months int, penalty_days int not null default 0, min_balance bigint not null default 0, active boolean not null default true
+  months int, penalty_days int not null default 0, min_balance bigint not null default 0, min_open bigint, active boolean not null default true
 );
 create table product_rate (product text not null references product, from_day date not null, rate numeric not null check (rate >= 0 and rate < 100), primary key (product, from_day));
 create table deposit (
   id text primary key references acct, number text not null unique, customer text not null references customer, product text not null references product,
   status text not null default 'open' check (status in ('open','closed')), opened date not null, closed date, matures date, rate numeric,
-  accrued numeric not null default 0,
+  accrued numeric not null default 0, od_limit bigint not null default 0 check (od_limit >= 0),
   -- `opened` never changes. `term_start` is the start of the present term of a certificate. `at_end` says what happens when it ends.
   term_start date, at_end text not null default 'renew' check (at_end in ('renew','move','wait')), end_to text
 );

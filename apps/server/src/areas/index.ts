@@ -14,8 +14,9 @@ import house from "./house.ts";
 import lending from "./lending.ts";
 import office from "./office.ts";
 import payments from "./payments.ts";
+import products from "./products.ts";
 import risk from "./risk.ts";
 import shared from "./shared.ts";
 import transfers from "./transfers.ts";
 
-register(shared, accounts, crime, cash, lending, transfers, payments, cards, checks, office, house, board, risk, access, books, customers);
+register(shared, accounts, crime, cash, lending, transfers, payments, cards, checks, products, office, house, board, risk, access, books, customers);

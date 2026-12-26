@@ -1,5 +1,5 @@
 // Customers, their accounts, and money that moves at the window.
-import { addDays, dec, earlyPenalty, GL, nightInterest, RuleError, toCents, usd } from "@cb/engine";
+import { addBusinessDays, addDays, dec, earlyPenalty, GL, nightInterest, RuleError, ruleOn, toCents, usd } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, date, def, from, id, money, rate, TELLERS, text } from "../define.ts";
@@ -10,6 +10,9 @@ import { many, one } from "../db.ts";
 import { GRACE_DAYS, notePaid } from "../close.ts";
 import { hide } from "../secrets.ts";
 import { area, guard } from "../registry.ts";
+import { undoInterest } from "./products/interest.ts";
+import { infoOf, touch } from "./products/common.ts";
+import { undoRecovery } from "./products/money.ts";
 import { noteChange, otherOwner, overToday } from "../limits.ts";
 import { windowReceipt } from "./cash/helpers.ts";
 import { mustKnow } from "./customers/identity.ts";
@@ -110,6 +113,7 @@ export default area({ id: "accounts", commands: {
       if (blockers.length) throw new RuleError(`Stop or finish these first: ${blockers.join("; ")}.`);
       if (d.product === "share" && (await one(c.q, "select 1 from deposit where customer = $1 and id <> $2 and status = 'open' union all select 1 from loan where customer = $1 and status in ('approved','active')", [d.customer, deposit]))) throw new RuleError("This is the membership account. Close the member's other accounts and loans first.");
       const interest = toCents(dec(d.accrued)), pay = Math.max(0, interest);
+      if (pay > 0 && (await infoOf(c.q, d.product)).trust) throw new RuleError("The interest of this month goes to the state bar foundation first. Close the account after the month ends.");
       // A certificate that started again has some days in which it can be closed without a penalty.
       const start = d.term_start ?? d.opened, grace = start > d.opened && c.day <= addDays(start, GRACE_DAYS);
       const kept = d.type === "certificate" && d.matures && d.rate && !grace ? Math.min(d.balance + pay, earlyPenalty(d.balance, d.rate, d.penalty_days, start, c.day, d.matures)) : 0;
@@ -117,6 +121,7 @@ export default area({ id: "accounts", commands: {
       if (d.balance !== 0 || interest !== 0) await post(c, { kind: "close", memo: `Account ${deposit} closed${kept ? `, early penalty ${usd(kept)}` : ""}`, customer: d.customer }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.inFees, -kept], [out !== 0 ? await cashOf(c) : GL.cash, -out]]);
       await c.q.query("update deposit set status = 'closed', closed = $2, accrued = 0 where id = $1", [deposit, c.day]);
       await notePaid(c, [deposit], [pay]);
+      await touch(c, d.customer, "Closed an account");
       const receipt = await windowReceipt(c, { what: "Account closed", amount: out, deposit, customer: d.customer });
       return { paid: out, interest: pay, penalty: kept, receipt };
     },
@@ -165,17 +170,15 @@ export default area({ id: "accounts", commands: {
       for (const l of lines) if (/^A-/.test(l.acct)) {
         const d = await getDeposit(c, l.acct);
         // Take back, or give back, the interest that this money earned since that day.
-        const rates = await many<{ rate: string; from_day: Day }>(c.q, d.type === "certificate" ? "select rate, from_day from deposit_term where deposit = $1 order by from_day desc" : "select rate, from_day from product_rate where product = $1 order by from_day desc", [d.type === "certificate" ? d.id : d.product]);
-        const rateOn = (n: Day): string => rates.find((x) => x.from_day <= n)?.rate ?? "0";
         if (d.balance + l.amount < 0) throw new RuleError(`The customer already used this money. Account ${d.id} would go below zero.`);
-        let per = dec(0);
-        for (let n = e.day; n < c.day; n = addDays(n, 1)) per = per.plus(nightInterest(Math.abs(l.amount), rateOn(n)).times(Math.sign(l.amount)));
+        const per = await undoInterest(c, d, e.day, l.amount);
         const now = toCents(dec(d.accrued)), then = dec(d.accrued).plus(per);
         await c.q.query("update deposit set accrued = $2 where id = $1", [d.id, then.toString()]);
         const diff = toCents(then) - now;
         if (diff !== 0) await post(c, { kind: "interest-fix", memo: `Interest changed: entry ${e.id} was undone`, customer: d.customer }, [[GL.coDeposits, diff], [GL.depositInterest, -diff]]);
       }
       await c.q.query("delete from hold where entry = $1", [x.entry]);
+      await undoRecovery(c, e.id);
       // Cash goes back to the drawer of the person who does this now. A check that is still on its way comes off that list.
       const hasCash = lines.some((l) => l.acct === GL.cash || /^[TM]-/.test(l.acct));
       const cash = hasCash ? await cashOf(c) : null;
@@ -188,6 +191,8 @@ export default area({ id: "accounts", commands: {
       if (x.from <= c.day) throw new RuleError("A new rate must start after today.");
       if (!(await one(c.q, "select 1 from product where id = $1", [x.product]))) throw new RuleError("There is no such kind of account.");
       await noteChange(c, "deposit rate", x.product, `from ${x.from}`, (await one<{ rate: string }>(c.q, "select rate from product_rate where product = $1 and from_day <= $2 order by from_day desc limit 1", [x.product, x.from]))?.rate, x.rate);
+      // One rate on this day replaces any rates by balance that start on the same day.
+      await c.q.query("delete from rate_tier where product = $1 and from_day = $2", [x.product, x.from]);
       await c.q.query("insert into product_rate values ($1,$2,$3) on conflict (product, from_day) do update set rate = excluded.rate", [x.product, x.from, x.rate]);
       return { product: x.product };
     },

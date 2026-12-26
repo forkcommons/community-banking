@@ -11,6 +11,7 @@ export const KIND_NAME: Record<Kind, string> = { bank: "Community bank", cu: "Cr
 
 export interface Rule { id: string; kinds: Kind[]; name: string; plain: string; unit: "percent" | "cents" | "days" | "calendar-days" | "months" | "years" | "number" | "text" | "yes"; value: string; from: Day; to: Day | null; cite: string; url: string }
 const cfr = (s: string): string => `https://www.ecfr.gov/current/title-12/section-${s}`;
+const CRS38 = "https://leg.colorado.gov/sites/default/files/images/olls/crs2024-title-38.pdf", IRA_URL = "https://www.irs.gov/retirement-plans/plan-participant-employee/retirement-topics-ira-contribution-limits";
 const cfr31 = (s: string): string => `https://www.ecfr.gov/current/title-31/section-${s}`;
 const START = "2026-01-01", BANKS: Kind[] = ["bank", "npo", "city"], ALL: Kind[] = [...KINDS];
 /** Cards are at the three kinds that serve people: not the city bank. */
@@ -140,6 +141,21 @@ export const RULES: readonly Rule[] = [
   r("return-days", ALL, "Time to send an entry back", "A bank has this many banking days to send back most entries, such as one with not enough money.", "days", "2", "Nacha, public page on claims and returns", "https://www.nacha.org/rules/limitation-warranty-claims"),
   r("same-day-limit", ALL, "Largest same-day transfer", "One same-day transfer can be at most this large.", "cents", "100000000", "Federal Reserve page on Same Day ACH", "https://www.frbservices.org/resources/resource-centers/same-day-ach", START, "2027-09-16"),
   r("same-day-limit", ALL, "Largest same-day transfer", "One same-day transfer can be at most this large.", "cents", "1000000000", "Nacha, new rules", "https://www.nacha.org/rules", "2027-09-17"),
+  // Accounts. Read on December 26, 2026.
+  r("change-notice", ALL, "Notice before a term gets worse", "The customer gets a letter this long before a new term that costs more or gives less.", "calendar-days", "30", "12 CFR 1030.5(a)", cfr("1030.5")),
+  r("od-charge-off", ALL, "Give up on an overdraft", "An account that stayed below zero this long is written off as a loss, at the latest.", "calendar-days", "60", "Joint Guidance on Overdraft Protection Programs, 70 FR 9127 (2005)", "https://www.federalregister.gov/documents/full_text/text/2005/02/24/05-3499.txt"),
+  r("unclaimed-deposit", ALL, "Unclaimed deposit", "A checking, savings or ended certificate account goes to the state after this long with no sign from the owner.", "years", "5", "C.R.S. 38-13-207.5", CRS38),
+  r("unclaimed-retirement", ALL, "Unclaimed retirement account", "This long after mail comes back undelivered, or after the age or death rules. The program does not follow returned mail, so a person must watch these.", "years", "3", "C.R.S. 38-13-202", CRS38),
+  r("unclaimed-hsa", ALL, "Unclaimed health savings account", "Three years after payouts must begin, or this long after the account opened and three years more.", "years", "30", "C.R.S. 38-13-203", CRS38),
+  r("unclaimed-notice-least", ALL, "Letter before the report, at the latest", "The owner gets the letter at least this long before the report to the state.", "calendar-days", "60", "C.R.S. 38-13-501", CRS38),
+  r("unclaimed-notice-most", ALL, "Letter before the report, at the earliest", "The owner gets the letter no more than this long before the report.", "calendar-days", "180", "C.R.S. 38-13-501", CRS38),
+  r("unclaimed-notice-value", ALL, "Smallest amount that needs a letter", "Below this, the property is reported without a letter.", "cents", "2500", "C.R.S. 38-13-501", CRS38),
+  r("ira-limit", ALL, "Money into retirement accounts in a year", "The most that one person can put into all traditional and Roth accounts for one tax year.", "cents", "700000", "IRS: IRA contribution limits", IRA_URL, "2025-01-01", "2025-12-31"),
+  r("ira-limit", ALL, "Money into retirement accounts in a year", "The most that one person can put into all traditional and Roth accounts for one tax year.", "cents", "750000", "IRS: IRA contribution limits", IRA_URL, "2026-01-01"),
+  r("ira-catch-up", ALL, "More from age 50", "A person who is 50 or older at the end of the year can put in this much more.", "cents", "100000", "IRS: IRA contribution limits", IRA_URL, "2025-01-01", "2025-12-31"),
+  r("ira-catch-up", ALL, "More from age 50", "A person who is 50 or older at the end of the year can put in this much more.", "cents", "110000", "IRS: IRA contribution limits", IRA_URL, "2026-01-01"),
+  r("ira-payout-age", ALL, "Age when payouts are forced", "For people born from 1951 to 1959. People born in 1960 or later start at 75.", "years", "73", "26 U.S.C. 401(a)(9)(C)", "https://www.law.cornell.edu/uscode/text/26/401"),
+  r("ira-tax-held", ALL, "Tax held back from a payout", "Held back from a traditional retirement payout, unless the owner chooses another rate.", "percent", "10", "IRS Form W-4R", "https://www.irs.gov/pub/irs-pdf/fw4r.pdf"),
 ];
 export const ruleOn = (rules: readonly Rule[], id: string, kind: Kind, day: Day): Rule | undefined =>
   rules.filter((x) => x.id === id && x.kinds.includes(kind) && x.from <= day && (x.to === null || day <= x.to)).sort((a, b) => (a.from < b.from ? 1 : -1))[0];

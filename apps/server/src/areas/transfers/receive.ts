@@ -2,10 +2,12 @@
 import { AchError, changeData, CHANGE_CODES, GL, isCredit, isNoteOnly, isPrenote, readAch, readChange, RETURN_REASON, RuleError, usd } from "@cb/engine";
 import type { AchBatch, AchEntry, Cents, Day } from "@cb/engine";
 import { one } from "../../db.ts";
-import { available, DEPOSIT, post } from "../../ledger.ts";
+import { canPay, DEPOSIT, post } from "../../ledger.ts";
 import type { Ctx, DepositRow } from "../../ledger.ts";
 import { sha256 } from "../../secrets.ts";
 import { addTask, blockOn } from "../../shared.ts";
+import { overdraftFee } from "../../fees.ts";
+import { kindStop } from "../products/guard.ts";
 import { attempt } from "./common.ts";
 import { park } from "./wait.ts";
 
@@ -24,7 +26,7 @@ export async function receiveAch(c: Ctx, content: string): Promise<object> {
   // Lock every account in the file first. Then nobody can empty or close one between our look and our entry.
   const traces = all.flatMap((x) => x.e.returns?.trace ?? []);
   await c.q.query("select 1 from acct where id in (select id from deposit where number = any($1) union select deposit from transfer where trace = any($2) union select deposit from ach_pull where trace = any($2)) order by id for update", [all.map((x) => x.e.account), traces]);
-  let done = 0, refused = 0, n = 0;
+  let done = 0, refused = 0, waiting = 0, n = 0;
   for (const { e, b } of all) {
     n++;
     // The item is written first, because a return or a notice that we make points at it.
@@ -39,9 +41,10 @@ export async function receiveAch(c: Ctx, content: string): Promise<object> {
     await c.q.query("update ach_item set result = $3, entry = $4 where file = $1 and n = $2", [file.id, n, r.result, r.entry ?? null]);
     if (/^R\d\d$/.test(r.result)) await c.q.query("insert into ach_back (file, n, reason, day) values ($1,$2,$3,$4)", [file.id, n, r.result, c.day]);
     if (r.result === "needs a person") await addTask(c, { area: "transfers", text: `A received entry for ${e.name} could not be used${r.why ? `: ${r.why}` : "."}`, who: "operations", page: "transfer-returns", about: `item-${file.id}-${n}` });
-    if (r.entry || ["test ok", "note only", "return used", "change noted"].includes(r.result)) done++; else refused++;
+    if (r.result === "decision") waiting++;
+    else if (r.entry || ["test ok", "note only", "return used", "change noted"].includes(r.result)) done++; else refused++;
   }
-  return { file: file.id, posted: done, sentBack: refused };
+  return { file: file.id, posted: done, sentBack: refused, waiting };
 }
 
 interface Result { result: string; entry?: number; why?: string }
@@ -61,10 +64,17 @@ async function one_(c: Ctx, file: number, n: number, e: AchEntry, b: AchBatch): 
   if (d.status !== "open") return { result: "R02" };
   if (d.type === "certificate") return { result: "R20" };
   const credit = isCredit(e.code), money = !isPrenote(e.code) && !isNoteOnly(e.code);
-  if (money && (await blockOn(c, d.id, credit ? "in" : "out")) !== null) return { result: "R16" };
-  if (money && !credit && available(d) < e.amount) return { result: "R01" };
+  // A blocked or special account sends the money back.
+  if (money && ((await blockOn(c, d.id, credit ? "in" : "out")) !== null || (await kindStop(c, d, credit ? "in" : "out", credit ? "transfer-in" : "transfer-debit")) !== null)) return { result: "R16" };
+  if (money && !credit && !canPay(d, e.amount, true)) {
+    // The limit does not cover this payment. A person says pay or send back before the close.
+    const row = await one<{ id: number }>(c.q, "insert into ach_decision (file, n, trace, account, deposit, name, company, what, amount, day, state, reason) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'waiting','Not enough money') returning id", [file, n, e.trace, e.account, d.id, e.name, b.company, b.what, e.amount, c.day]);
+    await addTask(c, { area: "products", text: `Decide on a payment of ${usd(e.amount)} from account ${d.id} today: pay it or send it back. No answer sends it back.`, due: c.day, who: "operations", page: "overdrawn", about: `ach-${row!.id}` });
+    return { result: "decision" };
+  }
   let entry: number | undefined;
   if (money) entry = await post(c, { kind: credit ? "transfer-in" : "transfer-debit", memo: `${b.company}: ${b.what}`, customer: d.customer }, credit ? [[GL.fed, e.amount], [d.id, -e.amount]] : [[d.id, e.amount], [GL.fed, -e.amount]]);
+  if (money && !credit) await overdraftFee(c, d.id, `${b.company}: ${b.what}`);
   const code = (d.type === "checking" ? 20 : 30) + (e.code % 10), kind = code !== e.code;
   if (account || kind) await noticeOut(c, file, n, account && kind ? "C06" : account ? "C01" : "C05", { routing: c.bank.cfg.routing, account: d.number, code: (d.type === "checking" ? 20 : 30) + (credit ? 2 : 7) });
   return entry ? { result: "posted", entry } : { result: isPrenote(e.code) ? "test ok" : "note only" };

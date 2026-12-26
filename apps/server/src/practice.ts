@@ -162,7 +162,7 @@ export class Practice {
     }
   }
   private async lend(b: Bank, day: Day, d: Dice): Promise<void> {
-    const kind = b.cfg.kind, acct = await one<{ customer: string; id: string }>(b.pool, "select d.customer, d.id from deposit d join product p on p.id = d.product join customer c on c.id = d.customer where d.status = 'open' and p.type <> 'certificate' and c.kind <> 'government' and c.id not in (select customer from staff where customer is not null) order by md5(d.id || $1) limit 1", [`lend${day}`]);
+    const kind = b.cfg.kind, acct = await one<{ customer: string; id: string }>(b.pool, "select d.customer, d.id from deposit d join product p on p.id = d.product join customer c on c.id = d.customer where d.status = 'open' and p.type <> 'certificate' and c.kind <> 'government' and c.id not in (select customer from staff where customer is not null) and not exists (select 1 from product_info i where i.product = d.product and (i.trust or i.ira is not null or i.payout is not null)) order by md5(d.id || $1) limit 1", [`lend${day}`]);
     const who = acct ?? await one<{ customer: string; id: string }>(b.pool, "select id customer, 'cash' id from customer where kind = 'business' order by md5(id || $1) limit 1", [day]);
     if (!who) return;
     const r = await this.act(b, "demo-lender", "loan.ask", { customer: who.customer, purpose: kind === "cu" ? "Car" : "Business", amount: kind === "cu" ? d.int(800_000, 4_000_000) : d.int(3_000_000, 30_000_000), rate: (PLANS[kind].loanRate + d.next()).toFixed(2), count: kind === "cu" ? 60 : 120, dueDay: d.int(1, 28), fee: kind === "cu" ? 0 : 25_000 });

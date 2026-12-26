@@ -38,14 +38,14 @@ export function Today(): ReactNode {
 }
 
 interface DepositLine { id: string; number: string; holder: string; product_name: string; balance: number; status: string; total: number }
-interface Product { id: string; name: string; type: string; rate: string; yield: string; min_balance: number }
+interface Product { id: string; name: string; type: string; rate: string; yield: string; min_balance: number; way: string | null; tiers: { floor: number; rate: string; low: string; high: string }[] }
 export function People({ id }: { id: string }): ReactNode {
   return id.startsWith("A-") ? <Account id={id} /> : id.startsWith("C-") ? <Customer id={id} /> : <Accounts />;
 }
 function Accounts(): ReactNode {
   const { me, go } = useApp(), [find, setFind] = useState(""), [skip, setSkip] = useState(0), [by, setBy] = useState<"deposits" | "customers">("deposits");
   const q = `?find=${encodeURIComponent(find)}&skip=${skip}`, a = useBank<{ rows: DepositLine[] }>(`deposits${q}`), c = useBank<{ rows: { id: string; name: string; kind: string; since: string; deposits: number; loans: number; total: number }[] }>(`customers${q}`), p = useBank<Product[]>("products");
-  const kinds: [string, string][] = (p.data ?? []).map((x) => [x.id, `${x.name}, ${x.rate}%`]), city = me.bank.kind === "city";
+  const kinds: [string, string][] = (p.data ?? []).map((x) => [x.id, x.tiers.length ? `${x.name}, ${x.tiers.map((t) => `${t.rate}%`).join("/")} by balance` : `${x.name}, ${x.rate}%`]), city = me.bank.kind === "city";
   return <>
     <Act type="customer.add" title={`Add a ${me.bank.kind === "cu" ? "person who wants to join" : "customer"}`} button="Add" fields={[{ name: "name", label: "Name" }, { name: "kind", label: "Kind", kind: "choice", options: city ? [["business", "Business"], ["nonprofit", "Nonprofit"], ["government", "Government"]] : [["person", "Person"], ["business", "Business"], ["nonprofit", "Nonprofit"], ["government", "Government"]] }, { name: "taxId", label: "Tax number, made up, nine digits", optional: true }, { name: "born", label: "Birth date", kind: "date", optional: true }, { name: "address", label: "Address", optional: true }, { name: "phone", label: "Phone", optional: true }, { name: "email", label: "Email", optional: true }, { name: "linkedTo", label: "Counts together with customer number", optional: true }, { name: "insider", label: "Insider (director, officer or large owner)", kind: "check" }]} />
     {p.data && <Act type="deposit.open" title="Open an account" fields={[{ name: "customer", label: "Customer number, like C-00012" }, { name: "product", label: "Kind of account", kind: "choice", options: kinds }, { name: "amount", label: "First deposit, in cash", kind: "money" }]} fixed={{ from: "cash" }} />}
@@ -75,7 +75,7 @@ function Customer({ id }: { id: string }): ReactNode {
 }
 interface Line { entry: number; day: string; memo: string; kind: string; amount: number; balance: number }
 function Account({ id }: { id: string }): ReactNode {
-  const { go, me } = useApp(), [from, setFrom] = useState(""), [why, setWhy] = useState(""), { data: d, error } = useBank<DepositLine & { customer: string; type: string; opened: string; matures: string | null; available: number; held: number; statement: { from: string; opening: number; closing: number; lines: Line[] }; holds: { amount: number; until: string }[]; owners: { id: string; name: string; role: string }[] }>(`deposits/${id}${because(why)}${from ? `${why ? "&" : "?"}from=${from}` : ""}`);
+  const { go, me } = useApp(), [from, setFrom] = useState(""), [why, setWhy] = useState(""), { data: d, error } = useBank<DepositLine & { customer: string; type: string; opened: string; matures: string | null; available: number; held: number; statement: { from: string; to: string; opening: number; closing: number; lines: Line[] }; fees: { overdraft: { period: number; year: number }; returned: { period: number; year: number } }; holds: { amount: number; until: string }[]; owners: { id: string; name: string; role: string }[] }>(`deposits/${id}${because(why)}${from ? `${why ? "&" : "?"}from=${from}` : ""}`);
   if (!d) return <AskReason error={error} set={setWhy} />;
   const fixed = { deposit: id }, amount: Field = { name: "amount", label: "Amount", kind: "money" }, open = d.status === "open", cert = d.type === "certificate", first = `${me.day.slice(0, 4)}-01-01`;
   return <><button className="back" onClick={() => go("people")}>Back to the list</button><h2>{d.holder}, {d.product_name}</h2>
@@ -84,7 +84,8 @@ function Account({ id }: { id: string }): ReactNode {
     {open && !cert && <><Act type="cash.in" title="Put cash in" fixed={fixed} fields={[amount]} /><Act type="cash.out" title="Take cash out" fixed={fixed} fields={[amount]} /><Act type="check.in" title="Put a check in" fixed={fixed} fields={[amount]} /><Act type="move" title="Move money to another account here" fixed={{ from: id }} fields={[{ name: "to", label: "To account, like A-00012" }, amount]} />
       <Act type="transfer.send" title="Send money to another bank" fixed={fixed} fields={[{ name: "name", label: "Name of the person" }, { name: "routing", label: "Routing number", value: "990000990" }, { name: "account", label: "Their account number" }, { name: "type", label: "Kind", kind: "choice", options: [["checking", "Checking"], ["savings", "Savings"]] }, amount, { name: "sameDay", label: "Send it the same day", kind: "check" }]} /></>}
     {open && <><Act type="deposit.owner" title="Add an owner" fixed={fixed} fields={[{ name: "customer", label: "Customer number" }, { name: "role", label: "As", kind: "choice", options: [["joint", "A second owner"], ["beneficiary", "A person who gets the money if the owner dies"]] }]} /><Act type="deposit.close" title="Close this account" fixed={fixed} fields={[]} /></>}
-    <h2>Statement from {date(d.statement.from)}</h2><p>It began with {full(d.statement.opening)}. {!from && <button className="link" onClick={() => setFrom(first)}>Show the whole year</button>}</p>
+    <h2>Statement from {date(d.statement.from)} to {date(d.statement.to)}</h2><p>It began with {full(d.statement.opening)}. {!from && <button className="link" onClick={() => setFrom(first)}>Show the whole year</button>}</p>
+    <div className="tiles"><Tile label="Overdraft fees in this statement" value={full(d.fees.overdraft.period)} note={`${full(d.fees.overdraft.year)} this year to ${date(d.statement.to)}`} /><Tile label="Returned item fees in this statement" value={full(d.fees.returned.period)} note={`${full(d.fees.returned.year)} this year to ${date(d.statement.to)}`} /></div>
     <Table heads={["Day", "What happened", ">In or out", ">Balance", ""]} rows={[...d.statement.lines].reverse().map((l) => [date(l.day), l.memo, full(l.amount), full(l.balance), <Link page="books" id={`entry-${l.entry}`}>Entry {l.entry}</Link>])} />
     {d.holds.length > 0 && <><h2>On hold</h2><Table heads={["Free on", ">Amount"]} rows={d.holds.map((h) => [date(h.until), full(h.amount)])} /></>}
     <Extra on="account" id={id} />
