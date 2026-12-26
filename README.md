@@ -62,6 +62,7 @@ Node 22.18 or newer. To check it: `pnpm typecheck` and `pnpm test`.
 | `src/ui.ts` | The screens |
 | `data/peers.json` | What real institutions cost to run in 2025 |
 | `docs/direction.md` | **What we build, and for whom.** Start here |
+| `docs/gap-report.md` | **What we have, and what a real bank still needs.** 151 needs, checked against the code, with a build order |
 | `docs/public-bank-plan.md` | Background research: the full plan for a public bank |
 | `model/public-bank-model.xlsx` | The 10-year money model, with live formulas |
 | `model/*.py` | Scripts that build and check the model, and get the FDIC data |
