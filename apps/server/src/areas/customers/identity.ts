@@ -5,7 +5,8 @@ import { date, def, id, longText, BOSSES, TELLERS, text } from "../../define.ts"
 import { one } from "../../db.ts";
 import type { Ctx } from "../../ledger.ts";
 import { hide, show } from "../../secrets.ts";
-import { addLetter, addTask, finishTask } from "../../shared.ts";
+import { addTask, finishTask } from "../../shared.ts";
+import { langOf, write } from "../letters/core.ts";
 import { accountsOf, by, customerOf, rule } from "./common.ts";
 
 const KINDS = ["license", "state-id", "passport", "company-papers", "court-papers", "old-records"] as const;
@@ -112,10 +113,11 @@ export const identityCommands = {
       if (x.refuse) {
         await c.q.query("update cust_fraud set refused = $2, decided = $2 where id = $1", [f.id, c.day]);
         const days = await rule(c, "adverse-free-report");
-        letter = await addLetter(c, { customer: x.customer, about: x.customer, kind: "adverse-action", title: "We did not open your account", body: [
-          `Dear ${who.name},`, `We did not open an account for you. We decided this in whole or in part because of a report from ${fraudService.name}, ${fraudService.address}, phone ${fraudService.phone}. It is a pretend company.`,
-          `${fraudService.name} did not make this decision and cannot tell you why we made it.`, `You can ask ${fraudService.name} for a free copy of your report within ${days} days.`,
-          "If something in the report is wrong or not complete, you can dispute it with that company."] });
+        const lang = await langOf(c.q, x.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
+        letter = await write(c, { customer: x.customer, about: x.customer, kind: "adverse-action", title: T("We did not open your account", "No abrimos su cuenta"), body: [
+          T(`Dear ${who.name},`, `Estimado/a ${who.name}:`), T(`We did not open an account for you. We decided this in whole or in part because of a report from ${fraudService.name}, ${fraudService.address}, phone ${fraudService.phone}. It is a pretend company.`, `No le abrimos una cuenta. Decidimos esto en todo o en parte por un informe de ${fraudService.name}, ${fraudService.address}, teléfono ${fraudService.phone}. Es una empresa ficticia.`),
+          T(`${fraudService.name} did not make this decision and cannot tell you why we made it.`, `${fraudService.name} no tomó esta decisión y no puede decirle por qué la tomamos.`), T(`You can ask ${fraudService.name} for a free copy of your report within ${days} days.`, `Puede pedirle a ${fraudService.name} una copia gratis de su informe dentro de ${days} días.`),
+          T("If something in the report is wrong or not complete, you can dispute it with that company.", "Si algo en el informe está mal o incompleto, puede disputarlo con esa empresa.")] }, lang);
       } else await c.q.query("update cust_fraud set refused = null, decided = $2 where id = $1", [f.id, c.day]);
       await finishTask(c, "customers", `fraud-${x.customer}`);
       return { customer: x.customer, ...(letter ? { letter } : {}) };

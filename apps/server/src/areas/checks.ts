@@ -631,10 +631,13 @@ export default area({
         // The fee names this stop, so that two stops on one day are two items.
         const charged = s.stop_fee > 0 ? await takeFeeEntry(c, d.id, "stop", `${about} (stop ${row!.id})`, s.stop_fee) : { amount: 0, entry: null };
         await c.q.query("update check_stop set fee = $2, entry = $3 where id = $1", [row!.id, charged.amount, charged.entry]);
-        if (confirmBy) await addLetter(c, { customer: d.customer, kind: "stop", title: "Please confirm your stop in writing", about: `stop-${row!.id}`, body: [
-          `On ${c.day} you told us by voice to stop payments of ${company} from account ${d.id}. The stop counts now.`,
-          `Please confirm it in writing by ${confirmBy}. Bring it or mail it to us at ${ADDRESS}. Without the writing the stop ends on that day.`,
-        ] });
+        if (confirmBy) {
+          const lang = await langOf(c.q, d.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
+          await write(c, { customer: d.customer, kind: "stop", title: T("Please confirm your stop in writing", "Por favor, confirme su orden de no pagar por escrito"), about: `stop-${row!.id}`, body: [
+            T(`On ${c.day} you told us by voice to stop payments of ${company} from account ${d.id}. The stop counts now.`, `El ${c.day} usted nos dijo de viva voz que no pagáramos los cargos de ${company} de la cuenta ${d.id}. La orden ya cuenta.`),
+            T(`Please confirm it in writing by ${confirmBy}. Bring it or mail it to us at ${ADDRESS}. Without the writing the stop ends on that day.`, `Por favor, confírmela por escrito antes del ${confirmBy}. Tráigala o envíela por correo a ${ADDRESS}. Sin el escrito, la orden termina ese día.`),
+          ] }, lang);
+        }
         // The customer can count on a stop given at least three business days before the payment (12 CFR 1005.10(c)(1)).
         return { stop: row!.id, end, fee: charged.amount, ...(x.kind === "ach" ? { sureFrom: addBusinessDays(c.day, ruleNum(rules, "stop-days", c)) } : {}) };
       },
@@ -698,11 +701,12 @@ export default area({
         // A pretend printer. No real printer is called.
         const printer = "Pretend Check Printer Co.", reference = `PRETEND-${String(x.first).padStart(6, "0")}-${String(x.last).padStart(6, "0")}`;
         const row = await one<{ id: number }>(c.q, "insert into checkbook (deposit, customer, first_no, last_no, fee, day, printer, reference, entry, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id", [d.id, d.customer, x.first, x.last, charged.amount, c.day, printer, reference, charged.entry, c.staff]);
-        await addLetter(c, { customer: d.customer, kind: "checkbook", title: "Your new checkbooks are ordered", about: `checkbook-${row!.id}`, body: [
-          `We ordered checkbooks for your account ${d.id} on ${c.day}. The checks run from number ${x.first} to number ${x.last}.`,
-          charged.amount > 0 ? `We charged ${usd(charged.amount)} to your account for them.` : "There is no fee for them.",
-          `The order went to a pretend printer (${printer}), reference ${reference}. No real printer was called.`,
-        ] });
+        const lang = await langOf(c.q, d.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
+        await write(c, { customer: d.customer, kind: "checkbook", title: T("Your new checkbooks are ordered", "Sus nuevas chequeras están pedidas"), about: `checkbook-${row!.id}`, body: [
+          T(`We ordered checkbooks for your account ${d.id} on ${c.day}. The checks run from number ${x.first} to number ${x.last}.`, `Pedimos chequeras para su cuenta ${d.id} el ${c.day}. Los cheques van del número ${x.first} al número ${x.last}.`),
+          charged.amount > 0 ? T(`We charged ${usd(charged.amount)} to your account for them.`, `Les cargamos ${usd(charged.amount)} a su cuenta.`) : T("There is no fee for them.", "No hay cargo por ellas."),
+          T(`The order went to a pretend printer (${printer}), reference ${reference}. No real printer was called.`, `El pedido fue a una imprenta ficticia (${printer}), referencia ${reference}. No se llamó a ninguna imprenta real.`),
+        ] }, lang);
         return { checkbook: row!.id, first: x.first, last: x.last, fee: charged.amount };
       },
     }),
