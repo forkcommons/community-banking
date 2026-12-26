@@ -87,8 +87,8 @@ export async function boughtTotal(q: Q, b: { id: string; borrower: string; amoun
 /** What this person did alone today: cash that left, transfers or fees given back. A second command of the same person waits its turn. */
 export async function doneToday(c: Ctx, what: "cash" | "transfer" | "waive"): Promise<Cents> {
   await c.q.query("select pg_advisory_xact_lock(2, hashtext($1))", [c.staff]);
-  const types = { cash: ["cash.out", "loan.fund"], transfer: ["transfer.send"], waive: ["loan.waive"] }[what];
-  return (await one<{ n: Cents }>(c.q, `select coalesce(sum(case when x.type = 'loan.fund' then (select (l.terms->>'principal')::bigint from loan l where l.id = x.input->>'loan') else (x.input->>'amount')::bigint end), 0)::bigint n
+  const types = { cash: ["cash.out", "loan.fund", "visit.do"], transfer: ["transfer.send"], waive: ["loan.waive"] }[what];
+  return (await one<{ n: Cents }>(c.q, `select coalesce(sum(case when x.type = 'loan.fund' then (select (l.terms->>'principal')::bigint from loan l where l.id = x.input->>'loan') when x.type = 'visit.do' then (select coalesce(sum(case s->>'type' when 'cash.out' then (s->>'amount')::bigint when 'cashback' then (s->>'back')::bigint else 0 end), 0) from jsonb_array_elements(x.input->'steps') s) else (x.input->>'amount')::bigint end), 0)::bigint n
     from command x where x.made_by = $1 and x.day = $2 and x.type = any($3) and x.status = 'done' and x.decided_by is null and x.key is distinct from $4 and (x.type <> 'loan.fund' or x.input->>'to' = 'cash')`, [c.staff, c.day, types, c.command]))!.n;
 }
 /** Says why a second person is needed, when this amount with today's earlier ones is above the limit. */
@@ -100,6 +100,10 @@ export async function overToday(c: Ctx, what: "cash" | "transfer" | "waive", amo
 export async function neededBy(q: Q, type: string, x: Record<string, unknown>): Promise<{ what: What; amount: Cents } | null> {
   const amount = Number(x["amount"] ?? 0);
   if (type === "cash.out") return { what: "cash", amount };
+  if (type === "visit.do") {
+    const cash = ((x["steps"] ?? []) as { type: string; amount?: number; back?: number }[]).reduce((t, s) => t + (s.type === "cash.out" ? s.amount ?? 0 : s.type === "cashback" ? s.back ?? 0 : 0), 0);
+    return cash > 0 ? { what: "cash", amount: cash } : null;
+  }
   if (type === "transfer.send") return { what: "transfer", amount };
   if (type === "loan.waive") return { what: "waive", amount };
   if (type === "move" || type === "loan.pay" || type === "deposit.open") return { what: "move", amount };

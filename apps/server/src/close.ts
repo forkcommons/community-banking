@@ -10,7 +10,7 @@ import { addEvent, guaranteed, LOAN, moveLoan, payPartners, saveLoan } from "./l
 import { coverFromLine } from "./areas/plans/lines.ts";
 import type { LoanRow } from "./loans.ts";
 import { AREAS } from "./registry.ts";
-import { holdBack, noteHeld } from "./areas/letters/backup.ts";
+import { holdBack, nightHold, noteHeld } from "./areas/letters/backup.ts";
 import { addTask, blockOn } from "./shared.ts";
 
 /** Kinds of account whose interest does not go on a Form 1099-INT: clients' money, retirement and health savings. */
@@ -27,6 +27,8 @@ export async function closeDay(c: Ctx): Promise<object> {
   await settleTransfers(c);
   const autopay = await payLoans(c), late = await nightOnLoans(c, next);
   await nightOnDeposits(c, monthEnd);
+  // The tax comes off before a certificate ends and moves its money away.
+  more["taxHeld"] = await nightHold(c);
   await nightOnBonds(c, monthEnd, next);
   const renewed = await renewCertificates(c, next);
   if (monthEnd) { await payPartners(c); await setReserve(c); }

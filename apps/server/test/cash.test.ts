@@ -678,3 +678,14 @@ test("an approved waiting visit keeps the real ID number", async () => {
   assert.equal(show(lg!.id_secret), "D7654321");
   await closeT1();
 });
+
+test("small cash steps of a visit count together, and count for the whole day", async () => {
+  const x = await bank("cashsum", "bank", "2026-10-01");
+  try {
+    const who = await customer(x, "Many Steps"), acct = await open(x, who, "checking", 5_000_000);
+    const step = (amount: number): object => ({ type: "cash.out", deposit: acct, amount });
+    assert.equal((await act(x, "teller", "visit.do", { customer: who, steps: [step(300_000), step(300_000)] })).status, "waiting");
+    assert.equal((await act(x, "teller", "visit.do", { customer: who, steps: [step(200_000), step(200_000)] })).status, "done");
+    assert.equal((await act(x, "teller", "cash.out", { deposit: acct, amount: 200_000 })).status, "waiting", "the visit before counts too");
+  } finally { await x.pool.end(); }
+});
