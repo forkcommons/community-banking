@@ -15,6 +15,8 @@ import { sha256 } from "../secrets.ts";
 import { unclear } from "../unclear.ts";
 import { windowReceipt } from "./cash/helpers.ts";
 import { into } from "../work.ts";
+import { keepPaidCopies } from "./checks/picture.ts";
+import { noteChange } from "../limits.ts";
 import { area } from "../registry.ts";
 
 type CheckKind = "government" | "bank" | "own" | "other";
@@ -527,6 +529,7 @@ export default area({
           await addOnUs(c, file.id, n, line, "paid", { warning, deposit: d.id, entry });
           paid++;
         }
+        await keepPaidCopies(c);
         return { file: file.id, paid, returned, waiting, unclear: unclearCount };
       },
     }),
@@ -551,6 +554,7 @@ export default area({
           const entry = await payOnUs(c, o, d, `Check ${o.check_no} paid after a person said yes`);
           await c.q.query("update on_us set state = 'paid', entry = $2, reason = $3, decided_by = $4, decided = $5 where id = $1", [o.id, entry, reason, c.staff, c.day]);
           await finishTask(c, "checks", `on_us-${o.id}`);
+          await keepPaidCopies(c);
           return { item: o.id, state: "paid", entry };
         }
         const fee = o.state === "decision" ? s.return_fee : 0;
@@ -650,6 +654,9 @@ export default area({
       title: "Set check limits and fees", who: BOSSES,
       input: z.strictObject({ matchHour: z.number().int().min(0).max(23).optional(), stopFee: z.number().int().min(0).max(10_000_000).optional(), returnFee: z.number().int().min(0).max(10_000_000).optional(), pictureLimitDay: money.optional(), pictureLimitItem: money.optional(), checkbookFee: z.number().int().min(0).max(10_000_000).optional() }),
       run: async (c, x) => {
+        const old = await setting(c);
+        for (const [field, was, next] of [["stop payment fee", old.stop_fee, x.stopFee], ["returned check fee", old.return_fee, x.returnFee], ["checkbook fee", old.checkbook_fee, x.checkbookFee]] as const)
+          if (next !== undefined) await noteChange(c, "fee", "checks", field, usd(was), usd(next));
         await c.q.query("update check_setting set match_hour = coalesce($1, match_hour), stop_fee = coalesce($2, stop_fee), return_fee = coalesce($3, return_fee), picture_limit_day = coalesce($4, picture_limit_day), picture_limit_item = coalesce($5, picture_limit_item), checkbook_fee = coalesce($6, checkbook_fee) where one",
           [x.matchHour ?? null, x.stopFee ?? null, x.returnFee ?? null, x.pictureLimitDay ?? null, x.pictureLimitItem ?? null, x.checkbookFee ?? null]);
         return { ...(await setting(c)) };
@@ -685,10 +692,39 @@ export default area({
       setting: await settingOf(b.pool),
       recent: await many(b.pool, "select o.*, c.name holder from on_us o left join deposit d on d.id = o.deposit left join customer c on c.id = d.customer where o.state in ('paid', 'returned') order by o.id desc limit 40"),
     }));
-    t.read("check-docs/:id", SEE, async (b, w, { params }, reply) => {
-      const d = t.need(await one<{ type: string; data: Buffer; name: string; check: number }>(b.pool, "select doc.type, doc.data, doc.name, i.id check from document doc join check_item i on i.front_doc = doc.id or i.back_doc = doc.id where doc.id = $1 limit 1", [t.skip(params["id"])]), "document");
-      await t.log(b, w.id, "looked at a check picture", `check-${d.check}`);
-      return reply.type(d.type).header("content-disposition", `inline; filename="check-picture-${params["id"]}.png"`).send(d.data);
+    t.read("check-docs/:id", SEE, async (b, w, { params, query }, reply) => {
+      const d = t.need(await one<{ type: string; data: Buffer; about: string; customers: string[] }>(b.pool, `select doc.type, doc.data, coalesce(doc.about, '') about, array[doc.customer] customers from document doc
+        where doc.id = $1 and doc.name <> 'deleted' and (exists (select 1 from check_item i where i.front_doc = doc.id or i.back_doc = doc.id) or exists (select 1 from on_us o where o.doc = doc.id))`, [t.skip(params["id"])]), "document");
+      await t.staffGate(b, w, d.customers, query, d.about);
+      await t.log(b, w.id, "looked at a check picture", d.about);
+      return reply.type(d.type).header("content-disposition", `inline; filename="check-${params["id"]}.${d.type === "application/pdf" ? "pdf" : d.type === "image/png" ? "png" : "jpg"}"`).send(d.data);
+    });
+    // Every paid check with its copy: by account, or by day, as far back as they go.
+    t.read("checks-paid", SEE, async (b, w, { query }) => {
+      const deposit = query["deposit"] ?? "", day = /^\d{4}-\d\d-\d\d$/.test(query["day"] ?? "") ? query["day"]! : null;
+      if (deposit) {
+        const owners = await many<{ customer: string }>(b.pool, "select customer from deposit where id = $1 union select customer from deposit_owner where deposit = $1", [deposit]);
+        await t.staffGate(b, w, owners.map((o) => o.customer), query, deposit);
+      }
+      await t.log(b, w.id, "looked at a list", deposit ? `paid checks of ${deposit}` : "paid checks");
+      const where = "o.state = 'paid' and o.deposit is not null and ($1 = '' or o.deposit = $1)", show = day ?? (deposit ? null : (await one<{ day: Day | null }>(b.pool, `select max(o.day) "day" from on_us o where ${where}`, [deposit]))!.day);
+      return {
+        day: show, deposit,
+        days: await many(b.pool, `select o.day, count(*)::int n, sum(o.amount)::bigint amount from on_us o where ${where} group by o.day order by o.day desc`, [deposit]),
+        rows: await many(b.pool, `select o.id, o.day, o.check_no, o.amount, o.payee, o.deposit, c.name holder, o.doc, i.back_doc from on_us o join deposit d on d.id = o.deposit join customer c on c.id = d.customer left join check_item i on i.id = o.check_item
+          where ${where} and ($2::date is null or o.day = $2) order by o.id desc limit ${t.PAGE} offset $3`, [deposit, show, t.skip(query["skip"])]),
+        total: (await one<{ n: number }>(b.pool, `select count(*)::int n from on_us o where ${where} and ($2::date is null or o.day = $2)`, [deposit, show]))!.n,
+      };
+    });
+    // The picture files that we made for other banks.
+    const FILES: Role[] = ["manager", "operations", "auditor"];
+    // The list shows only the last four digits of each account. The download is the whole file, and it goes in the look log.
+    const masked = (content: string): string => content.split("\n").map((line) => { const x = line.split("|"); if (x.length > 3) x[3] = `...${x[3]!.slice(-4)}`; return x.join("|"); }).join("\n");
+    t.read("checks-files", FILES, async (b) => ({ files: (await many<{ content: string }>(b.pool, "select id, day, items, amount, content from check_file where way = 'out' order by id desc limit 60")).map((f) => ({ ...f, content: masked(f.content) })) }));
+    t.read("checks-files/:id", FILES, async (b, w, { params }, reply) => {
+      const f = t.need(await one<{ content: string }>(b.pool, "select content from check_file where id = $1 and way = 'out'", [t.skip(params["id"])]), "file");
+      await t.log(b, w.id, "took a check picture file", params["id"]!);
+      return reply.type("text/plain").header("content-disposition", `attachment; filename="checks-${t.skip(params["id"])}.txt"`).send(f.content);
     });
   },
   proof: async (q) => {
@@ -747,6 +783,8 @@ export default area({
       await closeOnUs(c, o, s, closed);
       defaulted++;
     }
+    // Checks paid inside our bank tonight, and any older paid check without a copy.
+    await keepPaidCopies(c);
     let checksSent = 0, checksCollected = 0;
     if (n.businessDay) {
       // Earlier checks reach the Federal Reserve on the next business day.

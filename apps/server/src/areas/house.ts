@@ -9,6 +9,7 @@ import { BadRequest, date, def, longText, OFFICE, text } from "../define.ts";
 import type { Role } from "../define.ts";
 import { many, one } from "../db.ts";
 import type { Q } from "../db.ts";
+import type { Ctx } from "../ledger.ts";
 import { addDocument, addTask, finishTask } from "../shared.ts";
 import { area } from "../registry.ts";
 import { sha256 } from "../secrets.ts";
@@ -33,6 +34,7 @@ const ROBBERY_BODY = [
 ].join("\n");
 
 // The keep times were read from the sources on December 26, 2026. Years and months are kept apart because ECOA counts months.
+// The keep_date function in schema/70-house.sql chooses the kind for each paper by these names.
 const DEFAULT_KEEP: { kind: string; years: number | null; months: number | null; from: string; source: string; url: string }[] = [
   { kind: "Bank Secrecy Act records", years: 5, months: null, from: "From the day the record was made", source: "31 CFR 1010.430(d)", url: "https://www.ecfr.gov/current/title-31/section-1010.430" },
   { kind: "Consumer loan applications (ECOA)", years: null, months: 25, from: "From the day the applicant is told the action", source: "12 CFR 1002.12(b)(1)", url: "https://www.ecfr.gov/current/title-12/section-1002.12" },
@@ -42,6 +44,12 @@ const DEFAULT_KEEP: { kind: string; years: number | null; months: number | null;
   { kind: "Mortgage loan disclosures (TRID)", years: 3, months: null, from: "From the later of consummation, the disclosure, or the action", source: "12 CFR 1026.25(c)(1)(i)", url: "https://www.ecfr.gov/current/title-12/section-1026.25" },
   { kind: "Mortgage closing disclosures", years: 5, months: null, from: "From consummation", source: "12 CFR 1026.25(c)(1)(ii)(A)", url: "https://www.ecfr.gov/current/title-12/section-1026.25" },
   { kind: "Look log", years: 5, months: null, from: "From the day of the look", source: "Our setting, the same 5 years as 31 CFR 1010.430(d)", url: "https://www.ecfr.gov/current/title-31/section-1010.430" },
+  { kind: "Copies of checks", years: 7, months: null, from: "From the day the bank has the check", source: "UCC 4-406(b)", url: "https://www.law.cornell.edu/ucc/4/4-406" },
+  { kind: "Electronic payment records", years: 2, months: null, from: "From the day of the action, or the end of a permission", source: "12 CFR 1005.13(b)(1)", url: "https://www.law.cornell.edu/cfr/text/12/1005.13" },
+  { kind: "Customer identification records", years: 5, months: null, from: "From the day the last account or loan is closed", source: "31 CFR 1020.220(a)(3)(ii)", url: "https://www.law.cornell.edu/cfr/text/31/1020.220" },
+  { kind: "Loan files", years: 5, months: null, from: "From the day the loan ends", source: "Our setting, the same 5 years as 31 CFR 1010.430(d)", url: "https://www.ecfr.gov/current/title-31/section-1010.430" },
+  { kind: "Board papers", years: 10, months: null, from: "From the day the paper was added", source: "Our setting", url: "https://www.ecfr.gov/current/title-31/section-1010.430" },
+  { kind: "Other letters and papers", years: 5, months: null, from: "From the day it was made", source: "Our setting, the same 5 years as 31 CFR 1010.430(d)", url: "https://www.ecfr.gov/current/title-31/section-1010.430" },
   { kind: "Supplier safety reports (SOC)", years: 5, months: null, from: "From the later of the report day or the contract end", source: "Our setting, the same 5 years as 31 CFR 1010.430(d)", url: "https://www.ecfr.gov/current/title-31/section-1010.430" },
 ];
 const DEFAULT_SET = [
@@ -61,6 +69,25 @@ function parts(): Part[] {
 }
 
 export function incidentHours(kind: Kind): number { return kind === "cu" ? 72 : 36; }
+
+/** Three digits or more, however they are spaced, can be a code. Such text is refused and is never written down. */
+const hasCode = (s: string): boolean => (s.match(/\p{Nd}/gu)?.length ?? 0) >= 3;
+const notStored = (s: string): string => (hasCode(s) ? "(not kept: it had numbers in it)" : s);
+
+/** Strong signs of an attack on the safety page become a task, once a day for each sign. */
+async function watchSignals(c: Ctx): Promise<void> {
+  const set = async (key: string, d: number): Promise<number> => Number((await one<{ value: string }>(c.q, "select value from house_set where key = $1", [key]))?.value ?? d);
+  const task = async (who: "admin" | "compliance", about: string, say: string): Promise<void> => addTask(c, { area: "house", text: `Look at the safety page: ${say}`, due: c.day, who, page: "safety", about: `signal:${about}:${c.day}` });
+  for (const f of await many<{ staff: string | null; who: string; n: number }>(c.q, `select l.staff, coalesce(s.name, 'a name that nobody has') who, count(*)::int n from log l left join staff s on s.id = l.staff
+      where l.what = 'sign-in failed' and l.at > now() - interval '24 hours' group by l.staff, s.name having count(*) >= case when l.staff is null then 10 else 5 end order by l.staff`))
+    await task("admin", `failed:${f.staff ?? "unknown"}`, `${f.n} failed sign-ins for ${f.who} in one day`);
+  for (const f of await many<{ staff: string; who: string; n: number }>(c.q, `select l.staff, s.name who, count(*)::int n from log l join staff s on s.id = l.staff
+      where l.what in ('looked at a customer','looked at an account','looked at a loan') and l.at > now() - interval '24 hours' group by l.staff, s.name having count(*) >= $1 order by l.staff`, [await set("look_threshold", 20)]))
+    await task("compliance", `looks:${f.staff}`, `${f.who} looked at ${f.n} records in one day`);
+  for (const f of await many<{ made_by: string; who: string; n: number }>(c.q, `select c.made_by, s.name who, count(*)::int n from command c join staff s on s.id = c.made_by
+      where c.status = 'refused' and c.made_at > now() - interval '7 days' group by c.made_by, s.name having count(*) >= $1 and max(c.made_at) > now() - interval '24 hours' order by c.made_by`, [await set("refused_threshold", 5)]))
+    await task("compliance", `refused:${f.made_by}`, `${f.who} had ${f.n} requests refused in seven days`);
+}
 
 interface CourseRow { id: number; name: string; roles: string[]; every_months: number }
 interface TrainingRow { staff: string; staffName: string; role: string; course: number; courseName: string; last: Day | null; due: Day | null; late: boolean }
@@ -103,18 +130,20 @@ function addWrong(key: string): void { const m = thisMinute(), b = wrongTries.ge
 
 export default area({
   id: "house",
+  // A copy brings the keep-until days with it, so the triggers that set them stay off while it comes in.
+  fixed: ["document", "letter"],
   tables: [
     ["house_place", "name"], ["house_check", "id"], ["house_test", "id"], ["house_key", "id"], ["house_visit", "id"],
     ["house_shred", "id"], ["house_desk", "id"], ["house_plan", "id"], ["house_plan_yes", "name, year"], ["house_drill", "id"],
     ["house_call", "id"], ["house_robbery", "teller"], ["house_course", "id"], ["house_training", "id"], ["house_away", "id"],
     ["house_file", "staff"], ["house_supplier", "id"], ["house_keep", "kind"], ["house_hold", "id"], ["house_purge", "id"],
-    ["house_concern", "id"], ["house_window", "id"], ["house_set", "key"], ["house_update", "id"], ["house_outside", "id"], ["house_incident", "id"],
+    ["house_concern", "id"], ["house_window", "id"], ["house_code", "id"], ["house_set", "key"], ["house_update", "id"], ["house_outside", "id"], ["house_incident", "id"],
   ],
   sequences: [
     "house_check_id_seq", "house_test_id_seq", "house_key_id_seq", "house_visit_id_seq", "house_shred_id_seq", "house_desk_id_seq",
     "house_plan_id_seq", "house_drill_id_seq", "house_call_id_seq", "house_course_id_seq", "house_training_id_seq", "house_away_id_seq",
     "house_supplier_id_seq", "house_hold_id_seq", "house_purge_id_seq", "house_concern_id_seq", "house_window_id_seq",
-    "house_update_id_seq", "house_outside_id_seq", "house_incident_id_seq",
+    "house_update_id_seq", "house_outside_id_seq", "house_incident_id_seq", "house_code_id_seq",
   ],
   seed: async (q) => {
     for (const r of DEFAULT_KEEP) await q.query("insert into house_keep (kind, years, months, from_event, source, url) values ($1,$2,$3,$4,$5,$6) on conflict do nothing", [r.kind, r.years, r.months, r.from, r.source, r.url]);
@@ -165,8 +194,9 @@ export default area({
     "key.give": def({
       title: "Give out a key or a code", who: OFFICE,
       input: z.strictObject({ kind: z.enum(["key", "code"]), name: text, holder: text }),
+      hide: (x) => ({ ...x, name: notStored(x.name) }),
       run: async (c, x) => {
-        if (/\d{3,}/.test(x.name)) throw new RuleError("Do not write the code itself. Say what it opens.");
+        if (hasCode(x.name)) throw new RuleError("Do not write the code itself. Say what it opens.");
         const s = await checkStaff(c, x.holder, true);
         const id = (await one<{ id: number }>(c.q, "insert into house_key (kind, name, holder, given, made_by) values ($1,$2,$3,$4,$5) returning id", [x.kind, x.name, x.holder, c.day, c.staff]))!.id;
         return { key: id };
@@ -180,6 +210,19 @@ export default area({
         const left = await one<{ n: number }>(c.q, "select count(*)::int n from house_key where holder = $1 and returned is null", [row.holder]);
         if (!left?.n) await finishTask(c, "house", `keys:${row.holder}`);
         return { holder: row.holder };
+      },
+    }),
+    "code.changed": def({
+      title: "Write down a changed code or combination", who: OFFICE,
+      input: z.strictObject({ kind: z.enum(["door", "alarm", "safe"]), name: text, why: text }),
+      second: () => "A change of a code or combination needs a second person who saw it done.",
+      hide: (x) => ({ ...x, name: notStored(x.name), why: notStored(x.why) }),
+      run: async (c, x) => {
+        if (hasCode(x.name) || hasCode(x.why)) throw new RuleError("Do not write the code itself. Say what it opens and why it changed.");
+        const second = (await one<{ decided_by: string | null }>(c.q, "select decided_by from command where key = $1", [c.command]))?.decided_by ?? null;
+        const id = (await one<{ id: number }>(c.q, "insert into house_code (day, kind, name, why, by_staff, second) values ($1,$2,$3,$4,$5,$6) returning id", [c.day, x.kind, x.name, x.why, c.staff, second]))!.id;
+        for (const s of await many<{ id: string }>(c.q, "select id from staff where off is not null")) await finishTask(c, "house", `code:${s.id}:${x.name.toLowerCase()}`);
+        return { change: id };
       },
     }),
     "visitor.in": def({
@@ -394,7 +437,8 @@ export default area({
       run: async (c) => {
         const hold = await one<{ id: number; why: string }>(c.q, "select id, why from house_hold where released is null order by id limit 1");
         if (hold) throw new RuleError(`A legal hold stops deletion: ${hold.why}. Lift the hold first.`);
-        const papers = await many<{ id: number; day: Day }>(c.q, "select id, day from document where keep_until is not null and keep_until < $1 and name <> 'deleted' order by id for update", [c.day]);
+        // An identity paper of a person who is still a customer stays, whatever day it carries.
+        const papers = await many<{ id: number; day: Day }>(c.q, "select id, day from document where keep_until is not null and keep_until < $1 and name <> 'deleted' and not (identity_paper(about, customer) and still_customer(customer)) order by id for update", [c.day]);
         if (papers.length) await c.q.query("update document set name = 'deleted', data = '\\x00'::bytea, size = 1 where id = any($1::bigint[])", [papers.map((p) => p.id)]);
         const paperDays = papers.map((p) => p.day).sort();
         // A missing or empty keep rule deletes nothing. The log time is the real clock, and only look lines go.
@@ -515,6 +559,7 @@ export default area({
       const staff = await many<{ id: string; name: string; role: string }>(b.pool, "select id, name, role from staff where active and role <> 'system' order by id");
       const checks = await many<{ place: string; kind: string; step: string; by_staff: string; by_name: string; at_time: string }>(b.pool, "select c.place, c.kind, c.step, c.by_staff, s.name by_name, c.at_time from house_check c join staff s on s.id = c.by_staff where c.day = $1 order by c.place, c.kind, c.id", [day]);
       const tests = await many<{ id: number; day: Day; place: string; kind: string; ok: boolean; note: string | null; by_staff: string; by_name: string }>(b.pool, "select x.id, x.day, x.place, x.kind, x.ok, x.note, x.by_staff, s.name by_name from house_test x join staff s on s.id = x.by_staff order by x.day desc, x.id desc limit 20");
+      const codes = await many(b.pool, "select h.id, h.day, h.kind, h.name, h.why, s.name by_name, w.name second_name from house_code h join staff s on s.id = h.by_staff left join staff w on w.id = h.second order by h.id desc limit 50");
       const keys = await many<{ id: number; kind: string; name: string; holder: string; holder_name: string; given: Day; returned: Day | null; holder_active: boolean }>(b.pool, "select k.id, k.kind, k.name, k.holder, s.name holder_name, k.given, k.returned, s.active holder_active from house_key k join staff s on s.id = k.holder order by (k.returned is not null), k.id desc limit 100");
       const visits = await many<{ id: number; day: Day; place: string; name: string; company: string | null; what: string; in_time: string; out_time: string | null; by_name: string }>(b.pool, "select v.id, v.day, v.place, v.name, v.company, v.what, v.in_time, v.out_time, s.name by_name from house_visit v join staff s on s.id = v.by_staff order by v.day desc, v.id desc limit 50");
       const shred = await many<{ id: number; day: Day; what: string; by_name: string; with_name: string; at_time: string }>(b.pool, "select x.id, x.day, x.what, a.name by_name, w.name with_name, x.at_time from house_shred x join staff a on a.id = x.by_staff join staff w on w.id = x.with_staff order by x.day desc, x.id desc limit 50");
@@ -526,7 +571,7 @@ export default area({
       const robbery = await many<{ teller: string; teller_name: string; day: Day; body: string }>(b.pool, "select r.teller, s.name teller_name, r.day, r.body from house_robbery r join staff s on s.id = r.teller order by r.teller");
       const tellers = await many<{ id: string; name: string; form: boolean }>(b.pool, "select s.id, s.name, exists (select 1 from house_robbery r where r.teller = s.id) form from staff s where s.role = 'teller' and s.active order by s.id");
       const windows = await many<{ id: number; place: string; name: string; checked: Day; ok: boolean; note: string | null; by_name: string }>(b.pool, "select w.id, w.place, w.name, w.checked, w.ok, w.note, s.name by_name from house_window w join staff s on s.id = w.by_staff order by w.place, w.name");
-      return { day, steps: STEPS, testKinds: TEST_KINDS, places, staff, checks, tests, keys, visits, shred, desk, plans: planRows.map((p) => ({ ...p, yes: yes.find((y) => y.name === p.name) ?? null })), drills, calls, robbery, tellers, windows };
+      return { day, steps: STEPS, testKinds: TEST_KINDS, places, staff, checks, tests, keys, codes, visits, shred, desk, plans: planRows.map((p) => ({ ...p, yes: yes.find((y) => y.name === p.name) ?? null })), drills, calls, robbery, tellers, windows };
     });
     t.read("house/training", "all", async (b, w) => {
       const day = await t.today(b), year = yearOf(day);
@@ -618,6 +663,20 @@ export default area({
       }
     }
     for (const h of await many<{ holder: string; name: string }>(c.q, "select distinct k.holder, s.name from house_key k join staff s on s.id = k.holder where k.returned is null and not s.active")) await addTask(c, { area: "house", text: `Take back keys and change codes: ${h.name} no longer works here`, due: c.day, who: "manager", page: "building", about: `keys:${h.holder}` });
+    // A person who left knew a code if they were given it, or saw it changed, and it has not changed since.
+    for (const k of await many<{ holder: string; who: string; name: string }>(c.q, `select distinct s.id holder, s.name who, k.name from staff s join (
+        select holder, name, returned until from house_key where kind = 'code'
+        union all select h.by_staff, h.name, null from house_code h where not exists (select 1 from house_code n where lower(n.name) = lower(h.name) and n.id > h.id)
+        union all select h.second, h.name, null from house_code h where h.second is not null and not exists (select 1 from house_code n where lower(n.name) = lower(h.name) and n.id > h.id)
+      ) k on k.holder = s.id
+      where s.off is not null and not exists (select 1 from house_code n where lower(n.name) = lower(k.name) and n.day >= coalesce(k.until, s.off))
+      order by s.id, k.name`)) await addTask(c, { area: "house", text: `Change the code for ${k.name}: ${k.who} knew it and no longer works here`, due: c.day, who: "manager", page: "building", about: `code:${k.holder}:${k.name.toLowerCase()}` });
+    await watchSignals(c);
+    // Papers and letters whose keep time starts at an event get their day after the event.
+    // A person who came back: the day that was set when they left no longer counts.
+    await c.q.query("update document set keep_until = null, keep_auto = false where keep_auto and identity_paper(about, customer) and still_customer(customer)");
+    await c.q.query("update document set keep_auto = true, keep_until = keep_date(about, customer, null, day) where keep_until is null and keep_date(about, customer, null, day) is not null");
+    await c.q.query("update letter set keep_until = keep_date(about, customer, kind, day) where keep_until is null and keep_date(about, customer, kind, day) is not null");
     for (const v of await many<{ id: number; name: string }>(c.q, "select id, name from house_visit where out_time is null and day <= $1", [c.day])) await addTask(c, { area: "house", text: `Visitor ${v.name} has no out time`, due: c.day, who: "manager", page: "building", about: `visit:${v.id}` });
     const desk = await one<{ day: Day }>(c.q, "select day from house_desk where ok order by day desc limit 1");
     if (places.length && (!desk || desk.day <= addDays(c.day, -7))) await addTask(c, { area: "house", text: "Do the weekly desk check", due: c.day, who: "manager", page: "building", about: "desk" });

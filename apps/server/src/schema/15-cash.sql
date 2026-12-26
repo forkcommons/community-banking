@@ -13,6 +13,20 @@ create table customer_branch (
   customer text primary key references customer,
   branch text not null references branch
 );
+-- The home branch of each account.
+create table deposit_branch (
+  deposit text primary key references deposit,
+  branch text not null references branch
+);
+-- Each entry keeps the branch where it was made: the branch of the person who asked. The work of the night has no branch.
+alter table entry add column branch text;
+create function entry_branch() returns trigger language plpgsql as $$ begin
+  if new.branch is null then
+    select sb.branch into new.branch from command c join staff_branch sb on sb.staff = c.made_by where c.key = new.command and c.type <> 'day.close';
+  end if;
+  return new;
+end $$;
+create trigger entry_in_branch before insert on entry for each row execute function entry_branch();
 -- Bank choices for cash, not legal numbers. Legal numbers live in the engine rules.
 create table cash_setting (
   name text primary key,

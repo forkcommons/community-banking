@@ -1,4 +1,5 @@
 // Kinds of account: making and changing them, rates by balance, and the fee list.
+import { noteChange } from "../../limits.ts";
 import { addDays, RuleError, tierYields, usd } from "@cb/engine";
 import type { Cents, Day, Tier, TierWay } from "@cb/engine";
 import { z } from "zod";
@@ -127,6 +128,10 @@ export const commands = {
       const stricter = (now: number | null, next: number | undefined): boolean => now !== null && (next === undefined || next > now);
       const worse = x.amount > (old?.amount ?? 0) || (!!old && x.amount > 0 && (stricter(old.min_balance, x.minBalance) || stricter(old.avg_balance, x.avgBalance) || (old.direct_deposit && !x.directDeposit) || (old.students && !x.students) || (old.under_age !== null && (x.underAge ?? 0) < old.under_age) || (old.per_day !== null && (x.perDay === undefined || x.perDay > old.per_day))));
       const letters = worse ? await noticeFirst(c, x.product, x.from, `The ${FEE_NAMES[x.kind]!.toLowerCase()} will be ${usd(x.amount)}${old ? ` in place of ${usd(old.amount)}, or the ways to avoid it change` : ". This fee is new"}.`) : 0;
+      const shown = (f: { amount: number; min: number | null | undefined; avg: number | null | undefined; direct: boolean; age: number | null | undefined; students: boolean; perDay: number | null | undefined } | null): string | null => f === null ? null
+        : [usd(f.amount), f.min != null && `free above ${usd(f.min)} lowest balance`, f.avg != null && `free above ${usd(f.avg)} average balance`, f.direct && "free with pay sent in", f.age != null && `free under age ${f.age}`, f.students && "free for students", f.perDay != null && `at most ${f.perDay} a day`].filter(Boolean).join(", ");
+      await noteChange(c, "fee", `${x.product} ${x.kind}`, `from ${x.from}`, shown(old ? { amount: old.amount, min: old.min_balance, avg: old.avg_balance, direct: old.direct_deposit, age: old.under_age, students: old.students, perDay: old.per_day } : null),
+        shown({ amount: x.amount, min: x.minBalance, avg: x.avgBalance, direct: x.directDeposit, age: x.underAge, students: x.students, perDay: x.perDay }));
       await c.q.query("insert into fee values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict (product, kind, from_day) do update set amount = excluded.amount, min_balance = excluded.min_balance, avg_balance = excluded.avg_balance, direct_deposit = excluded.direct_deposit, under_age = excluded.under_age, students = excluded.students, per_day = excluded.per_day",
         [x.product, x.kind, x.from, x.amount, x.minBalance ?? null, x.avgBalance ?? null, x.directDeposit, x.underAge ?? null, x.students, x.perDay ?? null]);
       return { product: x.product, letters };

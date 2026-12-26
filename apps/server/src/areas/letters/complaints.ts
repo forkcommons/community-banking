@@ -26,15 +26,21 @@ const task = (c: Ctx, cid: string, due: string): Promise<void> => addTask(c, { a
 export const complaintCommands = {
   "complaint.add": def({
     title: "Write down a complaint", who: WRITERS,
-    input: z.strictObject({ customer: id.optional(), name: text.optional(), how: z.enum(["person", "phone", "writing", "online", "regulator"]), about: z.enum(ABOUT), what: longText, owner: text.optional(), fair: z.boolean().default(false), fairWhy: text.optional() }),
+    input: z.strictObject({ customer: id.optional(), name: text.optional(), how: z.enum(["person", "phone", "writing", "online", "regulator"]), about: z.enum(ABOUT), what: longText, owner: text.optional(), fair: z.boolean().default(false), fairWhy: text.optional(), note: z.number().int().positive().optional() }),
     run: async (c, x) => {
       const who = x.customer ? await one<{ name: string }>(c.q, "select name from customer where id = $1", [x.customer]) : undefined;
       if (x.customer && !who) throw new RuleError(`There is no customer ${x.customer}.`);
       const name = who?.name ?? x.name;
       if (!name) throw new RuleError("Give the customer number, or the name of the person.");
       if (x.owner) await staffOk(c, x.owner);
+      // The complaint note that this entry is about, so that the two count once: the one named, or else one of the same person from today.
+      const free = "n.kind = 'complaint' and n.customer = $1 and not exists (select 1 from complaint q where q.note = n.id)";
+      const note = !x.customer ? null : x.note !== undefined
+        ? (await one<{ id: number }>(c.q, `select n.id from cust_note n where ${free} and n.id = $2`, [x.customer, x.note]))?.id
+        : (await one<{ id: number }>(c.q, `select n.id from cust_note n where ${free} and n.day = $2 order by n.id limit 1`, [x.customer, c.day]))?.id ?? null;
+      if (x.note !== undefined && !note) throw new RuleError("That is not a complaint note of this customer, or it is in the log already.");
       const cid = `Q-${String(await next(c.q, "complaint_no")).padStart(4, "0")}`, due = addDays(c.day, await num(c, "complaint-days")), longest = addDays(c.day, await num(c, "complaint-long"));
-      await c.q.query("insert into complaint (id, customer, name, day, how, about, what, owner, due, longest, fair, fair_why, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)", [cid, x.customer ?? null, name, c.day, x.how, x.about, x.what, x.owner ?? by(c), due, longest, x.fair, x.fairWhy ?? null, by(c)]);
+      await c.q.query("insert into complaint (id, customer, name, day, how, about, what, owner, due, longest, fair, fair_why, made_by, note) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)", [cid, x.customer ?? null, name, c.day, x.how, x.about, x.what, x.owner ?? by(c), due, longest, x.fair, x.fairWhy ?? null, by(c), note]);
       await task(c, cid, due);
       return { complaint: cid, due };
     },

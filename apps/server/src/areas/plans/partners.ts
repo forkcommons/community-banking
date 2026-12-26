@@ -9,6 +9,7 @@ import type { Q } from "../../db.ts";
 import { post } from "../../ledger.ts";
 import { activeLoan, addEvent, getLoan, isOutside, rateAnswer, saveLoan, send } from "../../loans.ts";
 import { hide } from "../../secrets.ts";
+import { mustKeepCap } from "../origination/core.ts";
 
 /** What lenders outside our system own of our loans now, and what we still have to send them. */
 export async function outsideShare(q: Q): Promise<{ principal: Cents; owed: Cents }> {
@@ -99,6 +100,7 @@ export const partnerCommands: Commands = {
       if (l.status !== "active" || l.weights.length < 2) throw new RuleError("This is for an active shared loan. For our own loan, change the rate directly.");
       const top = ruleOn(await loadRules(c.q, c.bank.cfg.kind), "top-rate", c.bank.cfg.kind, c.day);
       if (top && Number(x.rate) > Number(top.value)) throw new RuleError(`The law does not allow this. The highest rate is ${top.value}%.`);
+      await mustKeepCap(c, l.id, x.rate);
       if (await one(c.q, "select 1 from rate_ask where loan = $1 and closed is null", [l.id])) throw new RuleError("A wish for a new rate waits already.");
       for (const p of await many<{ lender: string }>(c.q, "select lender from loan_part where loan = $1 and status = 'accepted' order by n", [l.id])) {
         await c.q.query("insert into rate_ask (loan, lender, rate, day) values ($1,$2,$3,$4)", [l.id, p.lender, x.rate, c.day]);

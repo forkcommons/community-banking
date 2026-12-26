@@ -1,4 +1,5 @@
 // Vendors, bills, buildings and equipment, costs paid ahead, and payroll. All names are made up.
+import { noteChange } from "../../limits.ts";
 import { add, dec, GL, routingOk, RuleError, toCents } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
 import { z } from "zod";
@@ -54,6 +55,12 @@ export const billCommands: Commands = {
       if (!v || (v.ok && !v.new_secret)) throw new RuleError("Nothing waits for this vendor.");
       if (v.req !== x.request) throw new RuleError("That is not the request that waits. Look at the vendor again.");
       if (v.asked_by === c.staff) throw new RuleError("A second person must approve it. You asked for this.");
+      if (v.new_secret) {
+        // Only the last four of an account number are ever shown.
+        const d = (await one<{ routing: string | null; account_last4: string | null; new_routing: string | null; new_last4: string | null }>(c.q, "select routing, account_last4, new_routing, new_last4 from vendor where id = $1", [x.vendor]))!;
+        const shown = (r: string | null, l: string | null): string | null => (r === null || l === null ? null : `routing ${r}, account ending ${l}`);
+        await noteChange(c, "supplier bank details", x.vendor, "where we pay", shown(d.routing, d.account_last4), shown(d.new_routing, d.new_last4));
+      }
       await c.q.query("update vendor set ok = true, ok_by = $2, routing = coalesce(new_routing, routing), account_secret = coalesce(new_secret, account_secret), account_last4 = coalesce(new_last4, account_last4), new_routing = null, new_secret = null, new_last4 = null, req = null where id = $1", [x.vendor, c.staff]);
       return { vendor: x.vendor };
     },
