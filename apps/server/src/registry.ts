@@ -69,5 +69,13 @@ export interface Area {
 }
 export const area = (a: Area): Area => a;
 export const AREAS: Area[] = [];
-export function register(...xs: Area[]): void { for (const x of xs) { if (AREAS.some((a) => a.id === x.id)) throw new Error(`area ${x.id} is there twice`); AREAS.push(x); } }
+/** Adds the areas. Two areas can never use the same name, or one would hide the other without a word. */
+export function register(...xs: Area[]): void {
+  const names = (a: Area): string[] => [`area ${a.id}`, ...Object.keys(a.commands ?? {}).map((x) => `action ${x}`), ...Object.keys(a.reports ?? {}).map((x) => `report ${x}`), ...(a.tables ?? []).map(([x]) => `table ${x}`), ...(a.sequences ?? []).map((x) => `sequence ${x}`)];
+  for (const x of xs) {
+    const used = new Set(AREAS.flatMap(names)), twice = names(x).find((n) => used.has(n));
+    if (twice) throw new Error(`${twice} is there twice. The second one is in the area ${x.id}.`);
+    AREAS.push(x);
+  }
+}
 export async function guard(c: Ctx, x: Look): Promise<void> { for (const a of AREAS) await a.look?.(c, x); }
