@@ -395,10 +395,11 @@ export default area({
       const trades = await many(q, "select id, bond, day, side, issuer, what, rate, matures, face, price, value, accrued, gain, cost, book, made_by, entry from bond_trade order by day desc, id desc limit 50");
       const lines = await many<LineRow & { used: Cents }>(q, "select l.*, coalesce((select sum(drawn) from borrow x where x.line = l.id and x.closed is null), 0)::bigint used from risk_line l order by l.id");
       const borrowRows = await many<BorrowRow>(q, "select * from borrow order by closed nulls first, id desc limit 30"), borrows = await Promise.all(borrowRows.map((x) => borrowDetails(q, x, curve, day)));
+      const loans = (await many<{ id: string; borrower: string; weights: number[]; state: LoanState }>(q, "select l.id, c.name borrower, l.weights, l.state || jsonb_build_object('owed', l.owed) state from loan l join customer c on c.id = l.customer where l.status = 'active' order by l.id")).map((l) => ({ id: l.id, borrower: l.borrower, principal: split(l.state.principal, l.weights)[0]! })).filter((l) => l.principal > 0);
       const rules = await loadRules(q, b.cfg.kind), s = await standing(q), cover = ruleOn(rules, "public-cover", b.cfg.kind, day), insured = ruleOn(rules, "public-insured", b.cfg.kind, day);
       const need = cover && insured ? Math.ceil((add(s.publicMoney.map((c) => Math.max(0, c - Number(insured.value)))) * Number(cover.value)) / 100) : 0;
       const pledgedPublic = bonds.filter((x) => x.pledged === "public").reduce((n, x) => n + x.value, 0);
-      return { day, curve, bonds, prices, trades, lines: lines.map((l) => ({ ...l, available: Math.max(0, l.limit_amount - l.used) })), borrows, public: { need, pledged: pledgedPublic, safeTotal: s.safeBonds, rule: cover ? { cite: cover.cite, url: cover.url, value: cover.value } : null }, pretend: "The Federal Home Loan Bank and the Federal Reserve are pretend. No message goes to them." };
+      return { day, curve, bonds, prices, trades, lines: lines.map((l) => ({ ...l, available: Math.max(0, l.limit_amount - l.used) })), borrows, loans, public: { need, pledged: pledgedPublic, safeTotal: s.safeBonds, rule: cover ? { cite: cover.cite, url: cover.url, value: cover.value } : null }, pretend: "The Federal Home Loan Bank and the Federal Reserve are pretend. No message goes to them." };
     });
     t.read("cash-plan", SEES, async (b) => {
       const q = b.pool, day = await t.today(b), rules = await loadRules(q, b.cfg.kind), trial_ = await trial(q), s = totals(trial_), curve = await dbCurve(q);
