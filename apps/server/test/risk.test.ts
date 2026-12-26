@@ -17,7 +17,7 @@ let b: Bank, cbank: Bank, cub: Bank, hb: Bank, lb: Bank, pb: Bank, cashb: Bank, 
 let bankMap: Map<string, Bank>;
 before(async () => {
   [b, cbank, cub, hb, lb, pb, cashb, p1, p2] = await Promise.all([
-    bank("risk", "bank", "2026-10-01"), bank("cbank", "bank", "2026-10-01"), bank("cub", "cu", "2026-10-01", [], 100_000_000),
+    bank("risk", "bank", "2026-10-01"), bank("cbank", "bank", "2026-10-01"), bank("cub", "cu", "2026-10-01", [], 500_000_000),
     bank("hb", "bank", "2026-11-20"), bank("lb", "bank", "2026-10-01"), bank("pb", "bank", "2026-10-01"), bank("cashb", "bank", "2026-12-09"),
     bank("p1", "bank", "2026-10-01", [{ id: "p2", name: "Partner Bank" }]), bank("p2", "bank", "2026-10-01", [{ id: "p1", name: "Lead Bank" }]),
   ]);
@@ -44,7 +44,7 @@ test("M2 bonds: buy and sell with a second person, monthly price, gain and loss,
   assert.equal(await bal(b, GL.safeBonds), 10_000_000); assert.equal(await bal(b, GL.fed), fed0 - clean0);
   const b1 = await one<{ cost: number; book: string; bought: string; amount: number }>(b.pool, "select * from bond where id = $1", [B1]);
   assert.deepEqual([b1!.cost, b1!.book, b1!.bought, b1!.amount], [clean0, "sale", "2026-10-01", 10_000_000]);
-  const book0 = await one<{ premium: number; left: number }>(b.pool, "select premium, left from bond_book where bond = $1", [B1]);
+  const book0 = await one<{ premium: number; left: number }>(b.pool, "select premium, unamortized as left from bond_book where bond = $1", [B1]);
   assert.deepEqual([book0!.premium, book0!.left], [premium0, premium0]);
   assert.equal(await bal(b, GL.bondPremium), premium0);
   await until(b, "2026-11-02");
@@ -56,7 +56,7 @@ test("M2 bonds: buy and sell with a second person, monthly price, gain and loss,
   assert.equal(await bal(b, GL.bondInterest), 1370);
   // The premium is spread in equal parts by day: 32 days from 2026-10-01 to 2026-11-02 of 1188 days to the end.
   const daysToEnd = daysBetween("2026-10-01", "2030-01-01"), left32 = toCents(dec(premium0).times(daysToEnd - 32).div(daysToEnd));
-  assert.equal((await one<{ left: number }>(b.pool, "select left from bond_book where bond = $1", [B1]))!.left, left32);
+  assert.equal((await one<{ left: number }>(b.pool, "select unamortized as left from bond_book where bond = $1", [B1]))!.left, left32);
   assert.equal(await bal(b, GL.bondPremium), left32);
   const fedBeforeSale = await bal(b, GL.fed);
   const sell = await act(b, "boss", "bond.sell", { bond: B1 }); assert.equal(sell.status, "waiting");
@@ -242,19 +242,19 @@ test("M4 what if rates change: real dates, 1 to 4 points at once and slowly, sto
 
 test("M1 and M7: full risk test, simple test, concentration by purpose, kind, place, CRE, linked borrowers, limits and report", async () => {
   const big = await customer(b, "Big Farm", "business"), shop = await customer(b, "Big Farm Shop", "business", { linkedTo: big });
-  const l1 = await loan(b, big, { amount: 100_000_000, purpose: "Building" }), l2 = await loan(b, shop, { amount: 50_000_000, purpose: "Business" });
+  const l1 = await loan(b, big, { amount: 90_000_000, purpose: "Building" }), l2 = await loan(b, shop, { amount: 50_000_000, purpose: "Business" });
   await ok(b, "lender", "loan.fund", { loan: l1, to: "cash" }); await ok(b, "lender", "loan.fund", { loan: l2, to: "cash" });
   // A big cost lowers the owners' money, so the linked group is now over the 15% one-borrower limit.
   await ok(b, "boss", "books.journal", { memo: "Test cost", lines: [{ account: "5100", amount: 100_000_000 }, { account: "1005", amount: -100_000_000 }] });
   const r = await get(b, "spread"); assert.equal(r.status, 200, JSON.stringify(r.body));
   const d = r.body as unknown as { totalLoans: number; capital: number; purposes: { name: string; status: string }[]; kinds: { name: string; status: string }[]; places: { name: string; status: string }[]; cre: { applicable: boolean; construction: number; creTotal: number; constructionStatus: string; constructionLimit: number; totalLimit: number; constructionGuidance: number; totalGuidance: number }; largestBorrowers: { name: string; amount: number; status: string }[]; largestDepositors: { name: string; status: string }[]; simple: { status: string; now: string } | null; full: { applies: string; rwa: number; capital: number; ratios: { cet1: number; tier1: number; total: number }; status: { cet1: string }; mins: { cet1: number }; withBuffer: { cet1: number } } };
   const group = d.largestBorrowers.find((x) => x.name === "Big Farm")!;
-  assert.equal(group.amount, 150_000_000); assert.equal(group.status, "fail");
+  assert.equal(group.amount, 140_000_000); assert.equal(group.status, "fail");
   assert.ok(d.purposes.find((p) => p.name === "Building")!.status === "fail", "one purpose is above the board limit");
   assert.ok(d.kinds.find((k) => k.name === "Businesses")!.status === "fail");
   assert.ok(d.places.length > 0);
-  // 2006 guidance: Building loans are construction (100M). Ordinary Business loans (50M) are not CRE.
-  assert.equal(d.cre.applicable, true); assert.equal(d.cre.construction, 100_000_000); assert.equal(d.cre.creTotal, 100_000_000);
+  // 2006 guidance: Building loans are construction (90M). Ordinary Business loans (50M) are not CRE.
+  assert.equal(d.cre.applicable, true); assert.equal(d.cre.construction, 90_000_000); assert.equal(d.cre.creTotal, 90_000_000);
   assert.equal(d.cre.constructionGuidance, 100); assert.equal(d.cre.totalGuidance, 300);
   assert.equal(d.simple?.status, "pass");
   assert.equal(d.full.applies, "full"); assert.ok(d.full.rwa > 0);
@@ -300,33 +300,31 @@ test("bonds: same-day buy and sell gives no gain; premium is spread by day and t
   const row = await one<{ cost: number; accrued: string }>(hb.pool, "select cost, accrued::text from bond where id = $1", [short]);
   assert.equal(row!.cost, cleanVal); assert.equal(Number(row!.accrued), accr);
   const premium = cleanVal - 10_000_000, days = daysBetween("2026-11-20", "2027-01-31");
-  assert.equal((await one<{ left: number }>(hb.pool, "select left from bond_book where bond = $1", [short]))!.left, premium);
+  assert.equal((await one<{ left: number }>(hb.pool, "select unamortized as left from bond_book where bond = $1", [short]))!.left, premium);
   await until(hb, "2026-12-01");
   // 11 days from 2026-11-20 to 2026-12-01 of 72 days to the end: equal parts by day.
   const left = toCents(dec(premium).times(days - 11).div(days));
-  assert.equal((await one<{ left: number }>(hb.pool, "select left from bond_book where bond = $1", [short]))!.left, left);
+  assert.equal((await one<{ left: number }>(hb.pool, "select unamortized as left from bond_book where bond = $1", [short]))!.left, left);
   assert.equal(await bal(hb, GL.bondPremium), left);
   await until(hb, "2027-02-01");
   const end = await one<{ amount: number; accrued: string; sold: string | null }>(hb.pool, "select amount, accrued::text, sold from bond where id = $1", [short]);
   assert.deepEqual([end!.amount, Number(end!.accrued), end!.sold], [0, 0, null]);
-  assert.equal((await one<{ left: number }>(hb.pool, "select left from bond_book where bond = $1", [short]))!.left, 0);
+  assert.equal((await one<{ left: number }>(hb.pool, "select unamortized as left from bond_book where bond = $1", [short]))!.left, 0);
   assert.equal(await bal(hb, GL.bondPremium), 0); assert.equal(await bal(hb, GL.bondInterest), 0); assert.equal(await bal(hb, GL.localBonds), 0);
   await clean(hb);
 });
 
 test("bonds: government money cover is kept; only safe bonds count and each bond counts once", async () => {
-  const gov = await customer(hb, "County Fund", "government"); await open(hb, gov, "checking", 100_000_000);
   type BondsBody = { public: { need: number; safeTotal: number }; borrows: { id: string }[] };
+  const safe1 = (await ok<{ bond: string }>(hb, "boss", "bond.buy", { issuer: "US Treasury", what: "Safe one", safe: true, amount: 60_000_000, rate: "4.0625", matures: "2031-06-30", book: "hold" })).bond;
+  const gov = await customer(hb, "County Fund", "government"); await open(hb, gov, "checking", 100_000_000);
   let d = (await get(hb, "bonds")).body as unknown as BondsBody;
   // $1,000,000 of government money less $500,000 insured = $500,000; 102% = $510,000 = 51,000,000 cents.
-  assert.equal(d.public.need, 51_000_000);
+  assert.equal(d.public.need, 51_000_000); assert.equal(d.public.safeTotal, 60_000_000);
   const local = (await ok<{ bond: string }>(hb, "boss", "bond.buy", { issuer: "Alder County", what: "Local bond", safe: false, amount: 100_000_000, rate: "4", matures: "2031-06-30", book: "hold" })).bond;
   d = (await get(hb, "bonds")).body as unknown as BondsBody;
-  assert.equal(d.public.safeTotal, 0, "local bonds do not count toward public cover");
+  assert.equal(d.public.safeTotal, 60_000_000, "local bonds do not count toward public cover");
   await refused(hb, "boss", "bond.pledge", { bond: local, to: "public" }, /Only a US government bond/);
-  const safe1 = (await ok<{ bond: string }>(hb, "boss", "bond.buy", { issuer: "US Treasury", what: "Safe one", safe: true, amount: 60_000_000, rate: "4.0625", matures: "2031-06-30", book: "hold" })).bond;
-  d = (await get(hb, "bonds")).body as unknown as BondsBody;
-  assert.equal(d.public.safeTotal, 60_000_000);
   await refused(hb, "boss", "bond.sell", { bond: safe1 }, /below.*protect government money/);
   const line = (await ok<{ line: string }>(hb, "boss", "borrow.line", { lender: "FHLB", limit: 500_000_000, rate: "4", bondCut: 2, loanCut: 20 })).line;
   await refused(hb, "boss", "borrow.take", { line, amount: 1_000_000, bonds: [safe1] }, /below.*protect government money/);

@@ -26,7 +26,7 @@ create table bond_price (
 );
 -- Book value of a bond: face plus a premium, or minus a discount, spread in equal parts by day to the end date.
 create table bond_book (
-  bond text primary key references bond, clean bigint not null, premium bigint not null, left bigint not null,
+  bond text primary key references bond, clean bigint not null, premium bigint not null, unamortized bigint not null,
   bought date not null, matures date not null
 );
 

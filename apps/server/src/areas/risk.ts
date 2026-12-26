@@ -65,7 +65,7 @@ const priceOf = (curve: readonly CurvePoint[], coupon: string, matures: Day, day
 
 // ---- Bonds. ----
 interface BondRow { id: string; issuer: string; what: string; gl: string; amount: Cents; cost: Cents; rate: string; matures: Day; accrued: string; book: string; bought: Day | null; price: string | null; value: Cents | null; valued: Day | null; pledged: string | null; sold: Day | null }
-interface BondBook { bond: string; clean: Cents; premium: Cents; left: Cents; bought: Day; matures: Day }
+interface BondBook { bond: string; clean: Cents; premium: Cents; unamortized: Cents; bought: Day; matures: Day }
 const bondText = (b: BondRow, price: string): { value: Cents; gain: Cents } => { const value = bondValue(b.amount, price); return { value, gain: value - (b.cost > 0 ? b.cost : b.amount) }; };
 
 // ---- Borrowing (the Federal Home Loan Bank and the Fed are pretend here). ----
@@ -123,8 +123,20 @@ export async function ceclNow(q: Q, bank: Bank, day: Day): Promise<{ total: Cent
       loans.push({ id: l.id, group: groupFor(l.purpose, groups), principal, daysLate: daysLate(l.state), matures: maturity(l.terms), warmYears: warmYears(day, pays) });
     }
   }
-  for (const b of await many<{ id: string; borrower: string; purpose: string; matures: Day; days_late: number; principal: Cents }>(q, "select id, borrower, purpose, matures, days_late, (part->>'principal')::bigint principal from bought where status = 'active' and part is not null")) {
-    if (b.principal > 0) loans.push({ id: b.id, group: groupFor(b.purpose, groups), principal: b.principal, daysLate: b.days_late, matures: b.matures });
+  for (const b of await many<{ id: string; borrower: string; purpose: string; matures: Day; days_late: number; principal: Cents; rate: string }>(q, "select id, borrower, purpose, matures, days_late, rate, (part->>'principal')::bigint principal from bought where status = 'active' and part is not null")) {
+    if (b.principal > 0) {
+      let w: number | undefined = b.matures <= day ? 0 : undefined;
+      if (w === undefined) {
+        try {
+          const months = Math.max(1, Math.min(600, Math.round(daysBetween(day, b.matures) / (365 / 12))));
+          const s = schedule({ principal: b.principal, rate: b.rate, basis: "actual/365", start: day, firstDue: addMonths(day, 1), count: months });
+          let before = b.principal;
+          const pays = s.rows.map((r) => { const part = Math.max(0, before - r.left); before = r.left; return { due: r.due, principal: part }; });
+          w = warmYears(day, pays);
+        } catch { w = undefined; }
+      }
+      loans.push({ id: b.id, group: groupFor(b.purpose, groups), principal: b.principal, daysLate: b.days_late, matures: b.matures, ...(w !== undefined ? { warmYears: w } : {}) });
+    }
   }
   const r = ceclCalc(loans, groups, day, { lateDays: assume.value.lateDays, late30: String(assume.value.late30), late90: String(assume.value.late90) }), t = await trial(q), simple = toCents(dec(totals(t).loans).times(bank.cfg.reservePercent).div(100));
   return { total: r.total, simple, reserveNow: Math.max(0, -(t.get(GL.reserve) ?? 0)), rows: r.rows, byGroup: r.byGroup, groups, saved, assume };
@@ -277,7 +289,7 @@ export default area({
         const fed = await balance(c.q, GL.fed);
         if (fed < dirty) throw new RuleError(`There is not enough money at the Federal Reserve. The bond costs ${usd(dirty)} and the Fed account has ${usd(fed)}.`);
         await c.q.query("insert into bond (id, issuer, what, gl, amount, cost, rate, matures, accrued, book, bought) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)", [idv, x.issuer, x.what, gl, x.amount, clean, x.rate, x.matures, accr.toString(), x.book, c.day]);
-        await c.q.query("insert into bond_book (bond, clean, premium, left, bought, matures) values ($1,$2,$3,$4,$5,$6)", [idv, clean, premium, premium, c.day, x.matures]);
+        await c.q.query("insert into bond_book (bond, clean, premium, unamortized, bought, matures) values ($1,$2,$3,$4,$5,$6)", [idv, clean, premium, premium, c.day, x.matures]);
         const entry = await post(c, { kind: "bonds", memo: `Bought: ${x.issuer}, ${x.what}` }, [[gl, x.amount], [GL.bondPremium, premium], [GL.bondInterest, accr], [GL.fed, -dirty]]);
         const tid = `BT-${String(await next(c, "bond_trade_no")).padStart(4, "0")}`;
         await c.q.query("insert into bond_trade (id, bond, day, side, issuer, what, rate, matures, gl, face, price, value, accrued, gain, cost, book, made_by, entry) values ($1,$2,$3,'buy',$4,$5,$6,$7,$8,$9,$10,$11,$12,0,$11,$13,$14,$15)", [tid, idv, c.day, x.issuer, x.what, x.rate, x.matures, gl, x.amount, quote.clean, clean, accr, x.book, c.staff, entry]);
@@ -296,12 +308,12 @@ export default area({
           if (cover && cover.safeBonds - b.amount < cover.need) throw new RuleError(`This sale would leave ${usd(Math.max(0, cover.safeBonds - b.amount))} in safe bonds, below the ${usd(cover.need)} that ${cover.cite} asks to protect government money. Pledge another safe bond first.`);
         }
         const quote = quoteOf(await dbCurve(c.q), b.rate, b.matures, c.day), value = bondValue(b.amount, quote.clean), accrued = toCents(dec(b.accrued));
-        const bookRow = await one<BondBook>(c.q, "select * from bond_book where bond = $1", [b.id]), left = bookRow?.left ?? 0, bookValue = b.amount + left, gain = value - bookValue, cost = b.cost > 0 ? b.cost : b.amount;
+        const bookRow = await one<BondBook>(c.q, "select * from bond_book where bond = $1", [b.id]), left = bookRow?.unamortized ?? 0, bookValue = b.amount + left, gain = value - bookValue, cost = b.cost > 0 ? b.cost : b.amount;
         const lines: [string, Cents][] = [[GL.fed, value + accrued], [b.gl, -b.amount], [GL.bondPremium, -left], [GL.bondInterest, -accrued]];
         if (gain > 0) lines.push([GL.inGains, -gain]); else if (gain < 0) lines.push([GL.coLosses, -gain]);
         const entry = await post(c, { kind: "bonds", memo: `Sold: ${b.issuer}, ${b.what}` }, lines);
         await c.q.query("update bond set amount = 0, accrued = 0, sold = $2, price = $3, value = 0, pledged = null where id = $1", [b.id, c.day, quote.clean]);
-        await c.q.query("update bond_book set left = 0 where bond = $1", [b.id]);
+        await c.q.query("update bond_book set unamortized = 0 where bond = $1", [b.id]);
         const tid = `BT-${String(await next(c, "bond_trade_no")).padStart(4, "0")}`;
         await c.q.query("insert into bond_trade (id, bond, day, side, issuer, what, rate, matures, gl, face, price, value, accrued, gain, cost, book, made_by, entry) values ($1,$2,$3,'sell',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)", [tid, b.id, c.day, b.issuer, b.what, b.rate, b.matures, b.gl, b.amount, quote.clean, value, accrued, gain, cost, b.book, c.staff, entry]);
         return { bond: b.id, price: quote.clean, value, accrued, gain };
@@ -660,13 +672,13 @@ export default area({
       }
     }
     // A bond's premium or discount is spread in equal parts by day to its end date.
-    const books = await many<BondBook & { gl: string; amount: Cents }>(c.q, "select bb.*, b.gl, b.amount from bond_book bb join bond b on b.id = bb.bond where bb.left <> 0 and (b.amount > 0 or b.matures <= $1)", [next]);
+    const books = await many<BondBook & { gl: string; amount: Cents }>(c.q, "select bb.*, b.gl, b.amount from bond_book bb join bond b on b.id = bb.bond where bb.unamortized <> 0 and (b.amount > 0 or b.matures <= $1)", [next]);
     if (books.length) {
       const move = new Map<string, Cents>(), upd: { bond: string; left: Cents }[] = [];
       for (const b of books) {
         const days = daysBetween(b.bought, b.matures);
         const target = b.matures <= next || days <= 0 ? 0 : toCents(dec(b.premium).times(days - Math.max(0, Math.min(days, daysBetween(b.bought, next)))).div(days));
-        const delta = target - b.left;
+        const delta = target - b.unamortized;
         if (delta === 0) continue;
         const income = b.gl === GL.safeBonds ? GL.inSafe : GL.inLocal;
         move.set(GL.bondPremium, (move.get(GL.bondPremium) ?? 0) + delta);
@@ -675,7 +687,7 @@ export default area({
       }
       if (upd.length && [...move.values()].some((v) => v !== 0)) {
         await post(c, { kind: "bonds", memo: "Bond premium or discount counted into interest for the day" }, [...move]);
-        await c.q.query("update bond_book set left = x.l from unnest($1::text[], $2::bigint[]) x(id, l) where bond_book.bond = x.id", [upd.map((x) => x.bond), upd.map((x) => x.left)]);
+        await c.q.query("update bond_book set unamortized = x.l from unnest($1::text[], $2::bigint[]) x(id, l) where bond_book.bond = x.id", [upd.map((x) => x.bond), upd.map((x) => x.left)]);
       }
     }
     if (n.monthEnd) {
@@ -707,7 +719,7 @@ export default area({
     if (glBorrowed !== -drawnTotal) bad.push(`Borrowed money: the books say ${glBorrowed}, but the borrowings say ${-drawnTotal}.`);
     if (glInterest !== -accruedTotal) bad.push(`Interest owed on borrowed money: the books say ${glInterest}, but the borrowings say ${-accruedTotal}.`);
     for (const b of await many<{ id: string; pledged: string }>(q, "select id, pledged from bond where pledged is not null and pledged <> 'public' and not exists (select 1 from borrow where id = bond.pledged and closed is null)")) bad.push(`Bond ${b.id} says it protects ${b.pledged}, but that borrowing is closed or missing.`);
-    const prem = (await one<{ n: Cents }>(q, "select coalesce(sum(left), 0)::bigint n from bond_book"))!.n, glPrem = t.get(GL.bondPremium) ?? 0;
+    const prem = (await one<{ n: Cents }>(q, "select coalesce(sum(unamortized), 0)::bigint n from bond_book"))!.n, glPrem = t.get(GL.bondPremium) ?? 0;
     if (glPrem !== prem) bad.push(`Bond premium and discount: the books say ${glPrem}, but the bonds say ${prem}.`);
     for (const b of await many<{ id: string; pledged: string }>(q, "select b.id, b.pledged from bond b where b.amount <= 0 and b.pledged is not null and b.pledged <> 'public' and exists (select 1 from borrow x where x.id = b.pledged and x.closed is null) and not exists (select 1 from task t where t.area = 'risk' and t.about = b.pledged and t.done is null and t.text like '%collateral%')")) bad.push(`Bond ${b.id} protects ${b.pledged} but ended, and the borrowing has no open task about the missing collateral.`);
     return bad;
