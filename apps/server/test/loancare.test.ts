@@ -15,7 +15,7 @@ import { callList } from "../src/areas/loancare/collect.ts";
 import { gradeRows } from "../src/areas/loancare/grades.ts";
 import { protectedOf, room } from "../src/areas/loancare/setoff.ts";
 import { takenProof } from "../src/areas/loancare/taken.ts";
-import { act, answer, bal, bank, clean, customer, dayOf, ok, open, refused } from "./helpers.ts";
+import { act, answer, bal, bank, clean, customer, dayOf, ok, open, papersDone, refused } from "./helpers.ts";
 
 let bf: Bank, bl: Bank, bh: Bank, bc: Bank, bt: Bank, be: Bank, bs: Bank, bs2: Bank, bset: Bank, by: Bank;
 const ALL: Bank[] = [];
@@ -59,11 +59,13 @@ test("bills: a bill before each due day, a home loan statement with 12 CFR 1026.
   assert.ok(acct);
   const l = (await ok<{ loan: string }>(bf, "lender", "loan.ask", { customer: c, purpose: "Shop", amount: 10_000_000, rate: "6", count: 60, dueDay: 1 })).loan;
   await ok(bf, "boss", "loan.decide", { loan: l, yes: true });
+  await papersDone(bf, l);
   await ok(bf, "lender", "loan.fund", { loan: l, to: "cash" });
   bfLoan = l;
   await ok(bf, "teller", "bill.set", { loan: l, days: 20 });
   const h = (await ok<{ loan: string }>(bf, "lender", "loan.ask", { customer: c, purpose: "Home", amount: 20_000_000, rate: "6", count: 120, dueDay: 1 })).loan;
   await ok(bf, "boss", "loan.decide", { loan: h, yes: true });
+  await papersDone(bf, h);
   await ok(bf, "lender", "loan.fund", { loan: h, to: "cash" });
   bfHome = h;
   await closeDays(bf, "2026-10-17");
@@ -433,6 +435,7 @@ test("escrow yearly check: surplus of $50 or more goes back within 30 days", asy
   const c = await customer(bs, "Surplus Sue"), acct = await open(bs, c, "checking", 50_000_000);
   const l = (await ok<{ loan: string }>(bs, "lender", "loan.ask", { customer: c, purpose: "Home", amount: 5_000_000, rate: "6", count: 120, dueDay: 1 })).loan;
   await ok(bs, "boss", "loan.decide", { loan: l, yes: true });
+  await papersDone(bs, l);
   await ok(bs, "lender", "loan.fund", { loan: l, to: "cash" });
   await ok(bs, "teller", "loan.autopay", { loan: l, deposit: acct });
   const opened = await ok<{ escrow: string }>(bs, "lender", "escrow.open", { loan: l, cushionMonths: 2, first: 100_000 });
@@ -461,6 +464,7 @@ test("escrow yearly check: a shortage is spread over 12 monthly payments with a 
   const c = await customer(bs2, "Short Sam"), acct = await open(bs2, c, "checking", 50_000_000);
   const l = (await ok<{ loan: string }>(bs2, "lender", "loan.ask", { customer: c, purpose: "Home", amount: 5_000_000, rate: "6", count: 120, dueDay: 1 })).loan;
   await ok(bs2, "boss", "loan.decide", { loan: l, yes: true });
+  await papersDone(bs2, l);
   await ok(bs2, "lender", "loan.fund", { loan: l, to: "cash" });
   await ok(bs2, "teller", "loan.autopay", { loan: l, deposit: acct });
   const opened = await ok<{ escrow: string }>(bs2, "lender", "escrow.open", { loan: l, cushionMonths: 2 });
@@ -515,6 +519,7 @@ test("yearly statement with the interest paid in the year", async () => {
   const c = await customer(by, "Yearly Yara");
   const l = (await ok<{ loan: string }>(by, "lender", "loan.ask", { customer: c, purpose: "Shop", amount: 1_000_000, rate: "6", count: 12, dueDay: 1 })).loan;
   await ok(by, "boss", "loan.decide", { loan: l, yes: true });
+  await papersDone(by, l);
   await ok(by, "lender", "loan.fund", { loan: l, to: "cash" });
   await closeDays(by, "2026-12-16");
   await ok(by, "teller", "loan.pay", { loan: l, amount: 50_000, from: "cash" });
@@ -675,6 +680,7 @@ test("blocked account at the yearly escrow check: the day still closes, the mone
   const c = await customer(bbl, "Blocked Bea"), acct = await open(bbl, c, "checking", 50_000_000);
   const l = (await ok<{ loan: string }>(bbl, "lender", "loan.ask", { customer: c, purpose: "Home", amount: 5_000_000, rate: "6", count: 120, dueDay: 1 })).loan;
   await ok(bbl, "boss", "loan.decide", { loan: l, yes: true });
+  await papersDone(bbl, l);
   await ok(bbl, "lender", "loan.fund", { loan: l, to: "cash" });
   await ok(bbl, "teller", "loan.autopay", { loan: l, deposit: acct });
   const opened = await ok<{ escrow: string }>(bbl, "lender", "escrow.open", { loan: l, cushionMonths: 2, first: 100_000 });
@@ -723,7 +729,8 @@ test("taken property: one open row for each loan, value over the write-off is ow
   assert.equal(sp.status, "waiting");
   assert.equal((await answer(btk, "boss2", sp.key)).status, "done");
   assert.equal(await bal(btk, GL.owedToBorrower), owedBefore);
-  assert.equal(await bal(btk, GL.fed), fedBefore - 100_000);
+  assert.equal(await bal(btk, GL.bankChecks), -100_000, "a bank check pays the borrower");
+  assert.equal(await bal(btk, GL.fed), fedBefore);
   await refused(btk, "lender", "taken.surplus", { property: t.property }, /no surplus to pay/);
   // A second person for costs, rents and lower values above the teller limit.
   const cost = await act(btk, "lender", "taken.cost", { property: t.property, payee: "Repair Co", amount: 600_000, what: "New engine" });
@@ -1069,7 +1076,8 @@ test("repossession sale above the payoff records the surplus owed to the borrowe
   const paid = await ok<{ paid: Cents }>(brs, "lender", "repo.surplus", { loan: l });
   assert.equal(paid.paid, 50_000);
   assert.equal(await bal(brs, GL.owedToBorrower), owedBefore);
-  assert.equal(await bal(brs, GL.fed), fedBefore + owedNow, "the sale brought the payoff plus the surplus; the surplus went out to the borrower, so the bank keeps the payoff");
+  assert.equal(await bal(brs, GL.fed), fedBefore + owedNow + 50_000, "the sale brought the payoff plus the surplus");
+  assert.equal(await bal(brs, GL.bankChecks), -50_000, "a bank check pays the surplus to the borrower");
   assert.ok(await one(brs.pool, "select 1 from task where area = 'collect' and about = $1 and done is not null", [`repo-surplus:${l}`]));
   await clean(brs);
 });
