@@ -114,7 +114,7 @@ create table escrow_month (
 );
 create table escrow_move (
   id bigint generated always as identity primary key, escrow text not null references escrow, day date not null,
-  kind text not null check (kind in ('collect','bill','refund')), amount bigint not null, entry bigint not null references entry, memo text not null
+  kind text not null check (kind in ('first','collect','bill','refund')), amount bigint not null, entry bigint not null references entry, memo text not null
 );
 create table escrow_check (
   id bigint generated always as identity primary key, escrow text not null references escrow, day date not null, year int not null,

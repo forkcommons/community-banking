@@ -58,12 +58,12 @@ export async function gradesNight(c: Ctx): Promise<{ autoGrades: number; reviewT
   }
   const limit = await getSetting(c.q, REVIEW_LIMIT_KEY, REVIEW_LIMIT_DEFAULT);
   const review = await c.q.query(`insert into task (area, text, due, who, page, about, made)
-    select 'grade', 'Yearly review of loan ' || l.id, coalesce(g.last + 365, $3::date + 30), 'lender', 'grades', l.id, $3::date
+    select 'grade', 'Yearly review of loan ' || l.id, coalesce(g.last + 365, $2::date + 30), 'lender', 'grades', l.id, $2::date
     from loan l left join lateral (select max(day) last from loan_grade z where z.loan = l.id) g on true
     where l.status = 'active' and l.state is not null and (l.terms->>'principal')::bigint > $1
-      and (g.last is null or $3::date >= g.last + 335)
+      and (g.last is null or $2::date >= g.last + 335)
       and not exists (select 1 from task t where t.area = 'grade' and t.about = l.id and t.done is null)
-    on conflict do nothing`, [limit, limit, c.day]);
+    on conflict do nothing`, [limit, c.day]);
   const papers = await c.q.query(`insert into task (area, text, due, who, page, about, made)
     select 'paper',
       case when p.missing then 'Missing paper for loan ' || p.loan || ': ' || p.name

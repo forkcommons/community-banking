@@ -2,7 +2,7 @@
 // E-00001 at GL.escrow. The monthly part is collected with the loan payment from the same autopay
 // account in its own entry. Bills are paid on their day. Once a year the account is checked, with a
 // surplus refund (50 dollars or more within 30 days) or a shortage spread over 12 months.
-import { addDays, addMonths, dayOfMonth, daysLate, escrowAnalysis, escrowMonthly, GL, RuleError, usd } from "@cb/engine";
+import { addMonths, daysLate, escrowAnalysis, escrowMonthly, GL, RuleError, usd } from "@cb/engine";
 import type { Cents, Day, LoanState } from "@cb/engine";
 import { z } from "zod";
 import { date, def, id, LENDERS, money, text } from "../../define.ts";
@@ -10,7 +10,7 @@ import { addLetter, blockOn } from "../../shared.ts";
 import { many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
 import type { Ctx, DepositRow } from "../../ledger.ts";
-import { DEPOSIT, available, balance, post } from "../../ledger.ts";
+import { DEPOSIT, available, balance, getDeposit, mustHave, post } from "../../ledger.ts";
 import { activeLoan } from "../../loans.ts";
 import { no } from "../../work.ts";
 import { homeLoan } from "./common.ts";
@@ -20,15 +20,21 @@ interface EscrowRow { id: string; loan: string; customer: string; monthly: Cents
 export const escrowCommands = {
   "escrow.open": def({
     title: "Open an escrow account for a home loan", who: LENDERS,
-    input: z.strictObject({ loan: id, cushionMonths: z.number().int().min(0).max(2).default(2) }),
+    input: z.strictObject({ loan: id, cushionMonths: z.number().int().min(0).max(2).default(2), first: money.optional() }),
     run: async (c, x) => {
       const l = await activeLoan(c, x.loan);
       if (l.status !== "active") throw new RuleError("Escrow accounts are for active home loans.");
       if (!homeLoan(l.purpose)) throw new RuleError("Escrow accounts here are for home loans. 12 CFR 1024.17 is for home loans.");
       if (await one(c.q, "select 1 from escrow where loan = $1 and status = 'open'", [l.id])) throw new RuleError("This loan has an escrow account already.");
+      if (x.first && !l.autopay) throw new RuleError("Set automatic payments first, so we know which account pays the escrow part.");
       const n = (await one<{ n: number }>(c.q, "select nextval('escrow_no') n"))!.n, escId = no(n, "E", 5);
       await c.q.query("insert into acct (id, gl) values ($1,$2)", [escId, GL.escrow]);
       await c.q.query("insert into escrow (id, loan, customer, monthly, cushion_months, opened) values ($1,$2,$3,0,$4,$5)", [escId, l.id, l.customer, x.cushionMonths, c.day]);
+      if (x.first && l.autopay) {
+        const d = await getDeposit(c, l.autopay); mustHave(d, x.first);
+        const entry = await post(c, { kind: "escrow-first", memo: `First money into escrow ${escId} for loan ${l.id}`, customer: l.customer }, [[d.id, x.first], [escId, -x.first]]);
+        await c.q.query("insert into escrow_move (escrow, day, kind, amount, entry, memo) values ($1,$2,'first',$3,$4,$5)", [escId, c.day, -x.first, entry, `First deposit from ${d.id}`]);
+      }
       return { escrow: escId };
     },
   }),
