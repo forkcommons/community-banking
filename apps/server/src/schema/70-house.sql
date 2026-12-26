@@ -102,12 +102,13 @@ create table house_hold (
 );
 create table house_purge (
   id bigint generated always as identity primary key,
-  day date not null, papers jsonb not null, logs jsonb not null, made_by text not null references staff
+  day date not null, papers int not null, paper_from date, paper_to date,
+  logs int not null, log_from date, log_to date, made_by text not null references staff
 );
 
 create table house_concern (
-  id bigint generated always as identity primary key, code text not null unique, what text not null, about text,
-  made_at timestamptz not null default now(), reply text, answered date
+  id bigint generated always as identity primary key, code_hash text not null unique, what text not null, about text,
+  made_day date not null, reply text, answered date
 );
 
 create table house_window (

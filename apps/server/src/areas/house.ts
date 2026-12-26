@@ -1,5 +1,5 @@
 // The house: opening and closing, keys and visitors, shredding, plans, training, suppliers, keep times, concerns, signs, safety watch and attacks.
-import { randomInt } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { addDays, addMonths, RuleError, weekday, yearOf } from "@cb/engine";
@@ -11,6 +11,7 @@ import { many, one } from "../db.ts";
 import type { Q } from "../db.ts";
 import { addDocument, addTask, finishTask } from "../shared.ts";
 import { area } from "../registry.ts";
+import { sha256 } from "../secrets.ts";
 
 const TIME = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Write the time like 08:15.");
 const STEPS = ["outside look", "all-clear sign", "alarm", "vault", "lights", "cameras"] as const;
@@ -18,6 +19,8 @@ const TEST_KINDS = ["alarm", "vault_light", "locks"] as const;
 const COURSE_ROLES = ["teller", "lender", "manager", "operations", "compliance", "auditor", "board", "admin"] as const;
 const AWAY_ROLES = ["teller", "lender", "manager", "operations", "compliance", "admin"];
 const STAFF_OPEN: Role[] = ["teller", "lender", "manager", "operations"];
+const STAFFFILE: Role[] = ["manager", "operations", "compliance", "auditor", "admin"];
+const NAMED: Role[] = ["teller", "lender", "manager", "operations", "compliance", "auditor"];
 
 const ROBBERY_BODY = [
   "1. Stay calm. Do what the robber says. Do not try to stop them.",
@@ -39,6 +42,7 @@ const DEFAULT_KEEP: { kind: string; years: number | null; months: number | null;
   { kind: "Mortgage loan disclosures (TRID)", years: 3, months: null, from: "From the later of consummation, the disclosure, or the action", source: "12 CFR 1026.25(c)(1)(i)", url: "https://www.ecfr.gov/current/title-12/section-1026.25" },
   { kind: "Mortgage closing disclosures", years: 5, months: null, from: "From consummation", source: "12 CFR 1026.25(c)(1)(ii)(A)", url: "https://www.ecfr.gov/current/title-12/section-1026.25" },
   { kind: "Look log", years: 5, months: null, from: "From the day of the look", source: "Our setting, the same 5 years as 31 CFR 1010.430(d)", url: "https://www.ecfr.gov/current/title-31/section-1010.430" },
+  { kind: "Supplier safety reports (SOC)", years: 5, months: null, from: "From the later of the report day or the contract end", source: "Our setting, the same 5 years as 31 CFR 1010.430(d)", url: "https://www.ecfr.gov/current/title-31/section-1010.430" },
 ];
 const DEFAULT_SET = [
   { key: "look_threshold", value: "20", what: "Looks by one person in 24 hours that raise a signal" },
@@ -80,8 +84,22 @@ async function checkStaff(c: { q: Q }, id: string, active = false): Promise<{ id
   if (active && !s.active) throw new RuleError(`${s.name} does not work here now.`);
   return s;
 }
-const CODE_WORDS = ["amber", "baker", "cedar", "delta", "ember", "fable", "garnet", "harbor", "ivory", "juniper", "kestrel", "lantern", "maple", "nectar", "ochre", "pebble", "quartz", "riddle", "saffron", "thistle", "umber", "velvet", "willow", "yellow", "zephyr", "acorn", "birch", "clover", "dune", "elm", "finch", "grove"];
-const makeCode = (): string => `${CODE_WORDS[randomInt(CODE_WORDS.length)]}-${randomInt(100, 1000)}`;
+// 16 letters and digits, each from 32 possible values: 80 bits. Only the hash is kept.
+const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const makeCode = (): string => { const s = [...randomBytes(16)].map((x) => CODE_ALPHABET[x & 31]).join(""); return `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8, 12)}-${s.slice(12)}`; };
+const normCode = (s: string): string => s.trim().toUpperCase();
+const POST_LIMIT = 10, WRONG_LIMIT = 20;
+interface Bucket { minute: number; n: number }
+const postTries = new Map<string, Bucket>(), wrongTries = new Map<string, Bucket>();
+const thisMinute = (): number => Math.floor(Date.now() / 60_000);
+function countTry(map: Map<string, Bucket>, key: string, max: number): boolean {
+  const m = thisMinute(), b = map.get(key);
+  if (!b || b.minute !== m) { map.set(key, { minute: m, n: 1 }); return true; }
+  if (b.n >= max) return false;
+  b.n++; return true;
+}
+function wrongAllowed(key: string): boolean { const m = thisMinute(), b = wrongTries.get(key); return !b || b.minute !== m || b.n < WRONG_LIMIT; }
+function addWrong(key: string): void { const m = thisMinute(), b = wrongTries.get(key); if (!b || b.minute !== m) wrongTries.set(key, { minute: m, n: 1 }); else b.n++; }
 
 export default area({
   id: "house",
@@ -113,20 +131,22 @@ export default area({
     }),
     "building.check": def({
       title: "Do a step to open or close a place", who: STAFF_OPEN,
-      input: z.strictObject({ place: text, kind: z.enum(["open", "close"]), steps: z.array(z.enum(STEPS)).min(1).max(STEPS.length), atTime: TIME }),
+      input: z.strictObject({ place: text, kind: z.enum(["open", "close"]), steps: z.array(z.enum(STEPS)).min(1).max(STEPS.length), atTime: TIME, day: date.optional() }),
       run: async (c, x) => {
+        const day = x.day ?? c.day;
+        if (day > c.day) throw new RuleError("A checklist cannot be done on a future day.");
         if (new Set(x.steps).size !== x.steps.length) throw new RuleError("Use each step once.");
         if (!(await one(c.q, "select 1 from house_place where name = $1", [x.place]))) throw new RuleError("There is no such place. Add it to the list first.");
         if (x.kind === "close") {
-          const opened = await many<{ by_staff: string }>(c.q, "select distinct by_staff from house_check where day = $1 and place = $2 and kind = 'open'", [c.day, x.place]);
+          const opened = await many<{ by_staff: string }>(c.q, "select distinct by_staff from house_check where day = $1 and place = $2 and kind = 'open'", [day, x.place]);
           if (!opened.length) throw new RuleError("Start the opening checklist first. A different person must open the place.");
           if (opened.some((o) => o.by_staff === c.staff)) throw new RuleError("The person who opened cannot also close. A different person must close the place.");
         }
-        const already = await many<{ step: string }>(c.q, "select step from house_check where day = $1 and place = $2 and kind = $3 and step = any($4::text[])", [c.day, x.place, x.kind, x.steps]);
+        const already = await many<{ step: string }>(c.q, "select step from house_check where day = $1 and place = $2 and kind = $3 and step = any($4::text[])", [day, x.place, x.kind, x.steps]);
         if (already.length) throw new RuleError(`The step "${already[0]!.step}" is done already.`);
-        await c.q.query("insert into house_check (day, place, kind, step, by_staff, at_time) select $1,$2,$3,s,$4,$5 from unnest($6::text[]) s", [c.day, x.place, x.kind, c.staff, x.atTime, x.steps]);
-        const n = await one<{ n: number }>(c.q, "select count(distinct step)::int n from house_check where day = $1 and place = $2 and kind = $3", [c.day, x.place, x.kind]);
-        if ((n?.n ?? 0) === STEPS.length) await finishTask(c, "house", `check:${x.place}:${c.day}:${x.kind}`);
+        await c.q.query("insert into house_check (day, place, kind, step, by_staff, at_time) select $1,$2,$3,s,$4,$5 from unnest($6::text[]) s", [day, x.place, x.kind, c.staff, x.atTime, x.steps]);
+        const n = await one<{ n: number }>(c.q, "select count(distinct step)::int n from house_check where day = $1 and place = $2 and kind = $3", [day, x.place, x.kind]);
+        if ((n?.n ?? 0) === STEPS.length) await finishTask(c, "house", `check:${x.place}:${day}:${x.kind}`);
         return { place: x.place, kind: x.kind, steps: x.steps.length };
       },
     }),
@@ -196,6 +216,7 @@ export default area({
       run: async (c, x) => {
         const id = (await one<{ id: number }>(c.q, "insert into house_desk (day, place, ok, note, by_staff) values ($1,$2,$3,$4,$5) returning id", [c.day, x.place, x.ok, x.note ?? null, c.staff]))!.id;
         if (x.ok) await finishTask(c, "house", "desk");
+        else await addTask(c, { area: "house", text: `Fix the clean desk check for ${x.place}`, due: c.day, who: "manager", page: "building", about: "desk" });
         return { desk: id };
       },
     }),
@@ -330,16 +351,22 @@ export default area({
         const r = await c.q.query("update house_supplier set yearly_check = $2, checked_by = $3 where id = $1", [x.id, c.day, c.staff]);
         if (!r.rowCount) throw new RuleError("There is no such supplier.");
         await finishTask(c, "house", `supplier:${x.id}`);
+        await finishTask(c, "house", `supplier-notice:${x.id}`);
         return { supplier: x.id };
       },
     }),
     "supplier.soc": def({
       title: "Keep a supplier's safety report (SOC)", who: ["manager", "operations", "compliance"],
       input: z.strictObject({ id: z.number().int().positive(), name: text, type: z.enum(["application/pdf", "image/png", "image/jpeg", "text/plain"]), data: z.string().min(1) }),
+      hide: (x) => ({ id: x.id, name: x.name, type: x.type, data: "(hidden)" }),
       run: async (c, x) => {
         const s = await one<{ id: number; contract_end: Day }>(c.q, "select id, contract_end from house_supplier where id = $1", [x.id]);
         if (!s) throw new RuleError("There is no such supplier.");
-        const doc = await addDocument(c, { customer: null, about: `supplier:${s.id}`, name: x.name, type: x.type, data: x.data, keepUntil: s.contract_end });
+        const keep = await one<{ years: number | null; months: number | null }>(c.q, "select years, months from house_keep where kind = 'Supplier safety reports (SOC)'");
+        const keepMonths = keep ? (keep.years ?? 0) * 12 + (keep.months ?? 0) : 60;
+        const startDay = s.contract_end > c.day ? s.contract_end : c.day;
+        const keepUntil = keepMonths > 0 ? addMonths(startDay, keepMonths) : null;
+        const doc = await addDocument(c, { customer: null, about: `supplier:${s.id}`, name: x.name, type: x.type, data: x.data, keepUntil });
         await c.q.query("update house_supplier set soc_doc = $2, soc_day = $3 where id = $1", [s.id, doc, c.day]);
         return { supplier: s.id, document: doc };
       },
@@ -354,6 +381,7 @@ export default area({
     }),
     "hold.end": def({
       title: "Lift a legal hold", who: ["manager", "compliance"], input: z.strictObject({ id: z.number().int().positive() }),
+      second: () => "Lifting a legal hold needs a second person.",
       run: async (c, x) => {
         const r = await c.q.query("update house_hold set released = $2, released_by = $3 where id = $1 and released is null", [x.id, c.day, c.staff]);
         if (!r.rowCount) throw new RuleError("There is no such hold, or it is lifted already.");
@@ -366,17 +394,33 @@ export default area({
       run: async (c) => {
         const hold = await one<{ id: number; why: string }>(c.q, "select id, why from house_hold where released is null order by id limit 1");
         if (hold) throw new RuleError(`A legal hold stops deletion: ${hold.why}. Lift the hold first.`);
-        const papers = await many<{ id: number; name: string; day: Day; sha256: string }>(c.q, "select id, name, day, sha256 from document where keep_until is not null and keep_until < $1 and name <> 'deleted' order by id for update", [c.day]);
+        const papers = await many<{ id: number; day: Day }>(c.q, "select id, day from document where keep_until is not null and keep_until < $1 and name <> 'deleted' order by id for update", [c.day]);
         if (papers.length) await c.q.query("update document set name = 'deleted', data = '\\x00'::bytea, size = 1 where id = any($1::bigint[])", [papers.map((p) => p.id)]);
+        const paperDays = papers.map((p) => p.day).sort();
+        // A missing or empty keep rule deletes nothing. The log time is the real clock, and only look lines go.
         const keep = await one<{ years: number | null; months: number | null }>(c.q, "select years, months from house_keep where kind = 'Look log'");
-        const logs = await many<{ id: number; at: Date; staff: string | null; what: string; about: string | null }>(c.q, "delete from log where at < ($1::date - make_interval(years => $2::int, months => $3::int)) returning id, at, staff, what, about", [c.day, keep?.years ?? 0, keep?.months ?? 0]);
-        await c.q.query("insert into house_purge (day, papers, logs, made_by) values ($1,$2::jsonb,$3::jsonb,$4)", [c.day, JSON.stringify(papers.map((p) => ({ id: p.id, oldName: p.name, day: p.day, sha256: p.sha256 }))), JSON.stringify(logs.map((l) => ({ id: l.id, at: l.at, staff: l.staff, what: l.what, about: l.about }))), c.staff]);
-        return { papers: papers.length, logs: logs.length };
+        const years = keep?.years ?? 0, months = keep?.months ?? 0;
+        let logs = { n: 0, from_day: null as Day | null, to_day: null as Day | null };
+        if (years > 0 || months > 0) {
+          logs = (await one<{ n: number; from_day: Day | null; to_day: Day | null }>(c.q,
+            `with gone as (
+               delete from log
+               where what in ('looked at a customer', 'looked at an account', 'looked at a loan')
+                 and at < now() - make_interval(years => $1::int, months => $2::int)
+               returning at
+             )
+             select count(*)::int n, min((at at time zone 'America/Denver')::date) from_day, max((at at time zone 'America/Denver')::date) to_day from gone`,
+            [years, months]))!;
+        }
+        await c.q.query("insert into house_purge (day, papers, paper_from, paper_to, logs, log_from, log_to, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8)",
+          [c.day, papers.length, paperDays[0] ?? null, paperDays.at(-1) ?? null, logs.n, logs.from_day, logs.to_day, c.staff]);
+        return { papers: papers.length, logs: logs.n };
       },
     }),
     "concern.answer": def({
       title: "Answer a report from the code word", who: ["auditor", "board"],
       input: z.strictObject({ id: z.number().int().positive(), reply: longText }),
+      hide: (x) => ({ id: x.id, reply: "(hidden)" }),
       run: async (c, x) => {
         const r = await c.q.query("update house_concern set reply = $2, answered = $3 where id = $1 and reply is null", [x.id, x.reply, c.day]);
         if (!r.rowCount) throw new RuleError("There is no such report, or it has an answer already.");
@@ -433,8 +477,10 @@ export default area({
       title: "Decide if a computer incident must be reported", who: ["manager", "compliance", "admin"],
       input: z.strictObject({ incident: z.number().int().positive(), decision: z.enum(["report", "not reportable"]), why: text }),
       run: async (c, x) => {
-        const r = await c.q.query("update house_incident set decision = $2, decision_why = $3, decided_by = $4, decided_at = now() where id = $1", [x.incident, x.decision, x.why, c.staff]);
-        if (!r.rowCount) throw new RuleError("There is no such incident.");
+        const row = await one<{ decision: string | null }>(c.q, "select decision from house_incident where id = $1 for update", [x.incident]);
+        if (!row) throw new RuleError("There is no such incident.");
+        if (row.decision) throw new RuleError("This incident has a decision already.");
+        await c.q.query("update house_incident set decision = $2, decision_why = $3, decided_by = $4, decided_at = now() where id = $1", [x.incident, x.decision, x.why, c.staff]);
         if (x.decision === "not reportable") await finishTask(c, "house", `incident:${x.incident}`);
         return { incident: x.incident, decision: x.decision };
       },
@@ -443,9 +489,11 @@ export default area({
       title: "Tell the regulator about a computer incident", who: ["manager", "compliance", "admin"],
       input: z.strictObject({ incident: z.number().int().positive(), toldTo: text, how: z.enum(["email", "phone", "other"]), notice: longText }),
       run: async (c, x) => {
-        const row = await one<{ decision: string | null }>(c.q, "select decision from house_incident where id = $1", [x.incident]);
+        const row = await one<{ decision: string | null; told_at: Date | null; closed_at: Date | null }>(c.q, "select decision, told_at, closed_at from house_incident where id = $1 for update", [x.incident]);
         if (!row) throw new RuleError("There is no such incident.");
         if (row.decision !== "report") throw new RuleError("Decide first that this incident must be reported.");
+        if (row.told_at) throw new RuleError("The regulator was told already. A second notice does not change the first.");
+        if (row.closed_at) throw new RuleError("This incident is closed already.");
         await c.q.query("update house_incident set told_to = $2, told_how = $3, notice = $4, told_at = now() where id = $1", [x.incident, x.toldTo, x.how, x.notice]);
         await finishTask(c, "house", `incident:${x.incident}`);
         return { incident: x.incident };
@@ -455,8 +503,12 @@ export default area({
       title: "Close a computer incident", who: ["manager", "compliance", "admin"],
       input: z.strictObject({ incident: z.number().int().positive(), note: text.optional() }),
       run: async (c, x) => {
-        const r = await c.q.query("update house_incident set closed_at = now(), close_note = $2 where id = $1 and closed_at is null", [x.incident, x.note ?? null]);
-        if (!r.rowCount) throw new RuleError("There is no such incident, or it is closed already.");
+        const row = await one<{ decision: string | null; told_at: Date | null; closed_at: Date | null }>(c.q, "select decision, told_at, closed_at from house_incident where id = $1 for update", [x.incident]);
+        if (!row) throw new RuleError("There is no such incident, or it is closed already.");
+        if (row.closed_at) throw new RuleError("There is no such incident, or it is closed already.");
+        if (!row.decision) throw new RuleError("Decide first if this incident must be reported.");
+        if (row.decision === "report" && !row.told_at) throw new RuleError("Tell the regulator first. A reportable incident cannot be closed before the notice.");
+        await c.q.query("update house_incident set closed_at = now(), close_note = $2 where id = $1 and closed_at is null", [x.incident, x.note ?? null]);
         await finishTask(c, "house", `incident:${x.incident}`);
         return { incident: x.incident };
       },
@@ -482,14 +534,14 @@ export default area({
       const windows = await many<{ id: number; place: string; name: string; checked: Day; ok: boolean; note: string | null; by_name: string }>(b.pool, "select w.id, w.place, w.name, w.checked, w.ok, w.note, s.name by_name from house_window w join staff s on s.id = w.by_staff order by w.place, w.name");
       return { day, steps: STEPS, testKinds: TEST_KINDS, places, staff, checks, tests, keys, visits, shred, desk, plans: planRows.map((p) => ({ ...p, yes: yes.find((y) => y.name === p.name) ?? null })), drills, calls, robbery, tellers, windows };
     });
-    t.read("house/training", "all", async (b) => {
+    t.read("house/training", "all", async (b, w) => {
       const day = await t.today(b), year = yearOf(day);
       const courses = await many<CourseRow & { made: Day }>(b.pool, "select id, name, roles, every_months, made from house_course order by id");
       const staff = await many<{ id: string; name: string; role: string; active: boolean }>(b.pool, "select id, name, role, active from staff where role <> 'system' order by id");
       const training = await trainingStatus(b.pool, day);
       const away = await many<{ id: number; staff: string; staff_name: string; year: number; start_day: Day; end_day: Day; made_by: string }>(b.pool, "select a.id, a.staff, s.name staff_name, a.year, a.start_day, a.end_day, a.made_by from house_away a join staff s on s.id = a.staff order by a.start_day desc");
       const awayMissing = staff.filter((s) => s.active && AWAY_ROLES.includes(s.role) && !away.some((a) => a.staff === s.id && a.year === year));
-      const files = await many<{ staff: string; staff_name: string; checked: Day; result: string; note: string | null; day: Day; made_by: string }>(b.pool, "select f.staff, s.name staff_name, f.checked, f.result, f.note, f.day, f.made_by from house_file f join staff s on s.id = f.staff order by f.staff");
+      const files = STAFFFILE.includes(w.role) ? await many<{ staff: string; staff_name: string; checked: Day; result: string; note: string | null; day: Day; made_by: string }>(b.pool, "select f.staff, s.name staff_name, f.checked, f.result, f.note, f.day, f.made_by from house_file f join staff s on s.id = f.staff order by f.staff") : [];
       return { day, year, courses, staff, training, away, awayMissing, files };
     });
     t.read("house/suppliers", "all", async (b) => {
@@ -497,12 +549,13 @@ export default area({
       const rows = await many<{ id: number; name: string; what: string; risk: string; contract_end: Day; notice_days: number; exit_plan: string; yearly_check: Day | null; checked_by: string | null; soc_doc: number | null; soc_day: Day | null; doc_name: string | null; doc_type: string | null; doc_size: number | null; doc_day: Day | null; doc_sha: string | null; doc_keep: Day | null; doc_deleted: boolean | null }>(b.pool, "select s.*, d.name doc_name, d.type doc_type, d.size doc_size, d.day doc_day, d.sha256 doc_sha, d.keep_until doc_keep, (d.name = 'deleted') doc_deleted from house_supplier s left join document d on d.id = s.soc_doc order by s.id");
       return { day, suppliers: rows.map((s) => ({ ...s, noticeBy: addDays(s.contract_end, -s.notice_days), checkDue: s.yearly_check ? addDays(s.yearly_check, 365) : day, socDeleted: !!s.doc_deleted })) };
     });
-    t.read("house/records", ["manager", "compliance", "auditor", "admin", "board"], async (b) => {
+    t.read("house/records", ["manager", "compliance", "auditor", "admin", "board"], async (b, w) => {
       const day = await t.today(b);
       const keep = await many<{ kind: string; years: number | null; months: number | null; from_event: string; source: string; url: string }>(b.pool, "select kind, years, months, from_event, source, url from house_keep order by kind");
       const holds = await many<{ id: number; why: string; scope: string; from_day: Day; released: Day | null; made_by: string; made_by_name: string }>(b.pool, "select h.id, h.why, h.scope, h.from_day, h.released, h.made_by, s.name made_by_name from house_hold h join staff s on s.id = h.made_by order by h.id desc");
-      const purges = await many<{ id: number; day: Day; papers: { id: number; oldName: string; day: Day; sha256: string }[]; logs: { id: number; at: string; staff: string | null; what: string; about: string | null }[]; made_by: string; made_by_name: string }>(b.pool, "select p.id, p.day, p.papers, p.logs, p.made_by, s.name made_by_name from house_purge p join staff s on s.id = p.made_by order by p.id desc limit 50");
-      const documents = await many<{ id: number; customer: string | null; about: string | null; name: string; day: Day; type: string; size: number; sha256: string; keep_until: Day | null; made_by: string | null; deleted: boolean }>(b.pool, "select id, customer, about, name, day, type, size, sha256, keep_until, made_by, (name = 'deleted') deleted from document order by id desc limit 200");
+      const purges = await many<{ id: number; day: Day; papers: number; paper_from: Day | null; paper_to: Day | null; logs: number; log_from: Day | null; log_to: Day | null; made_by: string; made_by_name: string }>(b.pool, "select p.id, p.day, p.papers, p.paper_from, p.paper_to, p.logs, p.log_from, p.log_to, p.made_by, s.name made_by_name from house_purge p join staff s on s.id = p.made_by order by p.id desc limit 50");
+      const docs = await many<{ id: number; customer: string | null; about: string | null; name: string; day: Day; type: string; size: number; sha256: string; keep_until: Day | null; made_by: string | null; deleted: boolean }>(b.pool, "select id, customer, about, name, day, type, size, sha256, keep_until, made_by, (name = 'deleted') deleted from document order by id desc limit 200");
+      const documents = NAMED.includes(w.role) ? docs : docs.map((d) => ({ ...d, customer: null, about: null, name: d.deleted ? "deleted" : "a paper" }));
       const counts = await one<{ entries: number; lines: number; days: number }>(b.pool, "select (select count(*) from entry)::int entries, (select count(*) from line)::int lines, (select count(*) from day_balance)::int days");
       return { day, keep, holds, purges, documents, counts };
     });
@@ -514,46 +567,56 @@ export default area({
       const failed = await many<{ id: number; at: string; staff: string | null; who: string }>(b.pool, "select l.id, l.at, l.staff, coalesce(s.name, '(unknown name)') who from log l left join staff s on s.id = l.staff where l.what = 'sign-in failed' and l.at > now() - interval '7 days' order by l.at desc limit 50");
       const failedBy = await many<{ staff: string | null; who: string; n: number; last: string }>(b.pool, "select l.staff, coalesce(s.name, '(unknown name)') who, count(*)::int n, max(l.at) last from log l left join staff s on s.id = l.staff where l.what = 'sign-in failed' and l.at > now() - interval '7 days' group by l.staff, s.name order by n desc limit 20");
       const locks = await many<{ id: string; name: string; failed: number; locked_until: string | null }>(b.pool, "select id, name, failed, locked_until from staff where role <> 'system' and (locked_until > now() or failed >= 4) order by id");
-      const strange = await many<{ at: string; staff: string | null; who: string | null; hour: number }>(b.pool, "select l.at, l.staff, s.name who, extract(hour from l.at)::int as \"hour\" from log l left join staff s on s.id = l.staff where l.what in ('signed in','signed in to the demo') and l.at > now() - interval '30 days' and (case when $1::int <= $2::int then extract(hour from l.at)::int >= $1::int and extract(hour from l.at)::int < $2::int else extract(hour from l.at)::int >= $1::int or extract(hour from l.at)::int < $2::int end) order by l.at desc limit 30", [nightStart, nightEnd]);
+      const strange = await many<{ at: string; staff: string | null; who: string | null; hour: number }>(b.pool, "select l.at, l.staff, s.name who, extract(hour from l.at at time zone 'America/Denver')::int as \"hour\" from log l left join staff s on s.id = l.staff where l.what in ('signed in','signed in to the demo') and l.at > now() - interval '30 days' and (case when $1::int <= $2::int then extract(hour from l.at at time zone 'America/Denver')::int >= $1::int and extract(hour from l.at at time zone 'America/Denver')::int < $2::int else extract(hour from l.at at time zone 'America/Denver')::int >= $1::int or extract(hour from l.at at time zone 'America/Denver')::int < $2::int end) order by l.at desc limit 30", [nightStart, nightEnd]);
       const looks = await many<{ staff: string | null; who: string; n: number; last: string }>(b.pool, "select l.staff, coalesce(s.name, '(unknown)') who, count(*)::int n, max(l.at) last from log l left join staff s on s.id = l.staff where l.what in ('looked at a customer','looked at an account','looked at a loan') and l.at > now() - interval '24 hours' group by l.staff, s.name having count(*) >= $1 order by n desc", [lookThreshold]);
       const refused = await many<{ made_by: string; who: string; n: number; last: string }>(b.pool, "select c.made_by, coalesce(s.name, c.made_by) who, count(*)::int n, max(c.made_at) last from command c left join staff s on s.id = c.made_by where c.status = 'refused' and c.made_at > now() - interval '7 days' group by c.made_by, s.name having count(*) >= $1 order by n desc", [refusedThreshold]);
       const copies = await many<{ made_by: string; who: string; decided_by: string | null; decider: string | null; made_at: string; decided_at: string | null; why: string | null }>(b.pool, "select c.made_by, coalesce(s.name, c.made_by) who, c.decided_by, d.name decider, c.made_at, c.decided_at, c.input->>'why' why from command c left join staff s on s.id = c.made_by left join staff d on d.id = c.decided_by where c.type = 'export.make' and c.status = 'done' order by c.made_at desc limit 20");
       const updates = await many<{ id: number; day: Day; version: string; what: string; made_by: string; made_by_name: string }>(b.pool, "select u.id, u.day, u.version, u.what, u.made_by, s.name made_by_name from house_update u join staff s on s.id = u.made_by order by u.day desc, u.id desc limit 50");
       const outside = await many<{ id: number; day: Day; who: string; what: string; result: string; made_by: string; made_by_name: string }>(b.pool, "select o.id, o.day, o.who, o.what, o.result, o.made_by, s.name made_by_name from house_outside o join staff s on s.id = o.made_by order by o.day desc, o.id desc limit 50");
       const hours = incidentHours(b.cfg.kind);
-      const incidents = await many<{ id: number; what: string; found_at: string; found_by: string; found_by_name: string; decision: string | null; decision_why: string | null; decided_by: string | null; decided_by_name: string | null; decided_at: string | null; told_to: string | null; told_how: string | null; notice: string | null; told_at: string | null; closed_at: string | null; close_note: string | null; elapsed_hours: number }>(b.pool, "select i.id, i.what, i.found_at, i.found_by, fs.name found_by_name, i.decision, i.decision_why, i.decided_by, ds.name decided_by_name, i.decided_at, i.told_to, i.told_how, i.notice, i.told_at, i.closed_at, i.close_note, floor(extract(epoch from (now() - i.found_at)) / 3600)::int elapsed_hours from house_incident i join staff fs on fs.id = i.found_by left join staff ds on ds.id = i.decided_by order by i.id desc limit 50");
+      const incidents = await many<{ id: number; what: string; found_at: string; found_by: string; found_by_name: string; decision: string | null; decision_why: string | null; decided_by: string | null; decided_by_name: string | null; decided_at: string | null; told_to: string | null; told_how: string | null; notice: string | null; told_at: string | null; closed_at: string | null; close_note: string | null; elapsed_hours: number | null; late: boolean }>(b.pool, `select i.id, i.what, i.found_at, i.found_by, fs.name found_by_name, i.decision, i.decision_why, i.decided_by, ds.name decided_by_name, i.decided_at, i.told_to, i.told_how, i.notice, i.told_at, i.closed_at, i.close_note,
+        case when i.decision = 'report' and i.decided_at is not null then floor(extract(epoch from (coalesce(i.told_at, now()) - i.decided_at)) / 3600)::int end elapsed_hours,
+        case when i.decision = 'report' and i.decided_at is not null then (coalesce(i.told_at, now()) - i.decided_at) > ($1 * interval '1 hour') else false end late
+        from house_incident i join staff fs on fs.id = i.found_by left join staff ds on ds.id = i.decided_by order by i.id desc limit 50`, [hours]);
       return { day, settings: sets, thresholds: { look: lookThreshold, refused: refusedThreshold, nightStart, nightEnd }, failed, failedBy, locks, strange, looks, refused, copies, parts: parts(), updates, outside, incidents, incidentHours: hours, incidentCite: hours === 72 ? "12 CFR 748.1(c) for credit unions: 72 hours" : "12 CFR 53.3 and 12 CFR 304.23 for banks: 36 hours" };
     });
-    t.read("house/concerns", ["auditor", "board"], async (b) => many<{ id: number; code: string; what: string; about: string | null; made_at: string; reply: string | null; answered: Day | null }>(b.pool, "select id, code, what, about, made_at, reply, answered from house_concern order by id desc limit 100"));
+    t.read("house/concerns", ["auditor", "board"], async (b, _w, { query }) => {
+      const rows = await many<{ id: number; what: string; about: string | null; made_day: Day; reply: string | null; answered: Day | null }>(b.pool, "select id, what, about, made_day, reply, answered from house_concern order by id desc limit 50 offset $1", [t.skip(query["skip"])]);
+      const total = (await one<{ n: number }>(b.pool, "select count(*)::int n from house_concern"))!.n;
+      return { rows, total };
+    });
   },
   // The report route takes no sign-in name and writes no log line, so nobody can learn who sent it.
   routes: (app, banks) => {
     app.post("/api/:bank/speak-up", async (r) => {
       const b = banks.get((r.params as { bank: string }).bank);
       if (!b) throw new BadRequest("There is no such bank.", 404);
+      if (!countTry(postTries, b.id, POST_LIMIT)) throw new BadRequest("Too many reports in a short time. Wait a minute.", 429);
       const x = z.strictObject({ what: longText, about: text.optional() }).safeParse(r.body);
       if (!x.success) throw new BadRequest(x.error.issues.map((i) => i.message).join(" "));
+      const day = (await one<{ day: Day }>(b.pool, "select day from bank_day"))!.day;
       for (let i = 0; i < 8; i++) {
         const code = makeCode();
-        const row = await one<{ code: string }>(b.pool, "insert into house_concern (code, what, about) values ($1,$2,$3) on conflict (code) do nothing returning code", [code, x.data.what, x.data.about ?? null]);
-        if (row) return { code: row.code };
+        const row = await one<{ id: number }>(b.pool, "insert into house_concern (code_hash, what, about, made_day) values ($1,$2,$3,$4) on conflict (code_hash) do nothing returning id", [sha256(code), x.data.what, x.data.about ?? null, day]);
+        if (row) return { code };
       }
       throw new BadRequest("The code word did not save. Try again.", 500);
     });
     app.get("/api/:bank/speak-up/:code", async (r) => {
       const b = banks.get((r.params as { bank: string }).bank);
       if (!b) throw new BadRequest("There is no such bank.", 404);
-      const row = await one<{ code: string; what: string; about: string | null; made_at: string; reply: string | null; answered: Day | null }>(b.pool, "select code, what, about, made_at, reply, answered from house_concern where code = $1", [(r.params as { code: string }).code]);
-      if (!row) throw new BadRequest("There is no report with that code word.", 404);
-      return { code: row.code, what: row.what, about: row.about, made_at: row.made_at, answered: row.reply !== null, reply: row.reply, answered_day: row.answered };
+      if (!wrongAllowed(b.id)) throw new BadRequest("Too many wrong code words. Wait a minute.", 429);
+      const row = await one<{ what: string; about: string | null; made_day: Day; reply: string | null; answered: Day | null }>(b.pool, "select what, about, made_day, reply, answered from house_concern where code_hash = $1", [sha256(normCode((r.params as { code: string }).code))]);
+      if (!row) { addWrong(b.id); throw new BadRequest("There is no report with that code word.", 404); }
+      return { what: row.what, about: row.about, made_day: row.made_day, answered: row.reply !== null, reply: row.reply, answered_day: row.answered };
     });
   },
-  night: async (c) => {
+  night: async (c, n) => {
     const places = await many<{ name: string }>(c.q, "select name from house_place order by name"), year = yearOf(c.day);
     for (const { name: place } of places) {
-      for (const kind of ["open", "close"] as const) {
-        const n = await one<{ n: number }>(c.q, "select count(distinct step)::int n from house_check where day = $1 and place = $2 and kind = $3", [c.day, place, kind]);
-        if ((n?.n ?? 0) < STEPS.length) await addTask(c, { area: "house", text: `Finish the ${kind} checklist for ${place}`, due: c.day, who: "manager", page: "building", about: `check:${place}:${c.day}:${kind}` });
+      if (n.businessDay) for (const kind of ["open", "close"] as const) {
+        const done = await one<{ n: number }>(c.q, "select count(distinct step)::int n from house_check where day = $1 and place = $2 and kind = $3", [c.day, place, kind]);
+        if ((done?.n ?? 0) < STEPS.length) await addTask(c, { area: "house", text: `Finish the ${kind} checklist for ${place} on ${c.day}`, due: c.day, who: "manager", page: "building", about: `check:${place}:${c.day}:${kind}` });
       }
       for (const kind of TEST_KINDS) {
         const last = await one<{ day: Day }>(c.q, "select day from house_test where place = $1 and kind = $2 and ok order by day desc limit 1", [place, kind]);
@@ -562,7 +625,7 @@ export default area({
     }
     for (const h of await many<{ holder: string; name: string }>(c.q, "select distinct k.holder, s.name from house_key k join staff s on s.id = k.holder where k.returned is null and not s.active")) await addTask(c, { area: "house", text: `Take back keys and change codes: ${h.name} no longer works here`, due: c.day, who: "manager", page: "building", about: `keys:${h.holder}` });
     for (const v of await many<{ id: number; name: string }>(c.q, "select id, name from house_visit where out_time is null and day <= $1", [c.day])) await addTask(c, { area: "house", text: `Visitor ${v.name} has no out time`, due: c.day, who: "manager", page: "building", about: `visit:${v.id}` });
-    const desk = await one<{ day: Day }>(c.q, "select day from house_desk order by day desc limit 1");
+    const desk = await one<{ day: Day }>(c.q, "select day from house_desk where ok order by day desc limit 1");
     if (places.length && (!desk || desk.day <= addDays(c.day, -7))) await addTask(c, { area: "house", text: "Do the weekly desk check", due: c.day, who: "manager", page: "building", about: "desk" });
     const plans = await many<{ name: string; version: number }>(c.q, "select distinct on (name) name, version from house_plan order by name, version desc");
     for (const p of plans) if (!(await one(c.q, "select 1 from house_plan_yes where name = $1 and year = $2 and version = $3", [p.name, year, p.version]))) await addTask(c, { area: "house", text: `Confirm the safety plan "${p.name}" for ${year}`, due: `${year}-12-31`, who: "manager", page: "building", about: `plan:${p.name}` });
@@ -572,7 +635,11 @@ export default area({
     for (const r of await trainingStatus(c.q, c.day)) if (r.late) late.set(r.staff, r.staffName);
     for (const [id, name] of late) await addTask(c, { area: "house", text: `Training is late for ${name}`, due: c.day, who: "manager", page: "training", about: `training:${id}` });
     for (const s of await many<{ id: string; name: string }>(c.q, "select id, name from staff where active and role = any($1::text[]) order by id", [AWAY_ROLES])) if (!(await one(c.q, "select 1 from house_away where staff = $1 and year = $2", [s.id, year]))) await addTask(c, { area: "house", text: `Book two weeks away for ${s.name}`, due: `${year}-12-31`, who: "manager", page: "training", about: `away:${s.id}` });
-    for (const s of await many<{ id: number; name: string; yearly_check: Day | null }>(c.q, "select id, name, yearly_check from house_supplier order by id")) if (!s.yearly_check || s.yearly_check <= addDays(c.day, -365)) await addTask(c, { area: "house", text: `Do the yearly check for ${s.name}`, due: s.yearly_check ? addDays(s.yearly_check, 365) : c.day, who: "operations", page: "suppliers", about: `supplier:${s.id}` });
+    for (const s of await many<{ id: number; name: string; yearly_check: Day | null; contract_end: Day; notice_days: number }>(c.q, "select id, name, yearly_check, contract_end, notice_days from house_supplier order by id")) {
+      if (!s.yearly_check || s.yearly_check <= addDays(c.day, -365)) await addTask(c, { area: "house", text: `Do the yearly check for ${s.name}`, due: s.yearly_check ? addDays(s.yearly_check, 365) : c.day, who: "operations", page: "suppliers", about: `supplier:${s.id}` });
+      const noticeBy = addDays(s.contract_end, -s.notice_days);
+      if (noticeBy <= addDays(c.day, 30)) await addTask(c, { area: "house", text: `Give notice to ${s.name} or renew by ${noticeBy}`, due: noticeBy, who: "operations", page: "suppliers", about: `supplier-notice:${s.id}` });
+    }
     for (const i of await many<{ id: number }>(c.q, "select id from house_incident where decision = 'report' and told_at is null and closed_at is null order by id")) await addTask(c, { area: "house", text: `Tell the regulator about computer incident ${i.id}`, due: c.day, who: "manager", page: "safety", about: `incident:${i.id}` });
   },
   practice: {
