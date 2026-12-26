@@ -40,9 +40,13 @@ export const commands = {
     title: "Give a fee back", who: TELLERS, input: z.strictObject({ fee: z.number().int().positive(), why: text }),
     second: async (c, x) => giveBackSecond(c, (await one<{ amount: Cents }>(c.q, "select amount from fee_taken where id = $1", [x.fee]))?.amount ?? 0),
     run: async (c, x) => {
+      // The card payment is locked first, so a card case and this command cannot both give the same fee back.
+      const auth = await one<{ id: number }>(c.q, "select a.id from card_auth a join fee_taken f on f.entry = a.fee_entry where f.id = $1 for update of a", [x.fee]);
       const f = await one<{ deposit: string; amount: Cents; day: Day; entry: number; back: Day | null }>(c.q, "select deposit, amount, day, entry, back from fee_taken where id = $1 for update", [x.fee]);
       if (!f) throw new RuleError("There is no such fee.");
       if (f.back) throw new RuleError("That fee was given back before.");
+      const claim = auth ? await one<{ id: string }>(c.q, "select d.id from card_dispute_item i join card_dispute d on d.id = i.dispute where i.auth = $1 and (d.state in ('open','provisional') or d.result = 'right') and i.amount > (select final from card_auth where id = $1) limit 1", [auth.id]) : undefined;
+      if (claim) throw new RuleError(`This fee is part of card case ${claim.id}. It comes back there if the customer was right.`);
       const d = await getDeposit(c, f.deposit);
       // A fee that was part of a written-off balance only lowers the debt. It puts no money in the account.
       const writtenOff = await one<{ id: number }>(c.q, "select e.id from entry e where e.kind = 'charge-off' and e.day >= $1 and e.id > $2 and e.memo like $3 order by e.id limit 1", [f.day, f.entry, `%account ${f.deposit}%`]);
@@ -53,7 +57,9 @@ export const commands = {
         await c.q.query("update fee_taken set back = $2, back_entry = null where id = $1", [x.fee, c.day]);
         return { reduced: reduce };
       }
-      const entry = await post(c, { kind: "fee-back", memo: `Fee given back: ${x.why}`, customer: d.customer, forced: true }, [[GL.inAccountFees, f.amount], [d.id, -f.amount]]);
+      // It comes out of the line of the books where the fee was booked (card, box and other fees have their own).
+      const income = (await one<{ acct: string }>(c.q, "select acct from line where entry = $1 and acct <> $2", [f.entry, f.deposit]))!.acct;
+      const entry = await post(c, { kind: "fee-back", memo: `Fee given back: ${x.why}`, customer: d.customer, forced: true }, [[income, f.amount], [d.id, -f.amount]]);
       await c.q.query("update fee_taken set back = $2, back_entry = $3 where id = $1", [x.fee, c.day, entry]);
       return { entry };
     },

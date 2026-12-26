@@ -277,7 +277,7 @@ async function calc(q: Q, bank: Bank, day: Day, period: Day): Promise<Calc> {
         coalesce(d.rate, (select r.rate from product_rate r where r.product = d.product and r.from_day <= $1 order by r.from_day desc limit 1), 0)::text rate
         from deposit d join acct a on a.id = d.id join product p on p.id = d.product join customer c on c.id = d.customer where d.status = 'open' order by d.id`, [asOf]);
   // Overdrawn deposit accounts are loans, not deposits.
-  const deposits = allDeposits.filter((d) => d.balance > 0);
+  const deposits = allDeposits.filter((d) => d.balance >= 0);
   const bought = (await many<{ id: string; borrower: string; purpose: string; part: Part; whole: Cents; amount: Cents; days_late: number; insider: boolean }>(q,
     "select b.id, b.borrower, b.purpose, b.part, b.whole, b.amount, b.days_late, coalesce(c.insider, false) insider from bought b left join customer c on lower(c.name) = lower(b.borrower) where b.status = 'active' and b.part is not null order by b.id")).map((b) => ({ ...b }));
   const rows = await many<{ day: Day; gl: string; balance: Cents }>(q, "select day, gl, balance from day_balance where day >= $1 and day <= $2 order by day, gl", [priorDay, asOf]);
@@ -285,8 +285,11 @@ async function calc(q: Q, bank: Bank, day: Day, period: Day): Promise<Calc> {
   for (const r of rows) { let m = days.get(r.day); if (!m) { m = new Map(); days.set(r.day, m); } m.set(r.gl, r.balance); }
   const glRows = await many<{ code: string; name: string; grp: string }>(q, "select code, name, grp from gl"), chart = new Map(glRows.map((g) => [g.code, g])), glNames = new Map(glRows.map((r) => [r.code, r.name]));
   const unplaced: Unplaced[] = [...t].filter(([code, v]) => { const info = chart.get(code); return v !== 0 && (!info || info.grp !== groupOf(code)); }).map(([code, balance]) => ({ code, name: glNames.get(code) ?? "", balance }));
-  const over = await overdrawn(q), overGov = add((await many<{ amount: Cents }>(q, "select coalesce(sum(a.balance), 0)::bigint amount from acct a join deposit d on d.id = a.id join customer c on c.id = d.customer where a.gl = '2000' and a.balance > 0 and c.kind = 'government'")).map((r) => r.amount));
-  const overdrawnCount = (await one<{ n: number }>(q, "select count(*)::int n from acct a join deposit d on d.id = a.id where a.gl = '2000' and a.balance > 0"))!.n;
+  // Overdrafts. For a past quarter they come from the accounts as of that day, so that a later overdraft does not change the report.
+  const below = ended ? allDeposits.filter((d) => d.balance < 0) : null;
+  const over = below ? -add(below.map((d) => d.balance)) : await overdrawn(q);
+  const overGov = below ? -add(below.filter((d) => d.kind === "government").map((d) => d.balance)) : add((await many<{ amount: Cents }>(q, "select coalesce(sum(a.balance), 0)::bigint amount from acct a join deposit d on d.id = a.id join customer c on c.id = d.customer where a.gl = '2000' and a.balance > 0 and c.kind = 'government'")).map((r) => r.amount));
+  const overdrawnCount = below ? below.length : (await one<{ n: number }>(q, "select count(*)::int n from acct a join deposit d on d.id = a.id where a.gl = '2000' and a.balance > 0"))!.n;
   const c = new Calc(q, bank, day, period, t, fl, loans, bought, deposits, days, unplaced, glNames, over, overGov, overdrawnCount);
   c.memberCount = new Set(allDeposits.map((d) => d.customer)).size;
   // Charge-offs and recoveries this year, from loan events and from the ledger lines of bought parts.

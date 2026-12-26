@@ -51,7 +51,8 @@ create table pay_instant (
   amount bigint not null check (amount > 0),
   status text not null check (status in ('asked','received','refused','expired','sent','notsure','returned','settled','declined')),
   asked_day date not null, answered_day date, answer text, fraud_ok boolean not null default true,
-  entry bigint references entry, return_entry bigint references entry, unclear_acct text references acct, day date not null, made_by text
+  entry bigint references entry, return_entry bigint references entry, unclear_acct text references acct, day date not null, made_by text,
+  from_line bigint not null default 0
 );
 create index on pay_instant (status);
 

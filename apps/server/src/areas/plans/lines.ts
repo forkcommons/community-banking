@@ -42,22 +42,37 @@ export async function lineEvents(q: Q, line: string): Promise<LineEvent[]> {
   return (await many<{ day: Day; type: string; data: object }>(q, "select day, type, data from line_event where line = $1 order by n", [line])).map((r) => ({ type: r.type, day: r.day, ...r.data }) as LineEvent);
 }
 
+/** What the overdraft line would have to give so that a payment of `amount` does not bounce, or null when it cannot. */
+async function lineGap(c: Ctx, acct: string, amount: Cents): Promise<{ line: LineRow; gap: Cents } | null> {
+  const l = await one<LineRow>(c.q, `${LINE} where l.deposit = $1 and l.kind = 'overdraft' and l.status = 'open' for update of l`, [acct]);
+  if (!l?.state) return null;
+  const d = await getDeposit(c, acct), short = amount - available(d);
+  if (short <= 0) return null;
+  if (await blockOn(c, acct, "in") || await blockOn(c, acct, "out")) return null;
+  // Money that the account is below zero, or must keep, counts in the gap too.
+  const gap = short + Math.max(0, d.held + d.min_balance - d.balance);
+  return gap > lineFree(l.terms, l.state) ? null : { line: l, gap };
+}
+/** True when the line has room for this payment. Nothing is drawn. */
+export const lineRoom = async (c: Ctx, acct: string, amount: Cents): Promise<boolean> => (await lineGap(c, acct, amount)) !== null;
+
 /**
  * Fills a checking account from its overdraft line when a payment of `amount` would bounce.
- * Gives the money that was moved, or 0 when there is no line or it cannot cover all of the gap.
+ * Call it only in the same command that pays. Gives the money that was moved, or 0 when there is no line or it cannot cover all of the gap.
  */
 export async function coverFromLine(c: Ctx, deposit: string | { id: string }, amount: Cents): Promise<Cents> {
   const acct = typeof deposit === "string" ? deposit : deposit.id;
+  const g = await lineGap(c, acct, amount);
+  if (!g) return 0;
+  await move(c, g.line, { type: "draw", day: g.line.state!.day, amount: g.gap }, acct, { kind: "line-out", memo: `Overdraft line ${g.line.id} filled the account` });
+  return g.gap;
+}
+/** A payment that the line covered came back: the money goes to the line again. */
+export async function payBackLine(c: Ctx, acct: string, amount: Cents): Promise<void> {
   const l = await one<LineRow>(c.q, `${LINE} where l.deposit = $1 and l.kind = 'overdraft' and l.status = 'open' for update of l`, [acct]);
-  if (!l?.state) return 0;
-  const d = await getDeposit(c, acct), short = amount - available(d);
-  if (short <= 0) return 0;
-  if (await blockOn(c, acct, "in") || await blockOn(c, acct, "out")) return 0;
-  // Money that the account is below zero, or must keep, counts in the gap too.
-  const gap = short + Math.max(0, d.held + d.min_balance - d.balance);
-  if (gap > lineFree(l.terms, l.state)) return 0;
-  await move(c, l, { type: "draw", day: l.state.day, amount: gap }, acct, { kind: "line-out", memo: `Overdraft line ${l.id} filled the account` });
-  return gap;
+  if (!l?.state || await blockOn(c, acct, "out")) return;
+  const pay = Math.min(amount, linePayoff(l.state));
+  if (pay > 0) await move(c, l, { type: "pay", day: l.state.day, amount: pay }, acct, { kind: "line-back", memo: `The payment came back, so overdraft line ${l.id} got its money back` });
 }
 
 /** Extra money above the sweep target pays down the business credit line or loan that the sweep names. */

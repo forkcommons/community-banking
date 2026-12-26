@@ -64,19 +64,26 @@ export async function sweepNight(c: Ctx): Promise<number> {
   let n = 0;
   for (const s of await many<{ deposit: string; other: string; target: Cents; refill: boolean }>(c.q, "select s.* from sweep s join deposit a on a.id = s.deposit and a.status = 'open' order by s.deposit")) {
     const a = (await depositRow(c.q, s.deposit))!, b = await depositRow(c.q, s.other);
-    let above = Math.min(a.balance - s.target, available(a));
-    // A credit line or loan that the sweep names takes the spare money first.
+    const above = Math.min(a.balance - s.target, available(a));
+    if (!b || b.status !== "open") continue;
+    if (above > 0) { if (await night(c, a.id, b.id, above, "sweep", `Spare money moved from ${a.id} to ${b.id}`)) n++; }
+    else if (above <= 0 && s.refill && a.balance < s.target) { const need = Math.min(s.target - a.balance, available(b)); if (need > 0 && (await night(c, b.id, a.id, need, "sweep", `Money moved from ${b.id} to fill ${a.id}`))) n++; }
+  }
+  return n;
+}
+/** The credit line or loan that a sweep names takes the spare money. It runs before the night work on loans and lines, so that the payment has the date of the day that closes. */
+export async function sweepDebts(c: Ctx): Promise<number> {
+  let n = 0;
+  for (const s of await many<{ deposit: string; target: Cents }>(c.q, "select s.deposit, s.target from sweep s join deposit a on a.id = s.deposit and a.status = 'open' order by s.deposit")) {
+    const a = (await depositRow(c.q, s.deposit))!;
+    const above = Math.min(a.balance - s.target, available(a));
     if (above > 0 && creditLine.pay && !(await blockOn(c, a.id, "out"))) {
       await c.q.query("savepoint sweep_pay");
       let paid = 0;
       try { paid = await creditLine.pay(c, a, above); await c.q.query("release savepoint sweep_pay"); }
       catch (e) { if (!(e instanceof RuleError)) throw e; await c.q.query("rollback to savepoint sweep_pay"); }
       if (paid > 0) n++;
-      above -= paid;
     }
-    if (!b || b.status !== "open") continue;
-    if (above > 0) { if (await night(c, a.id, b.id, above, "sweep", `Spare money moved from ${a.id} to ${b.id}`)) n++; }
-    else if (above <= 0 && s.refill && a.balance < s.target) { const need = Math.min(s.target - a.balance, available(b)); if (need > 0 && (await night(c, b.id, a.id, need, "sweep", `Money moved from ${b.id} to fill ${a.id}`))) n++; }
   }
   return n;
 }

@@ -12,6 +12,11 @@ export const feeNow = (q: Q, product: string, kind: string, day: Day): Promise<F
 export const FEE_NAMES: Record<string, string> = { monthly: "Monthly fee", returned: "Returned item fee", overdraft: "Overdraft fee", statement: "Paper statement fee", copy: "Fee for copies", analysis: "Business account fee", stop: "Stop payment fee", checkbook: "Checkbook fee", wire: "Wire fee", atm: "Cash machine fee", box: "Safe deposit box late fee" };
 /** Where a fee that is not an account fee goes in the books. Account fees go to GL.inAccountFees. */
 const FEE_GL: Record<string, string> = { atm: GL.inCards, box: GL.inFees };
+/**
+ * The fees that an account holding clients' money (a trust account) does not pay. It is all of them: a fee would come out of
+ * money that belongs to the clients, not to the holder. The bank may bill the holder another way.
+ */
+export const TRUST_FREE = new Set(["monthly", "returned", "overdraft", "statement", "copy", "analysis", "stop", "checkbook", "wire", "atm", "box"]);
 /** Kinds whose `about` names the one thing that was charged, so the same thing is never charged twice on one day. */
 const ONE_ITEM = new Set(["returned", "stop", "checkbook", "wire", "atm", "box"]);
 
@@ -24,7 +29,7 @@ const ONE_ITEM = new Set(["returned", "stop", "checkbook", "wire", "atm", "box"]
  */
 export async function takeFeeEntry(c: Ctx, deposit: string, kind: string, about: string, amount?: Cents, force = false): Promise<{ amount: Cents; entry: number | null }> {
   const d = await one<DepositRow & { trust: boolean }>(c.q, `select x.*, coalesce(i.trust, false) trust from (${DEPOSIT} where d.id = $1) x left join product_info i on i.product = x.product`, [deposit]);
-  if (!d || d.trust || d.type === "certificate" || (!force && (d.status !== "open" || (await blockOn(c, deposit, "out"))))) return { amount: 0, entry: null };
+  if (!d || (d.trust && TRUST_FREE.has(kind)) || d.type === "certificate" || (!force && (d.status !== "open" || (await blockOn(c, deposit, "out"))))) return { amount: 0, entry: null };
   let take = amount ?? (await feeNow(c.q, d.product, kind, c.day))?.amount ?? 0;
   if (kind === "monthly" || kind === "statement" || kind === "analysis") take = Math.min(take, Math.max(0, d.balance));
   if (take <= 0) return { amount: 0, entry: null };

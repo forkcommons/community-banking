@@ -27,11 +27,12 @@ export interface Send { deposit: string; name: string; routing: string; account:
 export async function makeTransfer(c: Ctx, x: Send): Promise<{ entry: number; transfer: number }> {
   let d = await getDeposit(c, x.deposit);
   // A repeat payment or a pay list that runs at night is covered by the overdraft line first.
-  if ((x.source === "repeat" || x.source === "payroll") && available(d) < x.amount && (await coverFromLine(c, d.id, x.amount))) d = await getDeposit(c, x.deposit);
+  const fromLine = (x.source === "repeat" || x.source === "payroll") && available(d) < x.amount ? await coverFromLine(c, d.id, x.amount) : 0;
+  if (fromLine) d = await getDeposit(c, x.deposit);
   mustHave(d, x.amount);
   await guard(c, { what: "payee", name: x.name, amount: x.amount, kind: "transfer-out", customer: d.customer, routing: x.routing, account: x.account });
   const entry = await post(c, { kind: "transfer-out", memo: `Transfer to ${x.name}`, customer: d.customer }, [[d.id, x.amount], [GL.transfersOut, -x.amount]]);
-  const t = await one<{ id: number }>(c.q, "insert into transfer (deposit, name, routing, account, code, amount, same_day, secc, company, company_id, source, ref) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id",
-    [d.id, x.name, x.routing, x.account, x.code, x.amount, x.sameDay ?? false, x.secc ?? "PPD", x.company ?? null, x.companyId ?? null, x.source ?? "person", x.ref ?? null]);
+  const t = await one<{ id: number }>(c.q, "insert into transfer (deposit, name, routing, account, code, amount, same_day, secc, company, company_id, source, ref, from_line) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning id",
+    [d.id, x.name, x.routing, x.account, x.code, x.amount, x.sameDay ?? false, x.secc ?? "PPD", x.company ?? null, x.companyId ?? null, x.source ?? "person", x.ref ?? null, fromLine]);
   return { entry, transfer: t!.id };
 }

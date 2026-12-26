@@ -218,7 +218,7 @@ function BackPage(): ReactNode {
     <Act type="check.return" title="Make a check come back" fields={[{ name: "check", label: "Row number in the # column below", kind: "number" }, { name: "reason", label: "Reason from the other bank", kind: "choice", options: reasonOptions }]} />
     <Table heads={["#", "Day", "Account", "Person", "Check", ">Amount", "State", "Came back", "Reason", ">Fee"]} rows={d.returned.map((c) => [c.id, date(c.day), <Link page="people" id={c.deposit}>{c.deposit}</Link>, c.holder, c.number, full(c.amount), STATE[c.state] ?? c.state, c.returned ? date(c.returned) : "", c.return_reason ?? "", full(c.fee)])} />
     <h2>Stopped payments</h2>
-    <p className="note">A stop lasts six months (UCC 4-403). A customer can renew it in writing. An oral stop lapses after 14 days if it is not put in writing, so we ask for the customer's writing first.</p>
+    <p className="note">A stop on a check needs writing here and lasts six months (UCC 4-403). A stop on a company that takes money by itself also counts by voice (12 CFR 1005.10(c)). We ask for the writing, and without it the stop ends after 14 days. A stop on one payment is used up by that payment. A stop on all payments of a company lasts until the customer takes it back. Tell the customer: a stop is sure to work only for payments three business days from now or later.</p>
     <div className="cols"><Act type="stop.add" title="Stop a check or a company payment" fields={[
       { name: "deposit", label: "Account" },
       { name: "kind", label: "Stop a", kind: "choice", options: [["check", "Check or a range of checks"], ["ach", "Company that takes money by ACH"]] },
@@ -226,12 +226,13 @@ function BackPage(): ReactNode {
       { name: "from", label: "First check number of a range (you can skip this)", optional: true },
       { name: "to", label: "Last check number of a range (you can skip this)", optional: true },
       { name: "company", label: "Company name (you can skip this)", optional: true },
+      { name: "companyId", label: "The company's ID number, if you know it", optional: true },
       { name: "amount", label: "Exact amount (you can skip this)", kind: "money", optional: true },
       { name: "reason", label: "Why the customer stopped it" },
       { name: "written", label: "The customer gave this stop in writing", kind: "check" },
     ]} />
-      <div className="stack"><Act type="stop.renew" title="Renew a stop for six more months" fields={[{ name: "stop", label: "Stop number in the list", kind: "number" }, { name: "written", label: "The customer renewed it in writing", kind: "check" }]} /><Act type="stop.cancel" title="Cancel a stop" fields={[{ name: "stop", label: "Stop number in the list", kind: "number" }]} /></div></div>
-    <Table heads={["#", "Day", "Account", "Person", "Stop", "Reason", "Ends", ">Fee", "State"]} rows={d.stops.map((s) => [s.id, date(s.day), <Link page="people" id={s.deposit}>{s.deposit}</Link>, s.holder, what(s), s.reason, date(s.end_day), full(s.fee), s.cancelled ? `Cancelled ${date(s.cancelled)}` : s.renewed_from ? `Renewed from ${s.renewed_from}` : "Open"])} />
+      <div className="stack"><Act type="stop.renew" title="Renew a stop for six more months" fields={[{ name: "stop", label: "Stop number in the list", kind: "number" }, { name: "written", label: "The customer renewed it in writing", kind: "check" }]} /><Act type="stop.confirm" title="Take the written confirmation of a voice stop" fields={[{ name: "stop", label: "Stop number in the list", kind: "number" }]} /><Act type="stop.cancel" title="Cancel a stop" fields={[{ name: "stop", label: "Stop number in the list", kind: "number" }]} /></div></div>
+    <Table heads={["#", "Day", "Account", "Person", "Stop", "Reason", "Ends", ">Fee", "State"]} rows={d.stops.map((s) => [s.id, date(s.day), <Link page="people" id={s.deposit}>{s.deposit}</Link>, s.holder, what(s), s.reason, s.end_day === "9999-12-31" ? "No end" : date(s.end_day), full(s.fee), s.cancelled ? `Cancelled ${date(s.cancelled)}` : s.renewed_from ? `Renewed from ${s.renewed_from}` : "Open"])} />
     <h2>Collection tasks</h2>
     <Table heads={["#", "Task", "Due", "Done"]} rows={d.tasks.map((t) => [t.id, t.text, t.due ? date(t.due) : "", t.done ? date(t.done) : "Open"])} />
   </>;
@@ -272,7 +273,7 @@ export default webArea({
   account: ({ id }) => <OnAccountChecks id={id} />,
   actions: {
     "check.in": "Check deposit", "check.picture": "Deposit a check by picture", "check.review": "Review a picture deposit", "check.return": "A check came back",
-    "check.file": "Load the daily check file", "check.decide": "Pay or send back a waiting check", "stop.add": "Stop a payment", "stop.renew": "Renew a stop",
+    "check.file": "Load the daily check file", "check.decide": "Pay or send back a waiting check", "stop.add": "Stop a payment", "stop.renew": "Renew a stop", "stop.confirm": "Confirm a stop in writing",
     "stop.cancel": "Cancel a stop", "match.file": "Give a list of business checks", "checkbook.order": "Order checkbooks", "check.setting": "Set check limits and fees",
   },
 });

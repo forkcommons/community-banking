@@ -5,8 +5,8 @@ import { many, one } from "../../db.ts";
 import { available, getDeposit, post } from "../../ledger.ts";
 import type { Ctx, DepositRow } from "../../ledger.ts";
 import { overdraftAllowed } from "./overdraft.ts";
-import { takeFee, overdraftFee } from "../../fees.ts";
-import { coverFromLine } from "../plans/lines.ts";
+import { takeFeeEntry, overdraftFee } from "../../fees.ts";
+import { coverFromLine, lineRoom } from "../plans/lines.ts";
 
 export type CardKind = "shop" | "online" | "atm";
 export interface AuthRequest { card: string; amount: Cents; kind: CardKind; merchant: string; place?: "own" | "other" }
@@ -32,14 +32,16 @@ export const INTERCHANGE_PER_MILLE = 5;
 export const NETWORK_NAME = "Prairie Debit Network (pretend)";
 
 interface CardRow { id: string; last4: string; deposit: string; status: string; ends: Day; limit_atm: Cents; limit_shop: Cents; limit_online: Cents }
-interface AuthRow { id: number; card: string; deposit: string; kind: CardKind; merchant: string; amount: Cents; final: Cents | null; status: string; fee: Cents; overdraws: boolean }
+interface AuthRow { id: number; card: string; deposit: string; kind: CardKind; merchant: string; amount: Cents; final: Cents | null; status: string; fee: Cents; overdraws: boolean; on_line: boolean; fee_entry: number | null }
 const LABEL: Record<CardKind, string> = { shop: "shopping", online: "online", atm: "cash machine" };
 
 /** What is left of a posted payment: what it took with its fee, minus returns and cases that took or hold it. The caller locks the card_auth row. */
 export async function leftOnAuth(c: Ctx, a: { id: number; final: Cents | null; fee: Cents }): Promise<Cents> {
   const ret = (await one<{ n: Cents }>(c.q, "select coalesce(sum(amount), 0)::bigint n from card_return where auth = $1", [a.id]))!.n;
+  // A fee that was given back already is not left to give back again.
+  const back = a.fee && (await one(c.q, "select 1 from card_auth x join fee_taken f on f.entry = x.fee_entry where x.id = $1 and f.back is not null", [a.id])) ? a.fee : 0;
   const used = (await one<{ n: Cents }>(c.q, "select coalesce(sum(i.amount), 0)::bigint n from card_dispute_item i join card_dispute d on d.id = i.dispute where i.auth = $1 and (d.state in ('open','provisional') or d.result = 'right')", [a.id]))!.n;
-  return Math.max(0, (a.final ?? 0) + a.fee - ret - used);
+  return Math.max(0, (a.final ?? 0) + a.fee - back - ret - used);
 }
 
 async function decline(c: Ctx, card: CardRow, r: AuthRequest, reason: string): Promise<AuthAnswer> {
@@ -48,6 +50,13 @@ async function decline(c: Ctx, card: CardRow, r: AuthRequest, reason: string): P
 }
 async function record(c: Ctx, auth: number, day: Day, kind: string, amount: Cents, merchant: string): Promise<void> {
   await c.q.query("insert into card_net_txn (day, ref, kind, amount, merchant) values ($1,$2,$3,$4,$5)", [day, `auth-${auth}`, kind, amount, merchant]);
+}
+
+/** Takes the fee of another bank's cash machine for one payment, and keeps the link to it. */
+async function atmFee(c: Ctx, auth: number, deposit: string, merchant: string, fee: Cents): Promise<void> {
+  if (fee <= 0) return;
+  const f = await takeFeeEntry(c, deposit, "atm", `Cash machine at ${merchant} (payment ${auth})`, fee);
+  await c.q.query("update card_auth set fee = $2, fee_entry = $3 where id = $1", [auth, f.amount, f.entry]);
 }
 
 async function authorize(c: Ctx, r: AuthRequest): Promise<AuthAnswer> {
@@ -70,15 +79,16 @@ async function authorize(c: Ctx, r: AuthRequest): Promise<AuthAnswer> {
   const limit = r.kind === "atm" ? card.limit_atm : r.kind === "shop" ? card.limit_shop : card.limit_online;
   const spent = (await one<{ n: Cents }>(c.q, "select coalesce(sum(amount + fee), 0)::bigint n from card_auth where card = $1 and day = $2 and kind = $3 and status in ('held','posted')", [card.id, c.day, r.kind]))!.n;
   if (spent + need > limit) return decline(c, card, r, `That is more than the daily limit of ${usd(limit)} for ${LABEL[r.kind]}.`);
-  // The customer's overdraft line fills the account before any overdraft decision.
-  if (need > available(d) && (await coverFromLine(c, d.id, need))) d = await getDeposit(c, d.id);
-  const free = available(d), overdraws = need > free;
-  if (need > free && !(await overdraftAllowed(c, d, need - free, r.kind))) return decline(c, card, r, `Not enough money in the account. ${usd(free)} can leave today.`);
+  // The customer's overdraft line comes before any overdraft decision. A cash machine pays at once, so it draws now.
+  // A hold is not a payment yet: the line only has to have room, and it is drawn when the payment posts.
+  if (r.kind === "atm" && need > available(d) && (await coverFromLine(c, d.id, need))) d = await getDeposit(c, d.id);
+  const free = available(d), onLine = r.kind !== "atm" && need > free && (await lineRoom(c, d.id, need)), overdraws = need > free && !onLine;
+  if (overdraws && !(await overdraftAllowed(c, d, need - free, r.kind))) return decline(c, card, r, `Not enough money in the account. ${usd(free)} can leave today.`);
 
   if (r.kind === "atm") {
     const entry = await post(c, { kind: "card-atm", memo: `Cash machine: ${r.merchant}`, customer: d.customer }, [[d.id, r.amount], [GL.cardsToSettle, -r.amount]]);
-    const taken = fee > 0 ? await takeFee(c, d.id, "atm", `Cash machine at ${r.merchant}`, fee) : 0;
-    const row = await one<{ id: number }>(c.q, "insert into card_auth (card, deposit, day, posted, kind, place, merchant, amount, final, fee, status, entry, settle_on) values ($1,$2,$3,$3,'atm',$4,$5,$6,$6,$7,'posted',$8,$9) returning id", [card.id, d.id, c.day, r.place ?? "other", r.merchant, r.amount, taken, entry, addBusinessDays(c.day, 1)]);
+    const row = await one<{ id: number }>(c.q, "insert into card_auth (card, deposit, day, posted, kind, place, merchant, amount, final, status, entry, settle_on) values ($1,$2,$3,$3,'atm',$4,$5,$6,$6,'posted',$7,$8) returning id", [card.id, d.id, c.day, r.place ?? "other", r.merchant, r.amount, entry, addBusinessDays(c.day, 1)]);
+    await atmFee(c, row!.id, d.id, r.merchant, fee);
     await record(c, row!.id, c.day, "atm", r.amount, r.merchant);
     if (overdraws) await overdraftFee(c, d.id, `Cash machine: ${r.merchant}`, true);
     return { yes: true, auth: row!.id };
@@ -86,7 +96,7 @@ async function authorize(c: Ctx, r: AuthRequest): Promise<AuthAnswer> {
   const until = addDays(c.day, HOLD_DAYS);
   const row = await one<{ id: number }>(c.q, "insert into card_auth (card, deposit, day, kind, merchant, amount, status, until, settle_on) values ($1,$2,$3,$4,$5,$6,'held',$7,null) returning id", [card.id, d.id, c.day, r.kind, r.merchant, r.amount, until]);
   const hold = await one<{ id: number }>(c.q, "insert into hold (deposit, amount, until, why, entry, auth) values ($1,$2,$3,$4,null,$5) returning id", [d.id, need, until, `Card ending ${card.last4} at ${r.merchant}`, row!.id]);
-  await c.q.query("update card_auth set hold = $2, overdraws = $3 where id = $1", [row!.id, hold!.id, overdraws]);
+  await c.q.query("update card_auth set hold = $2, overdraws = $3, on_line = $4 where id = $1", [row!.id, hold!.id, overdraws, onLine]);
   return { yes: true, auth: row!.id };
 }
 
@@ -98,8 +108,10 @@ async function final(c: Ctx, auth: number, amount: Cents): Promise<FinalAnswer> 
   await c.q.query("delete from hold where auth = $1", [auth]);
   let d = await getDeposit(c, a.deposit), free = available(d);
   if (amount > free && (await coverFromLine(c, d.id, amount))) { d = await getDeposit(c, a.deposit); free = available(d); }
-  if (amount > free && !(await overdraftAllowed(c, d, amount - free, a.kind))) throw new RuleError(`Not enough money. ${usd(free)} can leave this account, and the final amount is ${usd(amount)}.`);
-  const entry = await post(c, { kind: "card-purchase", memo: `Card payment at ${a.merchant}`, customer: d.customer }, [[d.id, amount], [GL.cardsToSettle, -amount]]);
+  // A payment that we said yes to because of the line still posts when the line was used up since. It costs no fee.
+  const promised = a.on_line && amount <= a.amount;
+  if (amount > free && !promised && !(await overdraftAllowed(c, d, amount - free, a.kind))) throw new RuleError(`Not enough money. ${usd(free)} can leave this account, and the final amount is ${usd(amount)}.`);
+  const entry = await post(c, { kind: "card-purchase", memo: `Card payment at ${a.merchant}`, customer: d.customer, ...(promised ? { forced: true } : {}) }, [[d.id, amount], [GL.cardsToSettle, -amount]]);
   await c.q.query("update card_auth set final = $2, status = 'posted', posted = $3, hold = null, entry = $4, settle_on = $5 where id = $1", [auth, amount, c.day, entry, addBusinessDays(c.day, 1)]);
   await record(c, auth, c.day, a.kind, amount, a.merchant);
   // Only a payment that needed the overdraft when we said yes is charged. There is no fee when the money was there at the yes.
@@ -112,9 +124,11 @@ async function present(c: Ctx, r: AuthRequest): Promise<AuthAnswer> {
   const card = await one<CardRow>(c.q, "select * from card where id = $1", [r.card]);
   if (!card) throw new RuleError(`There is no card ${r.card}.`);
   const d = await getDeposit(c, card.deposit), fee = r.kind === "atm" && r.place === "other" ? FOREIGN_ATM_FEE : 0;
+  // The line fills the account first. A payment without a yes costs an overdraft fee only when the line could not, and the customer said yes.
+  if (r.amount + fee > available(d)) await coverFromLine(c, d.id, r.amount + fee);
   const entry = await post(c, { kind: "card-forced", memo: `Payment without a yes at ${r.merchant}`, customer: d.customer, forced: true }, [[d.id, r.amount], [GL.cardsToSettle, -r.amount]]);
-  const taken = fee > 0 ? await takeFee(c, d.id, "atm", `Cash machine at ${r.merchant}`, fee) : 0;
-  const row = await one<{ id: number }>(c.q, "insert into card_auth (card, deposit, day, posted, kind, place, merchant, amount, final, fee, status, forced, entry, settle_on) values ($1,$2,$3,$3,$4,$5,$6,$7,$7,$8,'posted',true,$9,$10) returning id", [card.id, d.id, c.day, r.kind, r.kind === "atm" ? r.place ?? "other" : null, r.merchant, r.amount, taken, entry, addBusinessDays(c.day, 1)]);
+  const row = await one<{ id: number }>(c.q, "insert into card_auth (card, deposit, day, posted, kind, place, merchant, amount, final, status, forced, entry, settle_on) values ($1,$2,$3,$3,$4,$5,$6,$7,$7,'posted',true,$8,$9) returning id", [card.id, d.id, c.day, r.kind, r.kind === "atm" ? r.place ?? "other" : null, r.merchant, r.amount, entry, addBusinessDays(c.day, 1)]);
+  await atmFee(c, row!.id, d.id, r.merchant, fee);
   await record(c, row!.id, c.day, r.kind, r.amount, r.merchant);
   // The fee function itself checks the customer's yes. Without the yes a payment like this is free.
   await overdraftFee(c, d.id, `Payment without a yes at ${r.merchant}`, true);

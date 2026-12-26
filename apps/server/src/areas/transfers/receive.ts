@@ -7,7 +7,7 @@ import type { Ctx, DepositRow } from "../../ledger.ts";
 import { sha256 } from "../../secrets.ts";
 import { addTask, blockOn } from "../../shared.ts";
 import { overdraftFee } from "../../fees.ts";
-import { coverFromLine } from "../plans/lines.ts";
+import { coverFromLine, payBackLine } from "../plans/lines.ts";
 import { kindStop } from "../products/guard.ts";
 import { stopped } from "../checks.ts";
 import { attempt } from "./common.ts";
@@ -70,8 +70,12 @@ async function one_(c: Ctx, file: number, n: number, e: AchEntry, b: AchBatch): 
   if (money && ((await blockOn(c, d.id, credit ? "in" : "out")) !== null || (await kindStop(c, d, credit ? "in" : "out", credit ? "transfer-in" : "transfer-debit")) !== null)) return { result: "R16" };
   // A stop on one ACH payment (R08) or on all payments of one company (R07) sends the debit back with no fee.
   if (money && !credit) {
-    const st = await stopped(c, d.id, { company: b.company, amount: e.amount });
-    if (st) return { result: st.amount === null ? "R07" : "R08" };
+    const st = await stopped(c, d.id, { company: b.company, companyId: b.companyId, amount: e.amount, again: b.what.trim().toUpperCase() === "RETRY PYMT" });
+    if (st) {
+      // A stop on one payment is used up by that payment. A stop on a company stays until the customer takes it back.
+      if (st.amount !== null) await c.q.query("update check_stop set used = true, cancelled = coalesce(cancelled, $2) where id = $1", [st.id, c.day]);
+      return { result: st.amount === null ? "R07" : "R08" };
+    }
   }
   // The customer's own overdraft line fills the account first, so that the payment does not bounce and costs no fee.
   if (money && !credit && available(d) < e.amount && (await coverFromLine(c, d.id, e.amount))) d = (await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [d.id]))!;
@@ -95,7 +99,7 @@ async function noticeOut(c: Ctx, file: number, n: number, change: string, right:
 /** Something that we sent came back. */
 async function returnIn(c: Ctx, file: number, n: number, e: AchEntry): Promise<Result> {
   const r = e.returns!, why = RETURN_REASON[r.reason] ?? r.reason;
-  const t = await one<{ id: number; deposit: string; amount: Cents; status: string }>(c.q, "select id, deposit, amount, status from transfer where trace = $1 and status in ('sent','settled') and amount = $2 for update", [r.trace, e.amount]);
+  const t = await one<{ id: number; deposit: string; amount: Cents; status: string; from_line: Cents }>(c.q, "select id, deposit, amount, status, from_line from transfer where trace = $1 and status in ('sent','settled') and amount = $2 for update", [r.trace, e.amount]);
   if (t) {
     const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [t.deposit]);
     await c.q.query("update transfer set status = 'returned', why = $2 where id = $1", [t.id, r.reason]);
@@ -106,6 +110,7 @@ async function returnIn(c: Ctx, file: number, n: number, e: AchEntry): Promise<R
     }
     // Forced: this is the customer's own money coming home, so a block does not stop it.
     const entry = await post(c, { kind: "transfer-back", memo: `Transfer came back: ${why}`, customer: d.customer, forced: true }, [[t.status === "sent" ? GL.transfersOut : GL.fed, t.amount], [d.id, -t.amount]]);
+    if (t.from_line) await payBackLine(c, d.id, t.from_line);
     return { result: "posted", entry };
   }
   const p = await one<{ id: number; deposit: string; auth: number | null; amount: Cents; status: string; hold: number | null; paid: Day | null }>(c.q, "select * from ach_pull where trace = $1 and status in ('sent','settled') and amount = $2 for update", [r.trace, e.amount]);

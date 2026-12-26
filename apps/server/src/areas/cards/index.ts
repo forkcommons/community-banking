@@ -362,6 +362,8 @@ export default area({
           const loss = d.amount - (d.chargeback === "won" ? d.amount : 0) - d.written_off;
           let lossEntry: number | null = null;
           if (loss > 0) lossEntry = await post(c, { kind: "card-dispute-loss", memo: `Card dispute ${d.id}: the bank bears the unpaid part`, customer: d.customer }, [[GL.coFraud, loss], [GL.owedToUs, -loss]]);
+          // A fee that the case gave back is marked given back, so that "Give a fee back" cannot give it a second time.
+          await c.q.query("update fee_taken set back = $2 where back is null and entry in (select a.fee_entry from card_dispute_item i join card_auth a on a.id = i.auth where i.dispute = $1 and i.amount > a.final)", [d.id, c.day]);
           await c.q.query("update card_dispute set state = 'closed', result = 'right', closed = $2, credited = $3, entry = $4, written_off = written_off + $5, cb_entry = coalesce(cb_entry, $6) where id = $1", [d.id, c.day, d.amount, entry, loss, lossEntry]);
           await addLetter(c, { customer: d.customer, about: d.id, kind: "card-dispute", title: "We fixed the problem with your card payment", body: [
             `We looked into case ${d.id} and found that you were right. The amount is ${usd(d.amount)}.`,

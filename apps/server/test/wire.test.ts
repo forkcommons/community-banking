@@ -8,13 +8,14 @@ import type { Bank } from "../src/db.ts";
 import { DEPOSIT, post } from "../src/ledger.ts";
 import type { Ctx, DepositRow } from "../src/ledger.ts";
 import { takeFee } from "../src/fees.ts";
-import { buildReport, formFor } from "../src/areas/returns/form.ts";
+import { buildReport, formFor, loadDefs } from "../src/areas/returns/form.ts";
 import type { ReportData } from "../src/areas/returns/form.ts";
 import { makeStatements } from "../src/areas/letters/statements.ts";
 import type { Facts } from "../src/areas/letters/statements.ts";
 import { ceclNow } from "../src/areas/risk.ts";
 import riskArea from "../src/areas/risk.ts";
 import { protectedOf } from "../src/areas/loancare/setoff.ts";
+import { guaranteed } from "../src/loans.ts";
 import { act, bal, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
 
 const FAR = routing("99000099"), F8 = FAR.slice(0, 8);
@@ -94,6 +95,8 @@ test("wire 2: a sweep pays down the business credit line or loan it names", asyn
     const lp = await linePrincipal(x, line);
     assert.ok(lp >= 100_000 && lp <= 100_200, `line principal ${lp} after the sweep payment`);
     assert.equal(await bal(x, lineAcct), -600_000);
+    // The payment has the date of the day that closes, the same in the history of the line and in the books.
+    assert.deepEqual(await one(x.pool, "select l.day::text event, e.day::text books from line_event l join entry e on e.id = l.entry where l.line = $1 and l.type = 'pay'", [line]), { event: "2026-10-01", books: "2026-10-01" });
     // Business loan.
     const loanOwner = await customer(x, "Loan Shop", "business");
     const loanAcct = await open(x, loanOwner, "checking", 100_000);
@@ -106,6 +109,7 @@ test("wire 2: a sweep pays down the business credit line or loan it names", asyn
     assert.ok(st.principal >= 200_000 && st.principal <= 200_500, `loan principal ${st.principal} after the sweep payment`);
     assert.equal(await count(x, "select count(*) n from loan_event where loan = $1 and type = 'pay'", [loanId]), 1);
     assert.equal(await bal(x, loanAcct), -300_000);
+    assert.deepEqual(await one(x.pool, "select l.day::text event, e.day::text books from loan_event l join entry e on e.id = l.entry where l.loan = $1 and l.type = 'pay'", [loanId]), { event: "2026-10-02", books: "2026-10-02" });
     assert.equal(await count(x, "select count(*) n from sweep where deposit = $1 and other = $2", [lineAcct, line]), 1);
     await clean(x);
   } finally { await x.pool.end(); }
@@ -303,7 +307,40 @@ test("wire 7: cards use the real overdraftOk and setoff uses the real protectedA
   } finally { await x.pool.end(); }
 });
 
-/** Point 8: every line of the chart, and lines added to it, has a place in both forms; overdrawn deposits count as loans. */
+/** The form line where the balance of one line of the books must show. Totals do not count. */
+function lineFor(form: "051" | "5300", code: string): string {
+  const n = Number(code), loans = ["1200", "1205", "1210", "1240"].includes(code);
+  if (form === "051") {
+    const one_: Record<string, string> = { "1000": "0081", "1006": "0081", "1005": "0071", "1008": "0071", "1100": "JJ34", "1110": "JJ34", "1290": "3123", "1300": "2150", "1310": "2145", "1315": "2145", "2000": "2200", "2400": "3190", "3000": "3230", "3100": "3632", "3200": "3632" };
+    const flow: Record<string, string> = { "4000": "4010", "4010": "B488", "4020": "4060", "4110": "4080", "4200": "3521", "5000": "4073", "5010": "GW44", "5100": "4135", "5130": "4217", "5200": "JJ33", "5300": "4302" };
+    if (n >= 4000) return `RIAD ${flow[code] ?? (n < 5000 ? "B497" : "4092")}`;
+    return `RCON ${one_[code] ?? (loans ? "B528" : n < 2000 ? "2160" : "2930")}`;
+  }
+  const one_: Record<string, string> = { "1000": "730A", "1006": "730A", "1005": "730B", "1008": "730B", "1100": "AS0073", "1110": "AS0073", "1120": "009B", "1220": "009A", "1230": "009A", "1245": "009A", "1290": "719", "1300": "798A", "1310": "007", "1315": "007", "2000": "SH0013", "2100": "820A", "2400": "860C", "3000": "658", "3100": "940", "3200": "940",
+    "4000": "110", "4010": "120", "4020": "120", "4200": "IS0047", "4210": "440", "5000": "380", "5010": "340", "5100": "210", "5110": "260", "5120": "260", "5130": "250", "5200": "300" };
+  return one_[code] ?? (loans ? "025B" : n < 2000 ? "009C" : n < 3000 ? "825" : n < 5000 ? "131" : "360");
+}
+/** The chart lines whose own form line does not move when only that one balance moves. One line of the books without its other side shows where it goes. */
+async function misplaced(x: Bank, day: string, form: "051" | "5300", codes: string[]): Promise<string[]> {
+  const base = new Map((await buildReport(x.pool, x, day, form, day)).lines.map((l) => [l.code, l.value])), out: string[] = [];
+  for (const code of codes) {
+    const stop = new Error("rollback");
+    try {
+      await tx(x.pool, async (q) => {
+        await q.query("insert into acct (id, gl) values ($1,$2) on conflict (id) do nothing", [`Z-${code}`, code]);
+        const e = (await q.query<{ id: number }>("insert into entry (day, kind, memo) values ($1,'move','wire test') returning id", [day])).rows[0]!.id;
+        await q.query("insert into line (entry, acct, amount) values ($1,$2,$3)", [e, `Z-${code}`, code[0] === "1" || code[0] === "5" ? 100_000_000 : -100_000_000]);
+        const rep = await buildReport(q, x, day, form, day);
+        const want = lineFor(form, code);
+        if (rep.unplaced.length || rep.lines.find((l) => l.code === want)?.value === base.get(want)) out.push(code);
+        throw stop;
+      });
+    } catch (e) { if (e !== stop) throw e; }
+  }
+  return out;
+}
+
+/** Point 8: every line of the chart, and lines added to it, has its own place in both forms; overdrawn deposits count as loans. */
 test("wire 8: every line of the chart has a place in the Call Report and the 5300 for all four kinds, and overdrawn deposits count as loans", async () => {
   const kinds: Kind[] = ["bank", "cu", "npo", "city"];
   const added = "1499", codes = [...CHART.map((a) => a.code), added];
@@ -317,30 +354,12 @@ test("wire 8: every line of the chart has a place in the Call Report and the 530
       const day = await dayOf(x), form = formFor(kind);
       const base = await buildReport(x.pool, x, day, form, day);
       bases.set(kind, { report: base, day });
-      const baseMap = new Map(base.lines.map((l) => [l.code, l]));
-      const notPlaced: string[] = [];
-      for (const code of codes) {
-        const sentinel = new Error("rollback");
-        try {
-          await tx(x.pool, async (q) => {
-            const c: Ctx = { q, bank: x, day, staff: "system", command: null };
-            const delta: Cents = code[0] === "1" || code[0] === "5" ? 1_000_000 : -1_000_000;
-            const counter = code[0] === "1" || code[0] === "5" ? "3100" : "1005";
-            await q.query("insert into acct (id, gl) values ($1,$2) on conflict (id) do nothing", [`Z-${code}`, code]);
-            await q.query("insert into acct (id, gl) values ($1,$2) on conflict (id) do nothing", [`Z-${counter}`, counter]);
-            await post(c, { kind: "move", memo: "wire test balance", forced: true }, [[`Z-${code}`, delta], [`Z-${counter}`, -delta]]);
-            const rep = await buildReport(q, x, day, form, day);
-            assert.equal(rep.unplaced.length, 0, `${kind} ${code} unplaced: ${rep.unplaced.map((u) => u.code).join(",")}`);
-            if (code === "2100") {
-              const m = new Map(rep.lines.map((l) => [l.code, l])), k = form === "5300" ? "820A" : "RCON 2930";
-              assert.equal((m.get(k)!.value ?? 0) - (baseMap.get(k)!.value ?? 0), 1_000_000, `${kind}: accrued deposit interest has its form line`);
-            }
-            if (!rep.lines.some((l) => baseMap.get(l.code)?.value !== l.value)) notPlaced.push(code);
-            throw sentinel;
-          });
-        } catch (e) { if (e !== sentinel) throw e; }
-      }
-      assert.deepEqual(notPlaced, [], `${kind}: these chart lines changed no form line`);
+      assert.deepEqual(await misplaced(x, day, form, codes), [], `${kind}: these chart lines are not on their form line`);
+      // The counterexample: without the line for other debts, the check names the debts that have no place.
+      const def = loadDefs(form), take = lineFor(form, "2320"), sched = def.schedules.find((z) => z.lines.some((l) => l.code === take))!;
+      const at = sched.lines.findIndex((l) => l.code === take), [gone] = sched.lines.splice(at, 1);
+      try { assert.deepEqual(await misplaced(x, day, form, ["1000", "2320"]), ["2320"], `${kind}: a form with one line taken out must fail`); }
+      finally { sched.lines.splice(at, 0, gone!); }
       // An overdrawn deposit account is a loan and not a deposit.
       const sentinel = new Error("rollback");
       try {
@@ -435,4 +454,256 @@ test("wire 12: the reserve is not counted on the government-promised part in bot
     assert.equal(now.simple, Math.round((c.principal - Math.round((c.principal * 90) / 100)) * 1.25 / 100));
     await clean(c.x);
   } finally { await c.x.pool.end(); }
+});
+
+/* ---------- Findings of the fresh review ---------- */
+
+const overdraftFeeRow = (x: Bank): Promise<unknown> => x.pool.query("insert into fee (product, kind, from_day, amount) values ('checking', 'overdraft', '2026-01-01', 3_000) on conflict do nothing");
+const feeRows = (x: Bank, deposit: string, kind: string): Promise<number> => count(x, "select count(*) n from fee_taken where deposit = $1 and kind = $2", [deposit, kind]);
+const balanceOfGl = (x: Bank, gl: string): Promise<number> => count(x, "select coalesce(sum(balance), 0)::bigint n from acct where gl = $1", [gl]);
+async function cardOf(x: Bank, deposit: string): Promise<string> {
+  const card = (await ok<{ card: string }>(x, "teller", "card.issue", { deposit })).card;
+  await ok(x, "teller", "card.activate", { card });
+  return card;
+}
+const atm = async (x: Bank, card: string): Promise<number> => (await ok<{ auth: number }>(x, "teller", "card.pretend", { card, kind: "atm", merchant: "Other bank cash machine", amount: 10_000, place: "other" })).auth;
+let fileNo = 0;
+/** One file of ACH debits and returns from another bank. */
+function achFile(x: Bank, day: string, account: string, items: { company: string; amount: Cents; what?: string; companyId?: string; code?: number; returns?: { reason: string; trace: string } }[]): string {
+  return writeAch({ to: x.cfg.routing, from: FAR, toName: x.cfg.name, fromName: "Practice Bank", day, modifier: String.fromCharCode(65 + (fileNo % 26)), batches: items.map((i) => ({
+    company: i.company, companyId: i.companyId ?? "990000001", kind: "PPD" as const, what: i.what ?? "BILL", effective: day, odfi: F8,
+    entries: [{ code: i.code ?? 27, routing: x.cfg.routing, account, amount: i.amount, id: `W${++fileNo}`, name: "NELL STOP", trace: F8 + String(fileNo).padStart(7, "0"), ...(i.returns ? { returns: i.returns } : {}) }],
+  })) });
+}
+const received = async (x: Bank, content: string): Promise<string[]> => {
+  const r = await ok<{ file: number }>(x, "office", "ach.receive", { content });
+  return (await many<{ result: string }>(x.pool, "select result from ach_item where file = $1 order by n", [r.file])).map((z) => z.result);
+};
+
+test("review 1: a fee given back comes out of the line of the books where it was booked", async () => {
+  const x = await bank("wirer1", "bank", "2026-10-01");
+  try {
+    const who = await customer(x, "Fee Back"), acct = await open(x, who, "checking", 500_000);
+    const card = await cardOf(x, acct);
+    const cards = await balanceOfGl(x, GL.inCards), accountFees = await balanceOfGl(x, GL.inAccountFees);
+    await atm(x, card);
+    const fee = (await one<{ id: number }>(x.pool, "select id from fee_taken where deposit = $1 and kind = 'atm'", [acct]))!.id;
+    await ok(x, "teller", "fee.back", { fee, why: "Our mistake" });
+    assert.equal(await balanceOfGl(x, GL.inCards), cards, "card income is back where it was");
+    assert.equal(await balanceOfGl(x, GL.inAccountFees), accountFees, "account fee income did not move");
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("review 2: a cash machine fee is given back once, by fee.back or by a card case", async () => {
+  const x = await bank("wirer2", "bank", "2026-10-01");
+  try {
+    const who = await customer(x, "Twice Back"), acct = await open(x, who, "checking", 500_000);
+    const card = await cardOf(x, acct);
+    const rowOf = async (auth: number): Promise<number> => (await one<{ id: number }>(x.pool, "select f.id from fee_taken f join card_auth a on a.fee_entry = f.entry where a.id = $1", [auth]))!.id;
+    // Fee first given back, then the case: the case claims only the withdrawal.
+    const one_ = await atm(x, card);
+    await ok(x, "teller", "fee.back", { fee: await rowOf(one_), why: "Our mistake" });
+    const c1 = await ok<{ dispute: string; amount: number }>(x, "teller", "card.dispute.open", { auths: [one_], why: "Not me" });
+    assert.equal(c1.amount, 10_000);
+    await ok(x, "office", "card.dispute.decide", { case: c1.dispute, right: true, why: "Right" });
+    assert.equal(await bal(x, acct), -500_000);
+    // Case first: fee.back cannot give the same fee again, while the case is open and after it.
+    const card2 = (await one<{ id: string }>(x.pool, "select id from card where replaces = $1", [card]))!.id;
+    await ok(x, "teller", "card.activate", { card: card2 });
+    const two = await atm(x, card2), fee2 = await rowOf(two);
+    const c2 = await ok<{ dispute: string; amount: number }>(x, "teller", "card.dispute.open", { auths: [two], why: "Not me" });
+    assert.equal(c2.amount, 10_250);
+    await refused(x, "teller", "fee.back", { fee: fee2, why: "Again" }, /card case/);
+    await ok(x, "office", "card.dispute.decide", { case: c2.dispute, right: true, why: "Right" });
+    await refused(x, "teller", "fee.back", { fee: fee2, why: "Again" }, /before/);
+    assert.equal(await bal(x, acct), -500_000);
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("review 3: a bill payment that fails draws nothing from the overdraft line", async () => {
+  const x = await bank("wirer3", "bank", "2026-10-01");
+  try {
+    const bill = await covered(x, "Bill Fails");
+    const payee = (await ok<{ payee: string }>(x, "teller", "payee.add", { customer: bill.who, name: "Viktor Sorokov", address: "1 Main Street", routing: FAR, account: "555030001", type: "checking" })).payee;
+    await ok(x, "teller", "plan.add", { deposit: bill.acct, payee, amount: 25_000, way: "transfer", first: "2026-10-02" });
+    await ok(x, "watch", "sanctions.load", { csv: readFileSync(new URL("../../../data/pretend-sanctions.csv", import.meta.url), "utf8"), source: "test" });
+    await until(x, "2026-10-03");
+    assert.equal(await count(x, "select count(*) n from pay_payment where deposit = $1 and status = 'failed'", [bill.acct]), 1);
+    assert.equal(await linePrincipal(x, bill.line), 0);
+    assert.equal(await bal(x, bill.acct), -10_000);
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("review 4: the line is drawn only when the payment is made: not for a check that waits, a card hold, or a transfer that comes back", async () => {
+  const x = await bank("wirer4", "bank", "2026-10-01");
+  try {
+    // A business list: the check is not on it, so it waits, and then goes back.
+    const firm = await covered(x, "List Firm");
+    await ok(x, "teller", "match.file", { deposit: firm.acct, items: [{ number: "1", amount: 100, payee: "Alder Bakery" }] });
+    await ok(x, "office", "check.file", { content: `CHECKFILE 1 2026-10-01\n7777|${firm.number}|25000|Alder Bakery|2026-10-01\n` });
+    assert.equal(await linePrincipal(x, firm.line), 0, "nothing drawn while the check waits");
+    const item = (await one<{ id: number }>(x.pool, "select id from on_us where check_no = '7777'"))!.id;
+    await ok(x, "office", "check.decide", { item, pay: false });
+    assert.equal(await linePrincipal(x, firm.line), 0);
+    assert.equal(await bal(x, firm.acct), -10_000);
+    // A card hold draws nothing. The line is drawn when the payment posts.
+    const card = await covered(x, "Hold Covered"), k = await cardOf(x, card.acct);
+    const h = await ok<{ yes: boolean; auth: number }>(x, "teller", "card.pretend", { card: k, kind: "shop", merchant: "Alder Bakery", amount: 25_000, hold: true });
+    assert.equal(h.yes, true);
+    assert.equal(await linePrincipal(x, card.line), 0, "a hold is not a payment yet");
+    // The same room of the line cannot be promised twice.
+    const again = await ok<{ yes: boolean }>(x, "teller", "card.pretend", { card: k, kind: "online", merchant: "Alder Shop", amount: 290_000, hold: true });
+    assert.equal(again.yes, false);
+    await ok(x, "office", "card.final", { auth: h.auth, final: 25_000 });
+    assert.equal(await linePrincipal(x, card.line), 15_000);
+    assert.equal(await bal(x, card.acct), 0);
+    // A repeat payment that the line covered comes back: the line gets its money back.
+    const rep = await covered(x, "Back Covered");
+    await ok(x, "teller", "repeat.add", { deposit: rep.acct, name: "Larkspur Rentals", routing: FAR, account: "555030002", type: "checking", amount: 25_000, every: "week", first: "2026-10-01", consentWay: "paper", consent: "Signed form" });
+    await ok(x, "boss", "day.close", { day: "2026-10-01" });
+    assert.equal(await linePrincipal(x, rep.line), 15_000);
+    const t = (await one<{ trace: string }>(x.pool, "select trace from transfer where deposit = $1", [rep.acct]))!;
+    await received(x, achFile(x, "2026-10-02", rep.number, [{ company: "Larkspur", amount: 25_000, code: 21, returns: { reason: "R03", trace: t.trace } }]));
+    assert.ok((await linePrincipal(x, rep.line)) <= 20, "the draw is paid back (a few cents of one night's interest come first)");
+    assert.equal(await bal(x, rep.acct), -10_000);
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("review 5: a card payment that came without a yes uses the line first; a fee only with the customer's yes", async () => {
+  const x = await bank("wirer5", "bank", "2026-10-01");
+  try {
+    await overdraftFeeRow(x);
+    const a = await covered(x, "Forced Covered"), k = await cardOf(x, a.acct);
+    await ok(x, "teller", "overdraft.consent", { deposit: a.acct, yes: true, way: "window" });
+    await ok(x, "office", "card.present", { card: k, kind: "shop", merchant: "Alder Bakery", amount: 25_000 });
+    assert.equal(await linePrincipal(x, a.line), 15_000);
+    assert.equal(await bal(x, a.acct), 0);
+    assert.equal(await feeRows(x, a.acct, "overdraft"), 0);
+    // No line, with the yes: one fee. No line, no yes: no fee.
+    const yes = await open(x, await customer(x, "Forced Yes"), "checking", 1_000), no = await open(x, await customer(x, "Forced No"), "checking", 1_000);
+    await ok(x, "teller", "overdraft.consent", { deposit: yes, yes: true, way: "window" });
+    for (const d of [yes, no]) await ok(x, "office", "card.present", { card: await cardOf(x, d), kind: "shop", merchant: "Alder Bakery", amount: 5_000 });
+    assert.equal(await feeRows(x, yes, "overdraft"), 1);
+    assert.equal(await feeRows(x, no, "overdraft"), 0);
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("review 6: one item is the payment's own id: two withdrawals, two checks with one number and two stops each cost a fee", async () => {
+  const x = await bank("wirer6", "bank", "2026-10-01");
+  try {
+    const who = await customer(x, "Many Items"), acct = await open(x, who, "checking", 2_000_000), card = await cardOf(x, acct);
+    await atm(x, card); await atm(x, card);
+    assert.equal(await feeRows(x, acct, "atm"), 2);
+    assert.equal(await count(x, "select coalesce(sum(fee), 0)::bigint n from card_auth where deposit = $1", [acct]), 500);
+    for (let i = 0; i < 2; i++) await ok(x, "teller", "stop.add", { deposit: acct, kind: "ach", company: "Same Company", amount: 5_000, reason: "Stop it", written: true });
+    assert.equal(await feeRows(x, acct, "stop"), 2);
+    for (const amount of [1_000, 2_000]) {
+      const dep = await ok<{ check: number }>(x, "teller", "check.in", { deposit: acct, amount, kind: "other", number: "100" });
+      await x.pool.query("update check_item set state = 'sent', sent_day = day where id = $1", [dep.check]);
+      await ok(x, "office", "check.return", { check: dep.check, reason: "No money" });
+    }
+    assert.equal(await feeRows(x, acct, "returned"), 2);
+  } finally { await x.pool.end(); }
+});
+
+test("review 7: a stop on one payment is used up by it; a stop on a company has no end until it is taken back", async () => {
+  const x = await bank("wirer7", "bank", "2026-10-01");
+  try {
+    const who = await customer(x, "Nell Stop"), acct = await open(x, who, "checking", 100_000), no = await number(x, acct);
+    await ok(x, "teller", "stop.add", { deposit: acct, kind: "ach", company: "Alder Gym", amount: 5_000, reason: "Stop one", written: true });
+    const all = (await ok<{ stop: number }>(x, "teller", "stop.add", { deposit: acct, kind: "ach", company: "Prairie Power", reason: "Permission taken back", written: true })).stop;
+    assert.deepEqual(await received(x, achFile(x, "2026-10-01", no, [{ company: "Alder Gym", amount: 5_000 }])), ["R08"]);
+    // The company tries the same payment again: it is still stopped (official comment 10(c)-1). The next month's payment is not.
+    assert.deepEqual(await received(x, achFile(x, "2026-10-01", no, [{ company: "Alder Gym", amount: 5_000, what: "RETRY PYMT" }])), ["R08"]);
+    assert.deepEqual(await received(x, achFile(x, "2026-10-01", no, [{ company: "Alder Gym", amount: 5_000 }])), ["posted"]);
+    assert.equal((await one<{ end: string }>(x.pool, "select end_day::text \"end\" from check_stop where id = $1", [all]))!.end, "9999-12-31");
+    assert.deepEqual(await received(x, achFile(x, "2026-10-01", no, [{ company: "Prairie Power", amount: 7_000 }])), ["R07"]);
+    await ok(x, "teller", "stop.cancel", { stop: all });
+    assert.deepEqual(await received(x, achFile(x, "2026-10-01", no, [{ company: "Prairie Power", amount: 7_000 }])), ["posted"]);
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("review 8: a long company name is compared after the same 16 letters that the file keeps, or by the company's id", async () => {
+  const x = await bank("wirer8", "bank", "2026-10-01");
+  try {
+    const who = await customer(x, "Long Name"), acct = await open(x, who, "checking", 100_000), no = await number(x, acct);
+    await ok(x, "teller", "stop.add", { deposit: acct, kind: "ach", company: "Vista Verde Utility", reason: "Stop", written: true });
+    await ok(x, "teller", "stop.add", { deposit: acct, kind: "ach", company: "Old Name Gym", companyId: "990000077", reason: "Stop", written: true });
+    assert.deepEqual(await received(x, achFile(x, "2026-10-01", no, [{ company: "Vista Verde Utility", amount: 5_000 }, { company: "New Name Gym", companyId: "990000077", amount: 6_000 }])), ["R07", "R07"]);
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("review 10: a report of a past quarter does not move when somebody overdraws later", async () => {
+  for (const kind of ["bank", "cu"] as const) {
+    const x = await bank(`wirer10_${kind}`, kind, "2026-09-29");
+    try {
+      const who = await customer(x, "Late Overdraw"), other = await customer(x, "Zero Balance");
+      if (kind === "cu") for (const c of [who, other]) await open(x, c, "share", 500); // a member first
+      const acct = await open(x, who, "checking", 1_000), empty = await open(x, other, "checking", 500);
+      const card = await cardOf(x, acct);
+      await ok(x, "teller", "cash.out", { deposit: empty, amount: 500 });
+      await until(x, "2026-10-01");
+      const day = await dayOf(x), form = formFor(kind);
+      const read = async (): Promise<[string, number | null][]> => (await buildReport(x.pool, x, day, form, "2026-09-30")).lines.map((l) => [l.code, l.value]);
+      const before = await read();
+      // An account that was emptied is still a deposit account.
+      if (form === "051") assert.equal(before.find(([c]) => c === "RCON F050")?.[1], 2, "both accounts are counted");
+      await ok(x, "office", "card.present", { card, kind: "shop", merchant: "Alder Bakery", amount: 50_000 });
+      assert.deepEqual(await read(), before);
+    } finally { await x.pool.end(); }
+  }
+});
+
+test("smaller 1: a stop by voice counts at once and ends after 14 days without the written confirmation that the bank asked for", async () => {
+  const x = await bank("wires1", "bank", "2026-10-01");
+  try {
+    const who = await customer(x, "Voice Stop"), acct = await open(x, who, "checking", 100_000), no = await number(x, acct);
+    type Stop = { stop: number; end: string; sureFrom: string };
+    const oral = await ok<Stop>(x, "teller", "stop.add", { deposit: acct, kind: "ach", company: "Alder Gym", reason: "Phone call", written: false });
+    const kept = await ok<Stop>(x, "teller", "stop.add", { deposit: acct, kind: "ach", company: "Prairie Power", reason: "Phone call", written: false });
+    assert.equal(oral.end, "2026-10-15");
+    // Smaller 2: the customer can count on the stop for payments three business days from now or later.
+    assert.equal(oral.sureFrom, "2026-10-06");
+    assert.equal(await count(x, "select count(*) n from letter where about = $1 and body like '%2026-10-15%'", [`stop-${oral.stop}`]), 1, "told about the confirmation");
+    assert.deepEqual(await received(x, achFile(x, "2026-10-01", no, [{ company: "Alder Gym", amount: 5_000 }])), ["R07"]);
+    await ok(x, "teller", "stop.confirm", { stop: kept.stop });
+    await x.pool.query("update bank_day set day = '2026-10-16'");
+    assert.deepEqual(await received(x, achFile(x, "2026-10-16", no, [{ company: "Alder Gym", amount: 5_000 }, { company: "Prairie Power", amount: 6_000 }])), ["posted", "R07"]);
+    await refused(x, "teller", "stop.add", { deposit: acct, kind: "check", check: "9", reason: "Phone", written: false }, /written/);
+  } finally { await x.pool.end(); }
+});
+
+test("smaller 3 and 4: the reserve takes the promised percent of our part only, and a trust account's free fees are one named list", async () => {
+  const x = await bank("wires3", "bank", "2026-10-01");
+  try {
+    const who = await customer(x, "Shared Farm", "business"), acct = await open(x, who, "checking", 100_000);
+    const l = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Farm", amount: 1_000_000, rate: "6", count: 60, dueDay: 1 })).loan;
+    await ok(x, "lender", "loan.guarantee", { loan: l, program: "fsa", percent: "90", number: "FSA-TEST-2" });
+    await ok(x, "boss", "loan.decide", { loan: l, yes: true });
+    await ok(x, "lender", "loan.fund", { loan: l, to: acct });
+    await x.pool.query("update loan set weights = '[60, 40]' where id = $1", [l]);
+    assert.equal(await guaranteed(x.pool), 540_000);
+    const fees: Record<string, unknown> = await import("../src/fees.ts");
+    assert.deepEqual([...(fees["TRUST_FREE"] as Set<string>)].sort(), Object.keys(fees["FEE_NAMES"] as object).sort());
+  } finally { await x.pool.end(); }
+});
+
+test("smaller 5: the protected amount is the real one: the benefit money of the last two months", async () => {
+  const x = await bank("wires5", "bank", "2026-10-01");
+  try {
+    const who = await customer(x, "Benefit Person"), acct = await open(x, who, "checking", 5_000);
+    // A government office marks its benefit batches with 2 in the batch header.
+    const paid = achFile(x, "2026-10-01", await number(x, acct), [{ company: "SSA", what: "XXSOC SEC", amount: 160_000, code: 22 }]);
+    await ok(x, "office", "ach.receive", { content: paid.split("\n").map((l) => (l.startsWith("5") ? `${l.slice(0, 78)}2${l.slice(79)}` : l)).join("\n") });
+    await ok(x, "boss", "day.close", { day: "2026-10-01" }); // the look back ends the day before
+    const dep = (await one<DepositRow>(x.pool, `${DEPOSIT} where d.id = $1`, [acct]))!;
+    assert.equal(await inside(x, (c) => protectedOf(c, dep)), 160_000);
+  } finally { await x.pool.end(); }
 });

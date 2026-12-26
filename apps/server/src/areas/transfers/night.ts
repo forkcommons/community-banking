@@ -90,9 +90,16 @@ async function runBatches(c: Ctx): Promise<void> {
       const lines = await many<{ name: string; routing: string; account: string; code: number; amount: Cents }>(c.q, "select name, routing, account, code, amount from ach_line where batch = $1 order by n", [b.id]);
       let d = await getDeposit(c, b.deposit);
       if (b.way === "pay") {
-        if (available(d) < b.total && (await coverFromLine(c, d.id, b.total))) d = await getDeposit(c, b.deposit);
+        let fromLine = available(d) < b.total ? await coverFromLine(c, d.id, b.total) : 0;
+        if (fromLine) d = await getDeposit(c, b.deposit);
         mustHave(d, b.total);
-        for (const l of lines) await makeTransfer(c, { ...l, deposit: d.id, secc: b.secc, company: b.name, companyId: `9${String(b.company).padStart(9, "0")}`, source: "payroll", ref: b.id });
+        for (const l of lines) {
+          const t = await makeTransfer(c, { ...l, deposit: d.id, secc: b.secc, company: b.name, companyId: `9${String(b.company).padStart(9, "0")}`, source: "payroll", ref: b.id });
+          // The line gave once for the whole file. Each transfer carries its share, so that a returned one pays it back.
+          const part = Math.min(fromLine, l.amount);
+          if (part) await c.q.query("update transfer set from_line = $2 where id = $1", [t.transfer, part]);
+          fromLine -= part;
+        }
       }
       else for (const l of lines) {
         await guard(c, { what: "payee", name: l.name, amount: l.amount, kind: "transfer-pull", customer: d.customer, routing: l.routing, account: l.account });
