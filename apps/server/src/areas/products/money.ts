@@ -2,7 +2,9 @@
 import { addDays, daysBetween, GL, monthStart, RuleError, usd } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
 import { z } from "zod";
-import { def, from, id, money, TELLERS, text } from "../../define.ts";
+import { BOSSES, def, from, id, money, TELLERS, text } from "../../define.ts";
+import type { Q } from "../../db.ts";
+import { noteChange } from "../../limits.ts";
 import { getDeposit, post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { many, one } from "../../db.ts";
@@ -12,8 +14,8 @@ import { feeNow, overdraftFee, takeFee } from "../../fees.ts";
 import type { FeeRow } from "../../fees.ts";
 import { depositRow, plainAccount, touch } from "./common.ts";
 
-/** One person can give back this much in one day. More needs a second person. */
-export const GIVE_BACK_ALONE: Cents = 5_000;
+/** What one person may give back in one day without a second person. It starts at 0: every fee given back needs a second person. */
+export const giveBackAlone = async (q: Q): Promise<Cents> => Number((await one<{ value: number }>(q, "select value from setting where key = 'fee-back-alone'"))?.value ?? 0);
 
 export const commands = {
   "fee.charge": def({
@@ -29,7 +31,8 @@ export const commands = {
     title: "Give a fee back", who: TELLERS, input: z.strictObject({ fee: z.number().int().positive(), why: text }),
     second: async (c, x) => {
       const n = await one<{ n: Cents }>(c.q, "select (coalesce((select amount from fee_taken where id = $1), 0) + coalesce((select sum(f.amount) from fee_taken f join entry e on e.id = f.back_entry join command k on k.key = e.command where f.back = $2 and k.made_by = $3 and k.decided_by is null), 0))::bigint n", [x.fee, c.day, c.staff]);
-      return n!.n > GIVE_BACK_ALONE ? `Giving back more than ${usd(GIVE_BACK_ALONE)} in one day needs a second person.` : null;
+      const alone = await giveBackAlone(c.q);
+      return n!.n <= alone ? null : alone === 0 ? "Giving a fee back needs a second person." : `Giving back more than ${usd(alone)} in one day needs a second person.`;
     },
     run: async (c, x) => {
       const f = await one<{ deposit: string; amount: Cents; day: Day; entry: number; back: Day | null }>(c.q, "select deposit, amount, day, entry, back from fee_taken where id = $1 for update", [x.fee]);
@@ -48,6 +51,15 @@ export const commands = {
       const entry = await post(c, { kind: "fee-back", memo: `Fee given back: ${x.why}`, customer: d.customer, forced: true }, [[GL.inAccountFees, f.amount], [d.id, -f.amount]]);
       await c.q.query("update fee_taken set back = $2, back_entry = $3 where id = $1", [x.fee, c.day, entry]);
       return { entry };
+    },
+  }),
+  "fee.back-alone": def({
+    title: "Set how much one person may give back alone", who: BOSSES, input: z.strictObject({ amount: z.number().int().min(0).max(100_000) }),
+    second: () => "This changes who must say yes to money that goes out, so it needs a second person.",
+    run: async (c, x) => {
+      await noteChange(c, "fee", "give-back", "one person may give back in a day", usd(await giveBackAlone(c.q)), usd(x.amount));
+      await c.q.query("insert into setting values ('fee-back-alone', $1) on conflict (key) do update set value = excluded.value", [JSON.stringify(x.amount)]);
+      return { amount: x.amount };
     },
   }),
   "account.flag": def({

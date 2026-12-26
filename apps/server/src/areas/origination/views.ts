@@ -73,7 +73,7 @@ export function fairReads({ read, log, today, need }: Tools): void {
 export const SMALL = 20;
 export async function fairGroups(q: Q): Promise<{ by: string; group: string; applications: number; yes: number; no: number; days: number | null; rate: number | null; small: boolean }[]> {
   const rows = await many<{ ethnicity: string; race: string; sex: string; age: number | null; outcome: string | null; days: number | null; rate: number }>(q,
-    "select x.ethnicity, x.race, x.sex, x.age, f.outcome, (f.decided - f.asked) days, (l.terms->>'rate')::float8 rate from app_fair x join app_file f on f.loan = x.loan join loan l on l.id = x.loan");
+    "select x.ethnicity, x.race, x.sex, x.age, f.outcome, (f.decided - f.asked) days, (l.terms->>'rate')::float8 rate from app_fair x join app_file f on f.loan = x.loan join loan l on l.id = x.loan where not exists (select 1 from loan_help h where h.new_loan = l.id)");
   const out: Awaited<ReturnType<typeof fairGroups>> = [], mean = (xs: number[]): number | null => (xs.length ? Math.round((100 * xs.reduce((a, b) => a + b, 0)) / xs.length) / 100 : null);
   const by: [string, (r: (typeof rows)[number]) => string][] = [["Race", (r) => r.race], ["Ethnicity", (r) => r.ethnicity], ["Sex", (r) => r.sex], ["Age", (r) => (r.age === null ? "not known" : r.age >= 62 ? "62 or older" : "under 62")]];
   for (const [name, key] of by) {
@@ -90,7 +90,7 @@ export async function reportTest(b: Bank): Promise<{ must: boolean; lines: { tex
   const day = (await one<{ day: Day }>(b.pool, "select day from bank_day"))!.day, y = yearOf(day), rules = await loadRules(b.pool, b.cfg.kind), kind = b.cfg.kind;
   const limit = Number(ruleOn(rules, "hmda-assets", kind, day)!.value), count = Number(ruleOn(rules, "hmda-loans", kind, day)!.value);
   const assets = (await one<{ n: Cents }>(b.pool, "select coalesce(sum(a.balance), 0)::bigint n from acct a join gl g on g.code = a.gl where g.grp = 'asset'"))!.n;
-  const made = async (year: number): Promise<number> => (await one<{ n: number }>(b.pool, "select count(*) n from loan l left join app_file f on f.loan = l.id where l.status in ('active','paid','lost') and (f.use in ('buy-home','refinance-home','home-equity') or (f.use is null and l.purpose = 'Home')) and extract(year from l.asked) = $1", [year]))!.n;
+  const made = async (year: number): Promise<number> => (await one<{ n: number }>(b.pool, "select count(*) n from loan l left join app_file f on f.loan = l.id where l.status in ('active','paid','lost') and (f.use in ('buy-home','refinance-home','home-equity') or (f.use is null and l.purpose = 'Home')) and extract(year from l.asked) = $1 and not exists (select 1 from loan_help h where h.new_loan = l.id)", [year]))!.n;
   const [last, before] = [await made(y - 1), await made(y - 2)];
   const lines = [
     { text: `Assets now ${usd(assets)}, more than ${usd(limit)}. The law looks at December 31 of last year.`, ok: assets > limit },
@@ -108,7 +108,7 @@ export const hmdaReport: { title: string; who: Role[]; run: (q: Q, bank: Bank, f
     const rows = await many<{ id: string; asked: Day; decided: Day | null; outcome: string | null; status: string; use: string; amount: Cents; rate: string; count: number; income: Cents | null; dti: string | null; reasons: string[] | null; value: Cents | null; ethnicity: string | null; race: string | null; sex: string | null; age: number | null }>(q,
       `select l.id, f.asked, f.decided, f.outcome, l.status, f.use, (l.terms->>'principal')::bigint amount, l.terms->>'rate' rate, (l.terms->>'count')::int count, f.income, f.dti, f.reasons,
        (select sum(c.value)::bigint from pledge p join collateral c on c.id = p.collateral where p.loan = l.id and c.kind in ('house','land')) value, x.ethnicity, x.race, x.sex, x.age
-       from app_file f join loan l on l.id = f.loan left join app_fair x on x.loan = f.loan where f.use in ('buy-home','refinance-home','home-equity') and f.asked between $1 and $2 order by l.id`, [from, to]);
+       from app_file f join loan l on l.id = f.loan left join app_fair x on x.loan = f.loan where f.use in ('buy-home','refinance-home','home-equity') and f.asked between $1 and $2 and not exists (select 1 from loan_help h where h.new_loan = l.id) order by l.id`, [from, to]);
     const action = (r: (typeof rows)[number]): string => (["active", "paid", "lost"].includes(r.status) ? "Loan made" : r.outcome === "yes" && r.status === "declined" ? "Approved, not accepted" : r.outcome ? ACTION[r.outcome]! : r.status === "declined" ? "Withdrawn" : "Open");
     return { title: "Home loan data (HMDA) lines", note: "Practice draft of the main fields of 12 CFR 1003.4. Not in it: identifiers, property location and census tract, rate spread, costs and points, loan officer number and other fields.",
       heads: ["Loan", "Applied", "Purpose", "Action", "Action date", "$Amount", "Rate", "Months", "$Monthly income", "Debt to income", "$Property value", "Loan to value", "Reasons", "Ethnicity", "Race", "Sex", "Age"],

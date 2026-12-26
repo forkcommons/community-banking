@@ -41,6 +41,8 @@ async function floodNotice(c: Ctx, idNo: number, customer: string, what: string)
 async function extraInterest(c: Ctx, l: LoanRow, from: Day, cap: string): Promise<Cents> {
   const all = await events(c, l.id), s = l.state!, at = all.findIndex((e) => e.day >= from), withRate: LoanEvent[] = [...all];
   withRate.splice(at < 0 ? all.length : at, 0, { type: "rate", day: from, rate: cap } as LoanEvent);
+  // A later rise of a moving rate does not count either.
+  for (const [i, e] of withRate.entries()) if (e.type === "rate" && e.day >= from && Number(e.rate) > Number(cap)) withRate[i] = { ...e, rate: cap };
   const paid = (x: typeof s): number => x.interestPaid + Math.round(Number(x.accrued));
   try {
     const old = replay(l.terms, all, c.day);
@@ -238,7 +240,7 @@ export default area({
         if ((await borrower(c, l.customer)).kind !== "person") throw new RuleError("This protection is for people.");
         if (x.from > c.day) throw new RuleError("Service has not started yet.");
         if (l.terms.start >= x.from) throw new RuleError("This protection is for debts from before military service.");
-        if (Number(l.terms.rate) <= Number(cap) || l.status !== "active") throw new RuleError(`The rate is not above ${cap}%.`);
+        if (Math.max(Number(l.terms.rate), Number(l.state.rate)) <= Number(cap) || l.status !== "active") throw new RuleError(`The rate is not above ${cap}%.`);
         const f = await fileOf(c.q, l.id), oldFrom = f?.service_from ?? null, from = oldFrom && oldFrom < x.from ? oldFrom : x.from;
         const entitled = await extraInterest(c, l, from, cap), already = (f?.service_refunds ?? []).reduce((t, r) => t + r.amount, 0);
         const back = Math.max(0, entitled - already);

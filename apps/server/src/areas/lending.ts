@@ -10,6 +10,7 @@ import type { BoughtRow } from "../loans.ts";
 import type { Ctx } from "../ledger.ts";
 import { loadRules, many, one } from "../db.ts";
 import { area, AREAS, guard } from "../registry.ts";
+import { mustKeepCap } from "./origination/core.ts";
 import { boardAmount, boardSaidYes, boughtTotal, committee, isInsider, needsBoard, noteChange, otherOwner, overToday } from "../limits.ts";
 import { usd } from "../work.ts";
 import { windowReceipt } from "./cash/helpers.ts";
@@ -137,6 +138,7 @@ export default area({ id: "lending", commands: {
       const rules = await loadRules(c.q, c.bank.cfg.kind), top = ruleOn(rules, "top-rate", c.bank.cfg.kind, c.day);
       if (top && Number(x.rate) > Number(top.value)) throw new RuleError(`The law does not allow this. The highest rate is ${top.value}%.`);
       const l = await getLoan(c, x.loan);
+      await mustKeepCap(c, l.id, x.rate);
       if (await isInsider(c, l.customer)) {
         // The new rate must pass the same test as the first one.
         const terms = (await testLoan(c, { customer: l.customer, ownPart: 0, rate: x.rate, id: l.id })).filter((f) => f.id === "insider-terms");

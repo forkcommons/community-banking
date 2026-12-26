@@ -15,6 +15,7 @@ import { activeLoan, addEvent, firstDueFor, LOAN, moveLoan } from "../../loans.t
 import type { LoanRow } from "../../loans.ts";
 import { aprOf, nextNo, no } from "../../work.ts";
 import type { Report } from "../../reports.ts";
+import { capRate, mustKeepCap } from "../origination/core.ts";
 import { loanEvents } from "./bills.ts";
 
 export interface TermChange { rate?: string; extendMonths?: number; skipPayments?: number; forgive?: Cents; note?: string }
@@ -38,7 +39,8 @@ export async function newTerms(c: Ctx, loan: string, change: TermChange): Promis
   if (l.status !== "active") throw new RuleError("Only an active loan can get new terms.");
   if (l.weights.length > 1) throw new RuleError("This loan has partner lenders. A change of terms needs each partner to agree first.");
   const s = l.state, oldPayoff = payoff(s), accrued = interestDue(s), wasStopped = s.stopped;
-  const rate = change.rate ?? s.rate, extend = change.extendMonths ?? 0, skip = change.skipPayments ?? 0, forgive = change.forgive ?? 0;
+  const rate = await capRate(c, l.id, change.rate ?? s.rate), extend = change.extendMonths ?? 0, skip = change.skipPayments ?? 0, forgive = change.forgive ?? 0;
+  if (change.rate !== undefined) await mustKeepCap(c, l.id, change.rate);
   if (change.rate !== undefined && Number(change.rate) >= Number(s.rate)) throw new RuleError("A lower rate must be less than the current rate.");
   if (change.rate !== undefined && !(Number(change.rate) >= 0 && Number(change.rate) < 100)) throw new RuleError("The rate must be from 0 to 100 percent.");
   if (!(extend > 0 || skip > 0 || forgive > 0 || Number(rate) !== Number(s.rate))) throw new RuleError("Choose at least one change: a lower rate, more time, skipped payments, or part forgiven.");
@@ -66,6 +68,13 @@ export async function newTerms(c: Ctx, loan: string, change: TermChange): Promis
   const paidState = apply(s, l.terms, ev);
   const entryOld = await moveLoan(c, l, paidState, GL.fed, { kind: "loan-help", memo: `Loan ${l.id} paid off by loan ${newId} with new terms` });
   await addEvent(c, l.id, ev, GL.fed, entryOld);
+  // The same people owe and the same things protect the new loan: move our claims, and copy the people and the file.
+  // The old loan keeps its file as a record of the first application. A change of terms is not a new application.
+  await c.q.query("update pledge set loan = $2 where loan = $1", [l.id, newId]);
+  await c.q.query("insert into app_party (loan, customer, role, share, benefit, common, spouse, joint, added) select $2, customer, role, share, benefit, common, spouse, joint, added from app_party where loan = $1", [l.id, newId]);
+  await c.q.query("insert into app_file select (jsonb_populate_record(null::app_file, to_jsonb(f) || jsonb_build_object('loan', $2::text))).* from app_file f where f.loan = $1", [l.id, newId]);
+  await c.q.query("insert into app_fair select $2, ethnicity, race, sex, marital, age, day from app_fair where loan = $1", [l.id, newId]);
+  await c.q.query("update document set about = $2 where about = $1", [l.id, newId]);
   // An open escrow account follows the loan to its new number.
   await c.q.query("update escrow set loan = $2 where loan = $1 and status = 'open'", [l.id, newId]);
   // The Fed account now holds exactly the forgiven part. Move it to losses, so the Fed account is even again.

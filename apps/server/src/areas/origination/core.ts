@@ -70,6 +70,21 @@ export async function refreshMilitary(c: Ctx, l: LoanRow, f?: AppFile): Promise<
   await militaryStop(c, l, file);
 }
 
+/** The highest rate that a loan of a person in military service may have (50 USC 3937), or null when the loan has no such protection. */
+export async function serviceCap(c: Ctx, loan: string): Promise<string | null> {
+  return (await one(c.q, "select 1 from app_file where loan = $1 and service_from is not null", [loan])) ? String(await rule(c, "service-rate")) : null;
+}
+/** A rate that moves by itself stops at the military cap. */
+export async function capRate(c: Ctx, loan: string, rate: string): Promise<string> {
+  const cap = await serviceCap(c, loan);
+  return cap !== null && Number(rate) > Number(cap) ? cap : rate;
+}
+/** A rate that a person asks for is refused above the military cap. */
+export async function mustKeepCap(c: Ctx, loan: string, rate: string): Promise<void> {
+  const cap = await serviceCap(c, loan);
+  if (cap !== null && Number(rate) > Number(cap)) throw new RuleError(`The law does not allow this. This borrower is protected for military service, so the rate can be at most ${cap}% (50 USC 3937).`);
+}
+
 /** What other loans already use of this thing, so one thing cannot secure more than it is worth. */
 export async function owedOn(q: Q, collateral: number, only: string[] = ["asked", "approved", "active"]): Promise<Cents> {
   return (await one<{ n: Cents }>(q, "select coalesce(sum(case when l.status = 'active' then (l.state->>'principal')::bigint else (l.terms->>'principal')::bigint end), 0)::bigint n from pledge p join loan l on l.id = p.loan where p.collateral = $1 and l.status = any($2)", [collateral, only]))!.n;
