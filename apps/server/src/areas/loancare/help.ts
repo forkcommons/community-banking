@@ -2,7 +2,7 @@
 // with the new terms pays off the old one. Interest and fees move between the loans, and any part
 // forgiven goes to losses. The old loan is paid in full and the new loan takes its place.
 import { addDays, addMonths, dayOfMonth, daysBetween, GL, openLoan, pay, payoff, RuleError, schedule, usd } from "@cb/engine";
-import type { Cents, Day, LoanState, LoanTerms } from "@cb/engine";
+import type { Cents, Day, LoanTerms } from "@cb/engine";
 import { z } from "zod";
 import { def, id, LENDERS, money, rate as rateSchema, text } from "../../define.ts";
 import { addLetter } from "../../shared.ts";
@@ -61,8 +61,10 @@ export async function newTerms(c: Ctx, loan: string, change: TermChange): Promis
   const paidState = pay(s, l.terms, oldPayoff);
   const entryOld = await moveLoan(c, l, paidState, GL.fed, { kind: "loan-help", memo: `Loan ${l.id} paid off by loan ${newId} with new terms` });
   await addEvent(c, l.id, { type: "pay", day: c.day, amount: oldPayoff }, GL.fed, entryOld);
+  // An open escrow account follows the loan to its new number.
+  await c.q.query("update escrow set loan = $2 where loan = $1 and status = 'open'", [l.id, newId]);
   // The Fed account now holds exactly the forgiven part. Move it to losses, so the Fed account is even again.
-  if (forgive > 0) await post(c, { kind: "loan-help", memo: `Part forgiven on loan ${l.id} (new loan ${newId})`, customer: l.customer }, [[GL.coLosses, forgive], [GL.fed, -forgive]]);
+  if (forgive > 0) await post(c, { kind: "loan-help", memo: `Part forgiven on loan ${l.id} (new loan ${newId})`, customer: l.customer }, [[GL.coLoss, forgive], [GL.fed, -forgive]]);
   await c.q.query("insert into loan_help (old_loan, new_loan, customer, day, rate_before, rate_after, extend_months, skip_payments, forgiven, note, by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
     [l.id, newId, l.customer, c.day, s.rate, rate, extend, skip, forgive, change.note ?? null, c.staff]);
   const monthly = schedule(terms).payment;

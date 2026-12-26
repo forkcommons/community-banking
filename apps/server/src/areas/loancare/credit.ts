@@ -6,10 +6,8 @@ import { z } from "zod";
 import { def, id, text } from "../../define.ts";
 import { addLetter, addTask, finishTask } from "../../shared.ts";
 import { loadRules, many, one } from "../../db.ts";
-import type { Bank, Q } from "../../db.ts";
+import type { Q } from "../../db.ts";
 import type { Ctx } from "../../ledger.ts";
-import { LOAN } from "../../loans.ts";
-import type { LoanRow } from "../../loans.ts";
 import { sha256 } from "../../secrets.ts";
 import { homeLoan, ruleNum } from "./common.ts";
 

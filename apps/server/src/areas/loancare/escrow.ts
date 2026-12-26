@@ -162,7 +162,7 @@ export async function escrowProof(q: Q): Promise<string[]> {
     if (e.gl !== GL.escrow) bad.push(`Escrow ${e.id} has ledger line ${e.gl}, not escrow money.`);
     if (e.balance !== e.moved) bad.push(`Escrow ${e.id}: the books say ${e.balance}, but its moves add up to ${e.moved}.`);
   }
-  for (const r of await many<{ id: string }>(q, "select a.id from acct a where a.gl = $1 and not exists (select 1 from escrow e where e.id = a.id)", [GL.escrow])) bad.push(`Account ${r.id} is in escrow money, but there is no escrow record.`);
+  for (const r of await many<{ id: string }>(q, "select a.id from acct a where a.gl = $1 and a.id <> a.gl and not exists (select 1 from escrow e where e.id = a.id)", [GL.escrow])) bad.push(`Account ${r.id} is in escrow money, but there is no escrow record.`);
   return bad;
 }
 

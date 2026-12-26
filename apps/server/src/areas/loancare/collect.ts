@@ -6,12 +6,12 @@ import { z } from "zod";
 import { date, def, id, LENDERS, TELLERS, text } from "../../define.ts";
 import { addLetter, addTask } from "../../shared.ts";
 import { loadRules, many, one } from "../../db.ts";
-import type { Bank, Q } from "../../db.ts";
+import type { Q } from "../../db.ts";
 import type { Ctx } from "../../ledger.ts";
 import { LOAN } from "../../loans.ts";
 import { payLoan } from "../../work.ts";
 import type { LoanRow } from "../../loans.ts";
-import { ADDRESS, HUD_COUNSELOR, PHONE, borrowerKind, homeLoan, lateLoan, ruleNum, usd } from "./common.ts";
+import { ADDRESS, HUD_COUNSELOR, HUD_PHONE, PHONE, borrowerKind, homeLoan, lateLoan, ruleNum, usd } from "./common.ts";
 
 type FullLoan = LoanRow & { state: LoanState & { owed: LoanState["owed"] } };
 
@@ -127,7 +127,7 @@ export async function lettersNight(c: Ctx, _next: Day): Promise<number> {
           c.bank.cfg.name,
           `Loan ${l.id} for ${l.borrower} is ${late} days late. Please contact us at ${PHONE} or ${ADDRESS}.`,
           "We can talk about ways to help, such as a longer time to pay, a lower rate, skipped payments or part forgiven. Ask us how to apply.",
-          `For free help from a housing counselor, see ${HUD_COUNSELOR}.`,
+          `For free help from a housing counselor, see ${HUD_COUNSELOR} or call the HUD housing counselor line at ${HUD_PHONE}.`,
           smallNote,
         ], `Early intervention notice for loan ${l.id}`);
       }

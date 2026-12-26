@@ -1,7 +1,7 @@
 // I10: risk grades 1 to 8, history, reasons, watch list, yearly review tasks, missing papers,
 // old financial statements, and the automatic lower grade at 90 days late.
 import { addDays, daysLate, RuleError } from "@cb/engine";
-import type { Cents, Day, LoanState } from "@cb/engine";
+import type { Cents, Day } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, date, def, id, LENDERS, money, text } from "../../define.ts";
 import { finishTask } from "../../shared.ts";

@@ -1,11 +1,11 @@
 // Area loancare: bills and statements, collections, help for a borrower in trouble, risk grades,
 // credit bureau files, property taken back, escrow accounts, and setoff.
-import { addDays, daysLate, payoff, ruleOn } from "@cb/engine";
+import { daysLate, payoff } from "@cb/engine";
 import type { Day, LoanState } from "@cb/engine";
 import { area } from "../../registry.ts";
 import type { Tools } from "../../registry.ts";
 import { loadRules, many, one } from "../../db.ts";
-import type { Bank, Q } from "../../db.ts";
+import type { Q } from "../../db.ts";
 import { LOAN } from "../../loans.ts";
 import type { LoanRow } from "../../loans.ts";
 import { billsNight, billCommands, changesNight, yearRowsNight, yearlyNight } from "./bills.ts";
@@ -130,5 +130,3 @@ export default area({
   proof: async (q) => [...(await escrowProof(q)), ...(await takenProof(q))],
   practice,
 });
-export { addDays, ruleOn };
-export type { Bank };

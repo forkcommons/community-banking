@@ -1,6 +1,6 @@
 // I14: take money for a late loan from the borrower's own account (setoff).
 // Not for a consumer credit card, not for protected benefits, with a manager's yes, and a letter after it.
-import { daysLate, GL, payoff, RuleError, usd } from "@cb/engine";
+import { daysLate, payoff, RuleError, usd } from "@cb/engine";
 import type { Cents } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, def, id, LENDERS, money } from "../../define.ts";
@@ -75,4 +75,3 @@ export const setoffCommands = {
     },
   }),
 };
-export { GL };

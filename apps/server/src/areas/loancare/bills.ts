@@ -7,7 +7,7 @@ import { addLetter } from "../../shared.ts";
 import { loadRules, many, one } from "../../db.ts";
 import type { Ctx } from "../../ledger.ts";
 import { usd } from "./common.ts";
-import { ADDRESS, HUD_COUNSELOR, PHONE, homeLoan, lateLoan, yearStart } from "./common.ts";
+import { ADDRESS, HUD_COUNSELOR, HUD_PHONE, PHONE, homeLoan, lateLoan, yearStart } from "./common.ts";
 
 const BILL_KIND = "bill";
 
@@ -57,8 +57,8 @@ async function billBody(c: Ctx, r: DueBill, rules: Awaited<ReturnType<typeof loa
   // Home loan: the parts of the periodic statement in 12 CFR 1026.41(d).
   const small = ruleOn(rules, "small-servicer-loans", c.bank.cfg.kind, c.day)?.value ?? "5000";
   const delinquent = Number(ruleOn(rules, "mortgage-delinquent-days", c.bank.cfg.kind, c.day)?.value ?? "45");
-  const prev = await one<{ day: Day }>(c.q, "select max(day) day from loan_bill where loan = $1 and due < $2", [r.id, r.due]);
-  const since = prev?.day ?? t.start;
+  const prev = await one<{ last_day: Day | null }>(c.q, "select max(day) as last_day from loan_bill where loan = $1 and due < $2", [r.id, r.due]);
+  const since = prev?.last_day ?? t.start;
   const pays = await many<{ day: Day; amount: Cents; memo: string }>(c.q, `select e.day, (e.data->>'amount')::bigint amount, 'Payment' memo from loan_event e
     where e.loan = $1 and e.type = 'pay' and e.day > $2 and e.day <= $3 and not exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n) order by e.n`, [r.id, since, c.day]);
   const yearPaid = await one<{ total: Cents }>(c.q, `select coalesce(sum((e.data->>'amount')::bigint), 0)::bigint total from loan_event e
@@ -70,11 +70,11 @@ async function billBody(c: Ctx, r: DueBill, rules: Awaited<ReturnType<typeof loa
   out.push(`Explanation of amount due: monthly payment ${usd(r.amount)} = principal ${usd(principal)} + interest ${usd(interest)}${esc ? ` + escrow ${usd(esc.monthly)} collected separately from your account` : ""}. Past due now: ${usd(past)}. Fees charged since the last statement: ${usd(s.fees)}.`);
   out.push(`Past payment breakdown: payments received since the last statement ${usd(pays.reduce((a, p) => a + p.amount, 0))}. Payments received this calendar year ${usd(yearPaid?.total ?? 0)}. The loan's own record shows the split of principal, interest and fees for each payment.`);
   out.push(pays.length ? `Transaction activity since the last statement:\n${pays.map((p) => `${p.day}  ${p.memo}  ${usd(p.amount)}`).join("\n")}` : "Transaction activity since the last statement: none.");
-  out.push(`Account information: outstanding principal ${usd(s.principal)}. Interest rate ${Number(s.rate).toFixed(2)}% for one year. The rate will not change before the next statement. No prepayment penalty. For free help from a housing counselor, see ${HUD_COUNSELOR}.`);
+  out.push(`Account information: outstanding principal ${usd(s.principal)}. Interest rate ${Number(s.rate).toFixed(2)}% for one year. The rate will not change before the next statement. No prepayment penalty. For free help from a housing counselor, see ${HUD_COUNSELOR} or call the HUD housing counselor line at ${HUD_PHONE}.`);
   if (lateDays > Number(delinquent)) {
     const history = s.owed.slice(0, 6).map((o) => `${o.due}: ${usd(o.amount - o.paid)} unpaid`);
     const need = s.owed.filter((o) => o.due <= c.day).reduce((a, o) => a + (o.amount - o.paid), 0) + interestDue(s) + s.fees;
-    out.push(`Delinquency: you are ${lateDays} days late. If this is not cured, we may start foreclosure, and you may have to pay extra costs. History: ${history.join("; ") || "none"}. To bring the account current, pay ${usd(need)}. See ${HUD_COUNSELOR}.`);
+    out.push(`Delinquency: you are ${lateDays} days late. If this is not cured, we may start foreclosure, and you may have to pay extra costs. History: ${history.join("; ") || "none"}. To bring the account current, pay ${usd(need)}. See ${HUD_COUNSELOR} or call ${HUD_PHONE}.`);
   }
   out.push(`Small servicer note: 12 CFR 1026.41(e)(4) excuses a small servicer from the periodic statement rule. A small servicer with ${Number(small).toLocaleString()} or fewer mortgage loans, all owned by it, qualifies. This prototype is a small servicer. We send this statement as good practice.`);
   return out;

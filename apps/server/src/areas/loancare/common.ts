@@ -14,6 +14,7 @@ export const LENDER_JOBS: Role[] = ["lender", "manager"];
 export const PHONE = "303-555-0100";
 export const ADDRESS = "100 Main Street, Vista Verde";
 export const HUD_COUNSELOR = "https://www.hud.gov/i_want_to/talk_to_a_housing_counselor";
+export const HUD_PHONE = "1-800-569-4287";
 
 /** A home loan for the statements and early-contact rules. */
 export const homeLoan = (purpose: string): boolean => /home|mortgage|housing|dwelling/i.test(purpose);
@@ -37,9 +38,6 @@ export const ruleNum = (rules: readonly Rule[], id: string, kind: Bank["cfg"]["k
   return x ? Number(x.value) : fallback;
 };
 
-export const fullName = (first: string, last: string): string => (last ? `${first} ${last}` : first);
-export const moneyText = (c: Cents): string => usd(c);
-
 /** Loads one loan and refuses if it is not active. */
 export const lateLoan = async (c: Ctx, id: string): Promise<LoanRow & { state: LoanState; terms: LoanTerms }> => {
   const l = await one<LoanRow>(c.q, `select l.*, l.state || jsonb_build_object('owed', l.owed) state, c.name borrower from loan l join customer c on c.id = l.customer where l.id = $1 for update of l`, [id]);
@@ -49,7 +47,5 @@ export const lateLoan = async (c: Ctx, id: string): Promise<LoanRow & { state: L
 };
 
 export const borrowerKind = async (q: Q, customer: string): Promise<string> => (await one<{ kind: string }>(q, "select kind from customer where id = $1", [customer]))?.kind ?? "person";
-
-export const isLate = (l: { status: string; state: LoanState | null }): boolean => !!l.state && l.status === "active" && (l.state.owed.some((o) => o.amount > o.paid && o.due < l.state!.day));
 
 export { GL, RuleError, ruleOn, usd };

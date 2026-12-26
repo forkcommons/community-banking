@@ -1,10 +1,10 @@
 // I12: property we took back. Each property has its own ledger account (P-00001) at GL.takenBack.
 // It starts at fair value less cost to sell, with the difference to the reserve. Later writes-down go
 // to losses, costs add to the book, rent is income, and the sale posts a gain or a loss.
-import { addMonths, dayOfMonth, daysLate, GL, RuleError, ruleOn, usd } from "@cb/engine";
+import { addMonths, dayOfMonth, daysLate, GL, RuleError, usd } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
 import { z } from "zod";
-import { date, def, LENDERS, money, text } from "../../define.ts";
+import { def, LENDERS, money, text } from "../../define.ts";
 import { addTask, finishTask } from "../../shared.ts";
 import { loadRules, many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
@@ -117,9 +117,8 @@ export async function takenProof(q: Q): Promise<string[]> {
     if (t.balance !== want) bad.push(`Property ${t.id}: the books say ${t.balance}, but the property says ${want}.`);
     if (t.balance !== t.moved) bad.push(`Property ${t.id}: the account is ${t.balance}, but its moves add up to ${t.moved}.`);
   }
-  for (const r of await many<{ id: string }>(q, "select a.id from acct a where a.gl = $1 and not exists (select 1 from taken t where t.id = a.id)", [GL.takenBack])) bad.push(`Account ${r.id} is in taken-back property, but there is no property record.`);
+  for (const r of await many<{ id: string }>(q, "select a.id from acct a where a.gl = $1 and a.id <> a.gl and not exists (select 1 from taken t where t.id = a.id)", [GL.takenBack])) bad.push(`Account ${r.id} is in taken-back property, but there is no property record.`);
   for (const r of await many<{ id: string; gl: string }>(q, "select t.id, a.gl from taken t join acct a on a.id = t.id where a.gl <> $1", [GL.takenBack])) bad.push(`Property ${r.id} has ledger line ${r.gl}, not taken-back property.`);
   return bad;
 }
 
-export { ruleOn };
