@@ -11,6 +11,7 @@ import { addDocument, addTask, finishTask } from "../../shared.ts";
 import { langOf, write } from "../letters/core.ts";
 import { passed } from "../customers/identity.ts";
 import { code } from "./auth.ts";
+import type { Lang } from "./es.ts";
 import { commandOf, mine, notify, today, userRow, watchers } from "./core.ts";
 import { notOwn } from "../../limits.ts";
 import type { User } from "./core.ts";
@@ -44,20 +45,24 @@ export async function onlineProducts(b: Bank, kind: CustomerKind): Promise<{ id:
   return many(b.pool, "select p.id, p.name, p.type from product p left join product_info i on i.product = p.id where p.active and not coalesce(i.trust, false) and $1 = any(coalesce(i.who, '{person,business,nonprofit,government}')) order by p.id", [kind]);
 }
 /** The words that the person signs. The screen shows exactly these, and their fingerprint is kept. */
-export async function signWords(b: Bank, x: z.infer<typeof textInput>, kind: CustomerKind = "person"): Promise<{ text: string; sha: string }> {
-  let what: string;
+export async function signWords(b: Bank, x: z.infer<typeof textInput>, kind: CustomerKind = "person", lang: Lang = "en"): Promise<{ text: string; sha: string; english: string }> {
+  let what: string, que: string;
   if (x.kind === "loan") {
     if (!x.purpose || !x.months) throw new BadRequest("Say what the loan is for, and for how many months.");
     what = `a loan of ${usd(x.amount)} for ${x.purpose}, to pay back over ${x.months} months`;
+    que = `un préstamo de ${usd(x.amount)} para ${x.purpose}, a pagar en ${x.months} meses`;
   } else {
     const exists = await one<{ id: string }>(b.pool, "select id from product where id = $1 and active", [x.product ?? ""]);
     if (!exists) throw new BadRequest("Choose a kind of account.");
     const p = await offerable(b, exists.id, kind);
     if (!p) throw new BadRequest("You cannot open that kind of account online. Please call the bank or come in.");
     what = `a new account (${p.name}) with a first deposit of ${usd(x.amount)}${x.fromAccount ? ` from my account ${x.fromAccount}` : ""}`;
+    que = `una cuenta nueva (${p.name}) con un primer depósito de ${usd(x.amount)}${x.fromAccount ? ` desde mi cuenta ${x.fromAccount}` : ""}`;
   }
-  const words = `I, ${x.signName}, ask ${b.cfg.name} for ${what}. What I wrote on this form is true. I know that the bank decides, and that nothing opens by itself. My typed name is my signature. Day: ${await today(b.pool)}.`;
-  return { text: words, sha: sha256(words) };
+  const day = await today(b.pool);
+  const english = `I, ${x.signName}, ask ${b.cfg.name} for ${what}. What I wrote on this form is true. I know that the bank decides, and that nothing opens by itself. My typed name is my signature. Day: ${day}.`;
+  const words = lang === "es" ? `Yo, ${x.signName}, pido a ${b.cfg.name} ${que}. Lo que escribí en este formulario es verdad. Sé que el banco decide y que nada se abre solo. Mi nombre escrito es mi firma. Fecha: ${day}.` : english;
+  return { text: words, sha: sha256(words), english };
 }
 function paperOk(p: { data: string; type: string }): Buffer {
   const b = Buffer.from(p.data, "base64");
@@ -81,7 +86,10 @@ export async function addPapers(b: Bank, apply: number, papers: { name: string; 
 /** Takes in a form from a new person, or from a signed-in customer. */
 export async function applyFor(b: Bank, x: Application, u: User | null, address?: string, key?: string): Promise<{ application: number; ticket?: string }> {
   const me = u ? await one<{ name: string; born: string | null; address: string | null; phone: string | null; email: string | null; kind: CustomerKind }>(b.pool, "select name, born, address, phone, email, kind from customer where id = $1", [u.customer]) : null;
-  const words = await signWords(b, { kind: x.kind, product: x.product, amount: x.amount, months: x.months, purpose: x.purpose, fromAccount: x.fromAccount, signName: x.signName }, me?.kind ?? "person");
+  const terms = { kind: x.kind, product: x.product, amount: x.amount, months: x.months, purpose: x.purpose, fromAccount: x.fromAccount, signName: x.signName };
+  // The person signed the words in one of the two languages; the fingerprint says which.
+  let words = await signWords(b, terms, me?.kind ?? "person");
+  if (words.sha !== x.signSha) words = await signWords(b, terms, me?.kind ?? "person", "es");
   if (words.sha !== x.signSha) throw new BadRequest("The words changed since you read them. Read them again and sign.");
   const who = me ?? { name: x.name, born: x.born, address: x.address, phone: x.phone, email: x.email };
   if (!me && (!x.name || !x.born || !x.address || !x.phone || !x.taxId)) throw new BadRequest("Give your name, birth date, address, telephone and made-up tax number.");
@@ -101,9 +109,9 @@ export async function applyFor(b: Bank, x: Application, u: User | null, address?
       if (n.open >= 3 || n.today >= 5) throw new BadRequest("There are forms from here that wait already. Please call us.", 429);
     }
     if ((await one<{ n: number }>(q, "select count(*) n from online_apply where state in ('sent','more') and ($1::text is null or customer = $1)", [u?.customer ?? null]))!.n >= (u ? 3 : 200)) throw new BadRequest("There are forms that wait already. Please call us.", 429);
-    const row = await one<{ id: number }>(q, `insert into online_apply (kind, customer, "user", name, born, address, phone, email, tax_secret, tax_last4, product, amount, months, purpose, from_account, sign_name, sign_day, sign_text, sign_sha, ticket_hash, day, from_hash, asked)
-      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$17,$21,$22) returning id`,
-    [x.kind, u?.customer ?? null, u?.id ?? null, who.name, who.born ?? null, who.address ?? null, who.phone ?? null, who.email ?? null, tax && hide(tax), tax?.slice(-4) ?? null, x.product ?? null, x.amount, x.months ?? null, x.purpose ?? null, x.fromAccount ?? null, x.signName, day, words.text, words.sha, ticket && sha256(ticket), fromHash, key ?? null]);
+    const row = await one<{ id: number }>(q, `insert into online_apply (kind, customer, "user", name, born, address, phone, email, tax_secret, tax_last4, product, amount, months, purpose, from_account, sign_name, sign_day, sign_text, sign_sha, ticket_hash, day, from_hash, asked, sign_text_en)
+      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$17,$21,$22,$23) returning id`,
+    [x.kind, u?.customer ?? null, u?.id ?? null, who.name, who.born ?? null, who.address ?? null, who.phone ?? null, who.email ?? null, tax && hide(tax), tax?.slice(-4) ?? null, x.product ?? null, x.amount, x.months ?? null, x.purpose ?? null, x.fromAccount ?? null, x.signName, day, words.text, words.sha, ticket && sha256(ticket), fromHash, key ?? null, words.text === words.english ? null : words.english]);
     for (const p of papers) await q.query("insert into online_apply_paper (apply, name, type, data) values ($1,$2,$3,$4)", [row!.id, p.name, p.type, p.data]);
     await addTask({ q, bank: b, day, staff: "system", command: null }, { area: "online", text: `Look at online application ${row!.id} of ${who.name}`, due: day, who: x.kind === "loan" ? "lender" : "teller", page: "online", about: `apply-${row!.id}` });
     return { application: row!.id, ...(ticket ? { ticket } : {}) };

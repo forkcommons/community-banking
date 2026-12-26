@@ -5,7 +5,8 @@ import { many, one } from "../../db.ts";
 import type { Bank } from "../../db.ts";
 import { BadRequest } from "../../define.ts";
 import { DEFAULTS, page } from "../letters/core.ts";
-import { consentOf, DISCLOSURE, paperless, scanUser } from "./alerts.ts";
+import { consentOf, paperless, scanUser } from "./alerts.ts";
+import { DISCLOSURE } from "./es.ts";
 import { kindOf, onlineProducts, statusRow } from "./apply.ts";
 import { commandOf, mine, RISKY_ABOVE, seen, today } from "./core.ts";
 import { NEVER } from "./staff.ts";
@@ -19,9 +20,13 @@ export const memoFor = (kind: string, memo: string): string => kind === "undo" ?
 const nof = (): BadRequest => new BadRequest("There is no such thing.", 404);
 const visible = async (b: Bank, u: User): Promise<string[]> => (await seen(b.pool, u)).deposits.map((d) => d.id);
 
-/** The language the customer chose. Letters and online banking use the same setting. */
-export async function languageOf(b: Bank, u: User): Promise<"en" | "es"> {
-  return (await one<{ language: "en" | "es" }>(b.pool, "select language from letter_pref where customer = $1", [u.customer]))?.language ?? "en";
+/**
+ * The language of this person's screens: their own choice, or else the customer's language of letters.
+ * A person of a business does not take the business's letter language. Null when nobody chose.
+ */
+export async function languageOf(b: Bank, u: User): Promise<"en" | "es" | null> {
+  if (u.language) return u.language;
+  return u.role === "member" ? null : (await one<{ language: "en" | "es" }>(b.pool, "select language from letter_pref where customer = $1", [u.customer]))?.language ?? null;
 }
 export async function home(b: Bank, u: User): Promise<object> {
   await scanUser(b, u.id);
@@ -112,7 +117,7 @@ export async function papers(b: Bank, u: User): Promise<object> {
 export async function letter(b: Bank, u: User, id: number): Promise<object> {
   if (!Number.isInteger(id) || !(await letterRows(b, u, id)).length) throw nof();
   const p = (await page(b.pool, b, id))!;
-  return { id: p.id, title: p.title, day: p.day, bank: p.bank, bankAddress: p.bankAddress, name: p.name, address: p.address, opening: p.opening, body: p.body, closing: p.closing, insured: p.insured, unchecked: p.note || (p.lang === "es" ? DEFAULTS.es.unchecked : "") };
+  return { id: p.id, title: p.title, day: p.day, bank: p.bank, bankAddress: p.bankAddress, name: p.name, address: p.address, opening: p.opening, body: p.body, closing: p.closing, insured: p.insured, unchecked: p.note || (p.lang === "es" ? DEFAULTS.es.unchecked : ""), lang: p.lang, english: p.english };
 }
 export async function statement(b: Bank, u: User, id: number): Promise<object> {
   const s = Number.isInteger(id) ? (await statementRows(b, u, id))[0] : undefined;

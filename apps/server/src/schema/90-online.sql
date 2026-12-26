@@ -14,6 +14,8 @@ create table online_user (
   locked date, lock_why text,
   -- The code in a letter for the first sign-up, and the code of a pretend text message.
   invite_hash text, invite_until date, code_hash text, code_until timestamptz,
+  -- The language this person chose for their own screens and letters. Null until they choose.
+  language text check (language in ('en','es')),
   day_limit bigint not null default 250000 check (day_limit >= 0),
   -- A higher limit that the person asked for. It counts from the next bank day.
   limit_next bigint, limit_from date, made date not null, made_by text,
@@ -60,7 +62,9 @@ create table online_told (key text primary key, day date not null);
 -- The yes to electronic papers (15 USC 7001(c)). The newest row counts. `version` is the list of what a device needs.
 create table online_consent (
   id bigint generated always as identity primary key, customer text not null references customer, "user" text not null references online_user,
-  day date not null, state text not null check (state in ('asked','yes','no')), version int not null, code_hash text
+  day date not null, state text not null check (state in ('asked','yes','no')), version int not null, code_hash text,
+  -- The words the person read before the yes: in their language, and the English with them.
+  shown text
 );
 create index on online_consent (customer, id);
 -- A form from a new person, or from a customer, for an account or a loan. Staff decide. Nothing opens by itself.
@@ -69,6 +73,8 @@ create table online_apply (
   customer text references customer, "user" text references online_user, name text not null, born date, address text, phone text, email text,
   tax_secret text, tax_last4 text, product text, amount bigint not null check (amount > 0), months int, purpose text, from_account text,
   sign_name text not null, sign_day date not null, sign_text text not null, sign_sha text not null,
+  -- When the words were signed in Spanish, `sign_text` holds them and this holds the same words in English.
+  sign_text_en text,
   state text not null default 'sent' check (state in ('sent','more','identity','approved','declined','loan')),
   -- The fingerprint of the address that a public form came from, for the limit for each address.
   note text, ticket_hash text, asked uuid unique, from_hash text, at timestamptz not null default now(), loan text references loan, deposit text references deposit, day date not null, decided_by text references staff, decided date

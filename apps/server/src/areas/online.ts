@@ -16,6 +16,8 @@ import { addPapers, applyFor, applyInput, kindOf, onlineProducts, signWords, sta
 import type { CustomerKind } from "./online/apply.ts";
 import { Again, changePassword, deviceOf, enter, limited, login, signedIn, signOut, signUp, stepUp, textCode, token } from "./online/auth.ts";
 import { plain } from "./online/core.ts";
+import { sayError, translate } from "./online/es.ts";
+import type { Lang } from "./online/es.ts";
 import type { User } from "./online/core.ts";
 import * as practice from "./online/practice.ts";
 import * as show from "./online/read.ts";
@@ -25,6 +27,8 @@ import { sha256 } from "../secrets.ts";
 const SEE: Role[] = ["teller", "lender", "manager", "operations", "compliance", "auditor"];
 const DEMO: Record<string, string> = { person: "demo-person", owner: "demo-owner", clerk: "demo-clerk" };
 const bytes = z.string().max(2_800_000);
+/** The language the screen is in. The screen says it in a cookie; else the signed-in person's choice counts. */
+const langFrom = (r: FastifyRequest): Lang | null => (/(?:^|;\s*)cblang=(en|es)(?:;|$)/.exec(r.headers.cookie ?? "")?.[1] as Lang | undefined) ?? null;
 
 /** Orders with one key run one after another, and each gets the first answer. */
 const busy = new Map<string, Promise<unknown>>();
@@ -49,18 +53,23 @@ function routes(app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools
   const bankOf = (r: FastifyRequest): Bank => { const b = banks.get((r.params as { bank: string }).bank); if (!b) throw new BadRequest("There is no such bank.", 404); return b; };
   const parse = <T>(schema: z.ZodType<T>, raw: unknown): T => { const p = schema.safeParse(raw ?? {}); if (!p.success) throw new BadRequest(p.error.issues.map((i) => i.message).join(" ")); return p.data; };
   /** Refusals and the call for a second step get their own answers. A staff message never reaches a customer. */
-  const answer = async (b: Bank, reply: FastifyReply, who: string, work: () => Promise<unknown>): Promise<unknown> => {
-    try { return await work(); } catch (e) {
-      if (e instanceof Again) return reply.code(e.code).send({ error: e.message, ...e.extra });
-      if (e instanceof RuleError) return reply.code(400).send({ error: plain(b, e.message, who) });
+  // Every answer and every refusal goes out in the reader's language.
+  const answer = async (b: Bank, reply: FastifyReply, who: string, lang: Lang, work: () => Promise<unknown>): Promise<unknown> => {
+    try { const out = await work(); return out === reply || Buffer.isBuffer(out) ? out : translate(lang, out); } catch (e) {
+      if (e instanceof Again) return reply.code(e.code).send(translate(lang, { error: e.message, ...e.extra }));
+      if (e instanceof RuleError) return reply.code(400).send({ error: sayError(lang, plain(b, e.message, who)) });
+      if (e instanceof BadRequest) return reply.code(e.code).send({ error: sayError(lang, e.message) });
       throw e;
     }
   };
   const open = (method: "get" | "post", path: string, work: (b: Bank, r: FastifyRequest, reply: FastifyReply) => Promise<unknown>): void => {
-    app[method](`/api/:bank/my/${path}`, async (r, reply) => { const b = bankOf(r); return answer(b, reply, "visitor", () => work(b, r, reply)); });
+    app[method](`/api/:bank/my/${path}`, async (r, reply) => { const b = bankOf(r); return answer(b, reply, "visitor", langFrom(r) ?? "en", () => work(b, r, reply)); });
   };
   const own = (method: "get" | "post", path: string, work: (b: Bank, u: User, r: FastifyRequest, reply: FastifyReply) => Promise<unknown>): void => {
-    app[method](`/api/:bank/my/${path}`, async (r, reply) => { const b = bankOf(r), u = await signedIn(r, b); return answer(b, reply, u.id, () => work(b, u, r, reply)); });
+    app[method](`/api/:bank/my/${path}`, async (r, reply) => { const b = bankOf(r);
+      let u: User;
+      try { u = await signedIn(r, b); } catch (e) { if (e instanceof BadRequest) return reply.code(e.code).send({ error: sayError(langFrom(r) ?? "en", e.message) }); throw e; }
+      return answer(b, reply, u.id, langFrom(r) ?? await show.languageOf(b, u) ?? "en", () => work(b, u, r, reply)); });
   };
   const param = (r: FastifyRequest, name: string): string => (r.params as Record<string, string>)[name] ?? "";
 
@@ -90,7 +99,7 @@ function routes(app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools
     await enter(b, r, reply, u, t.secure);
     return { name: u.name };
   });
-  open("post", "apply/text", async (b, r) => { limited(`text:${b.id}:${r.ip}`, 60); return signWords(b, parse(textInput, r.body), await kindFromSession(b, r)); });
+  open("post", "apply/text", async (b, r) => { limited(`text:${b.id}:${r.ip}`, 60); const w = await signWords(b, parse(textInput, r.body), await kindFromSession(b, r), langFrom(r) ?? "en"); return { text: w.text, sha: w.sha }; });
   open("post", "apply", async (b, r) => { limited(`apply:${b.id}:${r.ip}`, 10); return applyFor(b, parse(applyInput, r.body), null, r.ip); });
   // The applicant looks at their own form with the code that they got. More pictures go along when staff ask.
   open("post", "apply/status", async (b, r) => {
@@ -123,8 +132,9 @@ function routes(app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools
   // The test paper for electronic statements, in the same form as the real papers: a page of this site.
   own("get", "consent/paper", async (b, u, _r, reply) => {
     if (u.role === "member") throw new BadRequest("Only the owner of the business can do this.", 403);
-    const word = await consentPaper(b, u);
-    return reply.type("text/html; charset=utf-8").send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Test paper</title><body><h1>Test paper</h1><p>You can read the papers that we send here.</p><p>Type this code on the page before: <strong>${word}</strong></p></body></html>`);
+    const word = await consentPaper(b, u), lang = langFrom(_r) ?? await show.languageOf(b, u) ?? "en";
+    const T = (en: string, es: string): string => (lang === "es" ? es : en), title = T("Test paper", "Papel de prueba");
+    return reply.type("text/html; charset=utf-8").send(`<!doctype html><html lang="${lang}"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><body><h1>${title}</h1><p>${T("You can read the papers that we send here.", "Puede leer los papeles que enviamos aquí.")}</p><p>${T("Type this code on the page before:", "Escriba este código en la página anterior:")} <strong>${word}</strong></p></body></html>`);
   });
   own("post", "code", async (b, u) => (u.second === "text" ? textCode(b, u) : {}));
   own("post", "password", async (b, u, r) => {
@@ -137,7 +147,7 @@ function routes(app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools
     const name = param(r, "action"), a = Object.hasOwn(ACTIONS, name) ? ACTIONS[name as keyof typeof ACTIONS] as unknown as Action<unknown> : undefined;
     if (!a) throw new BadRequest("There is no such thing to do.", 404);
     const x = parse(z.strictObject({ key: z.string().uuid(), input: z.unknown(), code: z.string().max(10).optional() }), r.body);
-    const input = parse(a.input, x.input), env = { b, u, key: x.key };
+    const input = parse(a.input, x.input), env = { b, u, key: x.key, lang: langFrom(r) ?? await show.languageOf(b, u) ?? "en" };
     return once(b, u, x.key, sha256(JSON.stringify([name, input])), async () => {
       if (await a.risky?.(env, input)) await stepUp(b, u, x.code);
       return a.run(env, input);
@@ -152,7 +162,7 @@ function routes(app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools
     applications: await many(b.pool, "select id, kind, name, customer, amount, state, day, loan, deposit from online_apply order by state in ('approved','declined','loan'), id desc limit 100"),
   }));
   t.read("online/apply/:id", SEE, async (b, w, { params, query }) => {
-    const a = t.need(await one<{ customer: string | null }>(b.pool, "select id, kind, customer, name, born, address, phone, email, tax_last4, product, amount, months, purpose, from_account, sign_name, sign_day, sign_text, sign_sha, state, note, loan, deposit, day, decided_by, decided from online_apply where id = $1", [t.skip(params["id"])]), "application");
+    const a = t.need(await one<{ customer: string | null }>(b.pool, "select id, kind, customer, name, born, address, phone, email, tax_last4, product, amount, months, purpose, from_account, sign_name, sign_day, sign_text, sign_text_en, sign_sha, state, note, loan, deposit, day, decided_by, decided from online_apply where id = $1", [t.skip(params["id"])]), "application");
     if (a.customer) await t.staffGate(b, w, [a.customer], query, `online application ${params["id"]}`);
     await t.log(b, w.id, "opened an online application", a.customer);
     return { ...a, papers: await many(b.pool, "select id, name, type from online_apply_paper where apply = $1 order by id", [t.skip(params["id"])]) };

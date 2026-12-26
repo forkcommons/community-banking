@@ -8,6 +8,8 @@ import type { Ctx } from "../../ledger.ts";
 import { sha256 } from "../../secrets.ts";
 import { send as sendNow } from "../letters.ts";
 import { code } from "./auth.ts";
+import { DISCLOSURE, say } from "./es.ts";
+import type { Lang } from "./es.ts";
 import { note, notify, seen, today } from "./core.ts";
 import type { User } from "./core.ts";
 
@@ -52,38 +54,33 @@ export async function scan(q: Q, day: Day, only?: string): Promise<void> {
 // ---------- electronic statements and tax forms (15 USC 7001(c)) ----------
 /** Change this when the list of what a phone or computer needs changes in a way that matters. Then each customer is asked again. */
 export const NEEDS_VERSION = 1;
-export const DISCLOSURE = [
-  "You may get your statements, tax forms and some notices here in online banking instead of on paper. You do not have to. If you say no, they come by mail.",
-  "This yes covers: account statements, tax forms, notices about your account, and the yearly papers. It does not cover notices that the law says must come on paper.",
-  "You may take your yes back at any time, free. Press 'Go back to paper' on this page, or tell us at the window or by phone. Taking it back costs nothing and closes no account. It works from the next paper on.",
-  "If your mail address or your phone number changes, change it here or tell us at the window.",
-  "You can still ask for any paper on paper. A paper copy is free.",
-  "You need: a phone or computer with a current web browser that can show a web page, a screen on which you can read it, and a way to save or print it if you want to keep it. You keep your own copy: print or save each paper.",
-];
 /** The kinds of letter that may come online instead of by mail. Letters with their own mail deadline are not here. */
 const ONLINE_KINDS = ["general", "tax-form", "certificate-end", "checkbook", "yearly", "online-device"];
 
 export interface Consent { state: "asked" | "yes" | "no"; version: number; day: Day; code_hash: string | null }
 export const consentOf = async (q: Q, customer: string): Promise<Consent | undefined> => one<Consent>(q, "select state, version, day, code_hash from online_consent where customer = $1 order by id desc limit 1", [customer]);
 export const paperless = async (q: Q, customer: string): Promise<boolean> => { const c = await consentOf(q, customer); return c?.state === "yes" && c.version === NEEDS_VERSION; };
-const add = (q: Q, u: User, day: Day, state: Consent["state"], hash: string | null = null): Promise<unknown> => q.query('insert into online_consent (customer, "user", day, state, version, code_hash) values ($1,$2,$3,$4,$5,$6)', [u.customer, u.id, day, state, NEEDS_VERSION, hash]);
+const add = (q: Q, u: User, day: Day, state: Consent["state"], hash: string | null = null, shown: string | null = null): Promise<unknown> => q.query('insert into online_consent (customer, "user", day, state, version, code_hash, shown) values ($1,$2,$3,$4,$5,$6,$7)', [u.customer, u.id, day, state, NEEDS_VERSION, hash, shown]);
+/** What the person read, kept with the yes: in Spanish with the English under it, or in English. */
+const shownWords = (lang: Lang): string => (lang === "es" ? [...DISCLOSURE.map((x) => say("es", x)), "--- In English ---", ...DISCLOSURE] : DISCLOSURE).join("\n\n");
+const lastShown = async (q: Q, customer: string): Promise<string | null> => (await one<{ shown: string | null }>(q, "select shown from online_consent where customer = $1 and shown is not null order by id desc limit 1", [customer]))?.shown ?? null;
 
 /** Step one: the person reads what they agree to. */
-export async function consentAsk(b: Bank, u: User): Promise<{ disclosure: string[] }> {
-  await add(b.pool, u, await today(b.pool), "asked");
+export async function consentAsk(b: Bank, u: User, lang: Lang = "en"): Promise<{ disclosure: string[] }> {
+  await add(b.pool, u, await today(b.pool), "asked", null, shownWords(lang));
   return { disclosure: DISCLOSURE };
 }
 /** Step two: a test paper in the same form as the real ones. Only a person who can open it can read its code. */
 export async function consentPaper(b: Bank, u: User): Promise<string> {
   if ((await consentOf(b.pool, u.customer))?.state !== "asked") throw new BadRequest("Read what you agree to first.");
   const word = code(6);
-  await add(b.pool, u, await today(b.pool), "asked", sha256(word));
+  await add(b.pool, u, await today(b.pool), "asked", sha256(word), await lastShown(b.pool, u.customer));
   return word;
 }
 export async function consentYes(b: Bank, u: User, given: string): Promise<void> {
   const c = await consentOf(b.pool, u.customer);
   if (c?.state !== "asked" || !c.code_hash || c.code_hash !== sha256(given.trim().toUpperCase())) throw new BadRequest("That code is not right. Open the test paper and type the code that it shows.");
-  await add(b.pool, u, await today(b.pool), "yes");
+  await add(b.pool, u, await today(b.pool), "yes", null, await lastShown(b.pool, u.customer));
   await note(b, u.id, "said yes to electronic papers");
   await notify(b.pool, u.id, "Electronic papers are on", "Your statements and tax forms come here now. You can go back to paper at any time, free.");
 }

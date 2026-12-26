@@ -11,13 +11,14 @@ import { BadRequest, date, id, money, text } from "../../define.ts";
 import { hasSigners, needsTwoSigners, signerLimit, MOST_LIMIT, ONLINE, mine, note, notify, plain, RISKY_ABOVE, system, userRow } from "./core.ts";
 import type { User } from "./core.ts";
 import { dropCode, sendCode } from "./auth.ts";
+import type { Lang } from "./es.ts";
 import { bare, ROUTE_DEFAULT } from "../checks.ts";
 import { CUSTOMER_LOCK } from "../cards/index.ts";
 import { sha256 } from "../../secrets.ts";
 import { applyFor, applyInput } from "./apply.ts";
 import { consentAsk, consentOff, consentYes, marks } from "./alerts.ts";
 
-export interface Env { b: Bank; u: User; key: string }
+export interface Env { b: Bank; u: User; key: string; lang: Lang }
 export interface Done { status: "done" | "waiting" | "business"; message: string; [k: string]: unknown }
 export interface Action<T> { input: z.ZodType<T>; risky?: (e: Env, x: T) => boolean | Promise<boolean>; run: (e: Env, x: T) => Promise<object> }
 const act = <T>(a: Action<T>): Action<T> => a;
@@ -193,7 +194,9 @@ export const ACTIONS = {
   "language.set": act({
     input: z.strictObject({ language: z.enum(["en", "es"]) }),
     run: async (e, x) => {
-      await e.b.pool.query("insert into letter_pref (customer, language) values ($1,$2) on conflict (customer) do update set language = excluded.language", [e.u.customer, x.language]);
+      // The choice is the signed-in person's own. The letters of a business change only when its owner chooses.
+      await e.b.pool.query("update online_user set language = $2 where id = $1", [e.u.id, x.language]);
+      if (e.u.role !== "member") await e.b.pool.query("insert into letter_pref (customer, language) values ($1,$2) on conflict (customer) do update set language = excluded.language", [e.u.customer, x.language]);
       return done(x.language === "es" ? "Guardado." : "Saved.");
     },
   }),
@@ -217,7 +220,7 @@ export const ACTIONS = {
       return done(`Saved. ${words}`);
     },
   }),
-  "consent.ask": act({ input: z.strictObject({}), run: async (e) => { owns(e.u); return done("", await consentAsk(e.b, e.u)); } }),
+  "consent.ask": act({ input: z.strictObject({}), run: async (e) => { owns(e.u); return done("", await consentAsk(e.b, e.u, e.lang)); } }),
   "consent.yes": act({ input: z.strictObject({ code: z.string().max(12) }), run: async (e, x) => { owns(e.u); await consentYes(e.b, e.u, x.code); return done("Saved. Your papers will come here."); } }),
   "consent.no": act({ input: z.strictObject({}), run: async (e) => { owns(e.u); await consentOff(e.b, e.u); return done("Saved. Your papers will come by mail."); } }),
   "apply": act({ input: applyInput, run: async (e, x) => { owns(e.u); return done("We received it. Staff will look at it.", await applyFor(e.b, x, e.u, undefined, e.key)); } }),
@@ -255,7 +258,7 @@ export const ACTIONS = {
       if (m.top !== null && r.amount > m.top) throw no("The person who asked may not pay this much now.");
       if (!(await e.b.pool.query("update online_request set state = 'sent', second = $2, run = $3, command = null where id = $1 and (state = 'waiting' or run = $3)", [r.id, e.u.id, e.key])).rowCount) throw no("Someone else answered this already.", 409);
       try {
-        const out = await submit({ b: e.b, u: maker, key: e.key }, r.type, r.type === "my.batch" ? { ...r.input, request: r.id } : r.input, r.spent);
+        const out = await submit({ b: e.b, u: maker, key: e.key, lang: e.lang }, r.type, r.type === "my.batch" ? { ...r.input, request: r.id } : r.input, r.spent);
         await e.b.pool.query("update online_request set command = $2 where id = $1", [r.id, e.key]);
         return out;
       } catch (x) { await e.b.pool.query("update online_request set state = 'declined' where id = $1", [r.id]); throw x; }
