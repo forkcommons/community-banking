@@ -18,7 +18,7 @@ const list = (s: string): string[] => s.split(",").map((x) => x.trim()).filter(B
 interface Nums {
   month: string; as_of: string; money: { assets: number; deposits: number; loans: number; ownersMoney: number; result: number; lastMonth: number | null; cashInVault: number; cashAtFed: number };
   lateLoans: number; limits: { name: string; now: string; limit: string; status: "pass" | "watch" | "fail" }[];
-  crimeReports: string | { count: number; note: string }; complaints: string; attacks: string; audits: { packetsMade: number; openFindings: number }; votesWaiting: { motionsOpen: number };
+  crimeReports: number; complaints: number; attacks: number; audits: { packetsMade: number; openFindings: number }; votesWaiting: { motionsOpen: number };
 }
 interface Packet { month: string; as_of: string; numbers: Nums; made_by: string }
 
@@ -41,7 +41,7 @@ function UploadPaper({ label }: { label: string }): ReactNode {
 }
 
 function Paper({ n, sent }: { n: Nums; sent?: string }): ReactNode {
-  const m = n.money, crime = typeof n.crimeReports === "string" ? n.crimeReports : `${n.crimeReports.count} (${n.crimeReports.note})`;
+  const m = n.money;
   return <section className="paper">
     <h2>Board packet for {n.month}</h2>
     <p className="note">{sent ? `Frozen on ${date(sent)}. These numbers do not change.` : `Not sent yet. The numbers are as of ${date(n.as_of)} and change until a manager sends the packet.`} No customer names are in this packet.</p>
@@ -54,7 +54,7 @@ function Paper({ n, sent }: { n: Nums; sent?: string }): ReactNode {
     <h3>Limits</h3>
     <Table heads={["Limit", "Now", "Limit", "Status"]} rows={n.limits.map((l) => [l.name, l.now, l.limit, `${ICON[l.status]} ${WORD[l.status]}`])} />
     <h3>Other counts</h3>
-    <Table heads={["Item", "Count or note"]} rows={[["Crime reports", crime], ["Complaints", n.complaints], ["Attacks on the bank", n.attacks], ["Audit packets made this month", String(n.audits.packetsMade)], ["Open findings", String(n.audits.openFindings)], ["Motions that wait for a vote", String(n.votesWaiting.motionsOpen)]]} />
+    <Table heads={["Item", "Count or note"]} rows={[["Suspicious activity reports sent this month", String(n.crimeReports)], ["Complaints written down this month", String(n.complaints)], ["Computer incidents this month", String(n.attacks)], ["Audit packets made this month", String(n.audits.packetsMade)], ["Open findings", String(n.audits.openFindings)], ["Motions that wait for a vote", String(n.votesWaiting.motionsOpen)]]} />
   </section>;
 }
 

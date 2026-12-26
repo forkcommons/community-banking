@@ -20,7 +20,7 @@ import { exportAll, importAll } from "../src/portable.ts";
 import { buildServer, READS } from "../src/server.ts";
 import { rightsHash } from "../src/areas/access.ts";
 import { writeLog } from "../src/logfile.ts";
-import { act, answer, bal, bank, clean, customer, loan, ok, open, refused, until } from "./helpers.ts";
+import { act, answer, bal, bank, clean, customer, loan, ok, open, refused, until, papersDone } from "./helpers.ts";
 
 let b: Bank, app: FastifyInstance, ann = "", bo = "", annA = "", annB = "", boA = "";
 const logs = mkdtempSync(join(tmpdir(), "cb-log-"));
@@ -310,7 +310,7 @@ test("an insider gets no better rate than others, at the yes and at a rate chang
   await refused(f, "boss", "loan.decide", { loan: first, yes: true, why: "We have no loan to compare with" }, /board/);
   const usual = await ask(o, "6", "Shop", 48); await ok(f, "boss", "loan.decide", { loan: usual, yes: true });
   const cheap = await ask(i, "5", "Another purpose"); await refused(f, "boss", "loan.decide", { loan: cheap, yes: true }, /Same terms/);
-  const fair = await ask(i, "6", "Another purpose"); await ok(f, "boss", "loan.decide", { loan: fair, yes: true }); await ok(f, "lender", "loan.fund", { loan: fair, to: "cash" });
+  const fair = await ask(i, "6", "Another purpose"); await ok(f, "boss", "loan.decide", { loan: fair, yes: true }); await papersDone(f, fair); await ok(f, "lender", "loan.fund", { loan: fair, to: "cash" });
   await refused(f, "lender", "loan.rate", { loan: fair, rate: "0" }, /Same terms/);
   await end();
 });
@@ -450,7 +450,9 @@ test("a person does not mark their own new limit as looked at, and the activity 
   await add(f, "boss3", "manager"); await ok(f, "boss2", "day.close", { day: "2026-10-01" });
   await refused(f, "boss", "change.review", { day: "2026-10-01" }, /another person/);
   const c = await customer(f, "Ivy", "person", { insider: true }), l = (await ok<{ loan: string }>(f, "lender", "loan.ask", { customer: c, purpose: "Shop", amount: 100_000, rate: "6", count: 60, dueDay: 1 })).loan;
-  await f.pool.query("update loan set status = 'approved' where id = $1", [l]); await ok(f, "lender", "loan.fund", { loan: l, to: "cash" });
+  // Another person has the same rate, so there is a loan to compare with.
+  const peer = (await ok<{ loan: string }>(f, "lender", "loan.ask", { customer: await customer(f, "Otto"), purpose: "Shop", amount: 100_000, rate: "6", count: 60, dueDay: 1 })).loan;
+  await ok(f, "boss", "loan.decide", { loan: peer, yes: true }); await ok(f, "boss", "loan.decide", { loan: l, yes: true }); await papersDone(f, l); await ok(f, "lender", "loan.fund", { loan: l, to: "cash" });
   const r = await see("reports/insider-activity?from=2026-10-01&to=2026-10-31", "watch"), rows = (JSON.parse(r.body) as { rows: (string | number)[][] }).rows;
   assert.equal(rows.find((x) => x[4] === l)![6], 100_000, "a loan paid out makes the debt larger");
   await end();
