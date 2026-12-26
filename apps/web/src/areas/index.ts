@@ -9,6 +9,7 @@ import checks from "./checks.tsx";
 import crime from "./crime.tsx";
 import customers from "./customers.tsx";
 import house from "./house.tsx";
+import loancare from "./loancare.tsx";
 import origination from "./origination.tsx";
 import payments from "./payments.tsx";
 import products from "./products.tsx";
@@ -16,4 +17,4 @@ import returns from "./returns.tsx";
 import risk from "./risk.tsx";
 import transfers from "./transfers.tsx";
 
-export const AREAS: WebArea[] = [crime, cash, origination, transfers, payments, cards, checks, products, house, board, risk, access, books, returns, customers];
+export const AREAS: WebArea[] = [crime, cash, origination, loancare, transfers, payments, cards, checks, products, house, board, risk, access, books, returns, customers];

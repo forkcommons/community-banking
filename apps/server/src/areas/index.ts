@@ -12,6 +12,7 @@ import crime from "./crime/index.ts";
 import customers from "./customers.ts";
 import house from "./house.ts";
 import lending from "./lending.ts";
+import loancare from "./loancare/index.ts";
 import office from "./office.ts";
 import origination from "./origination.ts";
 import payments from "./payments.ts";
@@ -21,4 +22,4 @@ import risk from "./risk.ts";
 import shared from "./shared.ts";
 import transfers from "./transfers.ts";
 
-register(shared, accounts, crime, cash, lending, origination, transfers, payments, cards, checks, products, office, house, board, risk, access, books, returns, customers);
+register(shared, accounts, crime, cash, lending, origination, loancare, transfers, payments, cards, checks, products, office, house, board, risk, access, books, returns, customers);

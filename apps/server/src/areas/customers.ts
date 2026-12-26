@@ -1,19 +1,33 @@
 // Customers: identity, company owners, joint owners, people who act for others, deposit insurance,
 // freezes and court orders, notes, links, papers and the history at other banks.
 import { addMonths, RuleError } from "@cb/engine";
+import type { Cents } from "@cb/engine";
 import type { Day } from "@cb/engine";
 import { many, one } from "../db.ts";
 import { area } from "../registry.ts";
 import type { Look } from "../registry.ts";
-import type { Ctx } from "../ledger.ts";
+import type { Ctx, DepositRow } from "../ledger.ts";
 import { customerOf, isDead, rule, SEE } from "./customers/common.ts";
 import { blockWait, identityCommands, identityOn, mustKnow } from "./customers/identity.ts";
 import { peopleCommands, ROLE_WORDS } from "./customers/people.ts";
-import { ASK, LIFTERS, ORDER_WORDS, orderCommands } from "./customers/orders.ts";
+import { ASK, benefitsIn, LIFTERS, ORDER_WORDS, orderCommands } from "./customers/orders.ts";
 import { allOver, insured } from "./customers/insurance.ts";
 import { practice } from "./customers/practice.ts";
 
 const SLIP_KINDS = ["cash-out", "move", "transfer-out", "close", "loan-pay"];
+
+/**
+ * Money in an account that Federal benefit payments of the last two months protect (31 CFR 212).
+ * Used by setoff in the loan care area. Throws if it cannot be worked out.
+ */
+export async function protectedAmount(c: Ctx, deposit: DepositRow | string): Promise<Cents> {
+  const row = typeof deposit === "string"
+    ? await one<{ number: string; balance: Cents }>(c.q, "select d.number, -a.balance balance from deposit d join acct a on a.id = d.id where d.id = $1", [deposit])
+    : deposit;
+  if (!row) throw new RuleError("There is no such account.");
+  const b = await benefitsIn(c as Ctx & { command: string | null }, row.number);
+  return Math.max(0, Math.min(b.total, row.balance));
+}
 
 async function look(c: Ctx, x: Look): Promise<void> {
   if (x.what === "open") {
