@@ -146,7 +146,8 @@ interface TaxData {
   unpaid: number; forgiven: { loan: string; name: string; day: string; amount: number; code: string }[]; files: { key: string; type: string; year: string; corrected: string; made_by: string }[];
 }
 const REASON: Record<string, string> = { "no-number": "No tax number", "b-first": "First notice from the IRS", "b-second": "Second notice from the IRS" };
-const TYPE_OPTIONS: [string, string][] = [["1099-INT", "1099-INT, interest"], ["1098", "1098, home loan interest"], ["1099-C", "1099-C, forgiven debt"]];
+const TYPE_OPTIONS: [string, string][] = [["1099-INT", "1099-INT, interest"], ["1098", "1098, home loan interest"], ["1099-C", "1099-C, forgiven debt"], ["1099-DIV", "1099-DIV, dividends to owners"], ["1099-R", "1099-R, retirement money paid out"], ["5498", "5498, retirement account"]];
+const TYPE_WORD: Record<string, string> = { "1099-INT": "Interest", "1098": "Home loan interest", "1099-C": "Forgiven debt", "1099-DIV": "Dividends to owners", "1099-R": "Retirement money paid out", "5498": "Retirement accounts" };
 function TaxForms(): ReactNode {
   const { me } = useApp(), [year, setYear] = useState(me.day.slice(0, 4)), { data: d, error } = useBank<TaxData>(`tax-forms?year=${year}`);
   const last = String(Number(me.day.slice(0, 4)) - 1);
@@ -163,7 +164,7 @@ function TaxForms(): ReactNode {
       <h2>Forms that were made for {d.year}</h2>
       <Table heads={["Form", "Customer", "Kind", "Copy for the customer"]} rows={d.made.map((f) => [f.type, f.name, f.version > 1 ? `Corrected, ${date(f.made)}` : `First, ${date(f.made)}`, <Link page="letters" id={String(f.letter)}>Open</Link>])} />
       <h2>What the forms would say now</h2>
-      <p className="note">{d.counts.map((c) => `${c.n.toLocaleString()} of form ${c.type}`).join(", ")}. The list shows at most 100. {d.today <= `${d.year}-12-31` ? "The year has not ended, so the numbers still change." : ""}</p>
+      <p className="note">{d.counts.map((c) => `${c.n.toLocaleString()} of form ${c.type}, ${TYPE_WORD[c.type] ?? ""}`).join("; ")}. The list shows at most 100. {d.today <= `${d.year}-12-31` ? "The year has not ended, so the numbers still change." : ""}</p>
       <Table heads={["Form", "Customer", "Boxes"]} rows={d.preview.map((f) => [f.type, <>{f.name} <small>{f.customer} {f.about}</small></>, f.boxes.map((b) => `Box ${b[0]}, ${b[1]}: ${b[2]}`).join("; ")])} />
       <h2>Tax held back (24%)</h2><p>Waiting to be sent to the IRS: <b>{full(d.unpaid)}</b></p>
       <Table heads={["Customer", "Why", "Notice", "Starts", "Now", ">Held so far"]} rows={d.held.map((h) => [h.name, REASON[h.reason]!, date(h.notice_day), date(h.starts), h.stopped ? `Stopped ${date(h.stopped)}` : h.starts <= d.today ? "Holding" : "Not yet", full(h.tax)])} />
@@ -192,7 +193,7 @@ export default webArea({
     { id: "complaints", group: "Customers", name: "Complaints", asks: "Who is unhappy, and who answers them?", view: Complaints, who: everyone,
       explain: () => ({ what: "A list of complaints, with the person who answers and the day by which.", why: "Complaints show where the bank does harm. The board looks for patterns.", go: "Write one down. Then answer it and close it.", words: [["Fair treatment", "A complaint that says someone was treated worse because of who they are. It gets a closer look."]] }) },
     { id: "tax-forms", group: "Reports and board", name: "Tax forms", asks: "What must the bank tell the IRS about each customer?", view: TaxForms, who: ["manager", "operations", "compliance", "auditor"],
-      explain: () => ({ what: "Forms about interest, home loan interest and forgiven debt, and the tax held back from interest.", why: "Wrong or missing forms cost money. Customers need the copy for their own tax return.", go: "Look at what the forms would say now.", words: [["IRS", "The tax office of the United States."], ["Tax held back", "24% of interest that the bank must send to the IRS when a customer's tax number is missing or wrong."], ["Draft file", "A file in the shape that the IRS takes. It was never sent to the IRS. The banks are made up."]] }) },
+      explain: () => ({ what: "Forms about interest, home loan interest, forgiven debt, dividends to owners (1099-DIV) and retirement accounts (1099-R and 5498), and the tax held back from interest.", why: "Wrong or missing forms cost money. Customers need the copy for their own tax return. A credit union reports dividends on shares as interest on Form 1099-INT.", go: "Look at what the forms would say now.", words: [["IRS", "The tax office of the United States."], ["Tax held back", "24% of interest that the bank must send to the IRS when a customer's tax number is missing or wrong."], ["Draft file", "A file in the shape that the IRS takes. It was never sent to the IRS. The banks are made up."], ["1099-R", "The form for money paid out of a retirement account."], ["5498", "The form that shows what went into a retirement account and what it was worth at the end of the year."], ["1099-DIV", "The form for dividends paid to the owners of a bank."]] }) },
   ],
   actions: {
     "letter.send": "Send a letter", "letter.send-all": "Send all waiting letters", "letter.again": "Send a letter again", "letter.write": "Write a letter", "letter.template": "Change the words of letters", "letter.settings": "Change facts for letters", "letter.prefs": "Set how a customer gets letters", "opening.give": "Make an opening paper",

@@ -8,6 +8,7 @@ import type { Field } from "../parts.tsx";
 import { webArea } from "../registry.ts";
 import { AskReason, because } from "../pages.tsx";
 import { ROLES } from "../words.ts";
+import { NAICS } from "../naics.ts";
 
 const JOBS: [string, string][] = [["teller", "Teller"], ["lender", "Lender"], ["manager", "Manager"], ["operations", "Back office"], ["compliance", "Rules officer"], ["board", "Board member"], ["auditor", "Auditor"], ["admin", "Admin"]];
 const jobName = (r: string): string => JOBS.find(([k]) => k === r)?.[1] ?? (r === "board" ? "Board" : r);
@@ -95,7 +96,8 @@ function Changes(): ReactNode {
 
 function CustomerExtra({ id }: { id: string }): ReactNode {
   const same: [string, string] = ["", "No change"], fields: Field[] = [{ name: "name", label: "New name", optional: true }, { name: "address", label: "New address", optional: true }, { name: "phone", label: "New phone", optional: true }, { name: "email", label: "New email", optional: true }, { name: "born", label: "Birth date", kind: "date", optional: true }, { name: "kind", label: "Kind", kind: "choice", options: [same, ["person", "Person"], ["business", "Business"], ["nonprofit", "Nonprofit"], ["government", "Government"]], optional: true },
-    { name: "taxId", label: "New tax number, made up, nine digits", optional: true }, { name: "insider", label: "Insider (director, officer or large owner)", kind: "choice", options: [same, ["yes", "Yes"], ["no", "No"]], optional: true }, { name: "linkedTo", label: "Counts together with customer number", optional: true }, { name: "clear", label: "Take a detail away", kind: "choice", options: [["", "Nothing"], ["address", "The address"], ["phone", "The phone"], ["email", "The email"], ["born", "The birth date"], ["linkedTo", "The link to another customer"]], optional: true }];
+    { name: "naics", label: "Kind of business (NAICS two-digit sector), for a business", kind: "choice", options: [same, ...NAICS], optional: true },
+    { name: "taxId", label: "New tax number, made up, nine digits", optional: true }, { name: "insider", label: "Insider (director, officer or large owner)", kind: "choice", options: [same, ["yes", "Yes"], ["no", "No"]], optional: true }, { name: "linkedTo", label: "Counts together with customer number", optional: true }, { name: "clear", label: "Take a detail away", kind: "choice", options: [["", "Nothing"], ["address", "The address"], ["phone", "The phone"], ["email", "The email"], ["naics", "The kind of business"], ["born", "The birth date"], ["linkedTo", "The link to another customer"]], optional: true }];
   return <Act type="customer.change" title="Correct the details" fixed={{ customer: id }} fields={fields} shape={({ insider, clear, ...x }) => ({ ...x, ...(insider ? { insider: insider === "yes" } : {}), ...(clear ? { [String(clear)]: null } : {}) })} />;
 }
 function Certificate({ id }: { id: string }): ReactNode {

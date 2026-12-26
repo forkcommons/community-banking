@@ -10,6 +10,7 @@ import { balance, post, totals, trial } from "../ledger.ts";
 import type { Ctx } from "../ledger.ts";
 import { AREAS, area } from "../registry.ts";
 import { addTask, finishTask } from "../shared.ts";
+import { naicsName } from "../naics.ts";
 import { standing } from "../standing.ts";
 import { usd } from "../work.ts";
 
@@ -27,8 +28,8 @@ async function publicCover(q: Q, bank: Bank, day: Day): Promise<{ cite: string; 
 // ---- Assumptions and board limits. Defaults apply until a manager saves a value. ----
 interface CashAssume { checking: number; savings: number; certAtMaturity: number; moderateMult: number; severeMult: number; moderateMiss: number; severeMiss: number; moderateLine: number; severeLine: number; moderateHaircut: number; severeHaircut: number }
 const CASH_ASSUME: CashAssume = { checking: 3, savings: 2, certAtMaturity: 100, moderateMult: 2, severeMult: 4, moderateMiss: 10, severeMiss: 25, moderateLine: 50, severeLine: 0, moderateHaircut: 5, severeHaircut: 10 };
-interface Limits { creConstruction: number; creTotal: number; purpose: number; borrowerKind: number; place: number; topDepositor: number; nii12: number; nii24: number; eve: number; nevRatio: number; nevSensitivity: number; uninsured: number }
-const LIMITS: Limits = { creConstruction: 100, creTotal: 300, purpose: 30, borrowerKind: 60, place: 80, topDepositor: 25, nii12: 10, nii24: 10, eve: 20, nevRatio: NEV_TEST.lowRatio, nevSensitivity: NEV_TEST.lowSensitivity, uninsured: 30 };
+interface Limits { creConstruction: number; creTotal: number; purpose: number; borrowerKind: number; industry: number; place: number; topDepositor: number; nii12: number; nii24: number; eve: number; nevRatio: number; nevSensitivity: number; uninsured: number }
+const LIMITS: Limits = { creConstruction: 100, creTotal: 300, purpose: 30, borrowerKind: 60, industry: 30, place: 80, topDepositor: 25, nii12: 10, nii24: 10, eve: 20, nevRatio: NEV_TEST.lowRatio, nevSensitivity: NEV_TEST.lowSensitivity, uninsured: 30 };
 interface CeclAssume { lateDays: number; late30: number; late90: number }
 const CECL_ASSUME: CeclAssume = { lateDays: 30, late30: 20, late90: 50 };
 const DEFAULT_CONTACTS: { role: string; name: string; phone: string; sort: number }[] = [
@@ -213,18 +214,18 @@ async function cashFlows(x: CtxCash, assume: CashAssume): Promise<{ base: Flow[]
 }
 
 // ---- Owners' money full test (M1) and concentration (M7). ----
-interface LoanFact { id: string; borrower: string; root: string; rootName: string; kind: string; place: string; purpose: string; amount: Cents; daysLate: number }
-async function loanFacts(q: Q): Promise<{ loans: LoanFact[]; cust: Map<string, { id: string; name: string; kind: string; linked_to: string | null; root: string; address: string | null }>; byName: Map<string, string> }> {
-  const custRows = await many<{ id: string; name: string; kind: string; linked_to: string | null; root: string; address: string | null }>(q, "select c.id, c.name, c.kind, c.linked_to, coalesce(c.linked_to, c.id) root, c.address from customer c"), cust = new Map(custRows.map((c) => [c.id, c])), byName = new Map(custRows.map((c) => [c.name.toLowerCase(), c.id]));
+interface LoanFact { id: string; borrower: string; root: string; rootName: string; kind: string; naics: string | null; place: string; purpose: string; amount: Cents; daysLate: number }
+async function loanFacts(q: Q): Promise<{ loans: LoanFact[]; cust: Map<string, { id: string; name: string; kind: string; linked_to: string | null; root: string; address: string | null; naics: string | null }>; byName: Map<string, string> }> {
+  const custRows = await many<{ id: string; name: string; kind: string; linked_to: string | null; root: string; address: string | null; naics: string | null }>(q, "select c.id, c.name, c.kind, c.linked_to, coalesce(c.linked_to, c.id) root, c.address, c.naics from customer c"), cust = new Map(custRows.map((c) => [c.id, c])), byName = new Map(custRows.map((c) => [c.name.toLowerCase(), c.id]));
   const loans: LoanFact[] = [];
   for (const l of await many<{ id: string; customer: string; purpose: string; state: LoanState; weights: number[] }>(q, "select l.id, l.customer, l.purpose, l.state || jsonb_build_object('owed', l.owed) state, l.weights from loan l where l.status = 'active'")) {
     const amount = split(l.state.principal, l.weights)[0]!, c = cust.get(l.customer);
-    if (amount > 0 && c) { const root = cust.get(c.root) ?? c; loans.push({ id: l.id, borrower: c.name, root: root.id, rootName: root.name, kind: c.kind, place: cityOf(c.address), purpose: l.purpose, amount, daysLate: daysLate(l.state) }); }
+    if (amount > 0 && c) { const root = cust.get(c.root) ?? c; loans.push({ id: l.id, borrower: c.name, root: root.id, rootName: root.name, kind: c.kind, naics: c.naics ?? root.naics ?? null, place: cityOf(c.address), purpose: l.purpose, amount, daysLate: daysLate(l.state) }); }
   }
   for (const b of await many<{ id: string; borrower: string; purpose: string; days_late: number; principal: Cents }>(q, "select id, borrower, purpose, days_late, (part->>'principal')::bigint principal from bought where status = 'active' and part is not null")) {
     if (b.principal <= 0) continue;
     const cid = byName.get(b.borrower.toLowerCase()), c = cid ? cust.get(cid) : undefined, root = c ? cust.get(c.root) ?? c : undefined;
-    loans.push({ id: b.id, borrower: b.borrower, root: root?.id ?? `name:${b.borrower.toLowerCase()}`, rootName: root?.name ?? b.borrower, kind: root?.kind ?? "shared", place: root ? cityOf(root.address) : "Unknown place", purpose: b.purpose, amount: b.principal, daysLate: b.days_late });
+    loans.push({ id: b.id, borrower: b.borrower, root: root?.id ?? `name:${b.borrower.toLowerCase()}`, rootName: root?.name ?? b.borrower, kind: root?.kind ?? "shared", naics: c?.naics ?? root?.naics ?? null, place: root ? cityOf(root.address) : "Unknown place", purpose: b.purpose, amount: b.principal, daysLate: b.days_late });
   }
   return { loans, cust, byName };
 }
@@ -249,6 +250,10 @@ async function spreadCalc(q: Q, bank: Bank, day: Day): Promise<object> {
   };
   const purposes = group((l) => l.purpose, lim.purpose, "purpose"), KINDS: Record<string, string> = { person: "People", business: "Businesses", nonprofit: "Nonprofits", government: "Government", shared: "Shared loans (other leads)" };
   const kinds = group((l) => KINDS[l.kind] ?? l.kind, lim.borrowerKind, "borrower kind"), places = group((l) => l.place, lim.place, "place");
+  // A spread by the two-digit NAICS sector of each business borrower. The share is of loans to businesses.
+  const bizLoans = loans.filter((l) => l.kind === "business"), bizTotal = add(bizLoans.map((l) => l.amount)), bizMap = new Map<string, Cents>();
+  for (const l of bizLoans) { const name = naicsName(l.naics); bizMap.set(name, (bizMap.get(name) ?? 0) + l.amount); }
+  const industry = [...bizMap].map(([name, amount]) => { const share = bizTotal > 0 ? (amount / bizTotal) * 100 : 0; return { name, amount, share, status: against(share, lim.industry, "max"), limit: lim.industry }; }).sort((a, b) => b.amount - a.amount);
   const construction = add(loans.filter((l) => creClass(l.purpose) === "construction").map((l) => l.amount)), creTotal = construction + add(loans.filter((l) => creClass(l.purpose) === "cre").map((l) => l.amount));
   const cRule = ruleOn(rules, "cre-construction", bank.cfg.kind, day), tRule = ruleOn(rules, "cre-total", bank.cfg.kind, day), crePct = (v: Cents): number => (capital > 0 ? (v / capital) * 100 : 0);
   const cre = { applicable: !!cRule && !!tRule, construction, creTotal, capital, constructionPct: crePct(construction), crePct: crePct(creTotal), constructionLimit: lim.creConstruction, totalLimit: lim.creTotal, constructionGuidance: cRule ? Number(cRule.value) : lim.creConstruction, totalGuidance: tRule ? Number(tRule.value) : lim.creTotal, constructionStatus: cRule ? against(crePct(construction), lim.creConstruction, "max") : null, totalStatus: tRule ? against(crePct(creTotal), lim.creTotal, "max") : null };
@@ -276,7 +281,7 @@ async function spreadCalc(q: Q, bank: Bank, day: Day): Promise<object> {
     }
     full = { applies: "cu", netWorth: nw, netWorthLimit: nwLimit, netWorthStatus: against(nw, nwLimit, "min"), complexLimit: complex, assets: s.assets, riskBasedApplies: applies, risk };
   } else full = { applies: "none", note: "The full risk test is built for banks, nonprofit-owned banks and credit unions. The city bank is an extra." };
-  return { totalLoans, capital, purposes, kinds, places, cre, largestBorrowers, largestDepositors, deposits: s.deposits, simple: rulesSimple, full, limits: lim };
+  return { totalLoans, capital, purposes, kinds, industry, businessLoans: bizTotal, places, cre, largestBorrowers, largestDepositors, deposits: s.deposits, simple: rulesSimple, full, limits: lim };
 }
 
 export default area({
@@ -417,7 +422,7 @@ export default area({
     }),
     "risk.limits": def({
       title: "Set the board limits for risk", who: BOSSES,
-      input: z.strictObject({ creConstruction: z.number().min(0).max(1000), creTotal: z.number().min(0).max(1000), purpose: z.number().min(0).max(100), borrowerKind: z.number().min(0).max(100), place: z.number().min(0).max(100), topDepositor: z.number().min(0).max(100), nii12: z.number().min(0).max(100), nii24: z.number().min(0).max(100), eve: z.number().min(0).max(100), nevRatio: z.number().min(0).max(100), nevSensitivity: z.number().min(0).max(100), uninsured: z.number().min(0).max(100) }),
+      input: z.strictObject({ creConstruction: z.number().min(0).max(1000), creTotal: z.number().min(0).max(1000), purpose: z.number().min(0).max(100), borrowerKind: z.number().min(0).max(100), industry: z.number().min(0).max(100).default(30), place: z.number().min(0).max(100), topDepositor: z.number().min(0).max(100), nii12: z.number().min(0).max(100), nii24: z.number().min(0).max(100), eve: z.number().min(0).max(100), nevRatio: z.number().min(0).max(100), nevSensitivity: z.number().min(0).max(100), uninsured: z.number().min(0).max(100) }),
       second: () => "Board limits need a second person.",
       run: async (c, x) => { await saveAssume(c, "limits", x); return { saved: true }; },
     }),
@@ -628,11 +633,12 @@ export default area({
       return { title: "Bonds: cost and value", note: "The books hold a bond at face plus the premium or discount not yet counted (for a bond bought here), or at its cost. A change in market value is shown here and is not in the books. When a bond is sold, the gain or loss goes into the books.", heads: ["Bond", "Issuer", "What", "Kind", "Matures", "$Face", "$Cost", ">Price", "$Value", "$Change in value"], rows: rows.map((x) => { const price = priceOf(curve, x.rate, x.matures, to), v = bondText(x, price); return [x.id, x.issuer, x.what, x.book === "sale" ? "For sale" : "Hold to end", x.matures, x.amount, x.cost > 0 ? x.cost : x.amount, Number(price), v.value, v.gain]; }) };
     } },
     "concentration": { title: "Too much of one thing", who: SEES, run: async (q, bank, _from, to) => {
-      const d = await spreadCalc(q, bank, to) as unknown as { purposes: { name: string; amount: Cents; share: number; status: string }[]; kinds: { name: string; amount: Cents; share: number; status: string }[]; places: { name: string; amount: Cents; share: number; status: string }[]; cre: { applicable: boolean; construction: Cents; creTotal: Cents; constructionPct: number; crePct: number; constructionLimit: number; totalLimit: number; constructionStatus: string | null; totalStatus: string | null }; largestBorrowers: { name: string; amount: Cents; pct: number; limitPct: number; status: string }[]; largestDepositors: { name: string; amount: Cents; share: number; limit: number; status: string }[] };
+      const d = await spreadCalc(q, bank, to) as unknown as { purposes: { name: string; amount: Cents; share: number; status: string }[]; kinds: { name: string; amount: Cents; share: number; status: string }[]; industry: { name: string; amount: Cents; share: number; status: string }[]; places: { name: string; amount: Cents; share: number; status: string }[]; cre: { applicable: boolean; construction: Cents; creTotal: Cents; constructionPct: number; crePct: number; constructionLimit: number; totalLimit: number; constructionStatus: string | null; totalStatus: string | null }; largestBorrowers: { name: string; amount: Cents; pct: number; limitPct: number; status: string }[]; largestDepositors: { name: string; amount: Cents; share: number; limit: number; status: string }[] };
       const word = (s: string | null): string => (s === "fail" ? "Over" : s === "watch" ? "Look" : s === "pass" ? "OK" : "Not for this kind");
       const rows: (string | number)[][] = [];
       for (const x of d.purposes) rows.push(["By purpose", x.name, x.amount, `${x.share.toFixed(1)}%`, word(x.status)]);
       for (const x of d.kinds) rows.push(["By kind of borrower", x.name, x.amount, `${x.share.toFixed(1)}%`, word(x.status)]);
+      for (const x of d.industry) rows.push(["By kind of business (NAICS)", x.name, x.amount, `${x.share.toFixed(1)}% of business loans`, word(x.status)]);
       for (const x of d.places) rows.push(["By place", x.name, x.amount, `${x.share.toFixed(1)}%`, word(x.status)]);
       rows.push(["Building and land loans", "Against owners' money", d.cre.construction, `${d.cre.constructionPct.toFixed(1)}%`, word(d.cre.constructionStatus)]);
       rows.push(["All CRE loans", "Against owners' money", d.cre.creTotal, `${d.cre.crePct.toFixed(1)}%`, word(d.cre.totalStatus)]);

@@ -17,6 +17,7 @@ import { undoRecovery } from "./products/money.ts";
 import { noteChange, otherOwner, overToday } from "../limits.ts";
 import { windowReceipt } from "./cash/helpers.ts";
 import { mustKnow } from "./customers/identity.ts";
+import { naicsOk } from "../naics.ts";
 
 const UNDO = new Set(["cash-in", "cash-out", "check-in", "move"]);
 const KINDS = ["person", "business", "nonprofit", "government"] as const, taxNo = z.string().regex(/^\d{9}$/, "A tax number has nine digits.");
@@ -32,34 +33,38 @@ async function kindRules(c: Ctx, customer: string, kind: string): Promise<void> 
 export default area({ id: "accounts", commands: {
   "customer.add": def({
     title: "Add a customer", who: TELLERS, hide: maskTax,
-    input: z.strictObject({ name: text, kind: z.enum(KINDS), taxId: taxNo.optional(), born: date.optional(), address: text.optional(), phone: text.optional(), email: text.optional(), insider: z.boolean().default(false), linkedTo: id.optional() }),
+    input: z.strictObject({ name: text, kind: z.enum(KINDS), taxId: taxNo.optional(), born: date.optional(), address: text.optional(), phone: text.optional(), email: text.optional(), naics: z.string().regex(/^\d{2}$/, "A kind of business is two digits, like 44 for retail trade.").optional(), insider: z.boolean().default(false), linkedTo: id.optional() }),
     run: async (c, x) => {
+      if (x.naics && x.kind !== "business") throw new RuleError("A kind of business is only for a business customer.");
+      if (x.naics && !naicsOk(x.naics)) throw new RuleError("Choose a kind of business from the list, such as 44 for retail trade.");
       const cid = no(await nextNo(c, "customer_no"), "C", 5);
       const root = x.linkedTo ? (await one<{ root: string }>(c.q, "select coalesce(linked_to, id) root from customer where id = $1", [x.linkedTo]))?.root : null;
       if (x.linkedTo && !root) throw new RuleError(`There is no customer ${x.linkedTo}.`);
       await guard(c, { what: "customer", name: x.name, customer: cid, kind: x.kind, born: x.born ?? null, address: x.address ?? null });
-      await c.q.query("insert into customer (id, name, kind, tax_secret, tax_last4, born, address, phone, email, insider, linked_to, since) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
-        [cid, x.name, x.kind, x.taxId ? hide(x.taxId) : null, x.taxId?.slice(-4) ?? null, x.born ?? null, x.address ?? null, x.phone ?? null, x.email ?? null, x.insider, root, c.day]);
+      await c.q.query("insert into customer (id, name, kind, tax_secret, tax_last4, born, address, phone, email, naics, insider, linked_to, since) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+        [cid, x.name, x.kind, x.taxId ? hide(x.taxId) : null, x.taxId?.slice(-4) ?? null, x.born ?? null, x.address ?? null, x.phone ?? null, x.email ?? null, x.naics ?? null, x.insider, root, c.day]);
       return { customer: cid };
     },
   }),
   "customer.change": def({
     title: "Change a customer's details", who: TELLERS, hide: maskTax,
-    input: z.strictObject({ customer: id, name: text.optional(), kind: z.enum(KINDS).optional(), taxId: taxNo.optional(), born: date.nullable().optional(), address: text.nullable().optional(), phone: text.nullable().optional(), email: text.nullable().optional(), insider: z.boolean().optional(), linkedTo: id.nullable().optional() }),
+    input: z.strictObject({ customer: id, name: text.optional(), kind: z.enum(KINDS).optional(), taxId: taxNo.optional(), born: date.nullable().optional(), address: text.nullable().optional(), phone: text.nullable().optional(), email: text.nullable().optional(), naics: z.string().regex(/^\d{2}$/, "A kind of business is two digits, like 44 for retail trade.").nullable().optional(), insider: z.boolean().optional(), linkedTo: id.nullable().optional() }),
     second: async (c, x) => {
       const old = await one<{ name: string; kind: string; insider: boolean; linked_to: string | null }>(c.q, "select name, kind, insider, linked_to from customer where id = $1", [x.customer]);
       const risky = (x.name !== undefined && x.name !== old?.name) || (x.kind !== undefined && x.kind !== old?.kind) || x.taxId !== undefined || (x.insider !== undefined && x.insider !== old?.insider) || (x.linkedTo !== undefined && x.linkedTo !== old?.linked_to);
       return risky ? "A new name, kind, tax number, insider mark or family link needs a second person." : null;
     },
     run: async (c, x) => {
-      const old = await one<{ name: string; kind: string; tax_last4: string | null; born: Day | null; address: string | null; phone: string | null; email: string | null; insider: boolean; linked_to: string | null }>(c.q, "select name, kind, tax_last4, born, address, phone, email, insider, linked_to from customer where id = $1 for update", [x.customer]);
+      const old = await one<{ name: string; kind: string; tax_last4: string | null; born: Day | null; address: string | null; phone: string | null; email: string | null; naics: string | null; insider: boolean; linked_to: string | null }>(c.q, "select name, kind, tax_last4, born, address, phone, email, naics, insider, linked_to from customer where id = $1 for update", [x.customer]);
       if (!old) throw new RuleError(`There is no customer ${x.customer}.`);
+      if (x.naics && (x.kind ?? old.kind) !== "business") throw new RuleError("A kind of business is only for a business customer.");
+      if (x.naics && !naicsOk(x.naics)) throw new RuleError("Choose a kind of business from the list, such as 44 for retail trade.");
       let root: string | null | undefined = x.linkedTo === null ? null : undefined;
       if (x.linkedTo) {
         root = (await one<{ root: string }>(c.q, "select coalesce(linked_to, id) root from customer where id = $1", [x.linkedTo]))?.root;
         if (!root || root === x.customer || (await one(c.q, "select 1 from customer where linked_to = $1", [x.customer]))) throw new RuleError("Choose another customer to count together with.");
       }
-      const next = { name: x.name, kind: x.kind, born: x.born, address: x.address, phone: x.phone, email: x.email, insider: x.insider, linked_to: root };
+      const next = { name: x.name, kind: x.kind, born: x.born, address: x.address, phone: x.phone, email: x.email, naics: x.naics, insider: x.insider, linked_to: root };
       const changed = Object.entries(next).filter(([k, v]) => v !== undefined && v !== old[k as keyof typeof next]);
       if (!changed.length && !x.taxId) throw new RuleError("Nothing is different. Type the new detail.");
       if (x.name !== undefined && x.name !== old.name) await guard(c, { what: "customer", name: x.name, customer: x.customer });

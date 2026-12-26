@@ -66,7 +66,7 @@ create constraint trigger entry_adds_up after insert on entry deferrable initial
 -- Customers. A tax number is stored in secret form. Only the last four digits can be read.
 create table customer (
   id text primary key, name text not null, kind text not null check (kind in ('person','business','nonprofit','government')),
-  tax_secret text, tax_last4 text, born date, address text, phone text, email text,
+  tax_secret text, tax_last4 text, born date, address text, phone text, email text, naics text,
   insider boolean not null default false, is_owner boolean not null default false, linked_to text references customer, since date not null
 );
 create index on customer (lower(name));
