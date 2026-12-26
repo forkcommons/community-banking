@@ -46,14 +46,14 @@ test("C6: a certificate's opening paper gives the program's grace period, in Eng
   await clean(b);
 });
 
-test("F3: the return codes we added are there, with their confirmed time limits; codes we do not confirm are not", () => {
+test("F3: the return codes we added are there, with their confirmed time limits", () => {
   const find = (code: string) => RETURN_REASONS.find((r) => r.code === code);
   assert.deepEqual([find("R21")?.days, find("R21")?.count], [2, "bank"]);
   assert.deepEqual([find("R22")?.days, find("R22")?.count], [2, "bank"]);
   assert.deepEqual([find("R39")?.days, find("R39")?.count], [2, "bank"]);
   for (const code of ["R33", "R37", "R38"]) assert.deepEqual([find(code)?.days, find(code)?.count], [60, "calendar"], code);
-  // Not confirmed on the page we read, so not added yet.
-  for (const code of ["R18", "R19", "R25", "R26", "R27", "R28", "R30", "R32", "R34", "R35", "R36"]) assert.equal(find(code), undefined, code);
+  // Faults in the file go back with the next file, and staff do not choose them for one payment.
+  for (const code of ["R18", "R19", "R25", "R26", "R27", "R28", "R30", "R32", "R34", "R35", "R36"]) assert.deepEqual([find(code)?.days, find(code)?.count], [0, "file"], code);
   assert.equal(new Set(RETURN_REASONS.map((r) => r.code)).size, RETURN_REASONS.length, "no code twice");
 });
 
