@@ -127,7 +127,7 @@ function Training(): ReactNode {
     </section>
     <section><h2>Two weeks away each year, in one block</h2>
       <p className="note">Each person takes 14 days in a row, once each year. This list shows who has not booked {d.year} yet.</p>
-      <Act type="away.add" title="Book two weeks away" fields={[{ name: "staff", label: "Person", kind: "choice", options: ids }, { name: "start", label: "First day", kind: "date" }, { name: "end", label: "Last day, 13 days after the first" }]} />
+      <Act type="away.add" title="Book two weeks away" fields={[{ name: "staff", label: "Person", kind: "choice", options: ids }, { name: "start", label: "First day", kind: "date" }, { name: "end", label: "Last day, 13 days after the first", kind: "date" }]} />
       {d.awayMissing.length ? <><p className="say wait" role="status">Has not booked two weeks in {d.year}: {d.awayMissing.map((s) => s.name).join(", ")}.</p></> : <p className="yes"><b className="pass">{ICON.pass}</b> Everyone has booked two weeks.</p>}
       <Table heads={["Person", "Year", "From", "To"]} rows={d.away.map((a) => [a.staff_name, a.year, date(a.start_day), date(a.end_day)])} />
     </section>

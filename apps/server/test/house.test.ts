@@ -7,7 +7,7 @@ import type { Bank } from "../src/db.ts";
 import { sha256 } from "../src/secrets.ts";
 import { buildServer } from "../src/server.ts";
 import { incidentHours } from "../src/areas/house.ts";
-import { act, answer, bank, clean, dayOf, ok, refused } from "./helpers.ts";
+import { act, bank, clean, dayOf, ok, refused } from "./helpers.ts";
 
 let b: Bank, app: FastifyInstance;
 const STEPS = ["outside look", "all-clear sign", "alarm", "vault", "lights", "cameras"];
@@ -156,17 +156,13 @@ test("records: keep times, legal hold, two-person delete, ledger stays, paper ke
   await b.pool.query("insert into log (at, staff, what, about) values (now(), 'teller', 'looked at a customer', 'C-00001')");
   const entriesBefore = (await one<{ n: number }>(b.pool, "select count(*)::int n from entry"))!.n;
   const hold = await ok<{ hold: number }>(b, "boss", "hold.start", { why: "Court case", scope: "all" });
-  const o = await act(b, "boss", "records.purge", {});
-  assert.equal(o.status, "waiting");
-  const ruled = await answer(b, "boss2", o.key);
-  assert.equal(ruled.status, "refused");
-  assert.match(ruled.error ?? "", /legal hold/);
+  await refused(b, "boss", "records.purge", {}, /legal hold/);
   assert.equal((await one<{ name: string }>(b.pool, "select name from document where id = $1", [past]))!.name, "old.txt");
   assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from log where what = 'looked at a customer' and about = 'C-00001' and at < now() - interval '5 years'"))!.n, 1);
   await ok(b, "boss", "hold.end", { id: hold.hold });
   await assert.rejects(act(b, "teller", "records.purge", {}), /job/);
   const r = await ok<{ papers: number; logs: number }>(b, "boss", "records.purge", {});
-  assert.ok(r.papers >= 1 && r.logs >= 1);
+  assert.ok(r.papers >= 1 && r.logs >= 1, JSON.stringify(r));
   const old = await one<{ name: string; size: number; sha256: string; day: string; data: Buffer }>(b.pool, "select name, size, sha256, day, data from document where id = $1", [past]);
   assert.equal(old!.name, "deleted");
   assert.equal(old!.size, 1);
@@ -283,4 +279,26 @@ test("incident clock: 36 hours for banks, 72 for credit unions, decision, who wa
   assert.ok(row!.told_at);
   await ok(b, "boss", "incident.close", { incident: o.incident, note: "Network fixed." });
   await refused(b, "boss", "incident.close", { incident: o.incident }, /closed already/);
+});
+
+test("the building, training and supplier pages load for a person", async () => {
+  const teller = await session("teller");
+  const bld = await app.inject({ url: "/api/house/house/building", headers: { cookie: teller } });
+  assert.equal(bld.statusCode, 200);
+  const bd = bld.json();
+  assert.ok(bd.staff.some((s: { id: string }) => s.id === "teller"));
+  assert.ok(bd.places.some((p: { name: string }) => p.name === "Main office"));
+  assert.ok(bd.plans.some((p: { name: string }) => p.name === "no-computers"));
+  assert.equal(bd.windows.length, 2);
+  const tr = await app.inject({ url: "/api/house/house/training", headers: { cookie: teller } });
+  assert.equal(tr.statusCode, 200);
+  const td = tr.json();
+  assert.ok(td.courses.length >= 1);
+  assert.ok(td.awayMissing.some((s: { id: string }) => s.id === "boss"));
+  const su = await app.inject({ url: "/api/house/house/suppliers", headers: { cookie: teller } });
+  assert.equal(su.statusCode, 200);
+  const sd = su.json();
+  assert.equal(sd.suppliers.length, 2);
+  assert.ok(sd.suppliers.some((s: { soc_doc: number | null }) => s.soc_doc !== null));
+  assert.equal((await app.inject({ url: "/api/house/house/records", headers: { cookie: teller } })).statusCode, 403);
 });
