@@ -1,12 +1,13 @@
 // Quarterly reports, community lending proof, owner company reports, and moving from an old system.
 import { addDays, ruleOn } from "@cb/engine";
+import type { Day } from "@cb/engine";
 import { z } from "zod";
 import { addTask, finishTask } from "../shared.ts";
 import { BOSSES, date, def, id, longText, RuleError, text } from "../define.ts";
 import { loadRules, many, one } from "../db.ts";
 import { area } from "../registry.ts";
 import type { Tools } from "../registry.ts";
-import { buildReport, draftCsv, formFor, quarterEndOf } from "./returns/form.ts";
+import { draftCsv, formFor } from "./returns/form.ts";
 import { draftOf, makeDraft, quarterRead, signReport } from "./returns/quarter.ts";
 import { communityRead, INCOME_OPTIONS, isPlace, REVENUE_OPTIONS } from "./returns/community.ts";
 import { EVENT_KINDS, eventLabel, parentRead } from "./returns/parent.ts";
@@ -32,9 +33,9 @@ export default area({
       run: async (c, x) => makeDraft(c, x.period),
     }),
     "quarter.sign": def({
-      title: "Sign the quarterly report", who: BOSSES, input: z.strictObject({ report: z.number().int().positive() }),
+      title: "Sign the quarterly report", who: BOSSES, input: z.strictObject({ report: z.number().int().positive(), fingerprint: text }),
       second: () => "Signing a quarterly report needs a second person.",
-      run: async (c, x) => signReport(c, x.report),
+      run: async (c, x) => signReport(c, x.report, x.fingerprint),
     }),
     "community.income": def({
       title: "Set a borrower's income level", who: ["teller", "lender", "manager", "operations", "compliance"],
@@ -106,12 +107,11 @@ export default area({
     }),
   },
   reads: (t: Tools) => {
-    t.read("returns/quarter", [...BOARD], async (b, w) => {
-      const d = await t.today(b), x = await quarterRead(b.pool, b, d), latest = x.view;
-      const report = latest ? latest.report : await buildReport(b.pool, b, d, x.form, x.period);
+    t.read("returns/quarter", [...BOARD], async (b, _w, r) => {
+      const d = await t.today(b), x = await quarterRead(b.pool, b, d, r.query["period"] as Day | undefined);
       return {
-        period: x.period, form: x.form, title: x.title, versions: x.versions, report, saved: !!latest,
-        id: latest?.id ?? null, signed_by: latest?.signed_by ?? null, signed_day: latest?.signed_day ?? null, second_by: latest?.second_by ?? null, amends: latest?.amends ?? null,
+        period: x.period, form: x.form, title: x.title, preview: x.preview, lastEnded: x.lastEnded, due: x.due, unit: x.unit, periods: x.periods,
+        versions: x.versions, report: x.report, saved: x.saved, id: x.id, signed_by: x.signed_by, signed_day: x.signed_day, second_by: x.second_by, amends: x.amends, fingerprint: x.fingerprint,
         formTitle: formFor(b.cfg.kind) === "5300" ? "NCUA 5300" : "FFIEC 051"
       };
     });
@@ -123,7 +123,7 @@ export default area({
     });
     t.read("returns/community", [...SEE], async (b) => communityRead(b.pool, b, await t.today(b)));
     t.read("returns/parent", [...BOARD], async (b) => parentRead(b.pool, b, await t.today(b)));
-    t.read("returns/moving", ["operations", "manager", "admin", "auditor", "compliance"], async (b) => movingRead(b.pool, b.id, await t.today(b)));
+    t.read("returns/moving", ["operations", "manager", "admin", "auditor", "compliance"], async (b, w) => movingRead(b.pool, b.id, await t.today(b), w.role === "admin"));
   },
   practice: {
     start: async (k) => {

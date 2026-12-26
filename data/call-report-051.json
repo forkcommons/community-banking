@@ -169,16 +169,16 @@
           "code": "RCON 6631",
           "line": "RC-1 13.a.(1)",
           "name": "Deposits that pay no interest",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:depositNonInterest",
+          "why": null,
           "unit": "cents"
         },
         {
           "code": "RCON 6636",
           "line": "RC-1 13.a.(2)",
           "name": "Deposits that pay interest",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:depositInterestBearing",
+          "why": null,
           "unit": "cents"
         },
         {
@@ -729,7 +729,7 @@
           "code": "RCON 1754",
           "line": "RC-4 8 column A",
           "name": "Total bonds held to maturity, cost",
-          "how": "fn:heldToMaturity",
+          "how": "fn:bondsHeldTotal",
           "unit": "cents"
         },
         {
@@ -768,32 +768,32 @@
           "code": "RCON 1420",
           "line": "RC-6 1.b",
           "name": "Loans secured by farmland",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:rcFarmland",
+          "why": "the split is not known",
           "unit": "cents"
         },
         {
           "code": "RCON 5367",
           "line": "RC-6 1.c.(2)(a)",
           "name": "Closed home loans secured by a first lien",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:rcHomeFirst",
+          "why": "the split is not known",
           "unit": "cents"
         },
         {
           "code": "RCON 5368",
           "line": "RC-6 1.c.(2)(b)",
           "name": "Closed home loans secured by a junior lien",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:rcHomeJunior",
+          "why": "the split is not known",
           "unit": "cents"
         },
         {
           "code": "RCON 1766",
           "line": "RC-6 4",
           "name": "Commercial and industrial loans",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:rcCommercial",
+          "why": null,
           "unit": "cents"
         },
         {
@@ -818,23 +818,23 @@
           "code": "RCON K137",
           "line": "RC-6 6.c",
           "name": "Car loans",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:rcCar",
+          "why": null,
           "unit": "cents"
         },
         {
           "code": "RCON K207",
           "line": "RC-6 6.d",
           "name": "Other consumer loans",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:rcOtherConsumer",
+          "why": null,
           "unit": "cents"
         },
         {
           "code": "RCON 2122",
           "line": "RC-6 12",
           "name": "Total loans and leases",
-          "how": "fn:loansHeldForInvestment",
+          "how": "fn:loansListTotal",
           "unit": "cents"
         }
       ]
@@ -931,24 +931,24 @@
           "code": "RCON 6648",
           "line": "RC-13 M.2.b",
           "name": "Time deposits of less than $100,000",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:timeDepositsSmall",
+          "why": null,
           "unit": "cents"
         },
         {
           "code": "RCON J473",
           "line": "RC-13 M.2.c",
           "name": "Time deposits of $100,000 through $250,000",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:timeDepositsMid",
+          "why": null,
           "unit": "cents"
         },
         {
           "code": "RCON J474",
           "line": "RC-13 M.2.d",
           "name": "Time deposits of more than $250,000",
-          "how": null,
-          "why": "we do not have this",
+          "how": "fn:timeDepositsLarge",
+          "why": null,
           "unit": "cents"
         }
       ]
@@ -1422,7 +1422,7 @@
           "unit": "count"
         },
         {
-          "code": "RCON A223",
+          "code": "RCOA A223",
           "line": "RC-30 48",
           "name": "Total risk-weighted assets",
           "how": null,

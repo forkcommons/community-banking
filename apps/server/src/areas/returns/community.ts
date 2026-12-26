@@ -1,7 +1,7 @@
-// Community lending proof: made-up places, loans and deposits by place and borrower income, small business loans, services, comments and the public file.
+// Community lending proof: made-up places, loans and deposits by place and income of the place, small business loans, services, comments and the public file.
 import { readFileSync } from "node:fs";
 import { add, parts, ruleOn } from "@cb/engine";
-import type { Cents, Day, LoanState } from "@cb/engine";
+import type { Cents, Day, LoanState, Part } from "@cb/engine";
 import { loadRules, many } from "../../db.ts";
 import type { Bank, Q } from "../../db.ts";
 import { totals, trial } from "../../ledger.ts";
@@ -34,7 +34,9 @@ export async function communityRead(q: Q, bank: Bank, day: Day): Promise<object>
   const customers = await many<CustomerRow>(q, "select id, name, kind, address from customer order by id");
   const deposits = await many<{ customer: string; balance: Cents }>(q, "select d.customer, sum(-a.balance)::bigint balance from deposit d join acct a on a.id = d.id where d.status = 'open' group by d.customer");
   const loans = await many<{ id: string; customer: string; purpose: string; state: LoanState; weights: number[]; original: Cents }>(q, "select l.id, l.customer, l.purpose, l.state || jsonb_build_object('owed', l.owed) state, l.weights, (l.terms->>'principal')::bigint original from loan l where l.status = 'active' order by l.id");
+  const bought = await many<{ id: string; borrower: string; purpose: string; whole: Cents; part: Part | null; status: string }>(q, "select b.id, b.borrower, b.purpose, b.whole, b.part, b.status from bought b where b.status = 'active' and b.part is not null order by b.id");
   const settings = new Map((await many<{ customer: string; income: Income; revenue: Revenue }>(q, "select customer, income, revenue from community_income")).map((r) => [r.customer, r]));
+  const byName = new Map(customers.map((c) => [c.name.toLowerCase(), c.id]));
 
   const byCustomer = new Map<string, { deposits: Cents; loans: Cents; count: number; smallCount: number; small: Cents }>();
   for (const d of deposits) { const x = byCustomer.get(d.customer) ?? { deposits: 0, loans: 0, count: 0, smallCount: 0, small: 0 }; x.deposits += d.balance; byCustomer.set(d.customer, x); }
@@ -43,6 +45,24 @@ export async function communityRead(q: Q, bank: Bank, day: Day): Promise<object>
     x.loans += own; x.count++;
     if (l.original <= SMALL_BUSINESS_LIMIT) { x.smallCount++; x.small += own; }
     byCustomer.set(l.customer, x);
+  }
+  const unmatchedBought: { id: string; borrower: string; purpose: string; whole: Cents; own: Cents }[] = [];
+  const boughtSmall: { id: string; customer: string; kind: string; place: string; purpose: string; original: Cents; owed: Cents; revenue: Revenue }[] = [];
+  for (const b of bought) {
+    const own = b.part?.principal ?? 0, id = byName.get(b.borrower.toLowerCase()), c = id ? customers.find((x) => x.id === id) : undefined;
+    if (c?.kind === "government") continue;
+    if (!id || !c) unmatchedBought.push({ id: b.id, borrower: b.borrower, purpose: b.purpose, whole: b.whole, own });
+    else {
+      const x = byCustomer.get(id) ?? { deposits: 0, loans: 0, count: 0, smallCount: 0, small: 0 };
+      x.loans += own; x.count++;
+      if (b.whole <= SMALL_BUSINESS_LIMIT) { x.smallCount++; x.small += own; }
+      byCustomer.set(id, x);
+    }
+    const biz = !c || c.kind === "business" || c.kind === "nonprofit";
+    if (biz && b.whole <= SMALL_BUSINESS_LIMIT) {
+      const p = c ? placeOf(c.address) : OUTSIDE, set = c ? settings.get(c.id) : undefined;
+      boughtSmall.push({ id: b.id, customer: c ? c.id : b.borrower, kind: c?.kind ?? "business", place: p.name, purpose: b.purpose, original: b.whole, owed: own, revenue: set?.revenue ?? "unknown" });
+    }
   }
 
   interface Row { place: string; placeName: string; income: Income; revenue: Revenue; customers: number; deposits: Cents; loans: Cents; smallCount: number; small: Cents }
@@ -65,12 +85,14 @@ export async function communityRead(q: Q, bank: Bank, day: Day): Promise<object>
     const p = placeOf(c.address), set = settings.get(c.id);
     smallList.push({ id: l.id, customer: l.customer, kind: c.kind, place: p.name, purpose: l.purpose, original: l.original, owed: parts(l.state, l.weights)[0]?.principal ?? 0, revenue: set?.revenue ?? "unknown" });
   }
+  for (const b of boughtSmall) smallList.push(b);
   const sortRows = (m: Map<string, Row>): Row[] => [...m.values()].sort((a, b) => a.placeName.localeCompare(b.placeName) || (a.income + a.revenue).localeCompare(b.income + b.revenue));
 
   const incomeOrder: Income[] = ["low", "moderate", "middle", "upper", "unknown"], revOrder: Revenue[] = ["under250k", "250k_to_1m", "over1m", "unknown"];
   const people = sortRows(peopleMap), businesses = sortRows(bizMap).sort((a, b) => a.placeName.localeCompare(b.placeName) || revOrder.indexOf(a.revenue) - revOrder.indexOf(b.revenue));
   const byIncome = incomeOrder.map((inc) => { const rows = people.filter((r) => r.income === inc); return { income: inc, label: INCOME_WORD[inc], customers: add(rows.map((r) => r.customers)), deposits: add(rows.map((r) => r.deposits)), loans: add(rows.map((r) => r.loans)) }; }).filter((r) => r.customers > 0);
-  const byPlace = [...PLACES, OUTSIDE].map((p) => { const pr = people.filter((r) => r.place === p.id), br = businesses.filter((r) => r.place === p.id); return { place: p.id, name: p.name, income: p.income, customers: add([...pr, ...br].map((r) => r.customers)), deposits: add([...pr, ...br].map((r) => r.deposits)), loans: add([...pr, ...br].map((r) => r.loans)), smallCount: add(br.map((r) => r.smallCount)), small: add(br.map((r) => r.small)) }; });
+  const unmatchedAll = add(unmatchedBought.map((b) => b.own));
+  const byPlace = [...PLACES, OUTSIDE].map((p) => { const pr = people.filter((r) => r.place === p.id), br = businesses.filter((r) => r.place === p.id); return { place: p.id, name: p.name, income: p.income, customers: add([...pr, ...br].map((r) => r.customers)), deposits: add([...pr, ...br].map((r) => r.deposits)), loans: add([...pr, ...br].map((r) => r.loans)) + (p.id === OUTSIDE.id ? unmatchedAll : 0), smallCount: add(br.map((r) => r.smallCount)) + (p.id === OUTSIDE.id ? unmatchedBought.filter((b) => b.whole <= SMALL_BUSINESS_LIMIT).length : 0), small: add(br.map((r) => r.small)) + (p.id === OUTSIDE.id ? add(unmatchedBought.filter((b) => b.whole <= SMALL_BUSINESS_LIMIT).map((b) => b.own)) : 0) }; });
   const smallByRevenue = revOrder.map((rev) => { const xs = smallList.filter((s) => s.revenue === rev); return { revenue: rev, label: REVENUE_WORD[rev], count: xs.length, amount: add(xs.map((s) => s.owed)) }; });
 
   const services = await many(q, "select id, kind, name, place, day, note from community_service order by day desc, id desc");
@@ -87,8 +109,20 @@ export async function communityRead(q: Q, bank: Bank, day: Day): Promise<object>
   });
   const products = await many<{ name: string }>(q, "select name from product where active order by id");
   const nonGovDeposits = add(byPlace.map((p) => p.deposits)), nonGovLoans = add(byPlace.map((p) => p.loans));
-  const rules = await loadRules(q, bank.cfg.kind), smallRule = ruleOn(rules, "cra-small", bank.cfg.kind, day), largeRule = ruleOn(rules, "cra-large", bank.cfg.kind, day);
-  const size = smallRule && largeRule ? { small: Number(smallRule.value), large: Number(largeRule.value), cite: smallRule.cite, url: smallRule.url, assets: tot.assets } : null;
+  const rules = await loadRules(q, bank.cfg.kind), smallRule = ruleOn(rules, "cra-small", bank.cfg.kind, day), midRule = ruleOn(rules, "cra-intermediate", bank.cfg.kind, day);
+  const priorEnds = [`${y - 2}-12-31`, `${y - 1}-12-31`];
+  const dbEnds = await many<{ day: Day; total: Cents }>(q, "select day, coalesce(sum(case when left(gl, 1) = '1' then balance else 0 end), 0)::bigint total from day_balance where day = any($1::date[]) group by day", [priorEnds]);
+  const assetsAt = priorEnds.map((d) => dbEnds.find((r) => r.day === d)?.total ?? null);
+  let size: { small: number; intermediate: number; cite: string; url: string; assets: (Cents | null)[]; class: "small" | "intermediate" | "large" | "unknown"; note: string } | null = null;
+  if (smallRule && midRule) {
+    const S = Number(smallRule.value), M = Number(midRule.value);
+    let cls: "small" | "intermediate" | "large" | "unknown" = "unknown";
+    if (assetsAt[0] !== null && assetsAt[1] !== null) {
+      const a0 = assetsAt[0]!, a1 = assetsAt[1]!;
+      cls = a0 < S || a1 < S ? (a0 >= M && a1 >= M ? "intermediate" : "small") : "large";
+    }
+    size = { small: S, intermediate: M, cite: smallRule.cite, url: smallRule.url, assets: assetsAt, class: cls, note: "We read 12 CFR 25 and 345 at eCFR and the Federal Register on December 26, 2026. The 2023 community lending rule is enjoined, so the rule in effect on March 29, 2024 applies. The size class uses total assets at December 31 of the prior two calendar years. A proposed rule of August 12, 2026 (91 FR 52114) is not final." };
+  }
 
   const publicFile = [
     { item: "Written comments from the public for this year and the two years before", status: recent.length ? "here" : "empty", detail: `${recent.length} comments in the last three years; ${recent.filter((c) => c.answer).length} have an answer.` },

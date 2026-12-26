@@ -262,7 +262,7 @@
           "code": "013",
           "line": "page 3 5",
           "name": "Member shares of all types",
-          "how": "fn:deposits",
+          "how": "fn:cuMemberShares",
           "unit": "cents"
         },
         {
@@ -278,7 +278,7 @@
           "code": "018",
           "line": "page 3 7",
           "name": "Total shares and deposits",
-          "how": "fn:deposits",
+          "how": "fn:cuTotalSharesDeposits",
           "unit": "cents"
         },
         {
@@ -582,42 +582,41 @@
           "code": "385",
           "line": "A-1 5",
           "name": "New vehicle loans",
-          "how": null,
-          "report": "zero",
-          "why": "we do not do this",
+          "how": "fn:cuLoansNewVehicle",
+          "why": "the split is not known",
           "unit": "cents"
         },
         {
           "code": "370",
           "line": "A-1 6",
           "name": "Used vehicle loans",
-          "how": "fn:cuLoansCar",
-          "unit": "cents"
+          "how": "fn:cuLoansUsedVehicle",
+          "unit": "cents",
+          "why": "the split is not known"
         },
         {
           "code": "002",
           "line": "A-1 8",
           "name": "All other secured non-real-estate loans",
-          "how": null,
-          "report": "zero",
-          "why": "we do not do this",
+          "how": "fn:cuLoansOtherSecured",
+          "why": "the split is not known",
           "unit": "cents"
         },
         {
           "code": "703A",
           "line": "A-1 9",
           "name": "First lien loans on 1-4 family homes",
-          "how": "fn:cuLoansHome",
+          "how": "fn:cuLoansHomeFirst",
           "unit": "cents",
-          "note": "Our loan record keeps the purpose only, not what secures the loan."
+          "note": "Our loan record keeps the purpose only, not what secures the loan.",
+          "why": "the split is not known"
         },
         {
           "code": "386A",
           "line": "A-1 10",
           "name": "Junior lien loans on 1-4 family homes",
-          "how": null,
-          "report": "zero",
-          "why": "we do not do this",
+          "how": "fn:cuLoansHomeJunior",
+          "why": "the split is not known",
           "unit": "cents"
         },
         {
@@ -632,7 +631,8 @@
           "line": "A-1 12",
           "name": "Commercial loans secured by real estate",
           "how": "fn:cuLoansCommercialRealEstate",
-          "unit": "cents"
+          "unit": "cents",
+          "why": "the split is not known"
         },
         {
           "code": "400P",
@@ -645,7 +645,7 @@
           "code": "025B1",
           "line": "A-1 14",
           "name": "Total loans and leases",
-          "how": "fn:loansHeldForInvestment",
+          "how": "fn:loansListTotal",
           "unit": "cents"
         },
         {

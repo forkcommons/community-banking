@@ -1,33 +1,37 @@
 import type { ReactNode } from "react";
 import { date, full } from "../api.ts";
-import { Act, Load, Table, Tile, useApp, useBank } from "../parts.tsx";
+import { Act, Link, Load, Table, Tile, useApp, useBank } from "../parts.tsx";
 import { webArea } from "../registry.ts";
 import type { AreaPage } from "../registry.ts";
 
 interface QLine { code: string; schedule: string; line: string; name: string; how: string | null; why: string | null; unit: "cents" | "percent" | "count"; state: "filled" | "zero" | "unknown"; value: number | null; note?: string }
 interface QCheck { id: string; name: string; pass: boolean | null; text: string }
-interface QReport { form: string; title: string; source: string; period: string; day: string; schedules: { id: string; name: string }[]; lines: QLine[]; checks: QCheck[]; counts: { filled: number; zero: number; unknown: number } }
-interface QuarterData { period: string; form: string; title: string; formTitle: string; versions: { id: number; version: number; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null }[]; report: QReport; saved: boolean; id: number | null; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null }
+interface QReport { form: string; title: string; source: string; period: string; day: string; schedules: { id: string; name: string }[]; lines: QLine[]; checks: QCheck[]; unplaced?: { code: string; name: string; balance: number }[]; counts: { filled: number; zero: number; unknown: number } }
+interface QuarterData { period: string; form: string; title: string; formTitle: string; preview: boolean; lastEnded: string; due: string; unit: string; periods: { period: string; ended: boolean; saved: boolean; signed: boolean; version: number | null }[]; versions: { id: number; version: number; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null }[]; report: QReport; saved: boolean; id: number | null; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null; fingerprint: string }
 const val = (l: QLine): string => (l.state === "zero" ? "0 (we do not do this)" : l.state === "unknown" || l.value === null ? "not known" : l.unit === "cents" ? full(l.value) : l.unit === "percent" ? `${l.value}%` : l.value.toLocaleString("en-US"));
 
-function Quarter(): ReactNode {
-  const { me } = useApp(), { data: d, error } = useBank<QuarterData>("returns/quarter");
+function Quarter({ id }: { id: string }): ReactNode {
+  const { me } = useApp(), { data: d, error } = useBank<QuarterData>(`returns/quarter${id ? `?period=${encodeURIComponent(id)}` : ""}`);
   if (!d) return <Load error={error} />;
   const r = d.report, signed = d.signed_by !== null;
   return <>
-    <div className="tiles"><Tile label="Report date" value={date(d.period)} /><Tile label="Form" value={d.formTitle} /><Tile label="Lines filled" value={String(r.counts.filled)} /><Tile label="Zero because we do not do it" value={String(r.counts.zero)} /><Tile label="Not known" value={String(r.counts.unknown)} /></div>
-    <p className="note">{d.title}. {d.formTitle} has {r.lines.length} lines in this table. {d.form === "051" ? "The FFIEC form is not free to test, so the file to send is a plain CSV draft with code and value." : "The NCUA files are sent through CUOnline; this file is a plain CSV draft."}</p>
-    {!d.saved && <p className="say wait">This is a live draft from today's books. It is not saved yet. Make the draft to keep it and sign it.</p>}
+    <h2>Quarters</h2>
+    <p>{d.periods.map((p) => p.period === d.period ? <b key={p.period}>{date(p.period)}</b> : <span key={p.period}> <Link page="quarter" id={p.period}>{date(p.period)}{p.ended ? "" : " (preview)"}</Link> </span>)}</p>
+    <div className="tiles"><Tile label="Report date" value={date(d.period)} /><Tile label="Due" value={date(d.due)} /><Tile label="Form" value={d.formTitle} /><Tile label="Lines filled" value={String(r.counts.filled)} /><Tile label="Zero because we do not do it" value={String(r.counts.zero)} /><Tile label="Not known" value={String(r.counts.unknown)} /></div>
+    <p className="note">{d.title}. {d.formTitle} has {r.lines.length} lines in this table. {d.form === "051" ? "The FFIEC form is not free to test, so the file to send is a plain CSV draft with code, value and unit. Money is in whole thousands of dollars." : "The NCUA files are sent through CUOnline; this file is a plain CSV draft with code, value and unit. Money is in whole dollars."} A quarterly report is due 30 calendar days after the quarter ends.</p>
+    {d.preview && <p className="say wait">This is a preview for the quarter that is still running. It uses today's books. Nobody can sign it.</p>}
+    {!d.preview && !d.saved && <p className="say wait">This is a draft from the books at the end of {date(d.period)}. It is not saved yet. Make the draft to keep it and sign it.</p>}
     {d.saved && (signed ? <p className="say">Version {d.versions[0]?.version ?? 1} is signed by {d.signed_by} on {date(d.signed_day)}, with {d.second_by} as the second person. It cannot change. Make an amended report to change it.</p> : <p className="say wait">Version {d.versions[0]?.version ?? 1} is a saved draft. It can change until a manager signs it with a second person.</p>)}
-    <Act type="quarter.make" title={signed ? "Make an amended draft" : d.saved ? "Refresh this draft from today's books" : "Make the draft"} fields={[{ name: "period", label: "Report date (quarter end)", kind: "date", value: d.period }]} />
-    {d.saved && !signed && d.id !== null && <Act type="quarter.sign" title="Sign this report" button="Ask to sign" fixed={{ report: d.id }} fields={[]} />}
-    {d.saved && d.id !== null && <p><a href={`/api/${me.bank.id}/returns/quarter/${d.id}/draft.csv`}>Save the draft file (CSV: code, value)</a></p>}
+    {!d.preview && <Act type="quarter.make" title={signed ? "Make an amended draft" : d.saved ? "Refresh this draft from the quarter's books" : "Make the draft"} fields={[{ name: "period", label: "Report date (quarter end)", kind: "date", value: d.period }]} />}
+    {!d.preview && d.saved && !signed && d.id !== null && <Act type="quarter.sign" title="Sign this report" button="Ask to sign" fixed={{ report: d.id, fingerprint: d.fingerprint }} fields={[]} />}
+    {!d.preview && d.saved && d.id !== null && <p><a href={`/api/${me.bank.id}/returns/quarter/${d.id}/draft.csv`}>Save the draft file (CSV: code, value, unit; money in {d.unit})</a></p>}
+    {r.unplaced && r.unplaced.length > 0 && <><h2>Lines that fit nowhere (not placed)</h2><Table heads={["Line of the books", "Name", ">Balance"]} rows={r.unplaced.map((u) => [u.code, u.name || "(no name)", full(u.balance)])} /></>}
     <h2>Edit checks</h2>
     <Table heads={["Check", "Result", "What it found"]} rows={r.checks.map((c) => [c.name, c.pass === true ? "OK" : c.pass === false ? "Not OK" : "Not checked", c.text])} />
     {r.schedules.map((s, i) => <details key={s.id} open={i === 0}><summary>{s.id}: {s.name} ({r.lines.filter((l) => l.schedule === s.id).length} lines)</summary>
-      <Table heads={["Code", "Line", "Name", ">Value", "Where it comes from"]} rows={r.lines.filter((l) => l.schedule === s.id).map((l) => [l.code, l.line, <>{l.name}{l.note ? <><br /><small>{l.note}</small></> : null}</>, val(l), l.how ?? l.why ?? (l.state === "zero" ? "we do not do this" : "we do not have this")])} />
+      <Table heads={["Code", "Line", "Name", ">Value", "Where it comes from"]} rows={r.lines.filter((l) => l.schedule === s.id).map((l) => [l.code, l.line, <>{l.name}{l.note ? <><br /><small>{l.note}</small></> : null}</>, val(l), l.how ?? l.why ?? (l.state === "zero" ? "we do not do this" : "not known")])} />
     </details>)}
-    {d.versions.length > 1 && <><h2>Versions of this report</h2><Table heads={["Version", "Signed", "Second person", "Amends"]} rows={d.versions.map((v) => [v.version, v.signed_by ? `${v.signed_by}, ${date(v.signed_day)}` : "draft", v.second_by ?? "", v.amends ?? ""])} /></>}
+    {d.versions.length > 0 && <><h2>Versions of this report</h2><Table heads={["Version", "Signed", "Second person", "Amends", "File"]} rows={d.versions.map((v) => [v.version, v.signed_by ? `${v.signed_by}, ${date(v.signed_day)}` : "draft", v.second_by ?? "", v.amends ?? "", <a key={v.id} href={`/api/${me.bank.id}/returns/quarter/${v.id}/draft.csv`}>Save the CSV file (money in {d.unit})</a>])} /></>}
     <p className="note">Where a code came from: {r.source}</p>
   </>;
 }
@@ -41,7 +45,7 @@ interface CommunityData {
   byPlace: { place: string; name: string; income: string; customers: number; deposits: number; loans: number; smallCount: number; small: number }[];
   small: { count: number; amount: number; limit: number; byRevenue: { revenue: string; label: string; count: number; amount: number }[]; rows: { id: string; customer: string; kind: string; place: string; purpose: string; original: number; owed: number; revenue: string }[] };
   totals: { assets: number; deposits: number; loans: number; govDeposits: number; loanToDeposit: number | null };
-  size: { small: number; large: number; cite: string; url: string; assets: number } | null;
+  size: { small: number; intermediate: number; cite: string; url: string; assets: (number | null)[]; class: "small" | "intermediate" | "large" | "unknown"; note: string } | null;
   services: { id: number; kind: string; name: string; place: string; day: string; note: string | null }[];
   comments: { id: number; day: string; who: string; text: string; about: string | null; answer: string | null; answered: string | null }[];
   publicFile: { item: string; status: string; detail: string }[];
@@ -53,15 +57,16 @@ function Community(): ReactNode {
   const { data: d, error } = useBank<CommunityData>("returns/community");
   if (!d) return <Load error={error} />;
   const places = d.places.map((p) => [p.id, p.name] as [string, string]);
-  const sizeText = d.size ? (d.size.assets < d.size.small ? `Small bank: assets below ${full(d.size.small)}` : d.size.assets < d.size.large ? `Intermediate bank: assets at or above ${full(d.size.small)} and below ${full(d.size.large)}` : `Large bank: assets at or above ${full(d.size.large)}`) : "Size class not known";
+  const sizeText = d.size ? (d.size.class === "small" ? `Small bank: assets below ${full(d.size.small)} on at least one of the two prior December 31 dates` : d.size.class === "intermediate" ? `Intermediate small bank: assets at least ${full(d.size.intermediate)} on both prior December 31 dates and below ${full(d.size.small)} on one` : d.size.class === "large" ? `Large bank: assets at or above ${full(d.size.small)} on both prior December 31 dates` : "Size class not known: we do not have both prior December 31 balance sheets") : "Size class not known";
   return <>
     <div className="tiles"><Tile label="Deposits from people and businesses" value={full(d.totals.deposits)} note={`Government deposits left out: ${full(d.totals.govDeposits)}`} /><Tile label="Loans in the area" value={full(d.totals.loans)} /><Tile label="Loans divided by deposits" value={d.totals.loanToDeposit === null ? "Not known" : `${d.totals.loanToDeposit}%`} /><Tile label="Small business loans" value={`${d.small.count}`} note={`${full(d.small.amount)} owed, up to ${full(d.small.limit)} when made`} /></div>
     <p>{sizeText}.{d.size && <> <a href={d.size.url} target="_blank" rel="noopener noreferrer">{d.size.cite}</a></>}</p>
+    {d.size && <p className="note">{d.size.note}</p>}
     <h2>Our made-up map</h2><p className="note">{d.area}. {d.rule}</p>
     <Table heads={["Place", "Income level"]} rows={d.places.map((p) => [p.name, p.incomeLabel])} />
-    <h2>People: loans and deposits by place and income of the borrower</h2>
-    <Table heads={["Place", "Borrower income", ">People", ">Deposits", ">Loans"]} rows={d.people.map((r) => [r.placeName, r.income, r.customers, full(r.deposits), full(r.loans)])} />
-    <h3>All people by income level</h3><Table heads={["Borrower income", ">People", ">Deposits", ">Loans"]} rows={d.byIncome.map((r) => [r.label, r.customers, full(r.deposits), full(r.loans)])} />
+    <h2>People: loans and deposits by place and income of the place</h2>
+    <Table heads={["Place", "Income of the place", ">People", ">Deposits", ">Loans"]} rows={d.people.map((r) => [r.placeName, r.income, r.customers, full(r.deposits), full(r.loans)])} />
+    <h3>All people by income of the place</h3><Table heads={["Income of the place", ">People", ">Deposits", ">Loans"]} rows={d.byIncome.map((r) => [r.label, r.customers, full(r.deposits), full(r.loans)])} />
     <h2>Businesses: loans and deposits by place and revenue size</h2>
     <Table heads={["Place", "Revenue band", ">Businesses", ">Deposits", ">Loans", ">Small business loans", ">Small amount"]} rows={d.businesses.map((r) => [r.placeName, r.revenue, r.customers, full(r.deposits), full(r.loans), r.smallCount, full(r.small)])} />
     <h2>All loans and deposits by place</h2>
@@ -159,7 +164,7 @@ const pages: AreaPage[] = [
   { id: "quarter", group: "Reports and board", name: "Quarterly report", asks: "What must we send to the government this quarter, and does it add up?", who: ["manager", "operations", "compliance", "auditor", "board"], kinds: ["bank", "npo", "cu"], view: Quarter,
     explain: (kind) => ({ what: kind === "cu" ? "The NCUA 5300 Call Report lines, filled from our books." : "The FFIEC 051 Call Report lines, filled from our books.", why: "A quarterly report must be right and must be signed. A second person checks it. Once signed it cannot change; a correction is an amended report.", go: "Make the draft. Read the edit checks. Enter as a manager and ask to sign. Then change to the second manager and say yes.", words: [["Call Report", "The main report on a bank's money that goes to the government four times a year."], ["MDRM code", "The short code that the government gives to one line of the form."], ["Amended report", "A new version that replaces a signed report."]] }) },
   { id: "community", group: "Reports and board", name: "Lending in our community", asks: "Where do we lend and take deposits, and who does it help?", who: ["teller", "lender", "manager", "operations", "compliance", "auditor"], kinds: ["bank", "npo"], view: Community,
-    explain: () => ({ what: "A made-up map of places with income levels, our loans and deposits by place and borrower income, small business loans, services, comments and the public file.", why: "The community lending rule (CRA) asks a bank to show that it helps the whole community. A small bank is judged on its loan-to-deposit ratio, where its loans are and who gets them.", go: "Look at the table of people by place and income. Add a service, or answer the open comment. Set a business revenue band.", words: [["CRA", "The Community Reinvestment Act. It asks banks to meet the credit needs of the whole community."], ["Assessment area", "The places that the bank serves and that the government reviews."], ["Public file", "Papers about community lending that a bank must show to anyone who asks."]] }) },
+    explain: () => ({ what: "A made-up map of places with income levels, our loans and deposits by place and income of the place, small business loans, services, comments and the public file.", why: "The community lending rule (CRA) asks a bank to show that it helps the whole community. A small bank is judged on its loan-to-deposit ratio, where its loans are and who gets them.", go: "Look at the table of people by place and income. Add a service, or answer the open comment. Set a business revenue band.", words: [["CRA", "The Community Reinvestment Act. It asks banks to meet the credit needs of the whole community."], ["Assessment area", "The places that the bank serves and that the government reviews."], ["Public file", "Papers about community lending that a bank must show to anyone who asks."]] }) },
   { id: "parent", group: "Reports and board", name: "Reports of the owner company", asks: "What must the company that owns this bank tell the Federal Reserve?", who: ["manager", "operations", "compliance", "auditor", "board"], kinds: ["bank", "npo"], view: Parent,
     explain: () => ({ what: "The Federal Reserve forms for the company that owns a bank: FR Y-6, FR Y-9SP and FR Y-10, with the numbers we have and the day each one is due.", why: "The owner company reports on its own money and on changes in its structure. Some changes need a report within 30 days.", go: "Read the three forms. Record a change in the owner company and see its 30-day clock. Mark the open FR Y-10 as sent.", words: [["Holding company", "A company that owns a bank. Bankers call it a bank holding company."], ["FR Y-9SP", "A short money report that a small holding company sends twice a year."], ["FR Y-10", "The report of a change in the company's structure."]] }) },
   { id: "moving", group: "House", name: "Moving from an old system", asks: "Can we bring our old system's files in, and do the numbers match day by day?", who: ["operations", "manager", "admin", "auditor", "compliance"], view: Moving,
