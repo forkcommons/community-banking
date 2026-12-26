@@ -246,7 +246,7 @@ test("flood rules hold for every line with a building, a person's overdraft line
   try {
     const shop = await customer(b, "Flood Works", "business"), acct = await open(b, shop, "checking", 100_000);
     const L = await ask(b, shop, { kind: "business", limit: 1_000_000, rate: "8", months: 12 });
-    await ok(b, "lender", "col.add", { loan: L, ...house(FLOOD), insured: 0 });
+    await ok(b, "lender", "col.add", { loan: L, ...house(FLOOD), insured: 100 });
     await ok(b, "boss", "line.decide", { line: L, yes: true });
     await refused(b, "teller", "line.draw", { line: L, amount: 100_000, to: acct }, /flood/);
     await refused(b, "lender", "line.limit", { line: L, limit: 1_500_000 }, /flood/);
