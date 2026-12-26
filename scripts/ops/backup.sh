@@ -13,11 +13,16 @@ failed=()
 # One database that fails never stops the others. The exit code and the last line say which failed.
 for db in ${CB_BACKUP_DBS:-cb_bank cb_cu cb_npo cb_city}; do
   f="$db-$stamp.dump.gpg"
-  if pg_dump -Fc -d "$db" | gpg --batch --yes --pinentry-mode loopback --passphrase-file "$CB_BACKUP_KEY_FILE" --symmetric --cipher-algo AES256 -o "$dir/$f.part" \
-    && mv "$dir/$f.part" "$dir/$f" && (cd "$dir" && sha256sum "$f" > "$f.sha256"); then
+  tmp="$dir/$f.part"
+  rm -f "$tmp"
+  # Write a temporary file, check that it opens as a database dump, then give it its real name.
+  if pg_dump -Fc -d "$db" | gpg --batch --yes --pinentry-mode loopback --passphrase-file "$CB_BACKUP_KEY_FILE" --symmetric --cipher-algo AES256 -o "$tmp" \
+    && gpg --batch --quiet --pinentry-mode loopback --passphrase-file "$CB_BACKUP_KEY_FILE" --decrypt "$tmp" | pg_restore --list >/dev/null \
+    && mv "$tmp" "$dir/$f" && (cd "$dir" && sha256sum "$f" > "$f.sha256"); then
     echo "$dir/$f"
     if [ -n "${CB_COPY_TO:-}" ]; then bash "$(dirname "$0")/copy.sh" "$dir/$f" || failed+=("$db (the copy to the second machine)"); fi
   else
+    rm -f "$tmp"
     failed+=("$db")
   fi
 done

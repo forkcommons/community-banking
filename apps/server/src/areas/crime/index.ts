@@ -1117,7 +1117,7 @@ export default area({
           await k.act("demo-compliance", "fraud.note", { fraud: fid, note: "Called the customer. The check did not clear." });
           await k.act("demo-compliance", "fraud.hold", { fraud: fid, mode: "amount", amount: 120_000, until: addDays(k.day, 7), why: "Hold while we look into the check" });
           await k.act("demo-compliance", "fraud.loss", { fraud: fid, amount: 100_000, payTo: cashAcct });
-          await k.act("demo-compliance", "fraud.recover", { fraud: fid, amount: 40_000, from: "cash" });
+          await k.act("demo-compliance", "fraud.recover", { fraud: fid, amount: 40_000, from: cashAcct });
           await k.act("demo-compliance", "fraud.close", { fraud: fid, outcome: "The customer was made whole for the part not recovered." });
         }
       }

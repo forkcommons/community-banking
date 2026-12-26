@@ -13,6 +13,7 @@ import { unclear } from "../unclear.ts";
 import { canDeposit, publicMoneyOk, usd } from "../work.ts";
 import { fingerprint, hide, show } from "../secrets.ts";
 import { accountNumber, activeHolds, approver, branchOf, countOf, countsInput, last4Of, setting, totalOf, windowReceipt } from "./cash/helpers.ts";
+import { takeFee } from "../fees.ts";
 import practice from "./cash/practice.ts";
 
 const VIEWERS: Role[] = ["teller", "lender", "manager", "operations", "compliance", "auditor"];
@@ -600,17 +601,15 @@ export default area({
         if (b.status !== "rented") throw new RuleError(`Box ${x.box} is not rented.`);
         const d = await getDeposit(c, x.from);
         const late = b.rent_through !== null && c.day > b.rent_through;
-        const fee = late ? await setting(c, "box_late_fee", 2000) : 0;
-        const total = b.rent + fee;
-        mustHave(d, total);
-        const lines: [string, Cents][] = [[d.id, total], [GL.inRent, -b.rent]];
-        if (fee > 0) lines.push([GL.inFees, -fee]);
-        const entry = await post(c, { kind: "box-rent", memo: `Safe box ${x.box} rent${late ? " and late fee" : ""}`, customer: d.customer }, lines);
+        const want = late ? await setting(c, "box_late_fee", 2000) : 0;
+        mustHave(d, b.rent + want);
+        const entry = await post(c, { kind: "box-rent", memo: `Safe box ${x.box} rent${late ? " and late fee" : ""}`, customer: d.customer }, [[d.id, b.rent], [GL.inRent, -b.rent]]);
+        const fee = want > 0 ? await takeFee(c, d.id, "box", `Safe box ${x.box} late fee`, want) : 0;
         const base = b.rent_through && b.rent_through > c.day ? b.rent_through : c.day;
         const through = addMonths(base, 12);
         await c.q.query("update box set rent_through = $2 where id = $1", [x.box, through]);
         await c.q.query("insert into box_payment (box, day, amount, late_fee, deposit, staff, entry) values ($1,$2,$3,$4,$5,$6,$7)", [x.box, c.day, b.rent, fee, d.id, c.staff, entry]);
-        return { box: x.box, paid: total, lateFee: fee, late, through, entry };
+        return { box: x.box, paid: b.rent + fee, lateFee: fee, late, through, entry };
       },
     }),
     "box.drill": def({

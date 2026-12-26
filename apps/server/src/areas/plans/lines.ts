@@ -1,6 +1,6 @@
 // Credit lines: borrow, pay back, borrow again, with a bill each month.
-import { add, addDays, addMonths, advanceLine, applyLine, dayOfMonth, GL, lineDaysLate, lineFree, lineInterest, linePayoff, linePosting, movedRate, openLine, replayLine, RuleError, ruleOn, usd as money } from "@cb/engine";
-import type { Cents, Day, LineEvent, LineState, LineTerms, Posting } from "@cb/engine";
+import { add, addDays, addMonths, advanceLine, applyLine, apply, dayOfMonth, GL, lineDaysLate, lineFree, lineInterest, linePayoff, linePosting, movedRate, openLine, payoff, replayLine, RuleError, ruleOn, usd as money } from "@cb/engine";
+import type { Cents, Day, LineEvent, LineState, LineTerms, LoanEvent, Posting } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, def, from, id, LENDERS, money as amountIn, rate, TELLERS, text } from "../../define.ts";
 import type { Commands } from "../../define.ts";
@@ -8,10 +8,11 @@ import { loadRules, many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
 import { available, cashOf, getDeposit, post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
-import { mustPass, testLoan } from "../../loans.ts";
+import { activeLoan, addEvent, moveLoan, mustPass, testLoan } from "../../loans.ts";
 import { addLetter, blockOn } from "../../shared.ts";
-import { isMember, no, source } from "../../work.ts";
+import { isMember, no, payLoan, source } from "../../work.ts";
 import { latestValue } from "./rates.ts";
+import { creditLine } from "../products/moves.ts";
 
 export interface LineRow { id: string; customer: string; borrower: string; person: boolean; kind: "business" | "home" | "overdraft"; purpose: string; status: string; terms: LineTerms; state: LineState | null; idx: string | null; margin: string | null; max_rate: string | null; deposit: string | null; asked_by: string | null; asked: Day; checks: unknown }
 export const LINE = "select l.*, c.name borrower, c.kind = 'person' person from credit_line l join customer c on c.id = l.customer";
@@ -55,6 +56,35 @@ export async function coverFromLine(c: Ctx, deposit: string | { id: string }, am
   await move(c, l, { type: "draw", day: l.state.day, amount: gap }, acct, { kind: "line-out", memo: `Overdraft line ${l.id} filled the account` });
   return gap;
 }
+
+/** Extra money above the sweep target pays down the business credit line or loan that the sweep names. */
+creditLine.pay = async (c: Ctx, deposit, amount: Cents): Promise<Cents> => {
+  const s = await one<{ other: string }>(c.q, "select other from sweep where deposit = $1", [deposit.id]);
+  if (!s) return 0;
+  const l = await one<LineRow>(c.q, `${LINE} where l.id = $1 for update of l`, [s.other]);
+  if (l) {
+    if (l.kind !== "business" || l.customer !== deposit.customer || l.status !== "open" || !l.state) return 0;
+    if (await blockOn(c, deposit.id, "out")) return 0;
+    const pay = Math.min(amount, linePayoff(l.state));
+    if (pay <= 0) return 0;
+    await move(c, l, { type: "pay", day: l.state.day, amount: pay }, deposit.id, { kind: "sweep", memo: `Extra money of ${deposit.id} paid credit line ${l.id}` });
+    return pay;
+  }
+  const loan = await one<{ id: string; customer: string; status: string }>(c.q, "select id, customer, status from loan where id = $1", [s.other]);
+  if (loan) {
+    if (loan.customer !== deposit.customer || loan.status !== "active") return 0;
+    if (await blockOn(c, deposit.id, "out")) return 0;
+    const st = await activeLoan(c, loan.id);
+    const pay = Math.min(amount, payoff(st.state));
+    if (pay <= 0) return 0;
+    // Night work on loans has already moved the loan to the next day, so the pay event is on that day.
+    const e: LoanEvent = { type: "pay", day: st.state.day, amount: pay };
+    const entry = await moveLoan(c, st, apply(st.state, st.terms, e), deposit.id, { kind: "loan-pay", memo: `Extra money of ${deposit.id} paid loan ${loan.id}, loan ${loan.id}` });
+    await addEvent(c, st.id, e, deposit.id, entry);
+    return pay;
+  }
+  return 0;
+};
 
 export interface Statement { line: string; from: Day; closed: Day; previous: Cents; items: { day: Day; what: string; amount: Cents }[]; interest: Cents; fees: Cents; balance: Cents; average: Cents; rates: string[]; due: Day | null; minimum: Cents; lateFee: Cents }
 /** The statement of one month, worked out again from the events. 12 CFR 1026.7 lists what a person must see. */

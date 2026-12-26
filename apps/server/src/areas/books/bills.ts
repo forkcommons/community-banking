@@ -9,6 +9,7 @@ import type { Commands } from "../../define.ts";
 import { post, taxHeld } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { hide, show } from "../../secrets.ts";
+import { guard } from "../../registry.ts";
 import { code, dept } from "./lines.ts";
 
 const no = async (c: Ctx, seq: string, p: string): Promise<string> => `${p}-${String((await one<{ n: number }>(c.q, "select nextval($1::regclass) n", [seq]))!.n).padStart(4, "0")}`;
@@ -30,6 +31,7 @@ export const billCommands: Commands = {
     title: "Add a vendor", who: OFFICE, hide: masked, input: z.strictObject({ name: text, ...bankDetails }),
     run: async (c, x) => {
       checked(x.routing);
+      await guard(c, { what: "payee", name: x.name, amount: 0, kind: "vendor", customer: null });
       const v = await no(c, "vendor_no", "V"), request = await no(c, "vendor_req_no", "VR");
       await c.q.query("insert into vendor (id, name, routing, account_secret, account_last4, asked_by, req) values ($1,$2,$3,$4,$5,$6,$7)", [v, x.name, x.routing, hide(x.account), x.account.slice(-4), c.staff, request]);
       return { vendor: v, request };
@@ -61,9 +63,11 @@ export const billCommands: Commands = {
   "bill.add": def({
     title: "Enter a bill", who: OFFICE, input: z.strictObject({ vendor: ref("V"), number: text, amount: money, line: code, due: date, dept: dept.optional(), months: z.number().int().min(1).max(60).default(1) }), second: () => "A bill needs a second person.",
     run: async (c, x) => {
-      if (!(await one(c.q, "select 1 from vendor where id = $1 and ok", [x.vendor]))) throw new RuleError("That vendor is not approved yet.");
+      const vendor = await one<{ name: string }>(c.q, "select name from vendor where id = $1 and ok", [x.vendor]);
+      if (!vendor) throw new RuleError("That vendor is not approved yet.");
       if (!(await one(c.q, "select 1 from gl where code = $1 and grp = 'cost' and active and code <> $2", [x.line, GL.coTax]))) throw new RuleError("A bill goes to a line of costs.");
       if (await one(c.q, "select 1 from bill where vendor = $1 and lower(number) = lower($2)", [x.vendor, x.number])) throw new RuleError(`This vendor's bill ${x.number} is in the books already.`);
+      await guard(c, { what: "payee", name: vendor.name, amount: x.amount, kind: "bill", customer: null });
       const b = await no(c, "bill_no", "I");
       await c.q.query("insert into bill (id, vendor, number, day, due, amount, line, dept, months) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)", [b, x.vendor, x.number, c.day, x.due, x.amount, x.line, x.dept ?? null, x.months]);
       // A cost for more than one month is paid ahead first, and becomes a cost month by month.
@@ -75,9 +79,10 @@ export const billCommands: Commands = {
   "bill.pay": def({
     title: "Pay a bill", who: OFFICE, input: z.strictObject({ bill: ref("I"), how: z.enum(["transfer", "check"]) }), second: () => "Paying a bill needs a second person.",
     run: async (c, x) => {
-      const b = await one<{ amount: Cents; number: string; paid: Day | null }>(c.q, "select amount, number, paid from bill where id = $1 for update", [x.bill]);
+      const b = await one<{ amount: Cents; number: string; paid: Day | null; vendor: string }>(c.q, "select b.amount, b.number, b.paid, v.name vendor from bill b join vendor v on v.id = b.vendor where b.id = $1 for update of b", [x.bill]);
       if (!b) throw new RuleError(`There is no bill ${x.bill}.`);
       if (b.paid) throw new RuleError("This bill was paid already.");
+      await guard(c, { what: "payee", name: b.vendor, amount: b.amount, kind: "bill-pay", customer: null });
       await c.q.query("update bill set paid = $2, how = $3 where id = $1", [x.bill, c.day, x.how]);
       await post(c, { kind: "bill-pay", memo: `Paid bill ${b.number} by ${x.how} (pretend)` }, [[GL.bills, b.amount], [x.how === "check" ? GL.billChecks : GL.fed, -b.amount]]);
       return { bill: x.bill };

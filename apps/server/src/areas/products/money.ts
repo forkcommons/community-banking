@@ -3,7 +3,7 @@ import { addDays, daysBetween, GL, monthStart, RuleError, usd } from "@cb/engine
 import type { Cents, Day } from "@cb/engine";
 import { z } from "zod";
 import { def, from, id, money, TELLERS, text } from "../../define.ts";
-import { getDeposit, post } from "../../ledger.ts";
+import { available, getDeposit, post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { many, one } from "../../db.ts";
 import { addLetter, finishTask } from "../../shared.ts";
@@ -11,6 +11,7 @@ import { source } from "../../work.ts";
 import { feeNow, overdraftFee, takeFee } from "../../fees.ts";
 import type { FeeRow } from "../../fees.ts";
 import { depositRow, plainAccount, touch } from "./common.ts";
+import { coverFromLine } from "../plans/lines.ts";
 
 /** One person can give back this much in one day. More needs a second person. */
 export const GIVE_BACK_ALONE: Cents = 5_000;
@@ -114,10 +115,11 @@ export const commands = {
       const o = await one<{ id: number; file: number; n: number; deposit: string; company: string; what: string; amount: Cents; state: string }>(c.q, "select * from ach_decision where id = $1 for update", [x.item]);
       if (!o) throw new RuleError(`There is no payment ${x.item} in the list.`);
       if (o.state !== "waiting") throw new RuleError("This payment does not wait for an answer.");
-      const d = await depositRow(c.q, o.deposit);
+      let d = await depositRow(c.q, o.deposit);
       if (x.pay) {
         if (!d || d.status !== "open") throw new RuleError("The account is closed. Send the payment back instead.");
         if (d.type === "certificate") throw new RuleError("A payment cannot be paid from a certificate account. Send it back instead.");
+        if (available(d) < o.amount && (await coverFromLine(c, d.id, o.amount))) d = (await depositRow(c.q, o.deposit))!;
         const entry = await post(c, { kind: "transfer-debit", memo: `${o.company}: ${o.what}`, customer: d.customer }, [[d.id, o.amount], [GL.fed, -o.amount]]);
         const fee = await overdraftFee(c, d.id, `${o.company}: ${o.what}`);
         await c.q.query("update ach_item set result = 'posted', entry = $3 where file = $1 and n = $2", [o.file, o.n, entry]);
@@ -125,7 +127,7 @@ export const commands = {
         await finishTask(c, "products", `ach-${o.id}`);
         return { item: o.id, state: "paid", entry, fee };
       }
-      const fee = await takeFee(c, o.deposit, "returned", `${o.company}: ${o.what}`);
+      const fee = await takeFee(c, o.deposit, "returned", `${o.company}: ${o.what} (item ${o.file}-${o.n})`);
       await goBack(c, o.file, o.n);
       await c.q.query("update ach_decision set state = 'returned', reason = $2, fee = $3, decided_by = $4, decided = $5 where id = $1", [o.id, x.why ?? "Not enough money", fee, c.staff, c.day]);
       await finishTask(c, "products", `ach-${o.id}`);
@@ -142,7 +144,7 @@ async function goBack(c: Ctx, file: number, n: number): Promise<void> {
 /** An incoming payment with no answer by the close goes back to the other bank. Runs before the return file is written. */
 export async function closeDecisions(c: Ctx): Promise<void> {
   for (const o of await many<{ id: number; file: number; n: number; deposit: string; company: string; what: string }>(c.q, "select * from ach_decision where state = 'waiting' order by id for update")) {
-    const fee = await takeFee(c, o.deposit, "returned", `${o.company}: ${o.what}`);
+    const fee = await takeFee(c, o.deposit, "returned", `${o.company}: ${o.what} (item ${o.file}-${o.n})`);
     await goBack(c, o.file, o.n);
     await c.q.query("update ach_decision set state = 'returned', reason = 'No answer by the close', fee = $2 where id = $1", [o.id, fee]);
     await finishTask(c, "products", `ach-${o.id}`);

@@ -11,6 +11,7 @@ import { addBlock, addLetter, blockOn, liftBlock } from "../../shared.ts";
 import { notePaid } from "../../close.ts";
 import { hide, show } from "../../secrets.ts";
 import { depositRow, ruleNumber } from "./common.ts";
+import { guard } from "../../registry.ts";
 
 /** The bank marks an account after this many months. This is the bank's own choice, not a law. */
 export const SLEEP_MONTHS = 12;
@@ -190,6 +191,7 @@ export const commands = {
       const ready_ = await many<{ deposit: string; amount: Cents }>(c.q, "select deposit, amount from unclaimed_item where report = $1 and moved is not null and paid is null order by deposit", [x.report]);
       const sum = ready_.reduce((t, i) => t + i.amount, 0);
       if (!sum) throw new RuleError("No money of this report is ready to pay yet.");
+      await guard(c, { what: "payee", name: "State Treasurer", amount: sum, kind: "unclaimed-pay", customer: null });
       await post(c, { kind: "unclaimed-pay", memo: `Unclaimed property report ${x.report} paid to the State Treasurer` }, [[GL.toState, sum], [GL.fed, -sum]]);
       await c.q.query("update unclaimed_item set paid = $2 where report = $1 and moved is not null and paid is null", [x.report, c.day]);
       const left = await one<{ n: number }>(c.q, "select count(*) n from unclaimed_item where report = $1 and paid is null", [x.report]);

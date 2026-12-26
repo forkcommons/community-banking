@@ -12,6 +12,7 @@ import { writeBankCheck } from "../cash/helpers.ts";
 import { addBlock, addDocument, addLetter, addTask, finishTask, liftBlock } from "../../shared.ts";
 import { nextNo, no } from "../../work.ts";
 import { accountsOf, by, customerOf, isDead, noOtherStop } from "./common.ts";
+import { guard } from "../../registry.ts";
 
 const BAD_NAME = /\.(hta|htm|html|xhtml|svg|js|mjs|exe|bat|cmd|com|scr|pif|vbs|vbe|jse|wsf|wsh|ps1|msi|jar|cpl|reg|lnk)$/i;
 const isText = (b: Buffer): boolean => { if (b.includes(0)) return false; try { new TextDecoder("utf-8", { fatal: true }).decode(b); return true; } catch { return false; } };
@@ -198,17 +199,18 @@ export const peopleCommands = {
       if (full.held > 0) throw new RuleError("Some money is still on hold.");
       const interest = Math.max(0, toCents(dec(full.accrued))), total = full.balance + interest;
       if (total <= 0) throw new RuleError("There is no money to pay.");
+      const parts: Cents[] = split(total, to.map(() => 1));
+      for (const [i, p] of to.entries()) await guard(c, { what: "payee", name: p.name, amount: parts[i]!, kind: "death-pay", customer: d.customer });
       await endDeathBlock(c, x.deposit, "Paid to the beneficiaries");
       await noOtherStop(c, x.deposit);
       // A death is no early end of a certificate, so there is no penalty. Each beneficiary gets a bank check.
       const entry = await post(c, { kind: "close", memo: `Account ${x.deposit} paid to the beneficiaries`, customer: d.customer, forced: true }, [[x.deposit, full.balance], [GL.depositInterest, interest], [GL.bankChecks, -total]]);
       await c.q.query("update deposit set status = 'closed', closed = $2, accrued = 0 where id = $1", [x.deposit, c.day]);
       await notePaid(c, [x.deposit], [interest]);
-      const parts: Cents[] = split(total, to.map(() => 1));
       for (const [i, p] of to.entries()) {
         const check = parts[i]! > 0 ? await writeBankCheck(c, { amount: parts[i]!, payee: p.name, entry, about: `death-${d.customer}`, customer: d.customer }) : null;
         await c.q.query("insert into cust_payout values ($1,$2,$3,$4)", [x.deposit, p.id, parts[i], c.day]);
-        await addLetter(c, { customer: p.id, about: x.deposit, kind: "beneficiary", title: "Your part of an account", body: [`Dear ${p.name},`, `You were named to get money from account ${x.deposit} after its owner died. Your part is ${usd(parts[i]!)}. Bank check ${check} for this amount is enclosed. The check is pretend.`] });
+        await addLetter(c, { customer: p.id, about: x.deposit, kind: "beneficiary", title: "Your part of an account", body: [`Dear ${p.name},`, `You were named to get money from account ${x.deposit} after its owner died. Your part is ${usd(parts[i]!)}.${check ? ` Bank check ${check} for this amount is enclosed. The check is pretend.` : " There is no check for an amount of zero."}`] });
       }
       await done(c, d.customer);
       return { entry, paid: total };

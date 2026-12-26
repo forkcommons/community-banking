@@ -120,8 +120,11 @@ export class Practice {
   private kit(b: Bank, day: Day): PracticeKit {
     return { b, day, dice: this.dice.get(b.id)!, act: (who, type, input, must = true) => this.act(b, who, type, input, must), ask: async (who, type, input) => { await this.ask(b, who, type, input); } };
   }
-  /** Runs one kind of practice work in all areas. */
-  async areas(b: Bank, day: Day, when: "start" | "open" | "day" | "end"): Promise<void> { for (const a of AREAS) await a.practice?.[when]?.(this.kit(b, day)); }
+  /** Runs one kind of practice work in all areas. On a day, the cash area runs last so that drawers stay open for the other areas. */
+  async areas(b: Bank, day: Day, when: "start" | "open" | "day" | "end"): Promise<void> {
+    const list = when === "day" ? [...AREAS].sort((x, y) => (x.id === "cash" ? 1 : y.id === "cash" ? -1 : 0)) : AREAS;
+    for (const a of list) await a.practice?.[when]?.(this.kit(b, day));
+  }
 
   /** One day at one institution, before the day closes. */
   async day(b: Bank, day: Day): Promise<void> {

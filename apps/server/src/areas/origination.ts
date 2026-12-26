@@ -17,6 +17,7 @@ import { BREACH, isHome, PAPERS, REASONS, specificDays, USES } from "./originati
 import { counterLetter, disclosure, truthPaper } from "./origination/papers.ts";
 import { fairReads, hmdaReport } from "./origination/views.ts";
 import { practice } from "./origination/practice.ts";
+import { writeBankCheck } from "./cash/helpers.ts";
 
 const cents = z.number().int().min(0).max(100_000_000_000), reasons = z.array(z.string().max(40)).min(1).max(4);
 const PAPER_KINDS = ["loan-estimate", "closing-disclosure", "right-to-cancel", "truth-in-lending", "note", "no-letter", "counteroffer", "incomplete", "flood-notice", "release", "flood-short", "flood-forced"];
@@ -247,7 +248,8 @@ export default area({
         await c.q.query("insert into app_file (loan, asked, service_from, service_refunds) values ($1,$2,$3,$4) on conflict (loan) do update set service_from = $3, service_refunds = $4, military = true", [l.id, l.asked, from, JSON.stringify(refunds)]);
         if (back > 0) {
           const d = await one<{ id: string }>(c.q, "select d.id from deposit d join product p on p.id = d.product where d.customer = $1 and d.status = 'open' and p.type <> 'certificate' order by (d.id = $2) desc, d.id limit 1", [l.customer, l.autopay]);
-          await post(c, { kind: "refund", memo: `Interest above ${cap}% given back, loan ${l.id}`, customer: l.customer, forced: true }, [[GL.inLoans, back], [d?.id ?? GL.bankChecks, -back]]);
+          const entry = await post(c, { kind: "refund", memo: `Interest above ${cap}% given back, loan ${l.id}`, customer: l.customer, forced: true }, [[GL.inLoans, back], [d?.id ?? GL.bankChecks, -back]]);
+          if (!d) await writeBankCheck(c, { amount: back, payee: (await borrower(c, l.customer)).name, entry, about: `service-${l.id}`, customer: l.customer });
         }
         return { loan: l.id, rate: cap, givenBack: back };
       },

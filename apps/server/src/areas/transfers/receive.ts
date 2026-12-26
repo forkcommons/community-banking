@@ -9,6 +9,7 @@ import { addTask, blockOn } from "../../shared.ts";
 import { overdraftFee } from "../../fees.ts";
 import { coverFromLine } from "../plans/lines.ts";
 import { kindStop } from "../products/guard.ts";
+import { stopped } from "../checks.ts";
 import { attempt } from "./common.ts";
 import { park } from "./wait.ts";
 
@@ -67,6 +68,11 @@ async function one_(c: Ctx, file: number, n: number, e: AchEntry, b: AchBatch): 
   const credit = isCredit(e.code), money = !isPrenote(e.code) && !isNoteOnly(e.code);
   // A blocked or special account sends the money back.
   if (money && ((await blockOn(c, d.id, credit ? "in" : "out")) !== null || (await kindStop(c, d, credit ? "in" : "out", credit ? "transfer-in" : "transfer-debit")) !== null)) return { result: "R16" };
+  // A stop on one ACH payment (R08) or on all payments of one company (R07) sends the debit back with no fee.
+  if (money && !credit) {
+    const st = await stopped(c, d.id, { company: b.company, amount: e.amount });
+    if (st) return { result: st.amount === null ? "R07" : "R08" };
+  }
   // The customer's own overdraft line fills the account first, so that the payment does not bounce and costs no fee.
   if (money && !credit && available(d) < e.amount && (await coverFromLine(c, d.id, e.amount))) d = (await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [d.id]))!;
   if (money && !credit && !canPay(d, e.amount, true)) {

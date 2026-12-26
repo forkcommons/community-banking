@@ -1,11 +1,11 @@
 // The public form lines, how each one is worked out from our books, and the edit checks.
 // No line and no code is written here: codes come from data/call-report-051.json and data/ncua-5300.json.
 import { readFileSync } from "node:fs";
-import { add, addDays, CHART, daysLate, dec, groupOf, parts, replay, split, usd } from "@cb/engine";
+import { add, addDays, daysLate, dec, groupOf, parts, replay, split, usd } from "@cb/engine";
 import type { Cents, Day, LoanEvent, LoanState, LoanTerms, Part } from "@cb/engine";
 import { many, one } from "../../db.ts";
 import type { Bank, Q } from "../../db.ts";
-import { totals, trial } from "../../ledger.ts";
+import { overdrawn, totals, trial } from "../../ledger.ts";
 import type { Totals } from "../../ledger.ts";
 
 export type FormId = "051" | "5300";
@@ -59,11 +59,13 @@ class Calc {
   readonly q: Q; readonly bank: Bank; readonly day: Day; readonly period: Day; readonly start: Day; readonly priorDay: Day;
   readonly t: Map<string, Cents>; readonly fl: Map<string, Cents>; readonly tot: Totals; readonly loans: LoanRow[]; readonly bought: BoughtRow[]; readonly deposits: DepositRow[];
   readonly days: Map<Day, Map<string, Cents>>; readonly unplaced: Unplaced[]; readonly glNames: Map<string, string>;
+  readonly over: Cents; readonly overGov: Cents; readonly overOther: Cents; readonly overdrawnCount: number;
   memberCount = 0; chargeOffs: Cents = 0; recoveries: Cents = 0;
 
-  constructor(q: Q, bank: Bank, day: Day, period: Day, t: Map<string, Cents>, fl: Map<string, Cents>, loans: LoanRow[], bought: BoughtRow[], deposits: DepositRow[], days: Map<Day, Map<string, Cents>>, unplaced: Unplaced[], glNames: Map<string, string>) {
+  constructor(q: Q, bank: Bank, day: Day, period: Day, t: Map<string, Cents>, fl: Map<string, Cents>, loans: LoanRow[], bought: BoughtRow[], deposits: DepositRow[], days: Map<Day, Map<string, Cents>>, unplaced: Unplaced[], glNames: Map<string, string>, over: Cents, overGov: Cents, overdrawnCount: number) {
     this.q = q; this.bank = bank; this.day = day; this.period = period; this.start = quarterStart(period); this.priorDay = `${Number(period.slice(0, 4)) - 1}-12-31`;
-    this.t = t; this.fl = fl; this.tot = totals(t); this.loans = loans; this.bought = bought; this.deposits = deposits; this.days = days; this.unplaced = unplaced; this.glNames = glNames;
+    this.t = t; this.fl = fl; this.tot = totals(t, over); this.loans = loans; this.bought = bought; this.deposits = deposits; this.days = days; this.unplaced = unplaced; this.glNames = glNames;
+    this.over = over; this.overGov = overGov; this.overOther = over - overGov; this.overdrawnCount = overdrawnCount;
   }
   sum(codes: string[]): Cents { return add(codes.map((c) => this.t.get(c) ?? 0)); }
   flow(codes: string[]): Cents { return add(codes.map((c) => this.fl.get(c) ?? 0)); }
@@ -115,7 +117,7 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   heldToMaturity: (c) => c.sum(["1100", "1110"]),
   bondsHeldTotal: async (c) => add((await many<{ amount: Cents }>(c.q, "select amount from bond where amount > 0 and gl in ('1100','1110')")).map((x) => x.amount)),
   loansHeldForInvestment: (c) => c.tot.loans,
-  loansListTotal: (c) => c.listTotal(),
+  loansListTotal: (c) => c.listTotal() + c.over,
   allowance: (c) => -c.sum(["1290"]),
   loansNet: (c) => c.tot.loans + c.sum(["1290"]),
   premises: (c) => c.sum(["1310", "1315"]),
@@ -125,12 +127,14 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   deposits: (c) => c.tot.deposits,
   borrowed: (c) => -c.sum(["2400"]),
   // RC-2 Other liabilities is everything in the debt group except deposits, accrued deposit interest and borrowings.
-  otherLiabilities: (c) => { const total = -c.gls("2"); return total - c.tot.deposits + c.sum(["2100"]) + c.sum(["2400"]); },
-  totalLiabilities: (c) => -c.gls("2"),
+  otherLiabilities: (c) => { const total = -c.gls("2") + c.over; return total - c.tot.deposits + c.sum(["2100"]) + c.sum(["2400"]); },
+  // FFIEC 051 has no separate line for accrued deposit interest, so it stays in Other liabilities (Schedule RC-G, item 1.a).
+  otherLiabilitiesBank: (c) => { const total = -c.gls("2") + c.over; return total - c.tot.deposits + c.sum(["2400"]); },
+  totalLiabilities: (c) => -c.gls("2") + c.over,
   commonStock: (c) => -c.sum(["3000"]),
   retainedEarnings: (c) => c.tot.ownersMoney - (-c.sum(["3000"])),
   totalEquity: (c) => c.tot.ownersMoney,
-  totalLiabilitiesAndEquity: (c) => -c.gls("2") + c.tot.ownersMoney,
+  totalLiabilitiesAndEquity: (c) => -c.gls("2") + c.over + c.tot.ownersMoney,
   // Income statement (year to date up to the report day)
   loanInterestIncome: (c) => -c.flow(["4000"]),
   usBondIncome: (c) => -c.flow(["4010"]),
@@ -194,6 +198,8 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   rcCommercial: (c) => c.group("commercial"),
   rcCar: (c) => c.group("vehicle"),
   rcOtherConsumer: (c) => c.group("personal"),
+  rcOverdrawnGov: (c) => c.overGov,
+  rcOverdrawnOther: (c) => c.overOther,
   // 5300
   cuCashOnHand: (c) => c.sum(["1000", "1006"]),
   cuCashOnDeposit: (c) => c.sum(["1005", "1008"]),
@@ -213,7 +219,7 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   cuTotalNoninterestExpense: (c) => add([...c.fl].filter(([k]) => /^5/.test(k) && !["5000", "5010", "5200"].includes(k)).map(([, v]) => v)),
   cuMiscExpense: (c) => add([...c.fl].filter(([k]) => /^5/.test(k) && !["5000", "5010", "5100", "5110", "5120", "5130", "5200"].includes(k)).map(([, v]) => v)),
   cuNetIncome: (c) => c.resultFlow(),
-  cuLoansPersonal: (c) => c.group("personal"),
+  cuLoansPersonal: (c) => c.group("personal") + c.over,
   cuLoansNewVehicle: (c) => (c.group("vehicle") > 0 ? null : 0),
   cuLoansUsedVehicle: (c) => (c.group("vehicle") > 0 ? null : 0),
   cuLoansHomeFirst: (c) => (c.group("home") > 0 ? null : 0),
@@ -224,7 +230,7 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   cuLoansOtherSecured: (c) => (c.group("other") > 0 ? null : 0),
   cuMemberShares: (c) => add(c.deposits.map((d) => d.balance)),
   cuTotalSharesDeposits: (c) => add(c.deposits.map((d) => d.balance)),
-  loanCount: (c) => c.active().length + c.bought.length,
+  loanCount: (c) => c.active().length + c.bought.length + c.overdrawnCount,
   lateTotalAmount: (c) => c.late(30, 99999),
   lateTotalCount: (c) => c.active().filter((l) => daysLate(l.state!) >= 30).length + c.bought.filter((b) => b.days_late >= 30).length,
   depositTypeChecking: (c) => c.depositWhere((d) => d.type === "checking"),
@@ -261,7 +267,7 @@ async function calc(q: Q, bank: Bank, day: Day, period: Day): Promise<Calc> {
       loans.push({ id: l.id, customer: l.customer, purpose: l.purpose, status: state.status, state, weights: l.weights, insider: l.insider });
     }
   }
-  const deposits = await many<DepositRow>(q, ended
+  const allDeposits = await many<DepositRow>(q, ended
     ? `select (-coalesce(x.bal, 0))::bigint balance, p.type, p.id product, c.kind, d.customer,
         coalesce(d.rate, (select r.rate from product_rate r where r.product = d.product and r.from_day <= $1 order by r.from_day desc limit 1), 0)::text rate
         from deposit d join product p on p.id = d.product join customer c on c.id = d.customer
@@ -270,15 +276,19 @@ async function calc(q: Q, bank: Bank, day: Day, period: Day): Promise<Calc> {
     : `select (-a.balance)::bigint balance, p.type, p.id product, c.kind, d.customer,
         coalesce(d.rate, (select r.rate from product_rate r where r.product = d.product and r.from_day <= $1 order by r.from_day desc limit 1), 0)::text rate
         from deposit d join acct a on a.id = d.id join product p on p.id = d.product join customer c on c.id = d.customer where d.status = 'open' order by d.id`, [asOf]);
+  // Overdrawn deposit accounts are loans, not deposits.
+  const deposits = allDeposits.filter((d) => d.balance > 0);
   const bought = (await many<{ id: string; borrower: string; purpose: string; part: Part; whole: Cents; amount: Cents; days_late: number; insider: boolean }>(q,
     "select b.id, b.borrower, b.purpose, b.part, b.whole, b.amount, b.days_late, coalesce(c.insider, false) insider from bought b left join customer c on lower(c.name) = lower(b.borrower) where b.status = 'active' and b.part is not null order by b.id")).map((b) => ({ ...b }));
   const rows = await many<{ day: Day; gl: string; balance: Cents }>(q, "select day, gl, balance from day_balance where day >= $1 and day <= $2 order by day, gl", [priorDay, asOf]);
   const days = new Map<Day, Map<string, Cents>>();
   for (const r of rows) { let m = days.get(r.day); if (!m) { m = new Map(); days.set(r.day, m); } m.set(r.gl, r.balance); }
-  const chart = new Map(CHART.map((a) => [a.code, a])), glNames = new Map((await many<{ code: string; name: string }>(q, "select code, name from gl")).map((r) => [r.code, r.name]));
-  const unplaced: Unplaced[] = [...t].filter(([code, v]) => { const info = chart.get(code); return v !== 0 && (!info || info.group !== groupOf(code)); }).map(([code, balance]) => ({ code, name: glNames.get(code) ?? "", balance }));
-  const c = new Calc(q, bank, day, period, t, fl, loans, bought, deposits, days, unplaced, glNames);
-  c.memberCount = new Set(deposits.map((d) => d.customer)).size;
+  const glRows = await many<{ code: string; name: string; grp: string }>(q, "select code, name, grp from gl"), chart = new Map(glRows.map((g) => [g.code, g])), glNames = new Map(glRows.map((r) => [r.code, r.name]));
+  const unplaced: Unplaced[] = [...t].filter(([code, v]) => { const info = chart.get(code); return v !== 0 && (!info || info.grp !== groupOf(code)); }).map(([code, balance]) => ({ code, name: glNames.get(code) ?? "", balance }));
+  const over = await overdrawn(q), overGov = add((await many<{ amount: Cents }>(q, "select coalesce(sum(a.balance), 0)::bigint amount from acct a join deposit d on d.id = a.id join customer c on c.id = d.customer where a.gl = '2000' and a.balance > 0 and c.kind = 'government'")).map((r) => r.amount));
+  const overdrawnCount = (await one<{ n: number }>(q, "select count(*)::int n from acct a join deposit d on d.id = a.id where a.gl = '2000' and a.balance > 0"))!.n;
+  const c = new Calc(q, bank, day, period, t, fl, loans, bought, deposits, days, unplaced, glNames, over, overGov, overdrawnCount);
+  c.memberCount = new Set(allDeposits.map((d) => d.customer)).size;
   // Charge-offs and recoveries this year, from loan events and from the ledger lines of bought parts.
   let ownOff = 0, ownRec = 0;
   const evRows = await many<{ loan: string; n: number; day: Day; type: string; data: { amount?: Cents }; weights: number[]; lost: Cents | null }>(q,
