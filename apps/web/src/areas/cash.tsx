@@ -10,7 +10,7 @@ import type { AreaPage } from "../registry.ts";
 import type { Explainer, Kind } from "../words.ts";
 import "./cash.css";
 
-const WHO = ["teller", "lender", "manager", "operations", "compliance", "auditor", "admin"];
+const WHO = ["teller", "lender", "manager", "operations", "compliance", "auditor"];
 const DENOMS: [string, string][] = [["10000", "$100"], ["5000", "$50"], ["2000", "$20"], ["1000", "$10"], ["500", "$5"], ["200", "$2"], ["100", "$1 bill"], ["50", "50¢"], ["25", "25¢"], ["10", "10¢"], ["5", "5¢"], ["1", "1¢"]];
 type CountText = Record<string, string>;
 const toCounts = (c: CountText): Record<string, number> => Object.fromEntries(Object.entries(c).filter(([, v]) => v.trim() !== "" && Number(v) > 0).map(([k, v]) => [k, Number(v)]));
@@ -193,19 +193,25 @@ const visitFields: Field[] = [
   { name: "loanPay", label: "Loan payment from the account", kind: "money", optional: true }, { name: "buyAmount", label: "Buy a bank check or money order for", kind: "money", optional: true },
   { name: "buyKind", label: "Kind to buy", kind: "choice", options: [["bank_check", "Bank check"], ["money_order", "Money order"]] },
   { name: "buyFrom", label: "Pay for it from", kind: "choice", options: [["account", "The account"], ["cash", "Cash"]] },
-  { name: "payee", label: "Pay it to", optional: true }, { name: "buyerName", label: "Buyer's name (for a cash sale)", optional: true },
+  { name: "payee", label: "Pay it to", optional: true }, { name: "buyerName", label: "Buyer's name (if not the customer)", optional: true },
   { name: "buyerAddress", label: "Buyer's address (for a cash sale)", optional: true }, { name: "buyerBorn", label: "Buyer's date of birth (for a cash sale)", kind: "date", optional: true },
   { name: "idKind", label: "Kind of ID, such as Colorado driver license", optional: true }, { name: "idNumber", label: "ID number (for a cash sale of $3,000 or more)", optional: true },
 ];
 const visitShape = (x: Record<string, unknown>): object => {
   const s = x as Record<string, string | number | undefined>, steps: object[] = [];
   const account = String(s["account"] ?? ""), customer = String(s["customer"] ?? "");
+  if (s["cashbackCheck"] && !s["cashBack"]) throw new Error("Write how much cash back you want from the check.");
+  if (s["cashBack"] && !s["cashbackCheck"]) throw new Error("Write the amount of the check for cash back.");
+  if (s["loan"] && !s["loanPay"]) throw new Error("Write how much to pay on the loan.");
+  if (s["loanPay"] && !s["loan"]) throw new Error("Write the loan number.");
+  const payee = String(s["payee"] ?? "").trim();
+  if (s["buyAmount"] && !payee) throw new Error("Write who the check is paid to.");
   if (s["cashIn"]) steps.push({ type: "cash.in", deposit: account, amount: s["cashIn"] });
   if (s["checkIn"]) steps.push({ type: "check.in", deposit: account, amount: s["checkIn"] });
   if (s["withdraw"]) steps.push({ type: "cash.out", deposit: account, amount: s["withdraw"] });
   if (s["cashbackCheck"] && s["cashBack"]) steps.push({ type: "cashback", deposit: account, amount: s["cashbackCheck"], back: s["cashBack"] });
   if (s["loan"] && s["loanPay"]) steps.push({ type: "loan.pay", loan: s["loan"], amount: s["loanPay"], from: account });
-  if (s["buyAmount"]) steps.push({ type: "bankcheck.sell", kind: s["buyKind"] ?? "bank_check", amount: s["buyAmount"], from: s["buyFrom"] === "cash" ? "cash" : account, payee: s["payee"] || "Payee", ...(s["buyerName"] ? { buyerName: s["buyerName"] } : {}), ...(s["buyerAddress"] ? { buyerAddress: s["buyerAddress"] } : {}), ...(s["buyerBorn"] ? { buyerBorn: s["buyerBorn"] } : {}), ...(s["idKind"] ? { idKind: s["idKind"] } : {}), ...(s["idNumber"] ? { idNumber: s["idNumber"] } : {}) });
+  if (s["buyAmount"]) steps.push({ type: "bankcheck.sell", kind: s["buyKind"] ?? "bank_check", amount: s["buyAmount"], from: s["buyFrom"] === "cash" ? "cash" : account, payee, buyer: customer, ...(s["buyerName"] ? { buyerName: s["buyerName"] } : {}), ...(s["buyerAddress"] ? { buyerAddress: s["buyerAddress"] } : {}), ...(s["buyerBorn"] ? { buyerBorn: s["buyerBorn"] } : {}), ...(s["idKind"] ? { idKind: s["idKind"] } : {}), ...(s["idNumber"] ? { idNumber: s["idNumber"] } : {}) });
   return { customer, steps };
 };
 function Window({ id }: { id: string }): ReactNode {
@@ -268,7 +274,7 @@ function BankChecks({ id }: { id: string }): ReactNode {
 
 interface BoxRow { id: string; branch: string; branch_name: string; size: string; rent: number; status: string; renter: string | null; renter_name: string | null; rent_through: string | null; keys: number; joint: { id: string; name: string }[]; last_open: string | null; opens: number; late: boolean }
 interface BoxesData {
-  day: string; bank: string; boxes: BoxRow[];
+  day: string; bank: string; branches: { id: string; name: string }[]; boxes: BoxRow[];
   opens: { id: number; box: string; day: string; at: string; staff_name: string; visitor: string | null; signature: boolean; two_keys: boolean; note: string | null }[];
   payments: { id: number; box: string; day: string; amount: number; late_fee: number; last4: string; staff_name: string; entry: number }[];
   drills: { id: number; box: string; status: string; asked_day: string; asked_name: string; reason: string; steps: { step: string; day: string; by: string; second: string; note: string | null }[]; done_day: string | null }[];
@@ -278,14 +284,14 @@ const STEP_NAME: Record<string, string> = { notice: "Notice sent", locksmith: "L
 function Boxes(): ReactNode {
   const { data: d, error } = useBank<BoxesData>("boxes");
   if (!d) return <Load error={error} />;
-  const branches = [...new Map(d.boxes.map((b) => [b.branch, b.branch_name])).entries()];
+  const branches = d.branches.map((b) => [b.id, b.name] as [string, string]);
   const free = d.boxes.filter((b) => b.status === "free"), rented = d.boxes.filter((b) => b.status === "rented");
   const branchOpts: [string, string][] = branches.length ? branches.map(([id, name]) => [id, `${id}, ${name}`]) : [["BR-01", "BR-01"]];
   const boxOpts = (xs: BoxRow[]): [string, string][] => xs.map((b) => [b.id, `${b.id}, ${SIZE_NAME[b.size] ?? b.size}, ${b.renter_name ?? "free"}`]);
   return <>
     <div className="tiles"><Tile label="Boxes" value={String(d.boxes.length)} /><Tile label="Rented" value={String(rented.length)} /><Tile label="Free" value={String(free.length)} /><Tile label="Late rent" value={String(d.boxes.filter((b) => b.late).length)} /></div>
     <h2>Boxes</h2>
-    <Table heads={["Box", "Branch", "Size", ">Yearly rent", "Renter", "Joint renters", "Rent paid through", "State", ">Opens", "Last opened"]} rows={d.boxes.map((b) => [b.id, b.branch_name, SIZE_NAME[b.size] ?? b.size, full(b.rent), b.renter_name ?? "", b.joint.map((j) => j.name).join(", "), b.late ? `LATE since ${date(b.rent_through)}` : b.rent_through ? date(b.rent_through) : "Due", b.status, b.opens, b.last_open ? date(b.last_open) : ""])} />
+    <Table heads={["Box", "Branch", "Size", ">Yearly rent", "Renter", "Joint renters", "Rent paid through", "State", ">Opens", "Last opened"]} rows={d.boxes.map((b) => [b.id, b.branch_name, SIZE_NAME[b.size] ?? b.size, full(b.rent), b.renter_name ?? "", b.joint.map((j) => j.name).join(", "), b.late ? (b.rent_through ? `LATE since ${date(b.rent_through)}` : "LATE: rent not paid") : b.rent_through ? date(b.rent_through) : "Due", b.status, b.opens, b.last_open ? date(b.last_open) : ""])} />
     <Act type="box.add" title="Add a safe deposit box" fields={[{ name: "branch", label: "Branch", kind: "choice", options: branchOpts }, { name: "size", label: "Size", kind: "choice", options: [["small", "Small"], ["medium", "Medium"], ["large", "Large"]] }, { name: "rent", label: "Yearly rent", kind: "money", optional: true }]} />
     <Act type="box.rentout" title="Rent out a box" fields={[{ name: "box", label: "Free box", kind: "choice", options: boxOpts(free) }, { name: "renters", label: "Renter numbers, separated by commas (the first is the main renter)", value: "C-00001" }]} shape={({ renters, ...x }) => ({ ...x, renters: String(renters).split(",").map((s) => s.trim()).filter(Boolean) })} />
     <Act type="box.open" title="Open a box (signature and both keys)" fields={[{ name: "box", label: "Box", kind: "choice", options: boxOpts(rented) }, { name: "visitor", label: "Who is here" }, { name: "signature", label: "The renter signed the card", kind: "check" }, { name: "keys", label: "Both keys are here", kind: "check" }, { name: "note", label: "Note", optional: true }]} />

@@ -36,6 +36,8 @@ create table drawer_session (
   open_counts jsonb not null,
   open_total bigint not null,
   open_entry bigint references entry,
+  open_second_by text references staff,
+  close_second_by text references staff,
   close_day date,
   close_counts jsonb,
   close_total bigint,
@@ -175,6 +177,7 @@ create table bank_check (
   payee text not null,
   buyer text references customer,
   buyer_name text not null,
+  id_key text,
   from_account text references deposit,
   status text not null default 'issued' check (status in ('issued','paid','void','lost','claimed','unclaimed')),
   sale_entry bigint references entry,
@@ -258,6 +261,13 @@ create table box_drill (
   steps jsonb not null default '[]',
   done_day date,
   at timestamptz not null default now()
+);
+
+-- The balance that a waiting drawer or machine count was compared to.
+create table count_wait (
+  command uuid primary key references command,
+  acct text not null references acct,
+  expected bigint not null
 );
 
 create table receipt (

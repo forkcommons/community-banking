@@ -13,6 +13,7 @@ export type Look =
   | { what: "customer"; name: string; customer: string }          // a new customer, or a new name
   | { what: "open"; customer: string; product: string }            // a new account
   | { what: "in" | "out"; deposit: DepositRow; amount: Cents; kind: string } // money comes into, or leaves, a customer's account
+  | { what: "cash"; acct: string; amount: Cents; way: "in" | "out"; kind: string } // paper money moves into, or out of, a cash account
   | { what: "payee"; name: string; amount: Cents; kind: string; customer: string | null }; // someone outside gets or sends money
 export interface Night { next: Day; monthEnd: boolean; yearEnd: boolean; businessDay: boolean }
 export interface LoanLook { customer: string; ownPart: Cents; rate: string; id?: string }

@@ -31,10 +31,15 @@ export const REPORTS: Record<string, { title: string; who?: Role[]; run: (q: Q, 
   } },
   "large-cash": { title: "Large cash", who: NAMES, run: async (q, bank, from, to) => {
     const rules = await loadRules(q, bank.cfg.kind), rows: Report["rows"] = [];
-    const cash = await many<{ day: Day; id: string; name: string; way: string; amount: Cents }>(q, `select e.day, c.id, c.name, case when l.amount > 0 then 'Cash in' else 'Cash out' end way, sum(abs(l.amount))::bigint amount
-      from entry e join line l on l.entry = e.id join acct a on a.id = l.acct and a.gl = '1000' join customer c on c.id = e.customer
-      where e.kind in ('cash-in','cash-out','loan-cash','loan-out-cash','fee','close') and e.day between $1 and $2 and not exists (select 1 from entry u where u.undoes = e.id)
-        and not exists (select 1 from loan_event v join loan_event u on u.loan = v.loan and u.undoes = v.n where v.entry = e.id) group by 1, 2, 3, 4 order by 1, 2`, [from, to]);
+    const cash = await many<{ day: Day; id: string | null; name: string; way: string; amount: Cents }>(q, `select e.day, c.id as id, coalesce(c.name, bc.buyer_name) as name, case when l.amount > 0 then 'Cash in' else 'Cash out' end way, sum(abs(l.amount))::bigint amount
+      from entry e join line l on l.entry = e.id join acct a on a.id = l.acct and a.gl = '1000'
+        left join bank_check bc on bc.sale_entry = e.id or bc.void_entry = e.id
+        left join deposit dp on dp.id = (select l2.acct from line l2 where l2.entry = e.id and exists (select 1 from deposit d where d.id = l2.acct) order by l2.acct limit 1)
+        left join customer c on c.id = coalesce(e.customer, dp.customer, bc.buyer)
+      where e.day between $1 and $2 and e.kind not in ('undo', 'loan-undo') and not exists (select 1 from entry u where u.undoes = e.id)
+        and not exists (select 1 from loan_event v join loan_event u on u.loan = v.loan and u.undoes = v.n where v.entry = e.id)
+        and (c.id is not null or bc.buyer_name is not null)
+      group by 1, 2, 3, 4 order by 1, 2 nulls first, 3`, [from, to]);
     for (const x of cash) if (x.amount > Number(ruleOn(rules, "cash-report", bank.cfg.kind, x.day)?.value ?? Infinity)) rows.push([x.day, x.id, x.name, x.way, x.amount]);
     return { title: "Large cash", note: "People with more than $10,000 in cash in one day. All cash in counts together, and all cash out counts together. A person must file the real report.", heads: ["Day", "Customer", "Name", "Way", "$Amount"], rows };
   } },

@@ -81,7 +81,8 @@ export async function undoEvent(c: Ctx, loan: string, n: number): Promise<number
     if (x instanceof RuleError) throw new RuleError(`Undo the later payments first. Without this one, a later one does not fit. ${x.message}`);
     throw x;
   }
-  const entry = await moveLoan(c, l, next, e.cash && !/^(1000|T-)/.test(e.cash) ? e.cash : await cashOf(c), { kind: "loan-undo", memo: `Undo of ${e.type === "pay" ? "the payment" : "the change"} on ${e.day}, loan ${loan}` });
+  const acct = e.cash === null ? GL.cash : e.cash === "cash" || /^(1000|[TM]-)/.test(e.cash) ? await cashOf(c) : e.cash;
+  const entry = await moveLoan(c, l, next, acct, { kind: "loan-undo", memo: `Undo of ${e.type === "pay" ? "the payment" : "the change"} on ${e.day}, loan ${loan}` });
   await addEvent(c, loan, { type: "undo", day: c.day }, e.cash, entry, n);
   return entry;
 }

@@ -25,7 +25,10 @@ export async function publicMoneyOk(c: Ctx, d: DepositRow): Promise<void> {
   const bad = checkAll(await loadRules(c.q, c.bank.cfg.kind), c.bank.cfg.kind, c.day, await standing(c.q)).filter((f) => (f.id === "public-cover" || f.id === "no-public-money") && f.status === "fail");
   mustPass(bad);
 }
-export const into = async (c: Ctx, d: DepositRow, amount: Cents, kind: string, memo: string): Promise<number> => { const e = await post(c, { kind, memo, customer: d.customer }, [[kind === "cash-in" ? await cashOf(c) : GL.checksOut, amount], [d.id, -amount]]); await publicMoneyOk(c, d); return e; };
+export function canDeposit(d: DepositRow): void {
+  if (d.type === "certificate") throw new RuleError("You cannot add money to a certificate.");
+}
+export const into = async (c: Ctx, d: DepositRow, amount: Cents, kind: string, memo: string): Promise<number> => { canDeposit(d); const e = await post(c, { kind, memo, customer: d.customer }, [[kind === "cash-in" ? await cashOf(c) : GL.checksOut, amount], [d.id, -amount]]); await publicMoneyOk(c, d); return e; };
 export const isMember = async (c: Ctx, customer: string): Promise<boolean> => !!(await one(c.q, "select 1 from deposit where customer = $1 and product = 'share' and status = 'open'", [customer]));
 
 export async function openDeposit(c: Ctx, x: { customer: string; product: string; amount: Cents; from: string }): Promise<string> {

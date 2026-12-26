@@ -3,7 +3,7 @@ import { addBusinessDays, addDays, dec, earlyPenalty, GL, nightInterest, RuleErr
 import type { Cents, Day } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, date, def, from, id, money, rate, TELLERS, text } from "../define.ts";
-import { into, nextNo, no, openDeposit, publicMoneyOk } from "../work.ts";
+import { canDeposit, into, nextNo, no, openDeposit, publicMoneyOk } from "../work.ts";
 import { cashOf, getDeposit, mustHave, post } from "../ledger.ts";
 import { loadRules, many, one } from "../db.ts";
 import { notePaid } from "../close.ts";
@@ -52,7 +52,7 @@ export default area({ id: "accounts", commands: {
       const interest = toCents(dec(d.accrued)), pay = Math.max(0, interest);
       const kept = d.type === "certificate" && d.matures && d.rate ? Math.min(d.balance + pay, earlyPenalty(d.balance, d.rate, d.penalty_days, d.opened, c.day, d.matures)) : 0;
       const out = d.balance + pay - kept;
-      if (d.balance !== 0 || interest !== 0) await post(c, { kind: "close", memo: `Account ${deposit} closed${kept ? `, early penalty ${usd(kept)}` : ""}`, customer: d.customer }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.inFees, -kept], [await cashOf(c), -out]]);
+      if (d.balance !== 0 || interest !== 0) await post(c, { kind: "close", memo: `Account ${deposit} closed${kept ? `, early penalty ${usd(kept)}` : ""}`, customer: d.customer }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.inFees, -kept], [out !== 0 ? await cashOf(c) : GL.cash, -out]]);
       await c.q.query("update deposit set status = 'closed', closed = $2, accrued = 0 where id = $1", [deposit, c.day]);
       await notePaid(c, [deposit], [pay]);
       const receipt = await windowReceipt(c, { what: "Account closed", amount: out, deposit, customer: d.customer });
@@ -61,7 +61,7 @@ export default area({ id: "accounts", commands: {
   }),
   "cash.in": def({
     title: "Cash deposit", who: TELLERS, input: z.strictObject({ deposit: id, amount: money }),
-    run: async (c, x) => { const d = await getDeposit(c, x.deposit); if (d.type === "certificate") throw new RuleError("You cannot add money to a certificate."); const entry = await into(c, d, x.amount, "cash-in", "Cash deposit"); const receipt = await windowReceipt(c, { what: "Cash deposit", amount: x.amount, deposit: d.id }); return { entry, receipt }; },
+    run: async (c, x) => { const d = await getDeposit(c, x.deposit); canDeposit(d); const entry = await into(c, d, x.amount, "cash-in", "Cash deposit"); const receipt = await windowReceipt(c, { what: "Cash deposit", amount: x.amount, deposit: d.id }); return { entry, receipt }; },
   }),
   "cash.out": def({
     title: "Cash withdrawal", who: TELLERS, input: z.strictObject({ deposit: id, amount: money }),
@@ -72,7 +72,7 @@ export default area({ id: "accounts", commands: {
     title: "Check deposit", who: TELLERS, input: z.strictObject({ deposit: id, amount: money }),
     run: async (c, x) => {
       const d = await getDeposit(c, x.deposit);
-      if (d.type === "certificate") throw new RuleError("You cannot add money to a certificate.");
+      canDeposit(d);
       const rules = await loadRules(c.q, c.bank.cfg.kind), first = Number(ruleOn(rules, "check-first", c.bank.cfg.kind, c.day)!.value), days = Number(ruleOn(rules, "check-days", c.bank.cfg.kind, c.day)!.value);
       // The first part is for all checks of the customer on one day, not for each check.
       const before = (await one<{ n: Cents }>(c.q, "select coalesce(sum(-l.amount), 0)::bigint n from entry e join line l on l.entry = e.id join deposit d on d.id = l.acct where e.kind = 'check-in' and e.day = $1 and d.customer = $2 and not exists (select 1 from entry u where u.undoes = e.id)", [c.day, d.customer]))!.n;
@@ -118,8 +118,9 @@ export default area({ id: "accounts", commands: {
       }
       await c.q.query("delete from hold where entry = $1", [x.entry]);
       // Cash goes back to the drawer of the person who does this now. A check that is still on its way comes off that list.
-      const cash = await cashOf(c);
-      return { entry: await post(c, { kind: "undo", memo: `Undo of entry ${e.id}: ${x.why}`, customer: e.customer, undoes: e.id }, lines.map((l) => [/^(1000|T-)/.test(l.acct) ? cash : l.acct, -l.amount])) };
+      const hasCash = lines.some((l) => l.acct === GL.cash || /^[TM]-/.test(l.acct));
+      const cash = hasCash ? await cashOf(c) : null;
+      return { entry: await post(c, { kind: "undo", memo: `Undo of entry ${e.id}: ${x.why}`, customer: e.customer, undoes: e.id }, lines.map((l) => [cash !== null && (l.acct === GL.cash || /^[TM]-/.test(l.acct)) ? cash : l.acct, -l.amount])) };
     },
   }),
   "product.rate": def({

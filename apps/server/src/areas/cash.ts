@@ -8,13 +8,13 @@ import { cashOf, getDeposit, mustHave, post, balance } from "../ledger.ts";
 import type { Ctx } from "../ledger.ts";
 import { loadRules, many, one } from "../db.ts";
 import { addTask, finishTask } from "../shared.ts";
-import { area } from "../registry.ts";
-import { usd } from "../work.ts";
-import { hide } from "../secrets.ts";
+import { area, guard } from "../registry.ts";
+import { canDeposit, publicMoneyOk, usd } from "../work.ts";
+import { fingerprint, hide, show } from "../secrets.ts";
 import { accountNumber, activeHolds, approver, branchOf, countOf, countsInput, last4Of, setting, totalOf, windowReceipt } from "./cash/helpers.ts";
 import practice from "./cash/practice.ts";
 
-const VIEWERS: Role[] = ["teller", "lender", "manager", "operations", "compliance", "auditor", "admin"];
+const VIEWERS: Role[] = ["teller", "lender", "manager", "operations", "compliance", "auditor"];
 const ORDERERS: Role[] = ["manager", "operations"];
 const drawerId = z.string().regex(/^T-\d{3,6}$/, "A drawer number looks like T-001.");
 const machineId = z.string().regex(/^M-\d{3,6}$/, "A machine number looks like M-001.");
@@ -30,6 +30,24 @@ const roleOf = async (c: Ctx): Promise<string> => (await one<{ role: string }>(c
 async function myDrawer(c: Ctx): Promise<{ id: string; limit_cents: Cents; balance: Cents } | null> {
   return (await one<{ id: string; limit_cents: Cents; balance: Cents }>(c.q, `select d.id, d.limit_cents, a.balance from drawer_session s join drawer d on d.id = s.drawer join acct a on a.id = d.id where s.status = 'open' and d.teller = $1`, [c.staff])) ?? null;
 }
+/** The core keeps the hidden input of a waiting command only after the access area is merged. */
+async function hasSecretStore(c: Ctx): Promise<boolean> {
+  return !!(await one(c.q, "select 1 from information_schema.columns where table_schema = 'public' and table_name = 'command' and column_name = 'secret'"));
+}
+/** Remembers the balance that a waiting count was compared to. */
+async function saveWait(c: Ctx, acct: string, expected: Cents): Promise<void> {
+  if (!c.command) return;
+  await c.q.query("insert into count_wait (command, acct, expected) values ($1,$2,$3) on conflict (command) do update set acct = excluded.acct, expected = excluded.expected", [c.command, acct, expected]);
+}
+/** Refuses a yes when the balance moved after the count was asked. */
+async function checkWait(c: Ctx, acct: string): Promise<void> {
+  if (!c.command) return;
+  const w = await one<{ expected: Cents }>(c.q, "select expected from count_wait where command = $1 and acct = $2", [c.command, acct]);
+  if (!w) return;
+  if ((await balance(c.q, acct)) !== w.expected) throw new RuleError("Count again. The balance changed after this count was asked.");
+  await c.q.query("delete from count_wait where command = $1", [c.command]);
+}
+const idKeyOf = (kind: string | undefined, number: string): string => fingerprint(`${(kind ?? "").trim().toLowerCase()}|${number.trim()}`);
 
 const bankCheckInput = z.strictObject({
   kind: z.enum(["bank_check", "money_order"]).default("bank_check"),
@@ -90,7 +108,7 @@ export default area({
     ["drawer_session", "id"], ["vault_count", "id"], ["vault_move", "id"],
     ["cash_order", "id"], ["cash_case", "id"], ["machine_load", "id"], ["machine_count", "id"],
     ["night_drop", "id"], ["box", "id"], ["box_renter", "box, customer"], ["box_open", "id"], ["box_payment", "id"], ["box_drill", "id"],
-    ["receipt", "id"],
+    ["count_wait", "command"], ["receipt", "id"],
   ],
   sequences: [
     "drawer_no", "machine_no", "cash_order_no", "bank_check_no", "box_no",
@@ -106,6 +124,12 @@ export default area({
     return null;
   },
   look: async (c, x) => {
+    if (x.what === "cash") {
+      if (x.way !== "in" || !["cash-in", "loan-cash"].includes(x.kind)) return;
+      const d = await myDrawer(c);
+      if (d && d.balance + x.amount > d.limit_cents) throw new RuleError(`Drawer ${d.id} holds at most ${usd(d.limit_cents)}. Move cash to the vault first.`);
+      return;
+    }
     if (x.what !== "in" || !["cash-in", "loan-cash"].includes(x.kind)) return;
     const d = await myDrawer(c);
     if (d && d.balance + x.amount > d.limit_cents) throw new RuleError(`Drawer ${d.id} holds at most ${usd(d.limit_cents)}. Move cash to the vault first.`);
@@ -167,6 +191,8 @@ export default area({
     }),
     "drawer.open": def({
       title: "Open a drawer with a count", who: TELLERS, input: z.strictObject({ drawer: drawerId, counts: countsInput }),
+      second: () => "Opening a drawer moves cash from the vault. A second person must confirm the count.",
+      yes: ["manager", "operations"],
       run: async (c, x) => {
         const d = await one<{ id: string; branch: string; teller: string; limit_cents: Cents }>(c.q, "select * from drawer where id = $1 for update", [x.drawer]);
         if (!d) throw new RuleError(`There is no drawer ${x.drawer}.`);
@@ -178,7 +204,7 @@ export default area({
         if (total > d.limit_cents) throw new RuleError(`Drawer ${x.drawer} holds at most ${usd(d.limit_cents)}. Count less at the start.`);
         if (total > 0 && (await balance(c.q, GL.cash)) < total) throw new RuleError("The vault does not have that much cash.");
         const entry = total > 0 ? await post(c, { kind: "drawer-open", memo: `Drawer ${x.drawer} opened` }, [[x.drawer, total], [GL.cash, -total]]) : null;
-        const s = await one<{ id: number }>(c.q, "insert into drawer_session (drawer, day, branch, teller, open_counts, open_total, open_entry) values ($1,$2,$3,$4,$5,$6,$7) returning id", [x.drawer, c.day, d.branch, d.teller, JSON.stringify(counts), total, entry]);
+        const s = await one<{ id: number }>(c.q, "insert into drawer_session (drawer, day, branch, teller, open_counts, open_total, open_entry, open_second_by) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id", [x.drawer, c.day, d.branch, d.teller, JSON.stringify(counts), total, entry, await approver(c)]);
         return { drawer: x.drawer, session: s!.id, total, entry };
       },
     }),
@@ -188,17 +214,22 @@ export default area({
         if (!(await one(c.q, "select 1 from drawer_session where drawer = $1 and status = 'open'", [x.drawer]))) return null;
         const counted = totalOf(x.counts);
         if (counted === null) return null;
-        const diff = counted - (await balance(c.q, x.drawer));
+        const expected = await balance(c.q, x.drawer);
+        const diff = counted - expected;
+        if (diff !== 0 && !x.reason?.trim()) return null;
+        await saveWait(c, x.drawer, expected);
         const limit = await setting(c, "over_short_sign", 5000);
-        return Math.abs(diff) > limit ? `An over or short of ${usd(Math.abs(diff))} needs a manager to sign.` : null;
+        return Math.abs(diff) > limit ? `An over or short of ${usd(Math.abs(diff))} needs a manager to sign.` : "Closing a drawer moves cash to the vault. A second person must confirm the count.";
       },
+      yes: ["manager", "operations"],
       run: async (c, x) => {
-        const d = await one<{ id: string; branch: string; teller: string }>(c.q, "select * from drawer where id = $1", [x.drawer]);
+        const d = await one<{ id: string; branch: string; teller: string }>(c.q, "select * from drawer where id = $1 for update", [x.drawer]);
         if (!d) throw new RuleError(`There is no drawer ${x.drawer}.`);
         const role = await roleOf(c);
         if (d.teller !== c.staff && !STAFF_ROLES.includes(role)) throw new RuleError("Only this drawer's teller or a manager can close it.");
         const s = await one<{ id: number }>(c.q, "select id from drawer_session where drawer = $1 and status = 'open' for update", [x.drawer]);
         if (!s) throw new RuleError(`Drawer ${x.drawer} is not open.`);
+        await checkWait(c, x.drawer);
         const { total: counted, counts } = countOf(x.counts);
         const expected = await balance(c.q, x.drawer);
         const diff = counted - expected;
@@ -208,8 +239,8 @@ export default area({
         if (counted > 0) entry = await post(c, { kind: "drawer-close", memo: `Drawer ${x.drawer} closed` }, [[GL.cash, counted], [x.drawer, -counted]]);
         const limit = await setting(c, "over_short_sign", 5000);
         const signed = Math.abs(diff) > limit ? await approver(c) : null;
-        await c.q.query("update drawer_session set status = 'closed', close_day = $2, close_counts = $3, close_total = $4, expected = $5, over_short = $6, reason = $7, signed_by = $8, close_entry = $9 where id = $1",
-          [s.id, c.day, JSON.stringify(counts), counted, expected, diff, x.reason ?? null, signed, entry]);
+        await c.q.query("update drawer_session set status = 'closed', close_day = $2, close_counts = $3, close_total = $4, expected = $5, over_short = $6, reason = $7, signed_by = $8, close_entry = $9, close_second_by = $10 where id = $1",
+          [s.id, c.day, JSON.stringify(counts), counted, expected, diff, x.reason ?? null, signed, entry, await approver(c)]);
         return { drawer: x.drawer, counted, expected, overShort: diff, entry };
       },
     }),
@@ -218,14 +249,15 @@ export default area({
       title: "Count the vault", who: TELLERS, input: z.strictObject({ counts: countsInput, surprise: z.boolean().default(false), note: text.optional() }),
       run: async (c, x) => {
         const { total, counts } = countOf(x.counts);
-        const r = await one<{ id: number }>(c.q, "insert into vault_count (day, asked_by, surprise, counts, total, note) values ($1,$2,$3,$4,$5,$6) returning id", [c.day, c.staff, x.surprise, JSON.stringify(counts), total, x.note ?? null]);
+        const book = await balance(c.q, GL.cash);
+        const r = await one<{ id: number }>(c.q, "insert into vault_count (day, asked_by, surprise, counts, total, book_total, note) values ($1,$2,$3,$4,$5,$6,$7) returning id", [c.day, c.staff, x.surprise, JSON.stringify(counts), total, book, x.note ?? null]);
         return { count: r!.id, total };
       },
     }),
     "vault.confirm": def({
       title: "Confirm the vault count", who: TELLERS, input: z.strictObject({ count: z.number().int().positive(), counts: countsInput }),
       run: async (c, x) => {
-        const row = await one<{ id: number; total: Cents; asked_by: string; status: string }>(c.q, "select id, total, asked_by, status from vault_count where id = $1 for update", [x.count]);
+        const row = await one<{ id: number; total: Cents; asked_by: string; status: string; book_total: Cents | null }>(c.q, "select id, total, asked_by, status, book_total from vault_count where id = $1 for update", [x.count]);
         if (!row) throw new RuleError(`There is no vault count ${x.count}.`);
         if (row.status !== "waiting") throw new RuleError("That vault count is finished already.");
         if (row.asked_by === c.staff) throw new RuleError("A second person must confirm the count.");
@@ -234,7 +266,7 @@ export default area({
           await c.q.query("update vault_count set status = 'mismatch', confirmed_day = $2, confirmed_by = $3, confirmed_counts = $4, confirmed_total = $5, mismatch = $6 where id = $1", [row.id, c.day, c.staff, JSON.stringify(counts), total, total - row.total]);
           return { count: row.id, status: "mismatch", mismatch: total - row.total };
         }
-        const book = await balance(c.q, GL.cash);
+        const book = row.book_total ?? await balance(c.q, GL.cash);
         await c.q.query("update vault_count set status = 'confirmed', confirmed_day = $2, confirmed_by = $3, confirmed_counts = $4, confirmed_total = $5, book_total = $6, difference = $7 where id = $1", [row.id, c.day, c.staff, JSON.stringify(counts), total, book, total - book]);
         return { count: row.id, status: "confirmed", total, book, difference: total - book };
       },
@@ -243,8 +275,9 @@ export default area({
       title: "Move cash between the vault and a drawer", who: TELLERS, input: z.strictObject({ drawer: drawerId, way: z.enum(["to_vault", "to_drawer"]), amount: money, reason: text }),
       second: () => "A vault move needs a second person to confirm.",
       run: async (c, x) => {
-        const d = await one<{ id: string; branch: string; limit_cents: Cents }>(c.q, "select * from drawer where id = $1 for update", [x.drawer]);
+        const d = await one<{ id: string; branch: string; teller: string; limit_cents: Cents }>(c.q, "select * from drawer where id = $1 for update", [x.drawer]);
         if (!d) throw new RuleError(`There is no drawer ${x.drawer}.`);
+        if (d.teller !== c.staff) throw new RuleError("Only this drawer's teller can ask for this vault move.");
         if (!(await one(c.q, "select 1 from drawer_session where drawer = $1 and status = 'open'", [x.drawer]))) throw new RuleError(`Open drawer ${x.drawer} first.`);
         if (x.way === "to_vault" && (await balance(c.q, x.drawer)) < x.amount) throw new RuleError("The drawer does not have that much cash.");
         if (x.way === "to_drawer") {
@@ -294,10 +327,13 @@ export default area({
     }),
     "cash.case": def({
       title: "Close a cash difference case", who: BOSSES, input: z.strictObject({ case: z.number().int().positive(), note: text }),
+      second: () => "Closing a cash difference case needs a second person.",
       run: async (c, x) => {
-        const k = await one<{ id: number; difference: Cents; status: string }>(c.q, "select id, difference, status from cash_case where id = $1 for update", [x.case]);
+        const k = await one<{ id: number; difference: Cents; status: string; arrive_by: string | null }>(c.q, "select k.id, k.difference, k.status, o.arrive_by from cash_case k join cash_order o on o.id = k.order_id where k.id = $1 for update of k", [x.case]);
         if (!k) throw new RuleError(`There is no cash case ${x.case}.`);
         if (k.status !== "open") throw new RuleError("That case is closed already.");
+        const second = await approver(c);
+        if (k.arrive_by && (k.arrive_by === c.staff || k.arrive_by === second)) throw new RuleError("The person who counted this cash cannot close the case. Ask someone else.");
         const entry = k.difference < 0
           ? await post(c, { kind: "cash-case", memo: `Cash case ${k.id} closed as a shortage: ${x.note}` }, [[GL.coCash, -k.difference], [GL.unclearOut, k.difference]])
           : await post(c, { kind: "cash-case", memo: `Cash case ${k.id} closed as an overage: ${x.note}` }, [[GL.unclearIn, k.difference], [GL.coCash, -k.difference]]);
@@ -318,13 +354,15 @@ export default area({
     }),
     "machine.load": def({
       title: "Load cash into a machine", who: ["teller", "operations", "manager"], input: z.strictObject({ machine: machineId, amount: money }),
+      second: () => "Loading cash into a machine moves vault cash. A second person must confirm.",
+      yes: ["manager", "operations"],
       run: async (c, x) => {
         const m = await one<{ id: string; limit_cents: Cents }>(c.q, "select id, limit_cents from machine where id = $1 for update", [x.machine]);
         if (!m) throw new RuleError(`There is no machine ${x.machine}.`);
         if ((await balance(c.q, x.machine)) + x.amount > m.limit_cents) throw new RuleError(`Machine ${x.machine} holds at most ${usd(m.limit_cents)}.`);
         if ((await balance(c.q, GL.cash)) < x.amount) throw new RuleError("The vault does not have that much cash.");
         const entry = await post(c, { kind: "machine-load", memo: `Cash loaded into ${x.machine}` }, [[x.machine, x.amount], [GL.cash, -x.amount]]);
-        await c.q.query("insert into machine_load (machine, day, staff, amount, entry) values ($1,$2,$3,$4,$5)", [x.machine, c.day, c.staff, x.amount, entry]);
+        await c.q.query("insert into machine_load (machine, day, staff, amount, second_by, entry) values ($1,$2,$3,$4,$5,$6)", [x.machine, c.day, c.staff, x.amount, await approver(c), entry]);
         return { machine: x.machine, entry };
       },
     }),
@@ -334,13 +372,18 @@ export default area({
         if (!(await one(c.q, "select 1 from machine where id = $1", [x.machine]))) return null;
         const counted = totalOf(x.counts);
         if (counted === null) return null;
-        const diff = counted - (await balance(c.q, x.machine));
+        const expected = await balance(c.q, x.machine);
+        const diff = counted - expected;
+        if (diff !== 0 && !x.reason?.trim()) return null;
+        await saveWait(c, x.machine, expected);
         const limit = await setting(c, "over_short_sign", 5000);
-        return Math.abs(diff) > limit ? `An over or short of ${usd(Math.abs(diff))} needs a manager to sign.` : null;
+        return Math.abs(diff) > limit ? `An over or short of ${usd(Math.abs(diff))} needs a manager to sign.` : "Counting a machine opens it. A second person must confirm.";
       },
+      yes: ["manager", "operations"],
       run: async (c, x) => {
         const m = await one<{ id: string; branch: string }>(c.q, "select id, branch from machine where id = $1 for update", [x.machine]);
         if (!m) throw new RuleError(`There is no machine ${x.machine}.`);
+        await checkWait(c, x.machine);
         const { total: counted, counts } = countOf(x.counts);
         const expected = await balance(c.q, x.machine);
         const diff = counted - expected;
@@ -359,6 +402,7 @@ export default area({
       run: async (c, x) => {
         if (!(await one(c.q, "select 1 from branch where id = $1", [x.branch]))) throw new RuleError(`There is no branch ${x.branch}.`);
         const d = await getDeposit(c, x.deposit);
+        canDeposit(d);
         if (x.customer && d.customer !== x.customer) throw new RuleError("That account is not for this customer.");
         const r = await one<{ id: number }>(c.q, "insert into night_drop (day, branch, bag, customer, deposit, declared, made_by, note) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id", [c.day, x.branch, x.bag, x.customer ?? d.customer, x.deposit, x.amount, c.staff, x.note ?? null]);
         return { drop: r!.id };
@@ -371,8 +415,10 @@ export default area({
         const d = await one<{ id: number; branch: string; deposit: string; declared: Cents; status: string }>(c.q, "select id, branch, deposit, declared, status from night_drop where id = $1 for update", [x.drop]);
         if (!d) throw new RuleError(`There is no night drop ${x.drop}.`);
         if (d.status !== "waiting") throw new RuleError("That night drop was opened before.");
-        await getDeposit(c, d.deposit);
+        const dep = await getDeposit(c, d.deposit);
+        canDeposit(dep);
         const entry = await post(c, { kind: "night-drop", memo: `Night drop bag ${x.drop} opened`, customer: null }, [[GL.cash, x.amount], [d.deposit, -x.amount]]);
+        await publicMoneyOk(c, dep);
         const diff = x.amount - d.declared;
         await c.q.query("update night_drop set status = 'opened', open_day = $2, counted = $3, difference = $4, opened_by = $5, second_by = $6, note = coalesce($7, note), entry = $8 where id = $1", [d.id, c.day, x.amount, diff, c.staff, await approver(c), x.note ?? null, entry]);
         return { drop: d.id, counted: x.amount, difference: diff, entry };
@@ -382,6 +428,7 @@ export default area({
     "bankcheck.sell": def({
       title: "Sell a bank check or money order", who: TELLERS, input: bankCheckInput,
       hide: (x) => ({ ...x, ...(x.idNumber ? { idNumber: `(ends in ${x.idNumber.slice(-4)})` } : {}) }),
+      second: (c, x) => (x.from !== "cash" && x.amount > c.bank.cfg.tellerLimit ? `A bank check or money order of more than ${usd(c.bank.cfg.tellerLimit)} from an account needs a second person.` : null),
       run: async (c, x) => {
         let name = x.buyerName?.trim() ?? "", addr: string | null = x.buyerAddress ?? null, born: Day | null = x.buyerBorn ?? null;
         const buyerId = x.buyer ?? null;
@@ -394,14 +441,24 @@ export default area({
         }
         if (!name) throw new RuleError("Write the name of the person who buys the check.");
         const cash = x.from === "cash";
-        let requiresLog = false, cashTotal = 0;
+        const idKey = cash && x.idNumber ? idKeyOf(x.idKind, x.idNumber) : null;
+        let requiresLog = false, cashTotal = 0, related: { number: string; kind: string; amount: Cents }[] = [], logId: number | null = null;
         if (cash) {
           const rules = await loadRules(c.q, c.bank.cfg.kind);
           const threshold = Number(ruleOn(rules, "cash-instrument-log", c.bank.cfg.kind, c.day)?.value ?? 300000);
-          const before = await one<{ total: Cents }>(c.q, `select coalesce(sum(amount), 0)::bigint total from bank_check
-            where day = $1 and from_account is null and status <> 'void'
-              and (($2::text is not null and buyer = $2) or ($2::text is null and buyer is null and lower(buyer_name) = lower($3)))`, [c.day, buyerId, name]);
-          cashTotal = (before?.total ?? 0) + x.amount;
+          const prior = await many<{ number: string; kind: string; amount: Cents; buyer: string | null; buyer_name: string; id_key: string | null; log_id: number | null; id_secret: string | null }>(c.q, `select bc.number, bc.kind, bc.amount, bc.buyer, bc.buyer_name, bc.id_key, bc.log_id, l.id_secret
+            from bank_check bc left join instrument_log l on l.id = bc.log_id
+            where bc.day = $1 and bc.from_account is null and bc.status <> 'void' order by bc.number`, [c.day]);
+          const sameName = name.trim().toLowerCase();
+          const matched = prior.filter((r) => {
+            if (buyerId && r.buyer && buyerId === r.buyer) return true;
+            if (idKey && r.id_key && idKey === r.id_key) return true;
+            if (x.idNumber && r.id_secret) { try { if (show(r.id_secret) === x.idNumber!.trim()) return true; } catch { /* not readable */ } }
+            return (!buyerId || !r.buyer || buyerId === r.buyer) && (r.buyer_name ?? "").trim().toLowerCase() === sameName;
+          });
+          cashTotal = matched.reduce((t, r) => t + r.amount, 0) + x.amount;
+          related = matched.map((r) => ({ number: r.number, kind: r.kind, amount: r.amount }));
+          logId = matched.find((r) => r.log_id)?.log_id ?? null;
           if (cashTotal >= threshold) {
             requiresLog = true;
             if (!addr || !born || !x.idKind || !x.idNumber) throw new RuleError(`A cash purchase of bank checks or money orders of ${usd(threshold)} or more needs the buyer's name, address, date of birth and ID.`);
@@ -415,18 +472,29 @@ export default area({
         } else {
           const d = await getDeposit(c, x.from);
           mustHave(d, x.amount);
+          if (!buyerId) throw new RuleError("Write the customer number of the account owner who buys the check.");
+          const signer = d.customer === buyerId || !!(await one(c.q, "select 1 from deposit_owner where deposit = $1 and customer = $2 and role = 'joint'", [d.id, buyerId]));
+          if (!signer) throw new RuleError(`Customer ${buyerId} is not an owner or signer of account ${d.id}.`);
           src = d.id;
         }
+        await guard(c, { what: "payee", name: x.payee, amount: x.amount, kind: "bank-check", customer: buyerId });
         const number = String((await one<{ n: number }>(c.q, "select nextval('bank_check_no') n"))!.n);
         const entry = await post(c, { kind: "bank-check", memo: `${x.kind === "money_order" ? "Money order" : "Bank check"} ${number} sold`, customer: buyerId }, [[src, x.amount], [GL.bankChecks, -x.amount]]);
         const branch = await branchOf(c, c.staff);
-        await c.q.query("insert into bank_check (number, kind, day, branch, teller, amount, payee, buyer, buyer_name, from_account, sale_entry) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)", [number, x.kind, c.day, branch, c.staff, x.amount, x.payee, buyerId, name, cash ? null : x.from, entry]);
+        await c.q.query("insert into bank_check (number, kind, day, branch, teller, amount, payee, buyer, buyer_name, id_key, from_account, sale_entry) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)", [number, x.kind, c.day, branch, c.staff, x.amount, x.payee, buyerId, name, idKey, cash ? null : x.from, entry]);
         let log: number | null = null;
         if (requiresLog) {
-          const lg = await one<{ id: number }>(c.q, "insert into instrument_log (day, buyer, name, address, born, id_kind, id_secret, id_last4, checks, total, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id",
-            [c.day, buyerId, name, addr, born, x.idKind, hide(x.idNumber!), x.idNumber!.slice(-4), JSON.stringify([{ number, kind: x.kind, amount: x.amount }]), cashTotal, c.staff]);
-          log = lg!.id;
-          await c.q.query("update bank_check set log_id = $2 where number = $1", [number, log]);
+          const checks = [...related, { number, kind: x.kind, amount: x.amount }].sort((a, b) => Number(a.number) - Number(b.number));
+          if (logId !== null) {
+            await c.q.query("update instrument_log set name = $2, address = $3, born = $4, id_kind = $5, id_secret = $6, id_last4 = $7, checks = $8, total = $9 where id = $1",
+              [logId, name, addr, born, x.idKind, hide(x.idNumber!), x.idNumber!.slice(-4), JSON.stringify(checks), cashTotal]);
+            log = logId;
+          } else {
+            const lg = await one<{ id: number }>(c.q, "insert into instrument_log (day, buyer, name, address, born, id_kind, id_secret, id_last4, checks, total, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id",
+              [c.day, buyerId, name, addr, born, x.idKind, hide(x.idNumber!), x.idNumber!.slice(-4), JSON.stringify(checks), cashTotal, c.staff]);
+            log = lg!.id;
+          }
+          await c.q.query("update bank_check set log_id = $2 where number = any($1::text[])", [checks.map((k) => k.number), log]);
         }
         const receipt = await windowReceipt(c, { what: x.kind === "money_order" ? "Money order sold" : "Bank check sold", amount: x.amount, from: x.from, customer: buyerId, kind: "bank-check" });
         return { check: number, entry, log, receipt };
@@ -443,12 +511,12 @@ export default area({
         const b = await one<{ number: string; amount: Cents; status: string; from_account: string | null }>(c.q, "select number, amount, status, from_account from bank_check where number = $1 for update", [x.number]);
         if (!b) throw new RuleError(`There is no bank check ${x.number}.`);
         if (b.status === "lost") throw new RuleError("This check was reported lost. Follow the lost check steps instead.");
-        if (b.status !== "issued") throw new RuleError(`Bank check ${x.number} is ${b.status}. It cannot be voided.`);
+        if (b.status !== "issued" && b.status !== "unclaimed") throw new RuleError(`Bank check ${x.number} is ${b.status}. It cannot be voided.`);
         let entry: number, customer: string | null = null;
-        if (b.from_account) {
-          const d = await getDeposit(c, b.from_account);
-          customer = d.customer;
-          entry = await post(c, { kind: "bank-check-void", memo: `Bank check ${x.number} voided: ${x.why}`, customer }, [[GL.bankChecks, b.amount], [d.id, -b.amount]]);
+        const from = b.from_account ? await one<{ customer: string }>(c.q, "select customer from deposit where id = $1 and status = 'open'", [b.from_account]) : undefined;
+        if (from && b.from_account) {
+          customer = from.customer;
+          entry = await post(c, { kind: "bank-check-void", memo: `Bank check ${x.number} voided: ${x.why}`, customer }, [[GL.bankChecks, b.amount], [b.from_account, -b.amount]]);
         } else {
           const cash = await cashOf(c);
           entry = await post(c, { kind: "bank-check-void", memo: `Bank check ${x.number} voided: ${x.why}` }, [[GL.bankChecks, b.amount], [cash, -b.amount]]);
@@ -587,8 +655,15 @@ export default area({
       },
       run: async (c, x) => {
         if (!(await one(c.q, "select 1 from customer where id = $1", [x.customer]))) throw new RuleError(`There is no customer ${x.customer}.`);
+        const waits = (s: VisitStep): boolean =>
+          s.type === "cash.out" ? s.amount > c.bank.cfg.tellerLimit
+            : s.type === "cashback" ? s.back > c.bank.cfg.tellerLimit
+              : s.type === "bankcheck.sell" ? s.from !== "cash" && s.amount > c.bank.cfg.tellerLimit
+                : false;
+        if (x.steps.some((s) => s.type === "bankcheck.sell" && s.idNumber) && x.steps.some(waits) && !(await hasSecretStore(c)))
+          throw new RuleError("A visit with an ID for a cash check sale and a step that needs a second person cannot wait yet. Do them as two actions.");
         const ownDeposit = async (deposit: string): Promise<void> => {
-          const d = await one<{ customer: string; joint: boolean }>(c.q, "select d.customer, exists (select 1 from deposit_owner o where o.deposit = d.id and o.customer = $2) joint from deposit d where d.id = $1", [deposit, x.customer]);
+          const d = await one<{ customer: string; joint: boolean }>(c.q, "select d.customer, exists (select 1 from deposit_owner o where o.deposit = d.id and o.customer = $2 and o.role = 'joint') joint from deposit d where d.id = $1", [deposit, x.customer]);
           if (!d) throw new RuleError(`There is no account ${deposit}.`);
           if (d.customer !== x.customer && !d.joint) throw new RuleError(`Account ${deposit} is not for customer ${x.customer}.`);
         };
@@ -615,18 +690,19 @@ export default area({
           if (dep) { deposits.push(dep); const a = await accountNumber(c.q, dep); last4 = a ? last4Of(a.number) : null; }
           if (step.type === "cashback") {
             lines.push({ what: "Check in", amount: step.amount, last4 }, { what: "Cash back", amount: step.back, last4 });
-            total += step.amount + step.back;
+            total += step.amount - step.back;
           } else {
             const what = step.type === "cash.in" ? "Cash in" : step.type === "check.in" ? "Check in" : step.type === "cash.out" ? "Cash out" : step.type === "loan.pay" ? "Loan payment" : step.kind === "money_order" ? "Money order sold" : "Bank check sold";
             lines.push({ what, amount: step.amount, last4 });
-            total += step.amount;
+            total += step.type === "cash.out" ? -step.amount : step.amount;
           }
         }
         const holds = await activeHolds(c.q, [...new Set(deposits)], c.day);
         const branch = await branchOf(c, c.staff);
+        const amount = Math.abs(total);
         const receipt = await one<{ id: number }>(c.q, "insert into receipt (day, branch, teller, customer, last4, amount, holds, what, kind, lines, command) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id",
-          [c.day, branch, c.staff, x.customer, lines.find((l) => l.last4)?.last4 ?? null, total, JSON.stringify(holds.map((h) => ({ on: h.on, amount: h.amount }))), "One customer visit", "visit", JSON.stringify(lines), c.command]);
-        return { receipt: receipt!.id, amount: total, lines, results };
+          [c.day, branch, c.staff, x.customer, lines.find((l) => l.last4)?.last4 ?? null, amount, JSON.stringify(holds.map((h) => ({ on: h.on, amount: h.amount }))), "One customer visit", "visit", JSON.stringify(lines), c.command]);
+        return { receipt: receipt!.id, amount, lines, results };
       },
     }),
   },
@@ -645,14 +721,27 @@ export default area({
     for (const d of await many<{ id: string; balance: Cents; open: boolean }>(q, "select d.id, a.balance, exists (select 1 from drawer_session s where s.drawer = d.id and s.status = 'open') open from drawer d join acct a on a.id = d.id")) {
       if (!d.open && d.balance !== 0) bad.push(`Drawer ${d.id} is closed but holds ${d.balance} cents.`);
     }
+    for (const m of await many<{ id: string; balance: Cents }>(q, "select m.id, a.balance from machine m join acct a on a.id = m.id order by m.id")) {
+      const loads = (await one<{ n: Cents }>(q, "select coalesce(sum(amount), 0)::bigint n from machine_load where machine = $1", [m.id]))!.n;
+      const diffs = (await one<{ n: Cents }>(q, "select coalesce(sum(difference), 0)::bigint n from machine_count where machine = $1", [m.id]))!.n;
+      if (m.balance !== loads + diffs) bad.push(`Machine ${m.id}: the books say ${m.balance}, but its loads and counts say ${loads + diffs}.`);
+    }
+    for (const s of await many<{ id: number; drawer: string; open_total: Cents; open_entry: number | null }>(q, "select id, drawer, open_total, open_entry from drawer_session where status = 'open' order by id")) {
+      const after = s.open_entry === null
+        ? (await one<{ n: Cents }>(q, "select coalesce(sum(amount), 0)::bigint n from line where acct = $1", [s.drawer]))!.n
+        : (await one<{ n: Cents }>(q, "select coalesce(sum(amount), 0)::bigint n from line where acct = $1 and entry > $2", [s.drawer, s.open_entry]))!.n;
+      const held = await balance(q, s.drawer);
+      if (held !== s.open_total + after) bad.push(`Drawer ${s.drawer}: the books say ${held}, but its open session says ${s.open_total + after}.`);
+    }
     const onWay = (await one<{ n: Cents }>(q, "select coalesce(sum(amount), 0)::bigint n from cash_order where status = 'shipped'"))!.n;
     if ((await balance(q, GL.cashOnWay)) !== onWay) bad.push(`Cash on the way: the books say ${await balance(q, GL.cashOnWay)}, but the orders say ${onWay}.`);
     const outstanding = (await one<{ n: Cents }>(q, "select coalesce(sum(amount), 0)::bigint n from bank_check where status in ('issued','lost','unclaimed')"))!.n;
     if ((await balance(q, GL.bankChecks)) !== -outstanding) bad.push(`Bank checks: the books say ${await balance(q, GL.bankChecks)}, but the unpaid checks say ${-outstanding}.`);
     const short = (await one<{ n: Cents }>(q, "select coalesce(sum(-difference), 0)::bigint n from cash_case where status = 'open' and kind = 'short'"))!.n;
     const over = (await one<{ n: Cents }>(q, "select coalesce(sum(difference), 0)::bigint n from cash_case where status = 'open' and kind = 'over'"))!.n;
-    if ((await balance(q, GL.unclearOut)) !== short) bad.push(`Cash shortages in cases: the books say ${await balance(q, GL.unclearOut)}, but the cases say ${short}.`);
-    if ((await balance(q, GL.unclearIn)) !== -over) bad.push(`Cash overages in cases: the books say ${await balance(q, GL.unclearIn)}, but the cases say ${-over}.`);
+    const cashUnclear = async (acct: string): Promise<Cents> => (await one<{ n: Cents }>(q, "select coalesce(sum(l.amount), 0)::bigint n from line l join entry e on e.id = l.entry where l.acct = $1 and e.kind in ('cash-arrive', 'cash-case')", [acct]))!.n;
+    if ((await cashUnclear(GL.unclearOut)) !== short) bad.push(`Cash shortages in cases: the books say ${await cashUnclear(GL.unclearOut)}, but the cases say ${short}.`);
+    if ((await cashUnclear(GL.unclearIn)) !== -over) bad.push(`Cash overages in cases: the books say ${await cashUnclear(GL.unclearIn)}, but the cases say ${-over}.`);
     return bad;
   },
 
@@ -672,8 +761,8 @@ export default area({
       out.push({ text: `Cash order ${k.order_id} arrived ${usd(Math.abs(k.difference))} ${k.kind}. Case ${k.id} is open.`, page: "cash", id: String(k.id), bad: true });
     for (const b of await many<{ number: string; wait_until: Day }>(q, "select number, wait_until from bank_check where status = 'lost' order by wait_until, number"))
       out.push({ text: `Lost check ${b.number}: the waiting time ends ${b.wait_until}${b.wait_until <= day ? " (the claim can be enforced now)" : ""}.`, page: "bank-checks", id: b.number, bad: b.wait_until <= day });
-    for (const b of await many<{ id: string; rent_through: Day }>(q, "select id, rent_through from box where status = 'rented' and rent_through is not null and rent_through < $1 order by id", [day]))
-      out.push({ text: `Safe box ${b.id} rent is late since ${b.rent_through}.`, page: "boxes", id: b.id, bad: true });
+    for (const b of await many<{ id: string; rent_through: Day | null }>(q, "select id, rent_through from box where status = 'rented' and (rent_through is null or rent_through < $1) order by id", [day]))
+      out.push({ text: b.rent_through ? `Safe box ${b.id} rent is late since ${b.rent_through}.` : `Safe box ${b.id} rent has not been paid.`, page: "boxes", id: b.id, bad: true });
     for (const d of await many<{ id: number }>(q, "select id from night_drop where status = 'waiting' order by id"))
       out.push({ text: `Night drop bag ${d.id} waits to be opened.`, page: "cash", id: String(d.id) });
     for (const d of await many<{ box: string }>(q, "select box from box_drill where status = 'open' order by id"))
@@ -700,7 +789,7 @@ export default area({
             left join staff_branch sb on sb.staff = cmd.made_by
             left join branch br on br.id = sb.branch
           where e.day between $1 and $2 group by 1, 2 order by 1`, [from, to]);
-        return { title: "Money moved for each branch", note: "Each entry belongs to the branch of the staff member who made it. One side of each entry is the money moved.", heads: ["Branch", "Name", ">Entries", ">Money moved"], rows: rows.map((r) => [r.branch, r.name, r.entries, r.moved]) };
+        return { title: "Money moved for each branch", note: "Each entry belongs to the branch of the staff member who made it. One side of each entry is the money moved.", heads: ["Branch", "Name", "Entries", "$Money moved"], rows: rows.map((r) => [r.branch, r.name, r.entries, r.moved]) };
       },
     },
   },
@@ -780,6 +869,7 @@ export default area({
     });
     t.read("boxes", VIEWERS, async (b) => {
       const day = await t.today(b);
+      const branches = await many(b.pool, "select id, name from branch order by id");
       const boxes = await many(b.pool, `select b.id, b.branch, br.name branch_name, b.size, b.rent, b.status, b.renter, c.name renter_name, b.rent_through, b.keys,
           (select coalesce(jsonb_agg(jsonb_build_object('id', o.customer, 'name', oc.name) order by oc.name), '[]'::jsonb) from box_renter o join customer oc on oc.id = o.customer where o.box = b.id) joint,
           (select max(day) from box_open where box = b.id) last_open,
@@ -792,8 +882,8 @@ export default area({
       const drills = await many(b.pool, `select d.id, d.box, d.status, d.asked_day, d.asked_by, s.name asked_name, d.reason, d.steps, d.done_day
         from box_drill d join staff s on s.id = d.asked_by order by d.id desc limit 30`);
       return {
-        day, bank: b.cfg.name,
-        boxes: boxes.map((x) => ({ ...x, late: x["status"] === "rented" && x["rent_through"] !== null && String(x["rent_through"]) < day })),
+        day, bank: b.cfg.name, branches,
+        boxes: boxes.map((x) => ({ ...x, late: x["status"] === "rented" && (x["rent_through"] === null || String(x["rent_through"]) < day) })),
         opens, payments, drills,
       };
     });
