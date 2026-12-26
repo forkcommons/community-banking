@@ -88,7 +88,7 @@ export const WATCHED: Record<string, Watch> = {
   "loan.autopay": { what: "automatic payment", id: (x) => String(x["loan"]), read: (c, x) => row(c, "select jsonb_build_object('from account', autopay) r from loan where id = $1", x["loan"]) },
   "bill.set": { what: "loan bill", id: (x) => String(x["loan"]), read: (c, x) => row(c, "select jsonb_build_object('days before', bill_days) r from loan_opt where loan = $1", x["loan"]) },
   "grade.limit": { what: "loan review", id: () => "bank", read: settingValue(REVIEW_LIMIT_KEY, "loan review limit") },
-  "risk.limits": assumption("limits"), "rate.assume": assumption("rate"), "cash.assume": assumption("cash"), "cecl.assume": assumption("cecl"),
+  "risk.limits": assumption("limits"), "rate.assume": assumption("rate"), "cash.assume": assumption("cash"), "cecl.assume": assumption("cecl"), "cecl.draw": assumption("draw"),
   "cecl.group": { what: "bad-loan group", id: (x) => String(x["id"]), read: (c, x) => row(c, "select to_jsonb(g) - 'reason' r from cecl_group g where id = $1", x["id"]) },
   "cecl.method": { what: "bad-loan method", id: () => "bank", read: settingValue("reserve.method", "method") },
   "safety.set": { what: "safety watch", id: () => "bank", read: (c, x) => row(c, "select jsonb_build_object(key, value) r from house_set where key = $1", x["key"]) },

@@ -1,7 +1,7 @@
 // I8: collections: the daily call list, contact notes, promises, late letters, right to cure,
 // repossession steps, legal steps, and the early contact rules for home loans.
 import { langOf, write } from "../letters/core.ts";
-import { addDays, addMonths, daysLate, payoff, RuleError } from "@cb/engine";
+import { addDays, addMonths, daysLate, lineFeesNotDue, payoff, RuleError } from "@cb/engine";
 import type { Cents, Day, LoanState, Rule } from "@cb/engine";
 import { writeBankCheck } from "../cash/helpers.ts";
 import { z } from "zod";
@@ -81,7 +81,7 @@ export async function cureNoticeOk(c: Ctx, loan: string, state: Pick<LoanState, 
 
 /** All money paid in on a loan or a line. A number is only one of the two. */
 const PAID = (id: string): string => `coalesce((select sum((e.data->>'amount')::bigint) from loan_event e where e.loan = ${id} and e.type = 'pay' and not exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n)), 0)
-  + coalesce((select sum((e.data->>'amount')::bigint) from line_event e where e.line = ${id} and e.type = 'pay'), 0)`;
+  + coalesce((select sum((e.data->>'amount')::bigint) from line_event e left join entry n on n.id = e.entry where e.line = ${id} and e.type = 'pay' and n.kind is distinct from 'line-back'), 0)`;
 
 /** Promises due today or before are checked: kept if enough money came in since the promise. */
 export async function promiseNight(c: Ctx): Promise<number> {
@@ -257,7 +257,8 @@ export const collectCommands = {
       const minDays = ruleNum(rules, "cure-default-days", c.bank.cfg.kind, c.day, 10), cureDays = ruleNum(rules, "cure-days", c.bank.cfg.kind, c.day, 20), repeatMonths = ruleNum(rules, "cure-repeat-months", c.bank.cfg.kind, c.day, 12);
       const late = lateDays(l);
       if (late < minDays) throw new RuleError(`The borrower is not ${minDays} days late yet. C.R.S. 5-5-110 allows this notice after ${minDays} days late.`);
-      const amount = isLine(l) ? Math.min(payoffOf(l), overdueOf(l) + l.state.fees) : overdueOf(l) + l.state.fees;
+      // A line's bills hold its fees, so only the fees that are in no past due bill are added.
+      const amount = isLine(l) ? Math.min(payoffOf(l), overdueOf(l) + lineFeesNotDue(l.state)) : overdueOf(l) + l.state.fees;
       if (amount <= 0) throw new RuleError(`Nothing is unpaid on this ${isLine(l) ? "credit line" : "loan"}, so there is nothing to cure.`);
       const deadline = addDays(c.day, cureDays);
       const lang = await langOf(c.q, l.customer);

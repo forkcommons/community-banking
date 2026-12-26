@@ -8,6 +8,7 @@ import type { Q } from "./db.ts";
 export interface Credit {
   id: string; kind: "loan" | "line"; product: "term" | "business" | "home" | "overdraft"; customer: string; borrower: string; person: boolean; purpose: string; status: string;
   terms: LoanTerms & LineTerms; state: (LoanState & LineState) | null; weights: number[]; asked: Day; original: Cents;
+  may_refuse: boolean; // the line's agreement lets us refuse more money at any time
 }
 const SQL = "select x.*, c.name borrower, c.kind = 'person' person from credits x join customer c on c.id = x.customer";
 /** Every loan and line with one of these states, in the order of their numbers. */
@@ -52,7 +53,7 @@ export function linePlan(x: Credit): { due: Day; principal: Cents; amount: Cents
   return out;
 }
 
-export interface Promised { id: string; what: "line" | "building"; product: Credit["product"]; customer: string; borrower: string; person: boolean; purpose: string; unused: Cents; months: number }
+export interface Promised { id: string; what: "line" | "building"; product: Credit["product"]; customer: string; borrower: string; person: boolean; purpose: string; unused: Cents; months: number; cancelable: boolean }
 /** Money that we said we would still pay out: the unused part of open lines, and building loans that are not all paid out. */
 export async function promised(q: Q): Promise<Promised[]> {
   const out: Promised[] = [];
@@ -65,7 +66,7 @@ export async function promised(q: Q): Promise<Promised[]> {
     } else if (t.plan?.kind === "build" && s.day < (s.owed.filter((o) => (o as { io?: boolean }).io).map((o) => o.due).sort().at(-1) ?? "")) {
       unused = t.principal - (s as LoanState & { lent: Cents }).lent; term = t.count;
     }
-    if (unused > 0) out.push({ id: x.id, what: isLine(x) ? "line" : "building", product: x.product, customer: x.customer, borrower: x.borrower, person: x.person, purpose: x.purpose, unused, months: term });
+    if (unused > 0) out.push({ id: x.id, what: isLine(x) ? "line" : "building", product: x.product, customer: x.customer, borrower: x.borrower, person: x.person, purpose: x.purpose, unused, months: term, cancelable: isLine(x) && x.may_refuse });
   }
   return out;
 }

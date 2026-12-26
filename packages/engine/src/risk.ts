@@ -248,9 +248,9 @@ export function nevClass(ratio: number, sensitivity: number): NevClass {
 }
 
 // ---- Owners' money full test. Risk weights from 12 CFR 324.32 (banks) and 12 CFR 702.104 (credit unions). ----
-export type ExposureClass = "cash" | "govt" | "depository" | "muni" | "loan_residential" | "loan_commercial" | "loan_construction" | "loan_consumer" | "past_due" | "other";
-export const BANK_WEIGHTS: Record<ExposureClass, number> = { cash: 0, govt: 0, depository: 20, muni: 20, loan_residential: 50, loan_commercial: 100, loan_construction: 100, loan_consumer: 100, past_due: 150, other: 100 };
-export const CU_WEIGHTS: Record<ExposureClass, number> = { cash: 0, govt: 0, depository: 20, muni: 20, loan_residential: 50, loan_commercial: 100, loan_construction: 100, loan_consumer: 100, past_due: 150, other: 100 };
+export type ExposureClass = "cash" | "govt" | "depository" | "muni" | "loan_residential" | "loan_junior" | "loan_commercial" | "loan_construction" | "loan_consumer" | "past_due" | "other";
+export const BANK_WEIGHTS: Record<ExposureClass, number> = { cash: 0, govt: 0, depository: 20, muni: 20, loan_residential: 50, loan_junior: 100, loan_commercial: 100, loan_construction: 100, loan_consumer: 100, past_due: 150, other: 100 };
+export const CU_WEIGHTS: Record<ExposureClass, number> = { cash: 0, govt: 0, depository: 20, muni: 20, loan_residential: 50, loan_junior: 100, loan_commercial: 100, loan_construction: 100, loan_consumer: 100, past_due: 150, other: 100 };
 export function riskWeightedAssets(exposures: readonly { cls: ExposureClass; amount: Cents }[], weights: Record<ExposureClass, number>): Cents {
   return toCents(exposures.reduce((t, e) => t.plus(dec(e.amount).times(weights[e.cls]).div(100)), dec(0)));
 }

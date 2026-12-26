@@ -17,7 +17,7 @@ import { ruleNum } from "./common.ts";
 export const BUREAU_FIELDS = ["Account Status", "Payment Rating", "Current Balance", "Amount Past Due", "High Credit", "Scheduled Monthly Payment Amount", "Date Opened", "Date of First Delinquency", "Terms Duration"] as const;
 export type BureauField = (typeof BUREAU_FIELDS)[number];
 
-export const HEAD = ["Identification Number", "Consumer Account Number", "Portfolio Type", "Account Status", "Payment Rating", "Current Balance", "Amount Past Due", "High Credit", "Scheduled Monthly Payment Amount", "Date Opened", "Date of First Delinquency", "Date of Last Payment", "Terms Duration", "Terms Frequency", "Consumer Name", "Consumer Address"];
+export const HEAD = ["Identification Number", "Consumer Account Number", "Portfolio Type", "Account Status", "Payment Rating", "Current Balance", "Amount Past Due", "High Credit", "Scheduled Monthly Payment Amount", "Date Opened", "Date of First Delinquency", "Date of Last Payment", "Terms Duration", "Terms Frequency", "Consumer Name", "Consumer Address", "Credit Limit"];
 export const PRETEND_NOTE = "PRETEND FORM. This is not the Metro 2 file format (Metro 2 is a paid standard). The field names come from public CFPB and CDIA descriptions of Metro 2. Pipe-separated rows. Money in dollars with two decimals. All data is made up.";
 
 /** A pretend credit bureau. It sends nothing over the internet. */
@@ -74,7 +74,7 @@ export async function makeBureauFile(c: Ctx, day: Day, monthEnd = false): Promis
       "Date of First Delinquency": firstDel, "Terms Duration": isLine(l) ? "LOC" : String(l.terms.count),
     };
     for (const f of BUREAU_FIELDS) { const v = override.get(`${l.id}|${f}`); if (v !== undefined) values[f] = v; }
-    const row = [c.bank.cfg.routing, l.id, isLine(l) ? "C" : onHome(l) ? "M" : "I", values["Account Status"], values["Payment Rating"], values["Current Balance"], values["Amount Past Due"], values["High Credit"], values["Scheduled Monthly Payment Amount"], values["Date Opened"], values["Date of First Delinquency"], paidOn.get(l.id) ?? "", values["Terms Duration"], "Monthly", l.borrower, people.get(l.customer) ?? ""];
+    const row = [c.bank.cfg.routing, l.id, isLine(l) ? "C" : onHome(l) ? "M" : "I", values["Account Status"], values["Payment Rating"], values["Current Balance"], values["Amount Past Due"], values["High Credit"], values["Scheduled Monthly Payment Amount"], values["Date Opened"], values["Date of First Delinquency"], paidOn.get(l.id) ?? "", values["Terms Duration"], "Monthly", l.borrower, people.get(l.customer) ?? "", isLine(l) ? dollars(s.limit) : ""];
     rows.push(row.map((x) => String(x).replaceAll("|", "/").replaceAll("\n", " ")).join("|"));
     if (l.status === "active" && n >= 30) neg.push({ loan: l.id, customer: l.customer, name: l.borrower, late: n });
   }

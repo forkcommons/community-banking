@@ -607,7 +607,7 @@ export default area({
         const cov = s.toOwner + covered!.n;
         const limits = (["owner-loans", "affiliate-all"] as const).map((rid) => { const r = ruleOn(rules, rid, "npo", to); return r ? [`Limit ${r.value}% (${r.cite})`, usd(Math.floor((s.ownersMoney * Number(r.value)) / 100)), usd(cov), cov > Math.floor((s.ownersMoney * Number(r.value)) / 100) ? "Over" : "Within"] : null; }).filter((x): x is string[] => x !== null);
         const out: (string | number | null)[][] = rows.map((r) => [r.day, r.owner, r.kind, r.what, r.amount, r.bank_pays ? "bank pays" : "owner pays", r.market, r.market === null ? "No market price given" : (r.bank_pays ? r.amount <= r.market : r.amount >= r.market) ? "On market terms" : "Not on market terms"]);
-        return { title, note: `Dealings from ${from} to ${to}. The loans to the owner come from the loan list. Limits: covered dealings with the owner (section 23A) against the limit. Only one affiliate is known to the program: the owner.`, heads: ["Day", "Owner", "Kind", "What", "$Amount", "Who pays", "$Market price", "Market terms (23B)"], rows: [...out, ...limits.map((l) => [l[0]!, null, null, null, null, null, null, `${l[1]} limit, ${l[2]} now, ${l[3]}`])] };
+        return { title, note: `Dealings from ${from} to ${to}. The loans to the owner come from the list of loans and credit lines. Limits: covered dealings with the owner (section 23A) against the limit. Only one affiliate is known to the program: the owner.`, heads: ["Day", "Owner", "Kind", "What", "$Amount", "Who pays", "$Market price", "Market terms (23B)"], rows: [...out, ...limits.map((l) => [l[0]!, null, null, null, null, null, null, `${l[1]} limit, ${l[2]} now, ${l[3]}`])] };
       },
     },
   },
@@ -675,8 +675,8 @@ export default area({
         const s = await standing(b.pool), rules = await loadRules(b.pool, "npo");
         const dealings = await many(b.pool, `select d.id, d.day, ${named ? "c.name" : "d.owner"} owner, ${named ? "c.id" : "d.owner"} owner_id, d.kind, d.what, d.amount, d.bank_pays, d.market from dealing d join customer c on c.id = d.owner order by d.day desc, d.id desc limit 300`);
         const covered = await one<{ n: number }>(b.pool, "select coalesce(sum(amount), 0)::bigint n from dealing where kind in ('asset','guarantee')");
-        const ownLoans = await many(b.pool, `select l.id, ${named ? "c.name" : "c.id"} name, l.status, (l.state->>'rate') rate from loan l join customer c on c.id = l.customer where c.is_owner and l.status = 'active'`);
-        const others = await one<{ rate: string | null }>(b.pool, "select round(avg((l.state->>'rate')::numeric), 2)::text rate from loan l join customer c on c.id = l.customer where l.status = 'active' and not c.is_owner");
+        const ownLoans = await many(b.pool, `select l.id, ${named ? "c.name" : "c.id"} name, l.status, (l.state->>'rate') rate from credits l join customer c on c.id = l.customer where c.is_owner and l.status = 'active' order by l.id`);
+        const others = await one<{ rate: string | null }>(b.pool, "select round(avg((l.state->>'rate')::numeric), 2)::text rate from credits l join customer c on c.id = l.customer where l.status = 'active' and not c.is_owner");
         const limits = (["owner-loans", "affiliate-all"] as const).map((rid) => { const r = ruleOn(rules, rid, "npo", d); return r ? { id: rid, value: r.value, cite: r.cite, max: Math.floor((s.ownersMoney * Number(r.value)) / 100) } : null; }).filter((x) => x !== null);
         return { kind, ownersMoney: s.ownersMoney, covered: s.toOwner + covered!.n, limits, dealings, ownLoans, otherLoanRate: others?.rate ?? null };
       }
