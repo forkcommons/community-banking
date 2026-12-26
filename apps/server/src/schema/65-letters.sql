@@ -5,17 +5,47 @@ create table letter_setting (key text primary key, value text not null);
 -- Opening and closing lines that a manager can change. A change is a new version.
 create table letter_template (kind text not null, lang text not null check (lang in ('en','es')), version int not null, opening text not null, closing text not null, made_by text references staff, day date not null, primary key (kind, lang, version));
 create table letter_info (letter bigint primary key references letter, lang text not null);
--- What went out: the name, address and lines as they were, and a fingerprint of all of it.
-create table letter_proof (letter bigint primary key references letter, name text, address text, opening text, closing text, version int, sha256 text not null);
+-- What went out: the whole page as it was, and a fingerprint of all of it.
+create table letter_proof (letter bigint primary key references letter, facts jsonb not null, sha256 text not null);
 create function letter_sent() returns trigger language plpgsql as $$
-declare t letter_template; c customer; l text;
+declare
+  v_lang text; v_opening text; v_closing text; v_version int;
+  v_name text; v_address text; v_bank text; v_kind text; v_addr text; v_phone text;
+  v_open text; v_close text; v_sign text; v_ins text; v_note text;
+  v_facts jsonb; v_text text;
 begin
   if old.sent is null and new.sent is not null then
-    select lang into l from letter_info where letter = new.id;
-    select * into t from letter_template where kind in (new.kind, '*') and lang = coalesce(l, 'en') order by (kind = new.kind) desc, version desc limit 1;
-    select * into c from customer where id = new.customer;
-    insert into letter_proof values (new.id, c.name, c.address, t.opening, t.closing, t.version,
-      encode(sha256(convert_to(concat_ws(E'\n', new.title, c.name, c.address, t.opening, new.body, t.closing), 'UTF8')), 'hex')) on conflict (letter) do nothing;
+    select coalesce((select lang from letter_info where letter = new.id), 'en') into v_lang;
+    select opening, closing, version into v_opening, v_closing, v_version from letter_template
+      where kind in (new.kind, '*') and lang = v_lang order by (kind = new.kind) desc, version desc limit 1;
+    select name, address into v_name, v_address from customer where id = new.customer;
+    select value->>'name', value->>'kind' into v_bank, v_kind from setting where key = 'config';
+    v_addr := coalesce((select value from letter_setting where key = 'address'), '1 Main Street, Vista Verde, CO 80000');
+    v_phone := coalesce((select value from letter_setting where key = 'phone'), '303-555-0100');
+    if v_lang = 'es' then
+      v_open := coalesce(v_opening, 'Estimado/a {name}:');
+      v_close := coalesce(v_closing, 'Si tiene alguna pregunta, llámenos al {phone}. Atentamente, {bank}');
+      v_sign := 'Firmado por {bank}';
+      v_ins := case when v_kind = 'cu' then 'Asegurado federalmente por la NCUA hasta $250,000 (ficticio: esta cooperativa es inventada).'
+                    when v_kind = 'city' then ''
+                    else 'Depósitos asegurados por la FDIC hasta $250,000 (ficticio: este banco es inventado).' end;
+      v_note := 'Esta traducción no ha sido revisada por un traductor.';
+    else
+      v_open := coalesce(v_opening, 'Dear {name},');
+      v_close := coalesce(v_closing, 'If you have a question, call us at {phone}. Sincerely, {bank}');
+      v_sign := 'Signed for {bank}';
+      v_ins := case when v_kind = 'cu' then 'Federally insured by NCUA up to $250,000 (pretend: this credit union is made up).'
+                    when v_kind = 'city' then ''
+                    else 'Deposits are insured by the FDIC up to $250,000 (pretend: this bank is made up).' end;
+      v_note := '';
+    end if;
+    v_open := replace(replace(replace(replace(v_open, '{name}', coalesce(v_name, '')), '{bank}', coalesce(v_bank, '')), '{phone}', v_phone), '{date}', new.day::text);
+    v_close := replace(replace(replace(replace(v_close, '{name}', coalesce(v_name, '')), '{bank}', coalesce(v_bank, '')), '{phone}', v_phone), '{date}', new.day::text);
+    v_sign := replace(v_sign, '{bank}', coalesce(v_bank, ''));
+    v_facts := jsonb_build_object('bank', coalesce(v_bank, ''), 'bankAddress', v_addr || '. ' || v_phone, 'name', coalesce(v_name, ''), 'address', coalesce(v_address, ''),
+      'opening', v_open, 'closing', v_close, 'sign', v_sign, 'insured', v_ins, 'note', v_note, 'lang', v_lang, 'version', v_version);
+    v_text := concat_ws(E'\n', new.title, coalesce(v_name, ''), coalesce(v_address, ''), v_open, new.body, v_close, v_sign, v_ins, coalesce(v_bank, ''), v_addr || '. ' || v_phone, v_note, new.day::text, v_lang, coalesce(v_version::text, ''));
+    insert into letter_proof values (new.id, v_facts, encode(sha256(convert_to(v_text, 'UTF8')), 'hex')) on conflict (letter) do nothing;
   end if;
   return null;
 end $$;
@@ -32,7 +62,7 @@ create trigger statement_fixed before update or delete on statement for each row
 
 create sequence dispute_no;
 create table dispute (
-  id text primary key, kind text not null check (kind in ('transfer','card','other','home-loan')), customer text not null references customer, deposit text references deposit, loan text references loan,
+  id text primary key, kind text not null check (kind in ('transfer','card','other','home-loan')), customer text not null references customer, deposit text references deposit, entry bigint references entry, loan text references loan,
   amount bigint not null default 0 check (amount >= 0), happened date not null, reported date not null, how text not null, what text not null,
   unauthorized boolean not null default false, device boolean not null default false, learned date, new_account boolean not null default false, late_report boolean not null default false,
   status text not null check (status in ('open','credited','right','wrong','elsewhere','answered')),
@@ -40,6 +70,8 @@ create table dispute (
   decided date, why text, settle_entry bigint references entry, take_on date, takeback_entry bigint references entry, outside text, made_by text references staff
 );
 create index on dispute (status);
+-- One open or won case for each ledger entry.
+create unique index dispute_entry_once on dispute (entry) where entry is not null and status in ('open','credited','right');
 create sequence complaint_no;
 create table complaint (
   id text primary key, customer text references customer, name text not null, day date not null, how text not null check (how in ('person','phone','writing','online','regulator')),

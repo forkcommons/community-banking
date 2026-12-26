@@ -1,5 +1,5 @@
 // Letters and legal papers, statements, "this is wrong" cases, complaints, tax forms and held-back tax.
-import { routing, RuleError } from "@cb/engine";
+import { addBusinessDays, routing, RuleError } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, def, id, longText, OFFICE, TELLERS, text } from "../define.ts";
 import type { Role } from "../define.ts";
@@ -10,7 +10,7 @@ import { finishTask, sendLetter } from "../shared.ts";
 import type { Ctx } from "../ledger.ts";
 import { askForNumber, nightHold } from "./letters/backup.ts";
 import { complaintCommands, complaintReport } from "./letters/complaints.ts";
-import { by, DEFAULTS, page, settings, write } from "./letters/core.ts";
+import { by, DEFAULTS, num, page, settings, write } from "./letters/core.ts";
 import { disputeCommands, disputeProof, nightTakeBack } from "./letters/disputes.ts";
 import { givePaper, openingPapers, PAPERS, yearlyPrivacy } from "./letters/papers.ts";
 import { makeStatements, statementNow } from "./letters/statements.ts";
@@ -23,7 +23,29 @@ const SEE: Role[] = ["teller", "lender", "manager", "operations", "compliance", 
 const WRITERS: Role[] = ["teller", "lender", "manager", "operations", "compliance"];
 const way = z.enum(["mail", "online", "window"]);
 const needCustomer = async (c: Ctx, customer: string): Promise<void> => { if (!(await one(c.q, "select 1 from customer where id = $1", [customer]))) throw new RuleError(`There is no customer ${customer}.`); };
-async function send(c: Ctx, letter: number, how: z.infer<typeof way>): Promise<void> { await sendLetter(c, letter, how); await finishTask(c, "letters", `letter:${letter}`); }
+/** The result letter says the exact day when it goes out, and that day starts the five business days. */
+async function beforeSend(c: Ctx, id: number): Promise<void> {
+  const l = await one<{ kind: string; about: string | null; body: string }>(c.q, "select kind, about, body from letter where id = $1 and sent is null for update", [id]);
+  if (!l || l.kind !== "dispute-result" || !l.about) return;
+  const d = await one<{ id: string; status: string; amount: number; max_loss: number; credited: number; take_on: string | null; takeback_entry: number | null }>(c.q, "select id, status, amount, max_loss, credited, take_on, takeback_entry from dispute where id = $1 for update", [l.about]);
+  if (!d || (d.status !== "wrong" && d.status !== "right") || d.takeback_entry !== null || d.credited <= 0) return;
+  const back = d.status === "wrong" ? d.credited : Math.max(0, d.credited - (d.amount - d.max_loss));
+  const phrase = "five business days after we send this letter";
+  if (back <= 0 || !l.body.includes(phrase)) return;
+  const takeOn = d.take_on ?? addBusinessDays(c.day, await num(c, "error-honor"));
+  await c.q.query("update letter set body = $2 where id = $1", [id, l.body.replace(phrase, `on ${takeOn}`)]);
+  if (!d.take_on) await c.q.query("update dispute set take_on = $2 where id = $1", [d.id, takeOn]);
+}
+async function send(c: Ctx, letter: number, how: z.infer<typeof way>): Promise<void> {
+  await beforeSend(c, letter);
+  const row = await one<{ kind: string; about: string | null }>(c.q, "select kind, about from letter where id = $1", [letter]);
+  await sendLetter(c, letter, how);
+  await finishTask(c, "letters", `letter:${letter}`);
+  if (row?.kind === "tax-form" && row.about) {
+    const year = row.about.split(":")[1];
+    if (year && !(await one(c.q, "select 1 from letter where kind = 'tax-form' and sent is null and about like '%:' || $1 limit 1", [year]))) await finishTask(c, "letters", `tax-copies-${year}`);
+  }
+}
 
 const letterCommands = {
   "letter.send": def({ title: "Send a letter", who: WRITERS, input: z.strictObject({ letter: z.number().int().positive(), way }), run: async (c, x) => { await send(c, x.letter, x.way); return { letter: x.letter }; } }),
@@ -82,13 +104,20 @@ const letterCommands = {
       return { letter: await givePaper(c, x.customer, x.paper, x.product ?? null) };
     },
   }),
-  "statement.make": def({ title: "Make a statement up to today", who: [...TELLERS, "operations"], input: z.strictObject({ deposit: id }), run: async (c, x) => ({ statement: await statementNow(c, x.deposit) }) }),
+  "statement.make": def({ title: "Make a statement up to the last closed day", who: [...TELLERS, "operations"], input: z.strictObject({ deposit: id }), run: async (c, x) => ({ statement: await statementNow(c, x.deposit) }) }),
   "statement.send": def({
     title: "Send a statement", who: WRITERS, input: z.strictObject({ statement: z.number().int().positive(), way }),
     run: async (c, x) => {
       const r = await c.q.query("insert into statement_sent select id, $2, $3, $4 from statement where id = $1 on conflict do nothing", [x.statement, c.day, x.way, by(c)]);
       if (!r.rowCount) throw new RuleError("There is no such statement, or it went out already.");
       return { statement: x.statement };
+    },
+  }),
+  "statement.send-all": def({
+    title: "Send all statements that wait", who: OFFICE, input: z.strictObject({ way }),
+    run: async (c, x) => {
+      const r = await c.q.query("insert into statement_sent select s.id, $1, $2, $3 from statement s where not exists (select 1 from statement_sent x where x.statement = s.id)", [c.day, x.way, by(c)]);
+      return { sent: r.rowCount ?? 0 };
     },
   }),
 };
@@ -115,7 +144,11 @@ export default area({
   proof: async (q) => [...await disputeProof(q), ...await taxProof(q)],
   todo: async (q) => {
     const n = (await one<{ n: number }>(q, "select count(*) n from letter where sent is null"))!.n;
-    return n ? [{ text: `${n} ${n === 1 ? "letter waits" : "letters wait"} to be sent`, page: "letters", who: WRITERS }] : [];
+    const s = (await one<{ n: number }>(q, "select count(*) n from statement where not exists (select 1 from statement_sent x where x.statement = statement.id)"))!.n;
+    return [
+      ...(n ? [{ text: `${n} ${n === 1 ? "letter waits" : "letters wait"} to be sent`, page: "letters", who: WRITERS }] : []),
+      ...(s ? [{ text: `${s} ${s === 1 ? "statement waits" : "statements wait"} to be sent`, page: "statements", who: WRITERS }] : []),
+    ];
   },
   reports: { complaints: { title: "Complaints by month", run: async (q) => complaintReport(q, (await one<{ day: string }>(q, "select day from bank_day"))!.day) } },
   reads: (t) => {
@@ -202,13 +235,14 @@ async function practiceDay(k: PracticeKit): Promise<void> {
   const open = await one<{ id: string; status: string; reported: string }>(q, "select id, status, reported from dispute where status in ('open','credited') and kind = 'transfer' order by id limit 1");
   const any = await one(q, "select 1 from dispute");
   if (own && !any) {
-    await k.act("demo-teller", "transfer.send", { deposit: own.id, name: "Elk Run Hardware", routing: PAYEE, account: "55501234", type: "checking", amount: 4_500 }, false);
-    await k.act("demo-teller", "dispute.open", { deposit: own.id, amount: 4_500, happened: k.day, what: "I did not ask for this payment.", unauthorized: true }, false);
+    const paid = await k.act("demo-teller", "transfer.send", { deposit: own.id, name: "Elk Run Hardware", routing: PAYEE, account: "55501234", type: "checking", amount: 4_500 }, false);
+    if (paid) await k.act("demo-teller", "dispute.open", { deposit: own.id, entry: paid["entry"], amount: 4_500, happened: k.day, what: "I did not ask for this payment.", unauthorized: true }, false);
     await k.act("demo-manager", "tax.b-notice", { customer: own.customer, noticeDay: k.day }, false);
   } else if (open?.status === "open" && open.reported < k.day) await k.act("demo-operations", "dispute.credit", { case: open.id }, false);
   else if (own && open?.status === "credited" && !(await one(q, "select 1 from dispute where status in ('right','wrong')"))) {
     await k.act("demo-operations", "dispute.decide", { case: open.id, result: "right", why: "Our records do not show that the customer asked for it." }, false);
-    await k.act("demo-teller", "dispute.open", { deposit: own.id, amount: 2_000, happened: k.day, what: "The amount is not right.", how: "phone" }, false);
+    const paid = await k.act("demo-teller", "transfer.send", { deposit: own.id, name: "Elk Run Hardware", routing: PAYEE, account: "55501234", type: "checking", amount: 2_000 }, false);
+    if (paid) await k.act("demo-teller", "dispute.open", { deposit: own.id, entry: paid["entry"], amount: 2_000, happened: k.day, what: "The amount is not right.", how: "phone" }, false);
   }
   const roll = k.dice.next();
   if (roll < 0.3) await k.act("demo-teller", "complaint.add", { name: "A caller", how: "phone", about: k.dice.pick(["account", "loan", "payment", "fee", "staff"]), what: "The wait was long and nobody called back." }, false);

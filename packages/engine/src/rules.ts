@@ -33,6 +33,7 @@ export const RULES: readonly Rule[] = [
   r("cash-report", ALL, "Large cash report", "Report a person who uses more than this much cash in one day.", "cents", "1000000", "31 CFR 1010.311", "https://www.ecfr.gov/current/title-31/section-1010.311"),
   r("backup-withholding", ALL, "Tax held back from interest", "Without a good tax number, this part of each interest payment goes to the IRS.", "percent", "24", "26 USC 3406 and IRS Publication 1281", "https://www.irs.gov/pub/irs-pdf/p1281.pdf"),
   r("b-notice-start", ALL, "Start holding tax back after a notice from the IRS", "Holding back starts at the latest this many business days after the notice about a wrong tax number.", "days", "30", "IRS Publication 1281", "https://www.irs.gov/pub/irs-pdf/p1281.pdf"),
+  r("b-notice-send", ALL, "Send a B notice after the IRS writes", "Send the B notice to the customer within this many business days after the notice from the IRS.", "days", "15", "IRS Publication 1281, question 15", "https://www.irs.gov/pub/irs-pdf/p1281.pdf"),
   r("form-1098", ALL, "Home loan interest form", "Send a form 1098 for this much home loan interest or more in a year.", "cents", "60000", "IRS instructions for Form 1098", "https://www.irs.gov/pub/irs-pdf/i1098.pdf"),
   r("form-1099c", ALL, "Forgiven debt form", "Send a form 1099-C when we forgive this much debt or more.", "cents", "60000", "IRS instructions for Forms 1099-A and 1099-C", "https://www.irs.gov/pub/irs-pdf/i1099ac.pdf"),
   r("error-days", ALL, "Time to decide an electronic payment case", "Decide in this time, or give the money back for now.", "days", "10", "12 CFR 1005.11(c)(1)", cfr("1005.11")),
@@ -52,6 +53,7 @@ export const RULES: readonly Rule[] = [
   r("loan-error-ack", ALL, "Say that we got a home loan error notice", "Business days.", "days", "5", "12 CFR 1024.35(d)", cfr("1024.35")),
   r("loan-error-answer", ALL, "Answer a home loan error notice", "Business days.", "days", "30", "12 CFR 1024.35(e)(3)", cfr("1024.35")),
   r("tax-form", ALL, "Interest tax form", "Send a form 1099-INT for this much interest or more in a year.", "cents", "1000", "IRS instructions for Form 1099-INT", "https://www.irs.gov/instructions/i1099int"),
+  r("tax-deposit-day", ALL, "Day to send held-back tax to the IRS", "A small payer sends held-back tax by this day of the next month, on the monthly schedule.", "number", "15", "IRS Instructions for Form 945 (2026), Depositing Withheld Taxes", "https://www.irs.gov/pub/irs-pdf/i945.pdf"),
   // Customers. Read on December 26, 2026.
   r("id-keep", ALL, "Keep the proof of identity", "The bank keeps what it wrote down about who a customer is for this long after the last account closes.", "years", "5", "31 CFR 1020.220(a)(3)(ii)", "https://www.ecfr.gov/current/title-31/section-1020.220"),
   r("owner-share", ALL, "Owners of a company", "A company must name each person who owns this part of it or more, and one person who runs it.", "percent", "25", "31 CFR 1010.230(d), with relief order FIN-2026-R001", "https://www.ecfr.gov/current/title-31/section-1010.230"),

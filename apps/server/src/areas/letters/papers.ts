@@ -46,12 +46,12 @@ function funds(first: number, days: number, large: number, lang: Lang): [string,
     "Los días hábiles son de lunes a viernes, sin contar los feriados federales.",
     "El efectivo que entrega en la ventanilla se puede usar de inmediato. Los pagos electrónicos que recibimos se pueden usar el mismo día.",
     `De los cheques que deposita, los primeros ${usd(first)} del día se pueden usar el siguiente día hábil. El resto se puede usar el día hábil número ${days} después del depósito.`,
-    `A veces retenemos más tiempo un cheque: en una cuenta nueva, cuando los cheques de un día pasan de ${usd(large)}, si el cheque vuelve a depositarse, si la cuenta ha estado muchas veces en sobregiro, si dudamos que se pueda cobrar, o en una emergencia. Entonces le avisamos por escrito y le decimos cuándo podrá usar el dinero.`,
+    `A veces retenemos más tiempo un cheque: en una cuenta nueva, cuando los cheques de un día pasan de ${usd(large)}, si el cheque vuelve a depositarse, si la cuenta ha estado muchas veces en sobregiro, si dudamos que se pueda cobrar. Entonces le avisamos por escrito y le decimos cuándo podrá usar el dinero.`,
   ]] : ["When you can use your money", [
     "Business days are Monday to Friday, without federal holidays.",
     "Cash that you give us at the window can be used at once. Electronic payments that we get can be used the same day.",
     `Of the checks that you deposit, the first ${usd(first)} of a day can be used on the next business day. The rest can be used on business day ${days} after the deposit.`,
-    `Sometimes we hold a check longer: on a new account, when the checks of one day are more than ${usd(large)}, when a returned check is deposited again, when an account was often below zero, when we doubt that the check can be paid, or in an emergency. Then we tell you in writing, with the day when you can use the money.`,
+    `Sometimes we hold a check longer: on a new account, when the checks of one day are more than ${usd(large)}, when a returned check is deposited again, when an account was often below zero, when we doubt that the check can be paid. Then we tell you in writing, with the day when you can use the money.`,
   ]];
 }
 function electronic(s: Settings, limit: number, first: number, late: number, soon: number, lang: Lang): [string, string[]] {
@@ -61,7 +61,7 @@ function electronic(s: Settings, limit: number, first: number, late: number, soo
     `Puede enviar dinero a otro banco, recibirlo y pagar préstamos automáticamente. Las transferencias grandes, de más de ${usd(limit)}, necesitan una segunda persona.`,
     "No cobramos cargos por transferencias electrónicas, salvo los que figuran en la hoja de tasas y cargos. Un cajero automático de otra empresa puede cobrar un cargo.",
     "Tiene derecho a recibos y a un estado de cuenta: cada mes en que haya una transferencia electrónica, y al menos cada trimestre.",
-    "Puede detener un pago automático ya autorizado avisándonos al menos tres días hábiles antes. Si no hacemos una transferencia correctamente, podemos ser responsables de sus pérdidas, según la ley.",
+    "Puede pedirnos por escrito que detengamos un cheque. Este programa no hace pagos que se repiten solos. Si no hacemos una transferencia correctamente, podemos ser responsables de sus pérdidas, según la ley.",
     "Damos información de su cuenta a terceros solo cuando hace falta para una transferencia, para verificar la cuenta, por orden de un tribunal o del gobierno, o con su permiso escrito.",
     "En caso de errores o preguntas: llámenos o escríbanos lo antes posible, a más tardar 60 días después del primer estado de cuenta donde aparece el problema. Díganos su nombre y número de cuenta, la transferencia y por qué cree que hay un error, y la cantidad. Si nos lo dice por teléfono, podemos pedirle que lo escriba en 10 días hábiles. Decidimos en 10 días hábiles. Podemos tardar hasta 45 días (90 en cuentas nuevas, compras con tarjeta o pagos desde el extranjero) si le devolvemos el dinero mientras tanto en 10 días hábiles (20 en cuentas nuevas).",
   ]] : ["Electronic payments: your rights", [
@@ -70,7 +70,7 @@ function electronic(s: Settings, limit: number, first: number, late: number, soo
     `You can send money to another bank, receive money, and pay loans by themselves. Large transfers, more than ${usd(limit)}, need a second person.`,
     "We charge no fee for electronic transfers, except what the rates and fees paper lists. A cash machine of another company may charge a fee.",
     "You have a right to receipts and to a statement: for each month with an electronic transfer, and at least each quarter.",
-    "You can stop a payment that you allowed to happen again and again: tell us at least three business days before it. If we do not make a transfer in the right way, the law may make us pay your loss.",
+    "You can ask us in writing to stop a check. This program does not make payments that happen again and again by themselves. If we do not make a transfer in the right way, the law may make us pay your loss.",
     "We give facts about your account to others only when a transfer needs it, to check the account, by order of a court or the government, or with your written permission.",
     "In case of errors or questions: call or write us as soon as you can, and no later than 60 days after we sent the first statement that shows the problem. Tell us your name and account number, the transfer and why you think it is wrong, and the amount. If you tell us by telephone, we may ask you to write it within 10 business days. We decide within 10 business days. We may take up to 45 days (90 for new accounts, card purchases or payments from abroad) if we give the money back for now within 10 business days (20 for new accounts).",
   ]];

@@ -43,17 +43,22 @@ export const DEFAULTS: Record<Lang, { opening: string; closing: string; sign: st
 export const fill = (s: string, f: Record<string, string>): string => s.replace(/\{(name|bank|date|phone)\}/g, (_, k: string) => f[k] ?? "");
 
 export interface Page { id: number; kind: string; title: string; day: Day; sent: Day | null; way: string | null; customer: string | null; about: string | null; lang: Lang; large: boolean; bank: string; bankAddress: string; name: string; address: string; opening: string; body: string[]; closing: string; sign: string; insured: string; note: string; sha256: string | null; version: number | null }
-/** The letter as it prints. After it went out, it shows the lines and the address that went out. */
+interface ProofFacts { bank: string; bankAddress: string; name: string; address: string; opening: string; closing: string; sign: string; insured: string; note: string; lang: Lang; version: number | null }
+/** The letter as it prints. After it went out, it shows the whole page that went out. */
 export async function page(q: Q, bank: Bank, id: number): Promise<Page | undefined> {
-  const l = await one<{ id: number; kind: string; title: string; body: string; day: Day; sent: Day | null; way: string | null; customer: string | null; about: string | null; lang: Lang; large: boolean; name: string | null; address: string | null; proof: boolean; po: string | null; pc: string | null; pv: number | null; pn: string | null; pa: string | null; sha256: string | null }>(q,
-    `select l.id, l.kind, l.title, l.body, l.day, l.sent, l.way, l.customer, l.about, coalesce(i.lang, 'en') lang, coalesce(p.large, false) large, c.name, c.address, x.letter is not null proof, x.opening po, x.closing pc, x.version pv, x.name pn, x.address pa, x.sha256
+  const l = await one<{ id: number; kind: string; title: string; body: string; day: Day; sent: Day | null; way: string | null; customer: string | null; about: string | null; lang: Lang; large: boolean; name: string | null; address: string | null; proof: boolean; facts: ProofFacts | null; sha256: string | null }>(q,
+    `select l.id, l.kind, l.title, l.body, l.day, l.sent, l.way, l.customer, l.about, coalesce(i.lang, 'en') lang, coalesce(p.large, false) large, c.name, c.address, x.letter is not null proof, x.facts, x.sha256
      from letter l left join letter_info i on i.letter = l.id left join letter_pref p on p.customer = l.customer left join customer c on c.id = l.customer left join letter_proof x on x.letter = l.id where l.id = $1`, [id]);
   if (!l) return undefined;
+  if (l.proof && l.facts) {
+    const f = l.facts;
+    return { id: l.id, kind: l.kind, title: l.title, day: l.day, sent: l.sent, way: l.way, customer: l.customer, about: l.about, lang: f.lang, large: l.large, bank: f.bank, bankAddress: f.bankAddress, name: f.name, address: f.address,
+      opening: f.opening, body: l.body.split("\n\n"), closing: f.closing, sign: f.sign, insured: f.insured, note: f.note, sha256: l.sha256, version: f.version };
+  }
   const s = await settings(q), d = DEFAULTS[l.lang];
-  const t = l.proof ? { opening: l.po, closing: l.pc, version: l.pv }
-    : (await one<{ opening: string; closing: string; version: number }>(q, "select opening, closing, version from letter_template where kind in ($1, '*') and lang = $2 order by (kind = $1) desc, version desc limit 1", [l.kind, l.lang]));
-  const name = (l.proof ? l.pn : l.name) ?? "", f = { name, bank: bank.cfg.name, phone: s.phone, date: l.day };
-  return { id: l.id, kind: l.kind, title: l.title, day: l.day, sent: l.sent, way: l.way, customer: l.customer, about: l.about, lang: l.lang, large: l.large, bank: bank.cfg.name, bankAddress: `${s.address}. ${s.phone}`, name, address: (l.proof ? l.pa : l.address) ?? "",
+  const t = await one<{ opening: string; closing: string; version: number }>(q, "select opening, closing, version from letter_template where kind in ($1, '*') and lang = $2 order by (kind = $1) desc, version desc limit 1", [l.kind, l.lang]);
+  const name = l.name ?? "", f = { name, bank: bank.cfg.name, phone: s.phone, date: l.day };
+  return { id: l.id, kind: l.kind, title: l.title, day: l.day, sent: l.sent, way: l.way, customer: l.customer, about: l.about, lang: l.lang, large: l.large, bank: bank.cfg.name, bankAddress: `${s.address}. ${s.phone}`, name, address: l.address ?? "",
     opening: fill(t?.opening ?? d.opening, f), body: l.body.split("\n\n"), closing: fill(t?.closing ?? d.closing, f), sign: fill(d.sign, f), insured: bank.cfg.kind === "cu" ? d.insuredCu : bank.cfg.kind === "city" ? "" : d.insured, note: d.unchecked, sha256: l.sha256, version: t?.version ?? null };
 }
 export { usd };

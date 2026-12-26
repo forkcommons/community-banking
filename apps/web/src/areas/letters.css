@@ -4,7 +4,7 @@
 .paper table{margin:8px 0 12px}.paper th,.paper td{padding-left:0}
 .pick{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.pick button[aria-pressed=true]{background:var(--accent);color:var(--on);font-weight:600}.pick .check{align-items:center;margin:0}
 @media print{
-  .fake,header,nav,.explain,.act,.back,.noprint,main>.act,main>h1,main>.lead,main>p{display:none!important}
-  .shell{display:block!important}main{padding:0!important}body{background:#fff;color:#000}
+  body:has(.paper) .fake,body:has(.paper) header,body:has(.paper) nav,body:has(.paper) .explain,body:has(.paper) .act,body:has(.paper) .back,body:has(.paper) .noprint,body:has(.paper) main>.act,body:has(.paper) main>h1,body:has(.paper) main>.lead,body:has(.paper) main>p{display:none!important}
+  body:has(.paper) .shell{display:block!important}body:has(.paper) main{padding:0!important}
   .paper{padding:0;max-width:none;color:#000}.scroll{overflow:visible}
 }

@@ -505,7 +505,8 @@ export default area({
     if (wrong.length) bad.push(`Card holds: ${wrong.length} rows do not agree with card payments.`);
     // owedToUs is the sum over open cases of credited - recovered - written_off, and every closed case ends at zero.
     const cases = await many<{ id: string; amount: Cents; credited: Cents; written_off: Cents; chargeback: string; state: string }>(q, "select id, amount, credited, written_off, chargeback, state from card_dispute");
-    const owed = (await one<{ balance: Cents }>(q, "select balance from acct where id = $1", [GL.owedToUs]))?.balance ?? 0;
+    // Letters cases also use owedToUs. Count only the card entries here.
+    const owed = (await one<{ balance: Cents }>(q, `select coalesce(sum(l.amount), 0)::bigint balance from line l join entry e on e.id = l.entry where l.acct = $1 and (e.kind in ('card-dispute-loss','card-dispute-takeback','card-chargeback','card-chargeback-loss') or (e.kind = 'error-credit' and e.memo like 'Card dispute %'))`, [GL.owedToUs]))?.balance ?? 0;
     const openSum = add(cases.filter((x) => x.state !== "closed").map((x) => x.credited - (x.chargeback === "won" ? x.amount : 0) - x.written_off));
     if (owed !== openSum) bad.push(`Card cases: owed to us is ${owed}, but the open cases say ${openSum}.`);
     const closedBad = cases.filter((x) => x.state === "closed" && x.credited - (x.chargeback === "won" ? x.amount : 0) - x.written_off !== 0);

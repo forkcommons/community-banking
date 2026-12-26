@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { addBusinessDays, addDays, GL, routing } from "@cb/engine";
 import { many, one, tx } from "../src/db.ts";
@@ -8,17 +9,17 @@ import { post } from "../src/ledger.ts";
 import { sha256 } from "../src/secrets.ts";
 import { buildServer } from "../src/server.ts";
 import { page } from "../src/areas/letters/core.ts";
-import { openCase } from "../src/areas/letters.ts";
+import lettersArea, { openCase } from "../src/areas/letters.ts";
 import { makeStatements } from "../src/areas/letters/statements.ts";
 import type { Facts } from "../src/areas/letters/statements.ts";
 import { yearlyPrivacy } from "../src/areas/letters/papers.ts";
 import { complaintReport } from "../src/areas/letters/complaints.ts";
 import { amounts, irisFile } from "../src/areas/letters/tax.ts";
-import { act, bal, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
+import { act, answer, bal, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
 
 let b: Bank, ann = "", chk = "", sav = "", es = "", essav = "", none = "", nosav = "", home = "", bad = "";
 const FAR = "990000990";
-const transfer = async (from: string, amount: number): Promise<void> => { await ok(b, "teller", "transfer.send", { deposit: from, name: "Shop", routing: routing(FAR.slice(0, 8)), account: "123456", type: "checking", amount }); };
+const transfer = async (from: string, amount: number): Promise<number> => (await ok<{ entry: number }>(b, "teller", "transfer.send", { deposit: from, name: "Shop", routing: routing(FAR.slice(0, 8)), account: "123456", type: "checking", amount })).entry;
 const count = async (sql: string, args: unknown[] = []): Promise<number> => (await one<{ n: number }>(b.pool, sql, args))!.n;
 const statements = (deposit: string): Promise<{ id: number; facts: Facts }[]> => many(b.pool, "select s.id, s.facts from statement s join statement_account a on a.statement = s.id where a.deposit = $1 order by s.id", [deposit]);
 const letterOf = async (customerId: string, kind: string): Promise<{ id: number; title: string; body: string }> => (await one(b.pool, "select id, title, body from letter where customer = $1 and kind = $2 order by id desc limit 1", [customerId, kind]))!;
@@ -42,6 +43,9 @@ test("opening papers are made from the settings of the account, in the customer'
   assert.match((await letterOf(ann, "paper-rates")).body, /Interest rate: 3\.65%\. Annual percentage yield \(APY\): 3\.7\d%/);
   assert.match((await letterOf(ann, "paper-funds")).body, /first \$275\.00/);
   assert.match((await letterOf(ann, "paper-electronic")).body, /at most \$50\.00.*up to \$500\.00/s);
+  assert.match((await letterOf(ann, "paper-electronic")).body, /does not make payments that happen again and again/);
+  assert.doesNotMatch((await letterOf(ann, "paper-electronic")).body, /three business days before/);
+  assert.match((await letterOf(ann, "paper-funds")).body, /more than \$6,725\.00/);
   assert.match((await letterOf(ann, "paper-privacy")).body, /\| For our everyday business purposes[^|]*\| Yes \| No \|/);
   const paper = await letterOf(es, "paper-funds"), p = (await page(b.pool, b, paper.id))!;
   assert.equal(p.title, "Cuándo puede usar su dinero"); assert.equal(p.lang, "es"); assert.equal(p.large, true); assert.match(p.opening, /^Estimado\/a Luz Mora:/); assert.match(paper.body, /no ha sido revisada/);
@@ -52,6 +56,12 @@ test("sending keeps proof, a new wording does not change what went out, and a se
   await ok(b, "teller", "letter.send", { letter: first.id, way: "window" });
   await refused(b, "teller", "letter.send", { letter: first.id, way: "mail" }, /went out already/);
   const before = (await page(b.pool, b, first.id))!; assert.match(before.sha256!, /^[0-9a-f]{64}$/); assert.equal(before.opening, "Dear Ann Lee,");
+  assert.match(before.closing, /303-555-0100/);
+  const facts = (await one<{ opening: string; closing: string }>(b.pool, "select facts->>'opening' opening, facts->>'closing' closing from letter_proof where letter = $1", [first.id]))!;
+  assert.match(facts.opening, /^Dear Ann Lee,$/); assert.match(facts.closing, /303-555-0100/);
+  await ok(b, "boss", "letter.settings", { phone: "303-555-0199", address: "9 Test Road, Vista Verde, CO 80000" });
+  assert.deepEqual((await page(b.pool, b, first.id))!, before, "a sent letter keeps the phone and address that went out");
+  await ok(b, "boss", "letter.settings", { phone: "303-555-0100", address: "1 Main Street, Vista Verde, CO 80000" });
   assert.equal((await act(b, "teller", "letter.template", { kind: "*", opening: "Hello {name},", closing: "{bank}" }).catch((e: Error) => e.message)), "Your job does not include this.");
   const o = await act(b, "boss", "letter.template", { kind: "*", opening: "Hello {name},", closing: "From {bank}, {phone}" });
   assert.equal(o.status, "waiting", "new wording needs a second person");
@@ -73,6 +83,7 @@ test("a month with a transfer gets a statement; other accounts wait for the end 
   assert.deepEqual([a.opening, a.closing, a.lines.length, a.average], [0, 900_000, 2, Math.round((1_000_000 * 31 - 100_000 * 27) / 31)]);
   assert.equal(s!.facts.bank, "Test letters"); assert.ok(s!.facts.address && s!.facts.phone);
   await assert.rejects(b.pool.query("update statement set facts = '{}' where id = $1", [s!.id]), /cannot be changed/);
+  await ok(b, "teller", "statement.send", { statement: s!.id, way: "mail" });
 });
 
 test("fees and the totals of overdraft and returned item fees, for the statement and the year", async () => {
@@ -117,10 +128,10 @@ test("without a tax number 24% of each interest payment is held, after a letter,
   assert.equal((await one<{ input: { taxId: string } }>(b.pool, "select input from command where type = 'tax.cure' and status = 'done'"))!.input.taxId, "(ends in 5555)");
 });
 
-test("IRS notices: the first letter, then the second, which a W-9 cannot cure; holding starts after 30 business days", async () => {
+test("IRS notices: the first letter, a later year is second and a same-year notice is disregarded", async () => {
   const day = await dayOf(b);
-  const one1 = await ok<{ notice: string; starts: string }>(b, "office", "tax.b-notice", { customer: ann, noticeDay: day });
-  assert.deepEqual([one1.notice, one1.starts], ["first", addBusinessDays(day, 30)]);
+  const one1 = await ok<{ notice: string; starts: string }>(b, "office", "tax.b-notice", { customer: ann, noticeDay: "2026-12-30" });
+  assert.deepEqual([one1.notice, one1.starts], ["first", addBusinessDays("2026-12-30", 30)]);
   await ok(b, "office", "tax.cure", { customer: ann, how: "w9" });
   const two = await ok<{ notice: string }>(b, "office", "tax.b-notice", { customer: ann, noticeDay: day });
   assert.equal(two.notice, "second"); assert.match((await letterOf(ann, "b-notice-second")).body, /147C/);
@@ -128,10 +139,10 @@ test("IRS notices: the first letter, then the second, which a W-9 cannot cure; h
   await ok(b, "office", "tax.cure", { customer: ann, how: "ssa" });
 });
 
-test("this is wrong: 10 business days and 45 days, money back for now, and taken back after notice", async () => {
-  await transfer(chk, 80_000);
+test("this is wrong: 10 business days and 45 days, money back for now, and taken back only after the notice", async () => {
+  const paid = await transfer(chk, 80_000);
   const day = await dayOf(b), start = await bal(b, chk);
-  const { case: id } = await ok<{ case: string }>(b, "teller", "dispute.open", { deposit: chk, amount: 80_000, happened: day, what: "Not me", unauthorized: true, device: true, learned: addDays(day, -8) });
+  const { case: id } = await ok<{ case: string }>(b, "teller", "dispute.open", { deposit: chk, entry: paid, amount: 80_000, happened: day, what: "Not me", unauthorized: true, device: true, learned: addDays(day, -8) });
   let c = await caseRow(id);
   assert.deepEqual([c["decide_by"], c["long_by"], c["max_loss"], c["new_account"]], [addBusinessDays(day, 10), addDays(day, 45), 50_000, false]);
   await refused(b, "office", "dispute.credit", { case: id, withhold: 5_001 }, /at most \$50\.00/);
@@ -140,34 +151,52 @@ test("this is wrong: 10 business days and 45 days, money back for now, and taken
   assert.equal(await count("select count(*) n from task where area = 'letters' and due = $1 and done is null", [addBusinessDays(day, 2)]), 1);
   await refused(b, "office", "dispute.credit", { case: id }, /only once/);
   await ok(b, "office", "dispute.decide", { case: id, result: "wrong", why: "The customer used the code." });
-  c = await caseRow(id); const takeOn = addBusinessDays(day, 5);
-  assert.equal(c["take_on"], takeOn); assert.equal(await bal(b, chk), start - 75_000, "the money stays for five business days");
-  assert.match((await letterOf(ann, "dispute-result")).body, /take \$750\.00 back/);
+  c = await caseRow(id); assert.equal(c["take_on"], null, "no notice yet, so no take-back day");
+  assert.equal(await bal(b, chk), start - 75_000);
+  const result = await letterOf(ann, "dispute-result");
+  assert.match(result.body, /five business days after we send this letter/);
+  const five = addBusinessDays(day, 5);
+  await until(b, five);
+  assert.equal(await bal(b, GL.owedToUs), 75_000, "no notice sent means no take-back");
+  const sentDay = await dayOf(b);
+  await ok(b, "teller", "letter.send", { letter: result.id, way: "mail" });
+  const takeOn = addBusinessDays(sentDay, 5);
+  c = await caseRow(id); assert.equal(c["take_on"], takeOn);
+  assert.match((await letterOf(ann, "dispute-result")).body, new RegExp(`take \\$750\\.00 back from account .* on ${takeOn}`));
   await until(b, takeOn); assert.equal(await bal(b, GL.owedToUs), 75_000);
   await until(b, addDays(takeOn, 1)); assert.equal(await bal(b, GL.owedToUs), 0); assert.equal(await bal(b, chk), start);
   await clean(b);
 });
 
 test("this is wrong: the customer is right, and a quick report loses at most $50", async () => {
-  await transfer(chk, 30_000);
+  const paid = await transfer(chk, 30_000);
   const day = await dayOf(b), start = await bal(b, chk);
-  const { case: id } = await ok<{ case: string }>(b, "teller", "dispute.open", { deposit: chk, amount: 30_000, happened: day, what: "Not me", unauthorized: true, device: true, learned: day });
+  const { case: id } = await ok<{ case: string }>(b, "teller", "dispute.open", { deposit: chk, entry: paid, amount: 30_000, happened: day, what: "Not me", unauthorized: true, device: true, learned: day });
   assert.equal((await caseRow(id))["max_loss"], 5_000);
   await ok(b, "office", "dispute.credit", { case: id });
   assert.equal(await bal(b, chk), start - 30_000);
   await ok(b, "office", "dispute.decide", { case: id, result: "right", why: "Our error." });
+  assert.equal(await bal(b, chk), start - 30_000, "the extra $50 waits for the notice and five business days");
+  assert.equal(await bal(b, GL.owedToUs), 5_000);
+  const result = await letterOf(ann, "dispute-result");
+  assert.match(result.body, /take it back from account .* five business days after we send this letter/);
+  await ok(b, "teller", "letter.send", { letter: result.id, way: "mail" });
+  const takeOn = addBusinessDays(day, 5);
+  assert.equal((await caseRow(id))["take_on"], takeOn);
+  await until(b, addDays(takeOn, 1));
   assert.equal(await bal(b, chk), start - 25_000, "the customer keeps all but $50"); assert.equal(await bal(b, GL.owedToUs), 0);
   await refused(b, "office", "dispute.decide", { case: id, result: "right", why: "Again." }, /decided already/);
 });
 
 test("this is wrong: new accounts get 20 and 90 days, late reports cost more, card cases are only listed", async () => {
   const day = await dayOf(b), fresh = await open(b, es, "checking", 500_000);
-  await transfer(fresh, 10_000);
-  const { case: young } = await ok<{ case: string }>(b, "teller", "dispute.open", { deposit: fresh, amount: 10_000, happened: day, what: "Wrong amount" });
+  const youngPaid = await transfer(fresh, 10_000);
+  const { case: young } = await ok<{ case: string }>(b, "teller", "dispute.open", { deposit: fresh, entry: youngPaid, amount: 10_000, happened: day, what: "Wrong amount" });
   const y = await caseRow(young);
   assert.deepEqual([y["decide_by"], y["long_by"], y["max_loss"]], [addBusinessDays(day, 20), addDays(day, 90), 0]);
   // The October statement showed the first payment. A payment after those 60 days is the customer's loss.
-  const { case: late } = await ok<{ case: string }>(b, "teller", "dispute.open", { deposit: chk, amount: 9_000, happened: day, what: "Again", unauthorized: true, earlier: "2026-10-05" });
+  const latePaid = await transfer(chk, 9_000);
+  const { case: late } = await ok<{ case: string }>(b, "teller", "dispute.open", { deposit: chk, entry: latePaid, amount: 9_000, happened: day, what: "Again", unauthorized: true, earlier: "2026-10-05" });
   assert.equal((await caseRow(late))["max_loss"], 9_000);
   const before = await count("select count(*) n from task where area = 'letters'");
   const card = await tx(b.pool, (q) => openCase({ q, bank: b, day, staff: "office", command: null }, { customer: es, deposit: fresh, amount: 4_000, day, why: "Not my purchase", kind: "card", case: "D-0001" }));
@@ -233,7 +262,7 @@ test("closing a certificate early: the penalty is in box 2 of the tax form", asy
   await until(b, addDays(await dayOf(b), 10));
   const r = await ok<{ penalty: number }>(b, "teller", "deposit.close", { deposit: cd });
   const f = (await amounts(b.pool, b, Number((await dayOf(b)).slice(0, 4)))).find((x) => x.type === "1099-INT" && x.customer === ann);
-  assert.ok(r.penalty > 0); if (f) assert.equal(f.boxes["2"], r.penalty);
+  assert.ok(r.penalty > 0); assert.ok(f); assert.equal(f.boxes["2"], r.penalty);
 });
 
 test("the yearly privacy notice comes only after the policy changed", async () => {
@@ -281,8 +310,189 @@ test("every page of this area opens for the staff, and not for the board", async
   assert.equal((await get("reports/complaints", board)).statusCode, 200);
   assert.equal((await get("letters/999999", auditor)).statusCode, 404);
   const file = await ok<{ ready: string }>(b, "office", "tax.file", { year: 2026, type: "1099-INT" });
-  // Ann has a corrected form, so she is in the file of corrected forms and not in this one.
-  const body = (await get(`tax-files/${file.ready}`, office)).body; assert.match(body, /900-44-5555/); assert.doesNotMatch(body, /900-11-2222/);
+  // The original file has the first form of every customer, including Ann's original number; the corrected file has only Ann's correction.
+  const body = (await get(`tax-files/${file.ready}`, office)).body; assert.match(body, /900-44-5555/); assert.match(body, /900-11-2222/);
   assert.equal((await get(`tax-files/${file.ready}`, auditor)).statusCode, 403);
+  const fixed = await ok<{ ready: string }>(b, "office", "tax.file", { year: 2026, type: "1099-INT", corrected: true });
+  const cbody = (await get(`tax-files/${fixed.ready}`, office)).body; assert.match(cbody, /900-11-2222/); assert.doesNotMatch(cbody, /900-44-5555/);
   await app.close();
+});
+
+test("a case names a real payment; one person cannot pay out above the limit; a home loan case is refused plainly", async () => {
+  const day = await dayOf(b), who = await customer(b, "Case Control", "person", { taxId: "900778888" }), acct = await open(b, who, "checking", 2_000_000);
+  const paid = await transfer(acct, 80_000);
+  await refused(b, "teller", "dispute.open", { deposit: acct, entry: 999999, amount: 80_000, happened: day, what: "Not me" }, /not a payment/);
+  await refused(b, "teller", "dispute.open", { deposit: acct, entry: paid, amount: 80_001, happened: day, what: "Not me" }, /more than the payment/);
+  const c1 = await ok<{ case: string }>(b, "teller", "dispute.open", { deposit: acct, entry: paid, amount: 80_000, happened: day, what: "Not me", unauthorized: true });
+  await refused(b, "teller", "dispute.open", { deposit: acct, entry: paid, amount: 80_000, happened: day, what: "Again", unauthorized: true }, /already in case/);
+  await ok(b, "office", "dispute.credit", { case: c1.case });
+  await refused(b, "teller", "dispute.open", { deposit: acct, entry: paid, amount: 80_000, happened: day, what: "Again", unauthorized: true }, /already in case/);
+  await ok(b, "office", "dispute.decide", { case: c1.case, result: "right", why: "Our mistake." });
+  await refused(b, "office", "dispute.decide", { case: c1.case, result: "right", why: "Again." }, /decided already/);
+  const big = await transfer(acct, 600_000), c2 = await ok<{ case: string }>(b, "teller", "dispute.open", { deposit: acct, entry: big, amount: 600_000, happened: day, what: "Not me", unauthorized: true });
+  const ask = await act(b, "office", "dispute.credit", { case: c2.case });
+  assert.equal(ask.status, "waiting"); assert.match(ask.why ?? "", /more than the teller limit/);
+  assert.equal((await answer(b, "boss", ask.key, true)).status, "done");
+  const small = await transfer(acct, 10_000), c3 = await ok<{ case: string }>(b, "office", "dispute.open", { deposit: acct, entry: small, amount: 10_000, happened: day, what: "Wrong", unauthorized: true });
+  await refused(b, "office", "dispute.decide", { case: c3.case, result: "right", why: "Mine." }, /cannot decide/);
+  const hl = await ok<{ case: string }>(b, "teller", "dispute.loan", { loan: home, what: "A payment is missing." });
+  await refused(b, "office", "dispute.credit", { case: hl.case }, /home loan/);
+});
+
+test("a statement covers only closed days and splits interest by accrual, so a short period has a small yield", async () => {
+  const sb = await bank("letters_stmt", "bank", "2026-12-01"), who = await customer(sb, "Statement Test", "person", { taxId: "900778889" }), acct = await open(sb, who, "savings", 1_000_000);
+  const stmts = (): Promise<{ id: number; facts: Facts }[]> => many(sb.pool, "select s.id, s.facts from statement s join statement_account a on a.statement = s.id where a.deposit = $1 order by s.to_day", [acct]);
+  try {
+    await until(sb, "2026-12-30");
+    const first = await ok<{ statement: number }>(sb, "teller", "statement.make", { deposit: acct });
+    let list = await stmts();
+    assert.deepEqual([list[0]!.facts.from, list[0]!.facts.to, list[0]!.facts.days], ["2026-12-01", "2026-12-29", 29]);
+    let a = list[0]!.facts.accounts[0]!;
+    assert.deepEqual([a.opening, a.closing, a.lines.length, a.interest, a.average, a.apy], [0, 1_000_000, 1, 2_900, 1_000_000, "3.71"]);
+    assert.equal(first.statement, list[0]!.id);
+    await ok(sb, "teller", "cash.out", { deposit: acct, amount: 100_000 });
+    await until(sb, "2026-12-31");
+    await ok<{ statement: number }>(sb, "teller", "statement.make", { deposit: acct });
+    list = await stmts();
+    a = list[1]!.facts.accounts[0]!;
+    assert.deepEqual([list[1]!.facts.from, list[1]!.facts.to, a.opening, a.closing, a.lines.length, a.interest, a.average, a.apy], ["2026-12-30", "2026-12-30", 1_000_000, 900_000, 1, 90, 900_000, "3.71"]);
+    assert.ok(a.lines.some((l) => l.kind === "cash-out" && l.amount === -100_000));
+    await until(sb, "2027-01-01");
+    list = await stmts();
+    assert.equal(list.length, 3);
+    a = list[2]!.facts.accounts[0]!;
+    assert.deepEqual([list[2]!.facts.from, list[2]!.facts.to, a.opening, a.closing, a.interest, a.average, a.apy], ["2026-12-31", "2026-12-31", 900_000, 903_080, 90, 903_080, "3.70"]);
+    assert.equal(list.reduce((t, s) => t + s.facts.accounts[0]!.interest, 0), 3_080);
+    assert.equal((await one<{ n: number }>(sb.pool, "select amount n from interest_paid where deposit = $1 and year = 2026", [acct]))!.n, 3_080);
+    await clean(sb);
+  } finally { await sb.pool.end(); }
+});
+
+test("a correction pays interest once, holds tax from it, and the statement and 1099 agree", async () => {
+  const tb = await bank("letters_taxint", "bank", "2026-12-01"), who = await customer(tb, "No Tax Correction", "person"), acct = await open(tb, who, "savings", 1_000_000);
+  try {
+    const paid = await ok<{ entry: number }>(tb, "teller", "transfer.send", { deposit: acct, name: "Shop", routing: routing(FAR.slice(0, 8)), account: "123456", type: "checking", amount: 400_000 });
+    const day = await dayOf(tb);
+    const { case: id } = await ok<{ case: string }>(tb, "teller", "dispute.open", { deposit: acct, entry: paid.entry, amount: 400_000, happened: day, what: "Not me", unauthorized: true });
+    await until(tb, "2026-12-03");
+    await ok(tb, "office", "dispute.credit", { case: id });
+    await until(tb, "2026-12-10");
+    const decided = await ok<{ interest: number; tax: number }>(tb, "office", "dispute.decide", { case: id, result: "right", why: "Our error." });
+    assert.deepEqual([decided.interest, decided.tax], [80, 19]);
+    const row = await one<{ interest: number; tax: number }>(tb.pool, "select interest, tax from backup_tax where customer = $1 order by id", [who]);
+    assert.deepEqual(row, { interest: 80, tax: 19 });
+    await until(tb, "2027-01-01");
+    const st = (await many<{ facts: Facts }>(tb.pool, "select s.facts from statement s join statement_account a on a.statement = s.id where a.deposit = $1 order by s.id desc limit 1", [acct]))[0]!;
+    assert.equal(st.facts.accounts[0]!.interest, 3_100);
+    await ok(tb, "office", "tax.make", { year: 2026 });
+    const form = (await many<{ boxes: Record<string, number> }>(tb.pool, "select boxes from tax_form where customer = $1 and type = '1099-INT'", [who]))[0]!;
+    assert.equal(form.boxes["1"], st.facts.accounts[0]!.interest);
+    assert.equal(form.boxes["4"], 744);
+    const due = await one<{ due: string }>(tb.pool, "select due from task where area = 'letters' and text like 'Send the held-back tax%' and done is null limit 1");
+    assert.equal(due?.due, "2027-01-15");
+    await clean(tb);
+  } finally { await tb.pool.end(); }
+});
+
+test("the 60-day report clock counts from the day a statement was sent", async () => {
+  const day = await dayOf(b);
+  const nov = (await statements(chk)).find((s) => s.facts.to === "2026-11-01")!;
+  assert.equal(await count("select count(*) n from statement_sent where statement = $1", [nov.id]), 0);
+  const p1 = await transfer(chk, 10_000);
+  const c1 = await ok<{ case: string }>(b, "teller", "dispute.open", { deposit: chk, entry: p1, amount: 10_000, happened: day, what: "Not me", unauthorized: true, earlier: "2026-11-01" });
+  assert.equal((await caseRow(c1.case))["max_loss"], 0, "an unsent statement does not start the clock");
+  await ok(b, "teller", "statement.send", { statement: nov.id, way: "mail" });
+  const p2 = await transfer(chk, 10_000);
+  const c2 = await ok<{ case: string }>(b, "teller", "dispute.open", { deposit: chk, entry: p2, amount: 10_000, happened: day, what: "Not me", unauthorized: true, earlier: "2026-11-01" });
+  assert.equal((await caseRow(c2.case))["max_loss"], 0, "the statement went out today, so the 60 days start today");
+});
+
+test("one lost card has one loss cap; a payment inside two business days loses at most $50", async () => {
+  const first = await customer(b, "Card Loss One", "person", { taxId: "900778890" }), a1 = await open(b, first, "checking", 2_000_000);
+  let day = await dayOf(b);
+  const p1 = await transfer(a1, 80_000);
+  await until(b, addBusinessDays(day, 5));
+  const { case: c1 } = await ok<{ case: string }>(b, "teller", "dispute.open", { deposit: a1, entry: p1, amount: 80_000, happened: day, learned: day, what: "Lost card", unauthorized: true, device: true });
+  assert.equal((await caseRow(c1))["max_loss"], 5_000);
+  const second = await customer(b, "Card Loss Three", "person", { taxId: "900778891" }), a2 = await open(b, second, "checking", 2_000_000);
+  day = await dayOf(b);
+  const paid = [await transfer(a2, 80_000), await transfer(a2, 80_000), await transfer(a2, 80_000)];
+  const lost = addDays(day, -8), cases: string[] = [];
+  for (const entry of paid) cases.push((await ok<{ case: string }>(b, "teller", "dispute.open", { deposit: a2, entry, amount: 80_000, happened: day, learned: lost, what: "Lost card", unauthorized: true, device: true })).case);
+  const caps = await Promise.all(cases.map(async (id) => Number((await caseRow(id))["max_loss"])));
+  assert.equal(caps.reduce((t, n) => t + n, 0), 50_000);
+  assert.ok(caps.every((n) => n >= 0 && n <= 80_000));
+});
+
+test("an account cannot close while a case or take-back waits; money gone is booked as a loss", async () => {
+  const who = await customer(b, "Close Wait", "person", { taxId: "900778892" }), acct = await open(b, who, "checking", 2_000_000);
+  const day = await dayOf(b), paid = await transfer(acct, 80_000);
+  const { case: id } = await ok<{ case: string }>(b, "teller", "dispute.open", { deposit: acct, entry: paid, amount: 80_000, happened: day, what: "Not me", unauthorized: true });
+  await refused(b, "teller", "deposit.close", { deposit: acct }, /open “this is wrong” case/);
+  await ok(b, "office", "dispute.credit", { case: id });
+  await refused(b, "teller", "deposit.close", { deposit: acct }, /open “this is wrong” case/);
+  await ok(b, "office", "dispute.decide", { case: id, result: "wrong", why: "The customer used the card." });
+  await refused(b, "teller", "deposit.close", { deposit: acct }, /open “this is wrong” case/);
+  const result = await letterOf(who, "dispute-result");
+  await ok(b, "teller", "letter.send", { letter: result.id, way: "mail" });
+  await refused(b, "teller", "deposit.close", { deposit: acct }, /open “this is wrong” case/);
+  const who2 = await customer(b, "Gone Money", "person", { taxId: "900778893" }), a2 = await open(b, who2, "checking", 2_000_000), other = await open(b, who2, "checking", 1_000);
+  const day2 = await dayOf(b), paid2 = await transfer(a2, 80_000);
+  const { case: id2 } = await ok<{ case: string }>(b, "teller", "dispute.open", { deposit: a2, entry: paid2, amount: 80_000, happened: day2, what: "Not me", unauthorized: true });
+  await ok(b, "office", "dispute.credit", { case: id2 });
+  await ok(b, "office", "dispute.decide", { case: id2, result: "wrong", why: "No error." });
+  const res2 = await letterOf(who2, "dispute-result");
+  await ok(b, "teller", "letter.send", { letter: res2.id, way: "mail" });
+  const takeOn = addBusinessDays(day2, 5), fraudBefore = await bal(b, GL.coFraud);
+  await ok(b, "teller", "move", { from: a2, to: other, amount: -(await bal(b, a2)) });
+  await until(b, addDays(takeOn, 1));
+  assert.equal(await bal(b, a2), 0, "the empty account does not go below zero");
+  assert.notEqual((await caseRow(id2))["takeback_entry"], null);
+  assert.equal(await bal(b, GL.coFraud), fraudBefore + 80_000, "the missing money is a loss of the bank");
+  await ok(b, "teller", "deposit.close", { deposit: acct });
+});
+
+test("a forgiven debt cannot be collected by a loan payment", async () => {
+  await refused(b, "teller", "loan.pay", { loan: bad, amount: 60_000, from: "cash" }, /forgiven/);
+  await ok(b, "teller", "loan.pay", { loan: bad, amount: 50_000, from: "cash" });
+  await refused(b, "teller", "loan.pay", { loan: bad, amount: 1, from: "cash" }, /forgiven/);
+});
+
+test("IRS files keep original forms and turn accented names into plain letters", async () => {
+  const ib = await bank("letters_irs", "bank", "2026-12-31"), who = await customer(ib, "José Peña", "person"), acct = await open(ib, who, "savings", 1_000_000);
+  try {
+    await until(ib, "2027-01-01");
+    await ok(ib, "office", "tax.make", { year: 2026 });
+    const file = (await irisFile(ib.pool, ib, 2026, "1099-INT", false)).trim().split("\r\n");
+    assert.equal(file.length, 2);
+    assert.match(file[1]!, /,I,,,Jose,,Pena,,US,/);
+    assert.ok(!file[1]!.includes("JosÃ") && !file[1]!.includes("Jos "));
+    await clean(ib);
+  } finally { await ib.pool.end(); }
+});
+
+test("tasks and reminders cover tax copies, filing, B notices, held tax and statements; statements send all", async () => {
+  const day = await dayOf(b), who = await customer(b, "Notice Task", "person", { taxId: "900778894" });
+  const first = await ok<{ notice: string; letter: number }>(b, "office", "tax.b-notice", { customer: who, noticeDay: day });
+  assert.equal(first.notice, "first");
+  assert.equal((await one<{ due: string }>(b.pool, "select due from task where area = 'letters' and about = $1", [`letter:${first.letter}`]))!.due, addBusinessDays(day, 15));
+  const again = await ok<{ notice: string; letter: number | null }>(b, "office", "tax.b-notice", { customer: who, noticeDay: day });
+  assert.deepEqual([again.notice, again.letter], ["ignored", null]);
+  await ok(b, "office", "tax.cure", { customer: who, how: "w9" });
+  const tcopy = await one<{ due: string }>(b.pool, "select due from task where area = 'letters' and about = 'tax-copies-2026'");
+  const tfile = await one<{ due: string }>(b.pool, "select due from task where area = 'letters' and about = 'tax-file-2026'");
+  assert.equal(tcopy?.due, "2027-02-01"); assert.equal(tfile?.due, "2027-03-31");
+  const todo = await lettersArea.todo?.(b.pool, day) ?? [];
+  assert.ok(todo.some((x) => x.text.includes("statement") && x.text.includes("wait")));
+  const sent = await ok<{ sent: number }>(b, "office", "statement.send-all", { way: "mail" });
+  assert.ok(sent.sent > 0);
+  assert.equal(await count("select count(*) n from statement where not exists (select 1 from statement_sent x where x.statement = statement.id)"), 0);
+  const after = await lettersArea.todo?.(b.pool, day) ?? [];
+  assert.ok(!after.some((x) => x.text.includes("statement")));
+});
+
+test("print style applies only to a page that shows a paper", async () => {
+  const css = await readFile(new URL("../../web/src/areas/letters.css", import.meta.url), "utf8");
+  assert.match(css, /body:has\(\.paper\) main>h1/);
+  assert.ok(!/(^|\n)\s*\.fake,\s*header/.test(css));
 });

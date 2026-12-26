@@ -1,5 +1,5 @@
 // Tax forms: 1099-INT, 1098 and 1099-C, copies for customers, a draft file for the IRS (IRIS CSV), and held-back tax.
-import { add, GL, RuleError, usd, yearOf } from "@cb/engine";
+import { add, GL, nextBusinessDay, RuleError, usd, yearOf } from "@cb/engine";
 import type { Cents, LoanState, LoanTerms } from "@cb/engine";
 import { z } from "zod";
 import { date, def, id, money, OFFICE, text, LENDERS } from "../../define.ts";
@@ -9,6 +9,7 @@ import { post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { interestFor } from "../../reports.ts";
 import { hide, show } from "../../secrets.ts";
+import { addTask, finishTask } from "../../shared.ts";
 import { bNotice } from "./backup.ts";
 import { by, next, num, settings, write } from "./core.ts";
 import type { Settings } from "./core.ts";
@@ -76,6 +77,11 @@ async function make(c: Ctx, year: number): Promise<{ made: number; corrected: nu
     ] });
     await c.q.query("insert into tax_form (id, year, type, customer, about, version, boxes, letter, made, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [await next(c.q, "tax_form_no"), year, f.type, f.customer, f.about, f.version, f.boxes, letter, c.day, by(c)]);
   }
+  if (todo.length) {
+    // IRS Publication 1220, section 6: copies to people by January 31, the file to the IRS by March 31 (electronic).
+    await addTask(c, { area: "letters", text: `Send the ${year} tax form copies to customers`, due: nextBusinessDay(`${year + 1}-01-31`), who: "operations", page: "tax-forms", about: `tax-copies-${year}` });
+    await addTask(c, { area: "letters", text: `Send the ${year} tax forms to the IRS`, due: nextBusinessDay(`${year + 1}-03-31`), who: "operations", page: "tax-forms", about: `tax-file-${year}` });
+  }
   return { made: todo.filter((f) => f.version === 1).length, corrected: todo.filter((f) => f.version > 1).length };
 }
 
@@ -90,13 +96,16 @@ const TAIL: Record<Type, string[]> = {
 };
 const dollars = (c: unknown): string => (Number(c) / 100).toFixed(2);
 const usDate = (d: unknown): string => { const [y, m, day] = String(d).split("-"); return `${m}/${day}/${y}`; };
-const clean = (s: unknown, max = 40): string => String(s ?? "").replace(/[^A-Za-z0-9 #()&'/-]/g, "").trim().slice(0, max);
+const utf8 = (s: unknown): string => { const t = String(s ?? ""); return /Ã[\u0080-\u00bf]|â€/.test(t) ? Buffer.from(t, "latin1").toString("utf8") : t; };
+const clean = (s: unknown, max = 40): string => utf8(s).normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9 #()&'/-]/g, "").trim().slice(0, max);
 const csv = (row: (string | number)[]): string => row.map((v) => { const s = String(v); return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; }).join(",");
 
 /** The draft file for one kind of form. It holds full tax numbers. */
 export async function irisFile(q: Q, bank: Bank, year: number, type: Type, corrected: boolean): Promise<string> {
   const s: Settings = await settings(q);
-  const rows = (await latest(q, year)).filter((f) => f.type === type && (f.version > 1) === corrected);
+  const rows = corrected
+    ? await many<Kept>(q, "select distinct on (customer, about) * from tax_form where year = $1 and type = $2 and version > 1 order by customer, about, version desc", [year, type])
+    : await many<Kept>(q, "select * from tax_form where year = $1 and type = $2 and version = 1 order by id", [year, type]);
   const people = new Map((await many<{ id: string; name: string; tax_secret: string | null; address: string | null }>(q, "select id, name, tax_secret, address from customer where id = any($1)", [rows.map((r) => r.customer)])).map((p) => [p.id, p]));
   const lines = rows.map((f) => {
     const p = people.get(f.customer)!, tax = p.tax_secret ? show(p.tax_secret) : "", parts = clean(p.name, 80).split(" "), last = parts.length > 1 ? parts.pop()! : parts[0]!, street = (p.address ?? "").split(",")[0]!;
@@ -154,6 +163,7 @@ export const taxCommands = {
       if (!total) throw new RuleError("No held-back tax is waiting.");
       const entry = await post(c, { kind: "tax-paid", memo: "Held-back tax sent to the IRS (pretend)" }, [[GL.taxHeld, total], [GL.fed, -total]]);
       await c.q.query("update backup_tax set paid = $2, paid_entry = $3 where id = any($1)", [rows.map((r) => r.id), c.day, entry]);
+      await c.q.query("update task set done = $1, done_by = $2 where area = 'letters' and text like 'Send the held-back tax to the IRS%' and done is null", [c.day, by(c)]);
       return { paid: total };
     },
   }),
@@ -161,7 +171,9 @@ export const taxCommands = {
     title: "Make the file of tax forms for the IRS", who: OFFICE, input: z.strictObject({ year: z.number().int().min(2000).max(2100), type: z.enum(TYPES), corrected: z.boolean().default(false) }),
     second: () => "The file holds full tax numbers. It needs a second person.",
     run: async (c, x) => {
-      if (!(await latest(c.q, x.year)).some((f) => f.type === x.type && (f.version > 1) === x.corrected)) throw new RuleError("There is no such form to put in a file. Make the forms first.");
+      const ready = await one(c.q, `select 1 from tax_form where year = $1 and type = $2 and ${x.corrected ? "version > 1" : "version = 1"} limit 1`, [x.year, x.type]);
+      if (!ready) throw new RuleError("There is no such form to put in a file. Make the forms first.");
+      await finishTask(c, "letters", `tax-file-${x.year}`);
       return { ready: c.command };
     },
   }),

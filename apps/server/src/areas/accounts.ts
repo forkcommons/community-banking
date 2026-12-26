@@ -49,6 +49,7 @@ export default area({ id: "accounts", commands: {
     run: async (c, { deposit }) => {
       const d = await getDeposit(c, deposit);
       if (await one(c.q, "select 1 from card_dispute where deposit = $1 and state <> 'closed'", [deposit])) throw new RuleError("This account has an open card case. Finish the case first.");
+      if (await one(c.q, "select 1 from dispute where deposit = $1 and (status in ('open','credited') or (status in ('wrong','right') and credited > 0 and takeback_entry is null and (status = 'wrong' or credited > amount - max_loss))) limit 1", [deposit])) throw new RuleError("This account has an open “this is wrong” case, or money will be taken back on it. Finish the case first.");
       if (d.held > 0) throw new RuleError("Some money is still on hold.");
       if (d.balance < 0) throw new RuleError("This account is below zero.");
       if (await one(c.q, "select 1 from loan where autopay = $1 and status = 'active'", [deposit])) throw new RuleError("A loan is paid from this account. Change that first.");
