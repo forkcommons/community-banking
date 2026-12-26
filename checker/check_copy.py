@@ -134,6 +134,8 @@ def check_lines(t: dict[str, list[Row]]) -> tuple[list[str], int]:
         if got != want or booked[row["id"]] != line.principal:
             bad.append(f"line {row['id']}: { ({k: (got[k], want[k]) for k in want if got[k] != want[k]}) }")
     return bad, n
+
+
 Step = tuple[int, int]  # the lowest balance of a step, and its rate times 10,000
 
 

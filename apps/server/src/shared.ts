@@ -47,4 +47,4 @@ export async function notBlocked(c: Ctx, deposit: string, way: "in" | "out"): Pr
   if (why !== null) throw new RuleError(`Account ${deposit} is blocked. ${why}`);
 }
 /** For practice work: only accounts without special rules or a block. The query names the account d and its product p. */
-export const NORMAL = " and not exists (select 1 from product_info i where i.product = p.id and (i.ira is not null or i.trust or i.payout is not null or i.template = 'hsa')) and not exists (select 1 from block k where k.deposit = d.id and k.lifted is null)";
+export const NORMAL = " and not exists (select 1 from product_info i where i.product = p.id and (i.ira is not null or i.trust or i.payout is not null or i.template = 'hsa')) and not exists (select 1 from block k where k.deposit = d.id and k.lifted is null) and not exists (select 1 from cust_account t where t.deposit = d.id and t.together)";
