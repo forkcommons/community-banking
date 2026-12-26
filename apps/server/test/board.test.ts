@@ -6,7 +6,9 @@ import type { Bank } from "../src/db.ts";
 import { buildServer } from "../src/server.ts";
 import { sha256 } from "../src/secrets.ts";
 import { sampleOf } from "../src/areas/board.ts";
-import { act, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
+import { proof } from "../src/close.ts";
+import { act, answer, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
+import type { Name } from "./helpers.ts";
 
 let b: Bank, ann = "", ben = "";
 before(async () => {
@@ -226,4 +228,83 @@ test("the auditor can open the board pages and the audit files, and a stranger c
   assert.equal(day, "2026-10-01");
   await app.close();
   await clean(w); await w.pool.end();
+});
+
+async function okBy<T = Record<string, never>>(b: Bank, who: Name, type: string, input: object, decider: Name = "board"): Promise<T> {
+  let o = await act(b, who, type, input);
+  if (o.status === "waiting") o = await answer(b, decider, o.key);
+  assert.equal(o.status, "done", `${type}: ${o.error}`);
+  return o.result as T;
+}
+
+test("proof 1: an account that existed before the program gets no join task", async () => {
+  const x = await bank("boardp1", "cu", "2026-10-01");
+  await ok(x, "admin", "membership.set", { text: "People who live here." });
+  const old = await customer(x, "Old Member");
+  await x.pool.query("update customer set since = '2026-09-01' where id = $1", [old]);
+  await open(x, old, "share", 500);
+  const n = await one<{ n: number }>(x.pool, "select count(*)::int n from task where area = 'board' and about = $1", [`join:${old}`]);
+  assert.equal(n!.n, 0, "a person from before the program does not make a join task");
+  await clean(x); await x.pool.end();
+});
+
+test("proof 2: a share move on the meeting day cannot give the same shares a second vote", async () => {
+  const x = await bank("boardp2", "bank", "2026-10-01");
+  const a = await customer(x, "Owner A"), c2 = await customer(x, "Owner B");
+  await ok(x, "admin", "shares.total", { total: 1000 });
+  await ok(x, "office", "share.move", { from: null, to: a, shares: 500, why: "First issue" });
+  await until(x, "2026-10-04");
+  await ok(x, "boss", "yearly.meet", { year: 2026, day: "2026-10-05" });
+  await until(x, "2026-10-05");
+  const v = await ok<{ yes: number }>(x, "boss", "yearly.vote", { year: 2026, votes: [{ voter: a, how: "yes" }] });
+  assert.equal(v.yes, 500);
+  await ok(x, "office", "share.move", { from: a, to: c2, shares: 500, why: "Sold after the vote" });
+  await refused(x, "boss", "yearly.vote", { year: 2026, votes: [{ voter: c2, how: "yes" }] }, /shares|record day/);
+  await clean(x); await x.pool.end();
+});
+
+test("proof 3: one manager alone cannot pass a board yes, or add a body", async () => {
+  const x = await bank("boardp3", "bank", "2026-10-01");
+  await okBy(x, "boss", "body.add", { id: "board", name: "Board", kind: "board", quorum: 2 });
+  for (const [id, name] of [["ma", "A"], ["mb", "B"]] as const) await okBy(x, "boss", "member.add", { id, body: "board", name, from: "2026-01-01" });
+  const meet = (await ok(x, "boss", "meeting.add", { body: "board", day: "2026-10-01", came: ["a", "b"] })).meeting;
+  await ok(x, "boss", "minutes.write", { meeting: meet, minutes: "The board met." });
+  const o = await act(x, "boss", "board.yes", { about: `minutes:${meet}`, meeting: meet, yes: 50, no: 0 });
+  assert.notEqual(o.status, "done", "50 yes is not two people, and a board yes needs a board member to say yes");
+  const ba = await act(x, "boss", "body.add", { id: "c2", name: "C2", kind: "committee", quorum: 1 });
+  assert.equal(ba.status, "waiting", "a new body needs a second person with job board");
+  await clean(x); await x.pool.end();
+});
+
+test("proof 7: dealings count against the owner limit when a loan is approved", async () => {
+  const x = await bank("boardp7", "npo", "2026-10-01");
+  const owner = await customer(x, "Owner Company", "nonprofit");
+  await x.pool.query("update customer set is_owner = true where id = $1", [owner]);
+  await ok(x, "boss", "dealing.add", { owner, kind: "guarantee", what: "Guarantee", amount: 100_000_000, bankPays: false });
+  const lo = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: owner, purpose: "Shop", amount: 100_000_000, rate: "6", count: 60, dueDay: 1 })).loan;
+  await refused(x, "boss", "loan.decide", { loan: lo, yes: true }, /owner|limit|law/);
+  await clean(x); await x.pool.end();
+});
+
+test("proof 8: a recused member does not count for quorum", async () => {
+  const x = await bank("boardp8", "bank", "2026-10-01");
+  await okBy(x, "boss", "body.add", { id: "board", name: "Board", kind: "board", quorum: 2 });
+  for (const [id, name] of [["ma", "A"], ["mb", "B"]] as const) await okBy(x, "boss", "member.add", { id, body: "board", name, from: "2026-01-01" });
+  const mt = (await ok(x, "boss", "meeting.add", { body: "board", day: "2026-10-01", came: ["a", "b"] })).meeting;
+  const mo = (await ok(x, "boss", "motion.add", { meeting: mt, text: "Approve" })).motion;
+  await ok(x, "boss", "room.leave", { meeting: mt, member: "mb", motion: mo, why: "Conflict" });
+  await refused(x, "boss", "motion.vote", { motion: mo, votes: [{ member: "ma", how: "yes" }] }, /not enough people/);
+  await clean(x); await x.pool.end();
+});
+
+test("proof 9: two share moves at once cannot sell the same shares twice", async () => {
+  const x = await bank("boardp9", "bank", "2026-10-01");
+  const a = await customer(x, "Owner A"), b2 = await customer(x, "Owner B"), c2 = await customer(x, "Owner C"), d2 = await customer(x, "Owner D");
+  await ok(x, "admin", "shares.total", { total: 500 });
+  await ok(x, "office", "share.move", { from: null, to: a, shares: 500, why: "First issue" });
+  const keys = await Promise.all([b2, c2, d2].map(async (to) => (await act(x, "office", "share.move", { from: a, to, shares: 500, why: "Race" })).key));
+  const out = await Promise.all(keys.map((k) => answer(x, "boss2", k)));
+  assert.equal(out.filter((r) => r.status === "done").length, 1, "only one move of the same shares can work");
+  assert.deepEqual(await proof(x.pool), []);
+  await clean(x); await x.pool.end();
 });
