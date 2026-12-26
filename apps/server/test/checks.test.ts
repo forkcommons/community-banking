@@ -601,6 +601,8 @@ test("Fix 14: tasks finish when the debt is paid or an unclear item is cleared, 
   await ok(b, "office", "check.file", { content: `CHECKFILE 1 ${today}\n451|7999999999|30000|Mystery|${today}\n` });
   const u1 = await one<{ id: number }>(b.pool, "select id from on_us where check_no = '451'"), x1 = await one<{ id: string }>(b.pool, "select id from unclear where about = $1", [`on_us-${u1!.id}`]);
   assert.ok(await one(b.pool, "select 1 from task where about = $1 and done is null", [`on_us-${u1!.id}`]));
+  await assert.rejects(withCtx((c) => clearItem(c, x1!.id, deb.id, "Found the account")), /Not enough money/);
+  await ok(b, "teller", "cash.in", { deposit: deb.id, amount: 30_000 });
   await withCtx((c) => clearItem(c, x1!.id, deb.id, "Found the account"));
   assert.ok((await one<{ done: string | null }>(b.pool, "select done from task where about = $1", [`on_us-${u1!.id}`]))!.done, "clearing the unclear item finishes its task");
   // An open unclear task past its due day is not counted as a returned check for collection.

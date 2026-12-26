@@ -420,8 +420,8 @@ const checkInInput = z.strictObject({
 
 export default area({
   id: "checks",
-  tables: [["check_setting", "one"], ["check_file", "id"], ["check_match", "id"], ["check_item", "id"], ["on_us", "id"], ["check_stop", "id"], ["checkbook", "id"], ["unclear", "id"]],
-  sequences: ["check_no", "checkbook_no", "unclear_no", "check_file_id_seq", "check_item_id_seq", "check_stop_id_seq", "check_match_id_seq", "checkbook_id_seq", "on_us_id_seq"],
+  tables: [["check_setting", "one"], ["check_file", "id"], ["check_match", "id"], ["check_item", "id"], ["on_us", "id"], ["check_stop", "id"], ["checkbook", "id"]],
+  sequences: ["check_no", "checkbook_no", "check_file_id_seq", "check_item_id_seq", "check_stop_id_seq", "check_match_id_seq", "checkbook_id_seq", "on_us_id_seq"],
   commands: {
     "check.in": def({
       title: "Check deposit", who: TELLERS, input: checkInInput,
