@@ -63,7 +63,7 @@ export interface Area {
   /** Things that wait for a person, for the first page. `page` is the page to open. */
   todo?: (q: Q, day: Day) => Promise<{ text: string; page: string; id?: string; bad?: boolean; who?: Role[] }[]>;
   /** What happens in this area at a practice institution. */
-  practice?: { start?: (k: PracticeKit) => Promise<void>; day?: (k: PracticeKit) => Promise<void>; end?: (k: PracticeKit) => Promise<void> };
+  practice?: { start?: (k: PracticeKit) => Promise<void>; open?: (k: PracticeKit) => Promise<void>; day?: (k: PracticeKit) => Promise<void>; end?: (k: PracticeKit) => Promise<void> };
 }
 export const area = (a: Area): Area => a;
 export const AREAS: Area[] = [];

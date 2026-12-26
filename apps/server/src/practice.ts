@@ -56,7 +56,7 @@ const person = (d: Dice): string => `${d.pick(FIRST)} ${d.pick(LAST)}`, business
 
 export async function makeBank(kind: Kind): Promise<Bank> {
   const p = PLANS[kind], d = new Dice(p.seed), usd = (x: number): Cents => Math.round(x * 100), isBank = kind === "bank" || kind === "npo";
-  const cfg: Config = { id: kind, kind, name: p.name, what: p.what, ...(p.owner ? { owner: p.owner } : {}), people: p.people, tellerLimit: 500_000, reservePercent: p.reserve, demo: true, routing: ROUTE[kind], partners: ORDER.filter((k) => k !== kind).map((id) => ({ id, name: PLANS[id].name })) };
+  const cfg: Config = { id: kind, kind, name: p.name, what: p.what, ...(p.owner ? { owner: p.owner } : {}), people: p.people, tellerLimit: 500_000, reservePercent: p.reserve, demo: true, drawers: true, routing: ROUTE[kind], partners: ORDER.filter((k) => k !== kind).map((id) => ({ id, name: PLANS[id].name })) };
   const reserve = usd(p.lent * Number(p.reserve) / 100);
   const b = await newBank(kind, cfg, START, p.products, { capital: usd(p.capital), kept: reserve }, true);
   for (const s of STAFF) await b.pool.query("insert into staff (id, name, role) values ($1, $2, $3)", s);
@@ -121,10 +121,11 @@ export class Practice {
     return { b, day, dice: this.dice.get(b.id)!, act: (who, type, input, must = true) => this.act(b, who, type, input, must), ask: async (who, type, input) => { await this.ask(b, who, type, input); } };
   }
   /** Runs one kind of practice work in all areas. */
-  async areas(b: Bank, day: Day, when: "start" | "day" | "end"): Promise<void> { for (const a of AREAS) await a.practice?.[when]?.(this.kit(b, day)); }
+  async areas(b: Bank, day: Day, when: "start" | "open" | "day" | "end"): Promise<void> { for (const a of AREAS) await a.practice?.[when]?.(this.kit(b, day)); }
 
   /** One day at one institution, before the day closes. */
   async day(b: Bank, day: Day): Promise<void> {
+    await this.areas(b, day, "open");
     const kind = b.cfg.kind, d = this.dice.get(b.id)!, p = PLANS[kind], q = b.pool, open = isBusinessDay(day);
     const accts = kind === "city" ? [] : await many<{ id: string; number: string; free: Cents }>(q, "select d.id, d.number, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type <> 'certificate' order by md5(d.id || $1) limit 60", [day]);
     const some = (): { id: string; number: string; free: Cents } => d.pick(accts), spend = (a: { free: Cents }): Cents => Math.max(100, Math.min(Math.floor(a.free * d.next() * 0.3), d.int(2_000, 300_000)));

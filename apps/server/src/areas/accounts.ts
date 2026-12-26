@@ -9,6 +9,7 @@ import { loadRules, many, one } from "../db.ts";
 import { notePaid } from "../close.ts";
 import { hide } from "../secrets.ts";
 import { area, guard } from "../registry.ts";
+import { windowReceipt } from "./cash/helpers.ts";
 
 const UNDO = new Set(["cash-in", "cash-out", "check-in", "move"]);
 export default area({ id: "accounts", commands: {
@@ -27,7 +28,7 @@ export default area({ id: "accounts", commands: {
   }),
   "deposit.open": def({
     title: "Open an account", who: TELLERS, input: z.strictObject({ customer: id, product: text, amount: money, from: from.default("cash") }),
-    run: async (c, x) => ({ deposit: await openDeposit(c, x) }),
+    run: async (c, x) => { const deposit = await openDeposit(c, x); await windowReceipt(c, { what: "Open account", amount: x.amount, deposit, customer: x.customer }); return { deposit }; },
   }),
   "deposit.owner": def({
     title: "Add an owner to an account", who: TELLERS, input: z.strictObject({ deposit: id, customer: id, role: z.enum(["joint", "beneficiary"]) }),
@@ -54,17 +55,18 @@ export default area({ id: "accounts", commands: {
       if (d.balance !== 0 || interest !== 0) await post(c, { kind: "close", memo: `Account ${deposit} closed${kept ? `, early penalty ${usd(kept)}` : ""}`, customer: d.customer }, [[deposit, d.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [GL.inFees, -kept], [await cashOf(c), -out]]);
       await c.q.query("update deposit set status = 'closed', closed = $2, accrued = 0 where id = $1", [deposit, c.day]);
       await notePaid(c, [deposit], [pay]);
-      return { paid: out, interest: pay, penalty: kept };
+      const receipt = await windowReceipt(c, { what: "Account closed", amount: out, deposit, customer: d.customer });
+      return { paid: out, interest: pay, penalty: kept, receipt };
     },
   }),
   "cash.in": def({
     title: "Cash deposit", who: TELLERS, input: z.strictObject({ deposit: id, amount: money }),
-    run: async (c, x) => { const d = await getDeposit(c, x.deposit); if (d.type === "certificate") throw new RuleError("You cannot add money to a certificate."); return { entry: await into(c, d, x.amount, "cash-in", "Cash deposit") }; },
+    run: async (c, x) => { const d = await getDeposit(c, x.deposit); if (d.type === "certificate") throw new RuleError("You cannot add money to a certificate."); const entry = await into(c, d, x.amount, "cash-in", "Cash deposit"); const receipt = await windowReceipt(c, { what: "Cash deposit", amount: x.amount, deposit: d.id }); return { entry, receipt }; },
   }),
   "cash.out": def({
     title: "Cash withdrawal", who: TELLERS, input: z.strictObject({ deposit: id, amount: money }),
     second: (c, x) => (x.amount > c.bank.cfg.tellerLimit ? `More than ${usd(c.bank.cfg.tellerLimit)} in cash needs a second person.` : null),
-    run: async (c, x) => { const d = await getDeposit(c, x.deposit); mustHave(d, x.amount); return { entry: await post(c, { kind: "cash-out", memo: "Cash withdrawal", customer: d.customer }, [[d.id, x.amount], [await cashOf(c), -x.amount]]) }; },
+    run: async (c, x) => { const d = await getDeposit(c, x.deposit); mustHave(d, x.amount); const entry = await post(c, { kind: "cash-out", memo: "Cash withdrawal", customer: d.customer }, [[d.id, x.amount], [await cashOf(c), -x.amount]]); const receipt = await windowReceipt(c, { what: "Cash withdrawal", amount: x.amount, deposit: d.id }); return { entry, receipt }; },
   }),
   "check.in": def({
     title: "Check deposit", who: TELLERS, input: z.strictObject({ deposit: id, amount: money }),
@@ -77,7 +79,8 @@ export default area({ id: "accounts", commands: {
       const entry = await into(c, d, x.amount, "check-in", "Check deposit"), early = Math.min(x.amount, Math.max(0, first - before)), next = addBusinessDays(c.day, 1), rest = addBusinessDays(c.day, days);
       if (early > 0) await c.q.query("insert into hold (deposit, amount, until, why, entry) values ($1,$2,$3,'Check deposit',$4)", [d.id, early, next, entry]);
       if (x.amount > early) await c.q.query("insert into hold (deposit, amount, until, why, entry) values ($1,$2,$3,'Check deposit',$4)", [d.id, x.amount - early, rest, entry]);
-      return { entry, free: [{ on: next, amount: early }, { on: rest, amount: x.amount - early }] };
+      const receipt = await windowReceipt(c, { what: "Check deposit", amount: x.amount, deposit: d.id });
+      return { entry, free: [{ on: next, amount: early }, { on: rest, amount: x.amount - early }], receipt };
     },
   }),
   "move": def({
@@ -89,7 +92,8 @@ export default area({ id: "accounts", commands: {
       if (dst.type === "certificate") throw new RuleError("You cannot add money to a certificate.");
       const entry = await post(c, { kind: "move", memo: `Moved from ${x.from} to ${x.to}`, customer: src.customer }, [[x.from, x.amount], [x.to, -x.amount]]);
       await publicMoneyOk(c, dst);
-      return { entry };
+      const receipt = await windowReceipt(c, { what: "Money moved between accounts", amount: x.amount, deposit: x.from });
+      return { entry, receipt };
     },
   }),
   "entry.undo": def({
