@@ -17,7 +17,7 @@ interface Picture { id: number; day: string; deposit: string; holder: string; nu
 interface Stop { id: number; deposit: string; holder: string; kind: string; check_no: string | null; check_from: number | null; check_to: number | null; company: string | null; amount: number | null; reason: string; day: string; end_day: string; fee: number; cancelled: string | null; renewed_from: number | null }
 interface Lists { id: number; day: string; deposit: string; holder: string; n: number; made_by: string | null }
 interface Waiting extends OnUs { holder: string | null }
-interface ChecksData { day: string; setting: Setting; deposits: DepositCheck[]; total: number; onUs: OnUs[]; unclear: Unclear[]; checkbooks: Checkbook[]; pictures: Picture[] }
+interface ChecksData { day: string; setting: Setting; deposits: DepositCheck[]; total: number; onUs: OnUs[]; waiting: OnUs[]; unclear: Unclear[]; checkbooks: Checkbook[]; pictures: Picture[] }
 interface BackData { returned: DepositCheck[]; stops: Stop[]; tasks: { id: number; text: string; due: string | null; done: string | null }[] }
 interface MatchData { lists: Lists[]; waiting: Waiting[]; setting: Setting; recent: Waiting[] }
 
@@ -31,6 +31,27 @@ function Note(): ReactNode {
   return <p className="note">The daily check file on this screen is a pretend form. The real standard for check picture files, X9.100-187, is not free, and this form does not follow it. No real bank or printer is called.</p>;
 }
 
+/** Makes a phone picture smaller: longest side 1600 pixels, as JPEG, so two pictures fit in one request. */
+const shrinkPicture = (f: File): Promise<{ data: string; type: string; name: string }> => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onerror = () => reject(new Error("Could not read the picture."));
+  r.onload = () => {
+    const s = String(r.result), img = new Image();
+    img.onerror = () => reject(new Error("That file is not a picture."));
+    img.onload = () => {
+      const max = 1600, scale = Math.min(1, max / Math.max(img.width, img.height)), w = Math.max(1, Math.round(img.width * scale)), h = Math.max(1, Math.round(img.height * scale));
+      const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+      const g = cv.getContext("2d");
+      if (!g) { resolve({ data: s.slice(s.indexOf(",") + 1), type: f.type, name: f.name }); return; }
+      g.drawImage(img, 0, 0, w, h);
+      const out = cv.toDataURL("image/jpeg", 0.82), i = out.indexOf(",");
+      resolve({ data: out.slice(i + 1), type: "image/jpeg", name: f.name.replace(/\.[^.]+$/, "") + ".jpg" });
+    };
+    img.src = s;
+  };
+  r.readAsDataURL(f);
+});
+
 function PictureForm({ day }: { day: string }): ReactNode {
   const app = useApp(), id = useId();
   const [v, setV] = useState({ deposit: "", amount: "", number: "", routing: "", account: "", front: "", frontType: "image/png", frontName: "", back: "", backType: "image/png", backName: "" });
@@ -39,9 +60,11 @@ function PictureForm({ day }: { day: string }): ReactNode {
   const change = (k: keyof typeof v, val: string): void => { setV({ ...v, [k]: val }); setKey(newKey()); setSay(null); };
   const pick = (which: "front" | "back", f: File | undefined): void => {
     if (!f) return;
-    const r = new FileReader();
-    r.onload = () => { const s = String(r.result), i = s.indexOf(","); setV({ ...v, [which]: s.slice(i + 1), [`${which}Type`]: f.type, [`${which}Name`]: f.name }); setKey(newKey()); };
-    r.readAsDataURL(f);
+    setSay(null);
+    void shrinkPicture(f).then((x) => {
+      setV((old) => ({ ...old, [which]: x.data, [`${which}Type`]: x.type, [`${which}Name`]: x.name }));
+      setKey(newKey());
+    }).catch((e) => setSay({ cls: "fail", text: (e as Error).message }));
   };
   const send = async (): Promise<void> => {
     const amt = toCents(v.amount);
@@ -119,6 +142,14 @@ function ChecksPage(): ReactNode {
   return <>
     <div className="tiles"><Tile label="Checks taken" value={d.total.toLocaleString()} /><Tile label="Picture limit for each check" value={full(d.setting.picture_limit_item)} note={`Each customer each day: ${full(d.setting.picture_limit_day)}`} /><Tile label="Returned item fee" value={full(d.setting.return_fee)} note={`Stop payment fee: ${full(d.setting.stop_fee)}`} /><Tile label="Set hour for a business list" value={hourText(d.setting.match_hour)} note="No answer sends the check back" /></div>
     <Note />
+    {app.me.can.includes("check.setting") && <><h2>Limits and fees</h2><Act type="check.setting" title="Change check limits and fees" button="Save limits and fees" fields={[
+      { name: "matchHour", label: "Hour for a business list (0 to 23)", kind: "number", value: String(d.setting.match_hour) },
+      { name: "stopFee", label: "Stop payment fee", kind: "money", value: (d.setting.stop_fee / 100).toFixed(2) },
+      { name: "returnFee", label: "Returned item fee", kind: "money", value: (d.setting.return_fee / 100).toFixed(2) },
+      { name: "pictureLimitDay", label: "Picture deposits for one customer in a day", kind: "money", value: (d.setting.picture_limit_day / 100).toFixed(2) },
+      { name: "pictureLimitItem", label: "Picture deposit for one check", kind: "money", value: (d.setting.picture_limit_item / 100).toFixed(2) },
+      { name: "checkbookFee", label: "Checkbook fee", kind: "money", value: (d.setting.checkbook_fee / 100).toFixed(2) },
+    ]} /></>}
     <h2>Take a check</h2>
     <Act type="check.in" title="Put a check in at the window" fields={checkFields} />
     <PictureForm day={d.day} />
@@ -130,7 +161,7 @@ function ChecksPage(): ReactNode {
     <Note />
     {app.me.can.includes("check.file") && <><label className="find">Choose the daily check file<input type="file" accept=".txt,text/plain" onChange={(e) => { void e.target.files?.[0]?.text().then(setText); }} /></label>
       {text && <><p className="note">Form: first line CHECKFILE 1 {d.day}. Then one check on each line: check number|account number|amount in cents|payee|date on the check (YYYY-MM-DD). Add |bank at the end for a bank check of our own.</p><Act open key={text.length} type="check.file" title="Load this check file" fixed={{ content: text }} fields={[]} /></>}</>}
-    {d.onUs.filter((o) => ["decision", "match"].includes(o.state)).map((o) => <section key={o.id} className="act"><h3>Check {o.check_no} of {full(o.amount)} on account {o.deposit ?? o.account}</h3><p className="note">{o.state === "match" ? `The check is not on the list that the business gave us. Say yes or no by ${hourText(d.setting.match_hour)}. No answer sends it back.` : "There is not enough money. Pay it anyway (overdraft) or send it back with a fee today. No answer sends it back."}{o.warning ? ` ${o.warning}` : ""}</p><DecisionActs o={o} /></section>)}
+    {d.waiting.map((o) => <section key={o.id} className="act"><h3>Check {o.check_no} of {full(o.amount)} on account {o.deposit ?? o.account}</h3><p className="note">{o.state === "match" ? `The check is not on the list that the business gave us. Say yes or no by ${hourText(d.setting.match_hour)}. No answer sends it back.` : "There is not enough money. Pay it anyway (overdraft) or send it back with a fee today. No answer sends it back."}{o.warning ? ` ${o.warning}` : ""}</p><DecisionActs o={o} /></section>)}
     <Table heads={["#", "Day", "Check", "Account", "Payee", ">Amount", "State", "Why", "Warning", ""]} rows={d.onUs.map((o) => [o.id, date(o.day), o.check_no, o.deposit ? <Link page="people" id={o.deposit}>{o.deposit}</Link> : o.account, o.payee, full(o.amount), ONUS[o.state] ?? o.state, o.reason ?? "", o.warning ?? "", o.entry ? <Link page="books" id={`entry-${o.entry}`}>Entry</Link> : ""])} />
     <h2>Unclear items</h2>
     <p className="note">A check with a wrong account number waits here. The books hold one account for each open item. A person finds the right account and clears it on the books.</p>
@@ -150,7 +181,7 @@ function BackPage(): ReactNode {
     <Note />
     <h2>Returned checks</h2>
     <p className="note">A check that comes back comes out of the account even when the money is gone. We charge the returned item fee, write a letter and make a task to collect the debt. A check can be put in a second time only once.</p>
-    <Act type="check.return" title="Make a check come back" fields={[{ name: "check", label: "Check number in the list below", kind: "number" }, { name: "reason", label: "Reason from the other bank", kind: "choice", options: reasonOptions }]} />
+    <Act type="check.return" title="Make a check come back" fields={[{ name: "check", label: "Row number in the # column below", kind: "number" }, { name: "reason", label: "Reason from the other bank", kind: "choice", options: reasonOptions }]} />
     <Table heads={["#", "Day", "Account", "Person", "Check", ">Amount", "State", "Came back", "Reason", ">Fee"]} rows={d.returned.map((c) => [c.id, date(c.day), <Link page="people" id={c.deposit}>{c.deposit}</Link>, c.holder, c.number, full(c.amount), STATE[c.state] ?? c.state, c.returned ? date(c.returned) : "", c.return_reason ?? "", full(c.fee)])} />
     <h2>Stopped payments</h2>
     <p className="note">A stop lasts six months (UCC 4-403). A customer can renew it in writing. An oral stop lapses after 14 days if it is not put in writing, so we ask for the customer's writing first.</p>
@@ -168,7 +199,7 @@ function BackPage(): ReactNode {
       <div className="stack"><Act type="stop.renew" title="Renew a stop for six more months" fields={[{ name: "stop", label: "Stop number in the list", kind: "number" }, { name: "written", label: "The customer renewed it in writing", kind: "check" }]} /><Act type="stop.cancel" title="Cancel a stop" fields={[{ name: "stop", label: "Stop number in the list", kind: "number" }]} /></div></div>
     <Table heads={["#", "Day", "Account", "Person", "Stop", "Reason", "Ends", ">Fee", "State"]} rows={d.stops.map((s) => [s.id, date(s.day), <Link page="people" id={s.deposit}>{s.deposit}</Link>, s.holder, what(s), s.reason, date(s.end_day), full(s.fee), s.cancelled ? `Cancelled ${date(s.cancelled)}` : s.renewed_from ? `Renewed from ${s.renewed_from}` : "Open"])} />
     <h2>Collection tasks</h2>
-    <Table heads={["Day", "Task", "Due", "Done"]} rows={d.tasks.map((t) => [t.id, t.text, t.due ? date(t.due) : "", t.done ? date(t.done) : "Open"])} />
+    <Table heads={["#", "Task", "Due", "Done"]} rows={d.tasks.map((t) => [t.id, t.text, t.due ? date(t.due) : "", t.done ? date(t.done) : "Open"])} />
   </>;
 }
 
