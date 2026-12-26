@@ -2,6 +2,7 @@
 // `customers` stays last: the end of its practice data turns the identity rule on. `books` comes after all areas that move money.
 import { register } from "../registry.ts";
 import accounts from "./accounts.ts";
+import checks from "./checks.ts";
 import customers from "./customers.ts";
 import house from "./house.ts";
 import lending from "./lending.ts";
@@ -9,4 +10,4 @@ import office from "./office.ts";
 import shared from "./shared.ts";
 import transfers from "./transfers.ts";
 
-register(shared, accounts, lending, transfers, office, house, customers);
+register(shared, accounts, lending, transfers, checks, office, house, customers);

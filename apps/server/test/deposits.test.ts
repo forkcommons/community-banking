@@ -7,7 +7,7 @@ import { REPORTS, statement, toCsv } from "../src/reports.ts";
 import { act, bal, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
 
 let b: Bank, ann = "", chk = "", sav = "", cd = "";
-before(async () => { b = await bank("deposits", "bank", "2026-10-01"); ann = await customer(b, "Ann", "person", { taxId: "900112222" }); chk = await open(b, ann, "checking", 1_000_000); sav = await open(b, ann, "savings", 1_000_000); cd = await open(b, ann, "cd12", 1_000_000); });
+before(async () => { b = await bank("deposits", "bank", "2026-10-01"); ann = await customer(b, "Ann", "person", { taxId: "900112222" }); chk = await open(b, ann, "checking", 1_000_000); sav = await open(b, ann, "savings", 1_000_000); cd = await open(b, ann, "cd12", 1_000_000); await b.pool.query("update deposit set opened = $2 where id = $1", [chk, "2026-08-01"]); });
 after(async () => { await clean(b); await b.pool.end(); });
 
 test("a tax number is not stored where a person can read it", async () => {

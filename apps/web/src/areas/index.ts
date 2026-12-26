@@ -1,6 +1,7 @@
 // All areas with screens. A new area gets one line here and one in the list.
 import type { WebArea } from "../registry.ts";
+import checks from "./checks.tsx";
 import customers from "./customers.tsx";
 import house from "./house.tsx";
 
-export const AREAS: WebArea[] = [house, customers];
+export const AREAS: WebArea[] = [checks, house, customers];
