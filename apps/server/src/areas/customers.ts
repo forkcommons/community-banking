@@ -7,14 +7,16 @@ import { many, one } from "../db.ts";
 import { area } from "../registry.ts";
 import type { Look } from "../registry.ts";
 import type { Ctx, DepositRow } from "../ledger.ts";
-import { customerOf, isDead, rule, SEE } from "./customers/common.ts";
+import { actTogether, customerOf, isDead, rule, SEE, TOGETHER } from "./customers/common.ts";
 import { blockWait, identityCommands, identityOn, mustKnow } from "./customers/identity.ts";
 import { peopleCommands, ROLE_WORDS } from "./customers/people.ts";
 import { ASK, benefitsIn, LIFTERS, ORDER_WORDS, orderCommands } from "./customers/orders.ts";
 import { allOver, insured } from "./customers/insurance.ts";
 import { practice } from "./customers/practice.ts";
 
-const SLIP_KINDS = ["cash-out", "move", "transfer-out", "close", "loan-pay"];
+const SLIP_KINDS = ["cash-out", "move", "transfer-out", "close", "loan-pay", "wire-out", "instant-out", "bill-transfer", "bill-check", "bank-check"];
+/** A nightly move and a card cannot carry the signatures of all owners, so they are refused, slip or not. */
+const ONE_PERSON_KINDS = ["sweep", "card-purchase", "card-atm"];
 
 /**
  * Money in an account that Federal benefit payments of the last two months protect (31 CFR 212).
@@ -48,12 +50,15 @@ async function look(c: Ctx, x: Look): Promise<void> {
     if (await one(c.q, "select 1 from cust_wait where customer = $1", [x.deposit.customer])) await blockWait(c, x.deposit.id);
     return;
   }
-  if (x.what !== "out" || !SLIP_KINDS.includes(x.kind)) return;
-  if (x.kind === "loan-pay" && c.command && await one(c.q, "select 1 from command where key = $1 and type = 'day.close'", [c.command])) return; // automatic payment, not a withdrawal by an owner
-  if (await one(c.q, "select 1 from cust_account where deposit = $1 and together", [x.deposit.id])) {
-    const used = await c.q.query("update cust_slip set used = true where id = (select id from cust_slip where deposit = $1 and day = $2 and amount >= $3 and not used order by amount, id limit 1)", [x.deposit.id, c.day, x.amount]);
-    if (!used.rowCount) throw new RuleError("The owners of this account must act together. Write down first that all of them signed the slip.");
+  if (x.what !== "out" || !(SLIP_KINDS.includes(x.kind) || ONE_PERSON_KINDS.includes(x.kind)) || !(await actTogether(c.q, x.deposit.id))) return;
+  if (ONE_PERSON_KINDS.includes(x.kind)) throw new RuleError(TOGETHER);
+  // The night work never uses a slip: a slip is for the withdrawal that the owners signed for.
+  if (c.command && await one(c.q, "select 1 from command where key = $1 and type = 'day.close'", [c.command])) {
+    if (x.kind === "loan-pay") return; // automatic payment, not a withdrawal by an owner
+    throw new RuleError("The owners of this account must act together. A payment cannot leave it by itself.");
   }
+  const used = await c.q.query("update cust_slip set used = true where id = (select id from cust_slip where deposit = $1 and day = $2 and amount >= $3 and not used order by amount, id limit 1)", [x.deposit.id, c.day, x.amount]);
+  if (!used.rowCount) throw new RuleError("The owners of this account must act together. Write down first that all of them signed the slip.");
 }
 
 /** A teller sees only that there is something to ask about. */

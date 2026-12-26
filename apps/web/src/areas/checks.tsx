@@ -19,7 +19,7 @@ interface Lists { id: number; day: string; deposit: string; holder: string; n: n
 interface Waiting extends OnUs { holder: string | null }
 interface ChecksData { day: string; setting: Setting; deposits: DepositCheck[]; total: number; onUs: OnUs[]; waiting: OnUs[]; unclear: Unclear[]; checkbooks: Checkbook[]; pictures: Picture[] }
 interface BackData { returned: DepositCheck[]; stops: Stop[]; tasks: { id: number; text: string; due: string | null; done: string | null }[] }
-interface MatchData { lists: Lists[]; waiting: Waiting[]; setting: Setting; recent: Waiting[] }
+interface MatchData { lists: Lists[]; waiting: Waiting[]; choices: { deposit: string; choice: string }[]; setting: Setting; recent: Waiting[] }
 
 const STATE: Record<string, string> = { taken: "Not sent yet", sent: "On the way to another bank", cleared: "Collected", returned: "Came back", paid: "Paid inside our bank", cancelled: "Deposit undone" };
 const KIND: Record<string, string> = { government: "Government", bank: "Bank check", own: "Our bank", other: "Other bank" };
@@ -154,7 +154,7 @@ function SentFiles(): ReactNode {
   if (!d) return <Load error={error} />;
   return <>
     <h2>Check files that we sent to other banks</h2>
-    <p className="note">Pretend: the file is plain text, not the real picture standard, and no file leaves this computer.</p>
+    <p className="note">Pretend: the file is plain text, not the real picture standard, and no file leaves this computer. Each check line carries its front and back pictures: the stored pictures of a picture deposit, or a simple drawn picture that says it is made up. The list hides the picture data; the download has it.</p>
     {d.files.length === 0 ? <p>No file was made yet. The night work makes one when checks wait to go.</p> : <Table heads={["File", "Day", ">Checks", ">Amount", "Look", "Take"]} rows={d.files.map((f) => [f.id, date(f.day), f.items, full(f.amount), <details><summary>Show</summary><pre>{f.content}</pre></details>, <a href={`/api/${app.me.bank.id}/checks-files/${f.id}`}>Download</a>])} />}
   </>;
 }
@@ -242,14 +242,16 @@ function BackPage(): ReactNode {
 function MatchPage(): ReactNode {
   const { data: d, error } = useBank<MatchData>("checks-match");
   if (!d) return <Load error={error} />;
+  const choiceOf = (deposit: string): string => d.choices.find((c) => c.deposit === deposit)?.choice ?? "return";
   return <>
     <Note />
-    <p className="note">A business gives us a list of the checks it wrote: check number, amount and payee. A check that is not on the list waits for a yes until {hourText(d.setting.match_hour)} on the bank day. With no answer, the default answer is “return”.</p>
+    <p className="note">A business gives us a list of the checks it wrote: check number, amount and payee. A check that is not on the list tells the business the same day, by a letter in its language and a message in online banking. A person of the business can answer yes or no online before {hourText(d.setting.match_hour)} on the bank day. With no answer, the account's standing choice applies: pay or send it back (return by default).</p>
     <MatchForm />
+    <Act type="match.choice" title="Set a business account's standing choice for a check that is not on its list" fields={[{ name: "deposit", label: "Account of the business, like A-00012" }, { name: "choice", label: "Standing choice with no answer", kind: "choice", options: [["return", "Send it back"], ["pay", "Pay it"]] }]} />
     <h2>Checks that wait for a yes or no</h2>
-    {d.waiting.length ? d.waiting.map((o) => <section key={o.id} className="act"><h3>Check {o.check_no} of {full(o.amount)} {o.state === "match" ? `for ${o.holder ?? o.deposit ?? o.account}` : "has not enough money"}</h3><p className="note">Payee on the check: {o.payee || "none"}. {o.reason ?? ""}{o.warning ? ` ${o.warning}` : ""}</p><DecisionActs o={o} /></section>) : <p>No check waits.</p>}
+    {d.waiting.length ? d.waiting.map((o) => <section key={o.id} className="act"><h3>Check {o.check_no} of {full(o.amount)} {o.state === "match" ? `for ${o.holder ?? o.deposit ?? o.account}` : "has not enough money"}</h3><p className="note">Payee on the check: {o.payee || "none"}. {o.reason ?? ""}{o.warning ? ` ${o.warning}` : ""}{o.state === "match" && o.deposit ? ` Standing choice: ${choiceOf(o.deposit) === "pay" ? "pay it" : "send it back"}.` : ""}</p><DecisionActs o={o} /></section>) : <p>No check waits.</p>}
     <h2>Lists that businesses gave us</h2>
-    <Table heads={["#", "Day", "Account", "Business", ">Checks", "Who gave it"]} rows={d.lists.map((l) => [l.id, date(l.day), <Link page="people" id={l.deposit}>{l.deposit}</Link>, l.holder, l.n, l.made_by ?? ""])} />
+    <Table heads={["#", "Day", "Account", "Business", ">Checks", "Who gave it", "Standing choice"]} rows={d.lists.map((l) => [l.id, date(l.day), <Link page="people" id={l.deposit}>{l.deposit}</Link>, l.holder, l.n, l.made_by ?? "", choiceOf(l.deposit) === "pay" ? "Pay it" : "Send it back"])} />
     <h2>Checks that were paid or sent back</h2>
     <Table heads={["#", "Day", "Check", "Account", "Payee", ">Amount", "State", "Why", "Warning"]} rows={d.recent.map((o) => [o.id, date(o.day), o.check_no, o.deposit ? <Link page="people" id={o.deposit}>{o.deposit}</Link> : o.account, o.payee, full(o.amount), ONUS[o.state] ?? o.state, o.reason ?? "", o.warning ?? ""])} />
   </>;
@@ -275,6 +277,6 @@ export default webArea({
   actions: {
     "check.in": "Check deposit", "check.picture": "Deposit a check by picture", "check.review": "Review a picture deposit", "check.return": "A check came back",
     "check.file": "Load the daily check file", "check.decide": "Pay or send back a waiting check", "stop.add": "Stop a payment", "stop.renew": "Renew a stop", "stop.confirm": "Confirm a stop in writing",
-    "stop.cancel": "Cancel a stop", "match.file": "Give a list of business checks", "checkbook.order": "Order checkbooks", "check.setting": "Set check limits and fees",
+    "stop.cancel": "Cancel a stop", "match.file": "Give a list of business checks", "match.choice": "Set a business's standing check choice", "checkbook.order": "Order checkbooks", "check.setting": "Set check limits and fees",
   },
 });

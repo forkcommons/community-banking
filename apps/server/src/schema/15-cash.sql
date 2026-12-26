@@ -149,8 +149,10 @@ create table vault_move (
 );
 
 create sequence cash_order_no;
+-- Cash that we order from the Federal Reserve (way = 'in') or ship back to it (way = 'out').
 create table cash_order (
   id text primary key,
+  way text not null default 'in' check (way in ('in','out')),
   day date not null,
   branch text not null references branch,
   amount bigint not null check (amount > 0),
@@ -158,7 +160,7 @@ create table cash_order (
   courier text not null,
   sig1 text not null references staff,
   sig2 text not null references staff,
-  status text not null default 'shipped' check (status in ('shipped','arrived')),
+  status text not null default 'shipped' check (status in ('shipped','arrived','cancelled')),
   ship_entry bigint references entry,
   arrive_day date,
   arrived_amount bigint,
