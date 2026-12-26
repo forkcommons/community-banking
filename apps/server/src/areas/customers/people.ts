@@ -1,4 +1,5 @@
 // Joint owners, people who act for others, the death of an owner, notes, links and papers.
+import { giveHome } from "../cash/helpers.ts";
 import { addBusinessDays, addMonths, dec, GL, RuleError, split, toCents, usd } from "@cb/engine";
 import type { Cents } from "@cb/engine";
 import { z } from "zod";
@@ -230,6 +231,7 @@ export const peopleCommands = {
       if (!mine.length) throw new RuleError("No account belongs to the estate.");
       const estate = no(await nextNo(c, "customer_no"), "C", 5);
       await c.q.query("insert into customer (id, name, kind, tax_secret, tax_last4, address, linked_to, since) values ($1,$2,'person',$3,$4,$5,$6,$7)", [estate, `Estate of ${who.name}, care of ${x.executor}`, tax.tax_secret, tax.tax_last4, who.address, who.linked_to ?? who.id, c.day]);
+      await giveHome(c.q, estate, c.staff);
       await c.q.query("insert into cust_id (customer, kind, place, method, result, day, by_staff) values ($1,'court-papers','Court','saw the paper','passed',$2,$3)", [estate, c.day, by(c)]);
       await c.q.query("update cust_death set estate = $2 where customer = $1", [x.customer, estate]);
       for (const a of mine) { await endDeathBlock(c, a, "Moved to the estate"); await c.q.query("delete from deposit_owner where deposit = $1", [a]); await c.q.query("update deposit set customer = $2 where id = $1", [a, estate]); }

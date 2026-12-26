@@ -15,6 +15,7 @@ import { hide, show } from "./secrets.ts";
 import { AREAS } from "./registry.ts";
 import { neededBy, notOwn, ownInFile, yesLimit } from "./limits.ts";
 import { writeLog } from "./logfile.ts";
+import { watch } from "./changes.ts";
 
 export const COMMANDS: Commands = Object.assign({}, ...AREAS.map((a) => a.commands ?? {})) as Commands;
 export { BadRequest };
@@ -65,7 +66,7 @@ export async function run(bank: Bank, staff: { id: string; role: Role }, key: st
     if (o.status === "waiting" && d.hide) await q.query("update command set secret = $2 where key = $1", [key, hide(JSON.stringify(input))]);
     return o;
   });
-  if (fresh) outside(bank, staff.id, out, log);
+  if (fresh) outside(bank, staff.id, out, d.outside?.(input) ?? log);
   return out;
 }
 async function finish(c: Ctx, d: Def<object>, input: object, key: string, type: string, wait: string | null): Promise<Outcome> {
@@ -74,7 +75,9 @@ async function finish(c: Ctx, d: Def<object>, input: object, key: string, type: 
   let status: Outcome["status"] = "done", result: object | null = null, error: string | null = null;
   try {
     await notOwn(q, c.staff, input);
+    const changed = await watch(c, type, input);
     result = await d.run(c, input);
+    await changed();
     await q.query("set constraints all immediate"); await q.query("set constraints all deferred");
     // It works. If it needs a second person, take it back and keep only the question.
     if (wait) { await q.query("rollback to savepoint work"); status = "waiting"; result = null; }

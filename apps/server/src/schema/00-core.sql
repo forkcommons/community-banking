@@ -20,6 +20,7 @@ create table command (
 );
 create index on command (status, made_at);
 create table log (id bigint generated always as identity primary key, at timestamptz not null default now(), staff text, what text not null, about text);
+create index on log (at);
 
 create table bank_day (one boolean primary key default true check (one), day date not null);
 create table close_log (day date primary key, took_ms int not null, facts jsonb not null, at timestamptz not null default now());

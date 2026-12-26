@@ -59,6 +59,8 @@ export async function newTerms(c: Ctx, loan: string, change: TermChange): Promis
   await c.q.query("insert into acct (id, gl) values ($1,$2)", [newId, GL.loans]);
   await c.q.query("insert into loan (id, customer, purpose, status, terms, apr, fee, autopay, asked_by, asked, own_part, weights, checks) values ($1,$2,$3,'approved',$4,$5,0,$6,$7,$8,$9,$10,$11)",
     [newId, l.customer, l.purpose, terms, apr, l.autopay, c.staff, c.day, terms.principal, JSON.stringify([terms.principal]), l.checks ? JSON.stringify(l.checks) : null]);
+  // The new loan stays at the branch of the old one.
+  await c.q.query("insert into loan_branch select $2, branch from loan_branch where acct = $1 on conflict (acct) do update set branch = excluded.branch", [l.id, newId]);
   const newRow: LoanRow = { id: newId, customer: l.customer, purpose: l.purpose, status: "approved", terms, state: null, apr, fee: 0, autopay: l.autopay, asked_by: c.staff, asked: c.day, own_part: terms.principal, weights: [terms.principal], checks: l.checks, borrower: l.borrower };
   // The new loan opens with our Fed account as the cash side; then the old loan is paid off from it.
   // A stopped loan keeps its stopped mark, so its interest is not income until loan.resume.
