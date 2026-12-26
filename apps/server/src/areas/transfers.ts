@@ -10,6 +10,7 @@ import type { Ctx } from "../ledger.ts";
 import { area, guard } from "../registry.ts";
 import type { PracticeKit } from "../registry.ts";
 import { sha256 } from "../secrets.ts";
+import { openDeposit } from "../work.ts";
 import { limitOf, lockMoneyChecks, outOn, overToday, ownInFile } from "../limits.ts";
 import { addDocument, addTask, blockOn, finishTask } from "../shared.ts";
 import { makeTransfer, rule, runDay } from "./transfers/common.ts";
@@ -29,6 +30,21 @@ const last4 = (s: string): string => (s.length <= 4 ? s : `(ends in ${s.slice(-4
 const hideAccount = <T extends { account: string }>(x: T): object => ({ ...x, account: last4(x.account) });
 const hideCsv = (csv: string): string => csv.split("\n").map((line) => { const f = line.split(","); if (f.length === 5) f[2] = last4(f[2]!.trim()); return f.join(","); }).join("\n");
 const leaveDay = (d: Day): Day => (isBusinessDay(d) ? d : addBusinessDays(d, 1));
+
+/** What a person says yes to when we may take money from their account at another bank. */
+interface Permission { deposit: string; name: string; routing: string; account: string; type: "checking" | "savings"; purpose: "deposit" | "loan"; loan?: string | undefined; dayLimit: Cents; consentWay: "paper" | "online"; consent: string; document?: string | undefined; docName?: string | undefined; docType?: "application/pdf" | "image/png" | "image/jpeg" | "text/plain" | undefined }
+async function addPermission(c: Ctx, x: Permission): Promise<number> {
+  const d = await getDeposit(c, x.deposit);
+  if (d.type === "certificate") throw new RuleError("Money cannot be added to a certificate.");
+  if (x.purpose === "loan" && !(x.loan && (await one(c.q, "select 1 from loan where id = $1 and customer = $2 and status = 'active'", [x.loan, d.customer])))) throw new RuleError("Name a running loan of the same customer.");
+  if (x.document !== undefined && (!x.docName || !x.docType)) throw new RuleError("Give the name and kind of the attached paper.");
+  await guard(c, { what: "payee", name: x.name, amount: 0, kind: "transfer-pull", customer: d.customer, routing: x.routing, account: x.account });
+  const a = await one<{ id: number }>(c.q, "insert into ach_auth (deposit, name, routing, account, code, purpose, loan, consent_way, consent, consent_day, day_limit, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id",
+    [d.id, x.name, x.routing, x.account, take(x.type), x.purpose, x.purpose === "loan" ? x.loan : null, x.consentWay, x.consent, c.day, x.dayLimit, c.staff]);
+  const doc = await addDocument(c, { customer: d.customer, about: `pull-${a!.id}`, name: x.document ? x.docName! : `Recorded yes (${x.consentWay})`, type: x.document ? x.docType! : "text/plain", data: x.document ?? Buffer.from(x.consent).toString("base64") });
+  await c.q.query("update ach_auth set document = $2 where id = $1", [a!.id, doc]);
+  return a!.id;
+}
 
 interface Repeat { id: number; deposit: string; name: string; every: Every; first_day: Day; end_day: Day | null; done: number; status: string }
 /** Stops one date, or all payments. The person must say it at least three business days before (12 CFR 1005.10(c)). */
@@ -228,17 +244,25 @@ const commands = {
       document: z.string().max(5_600_000).optional(), docName: z.string().trim().min(1).max(100).optional(), docType: z.enum(["application/pdf", "image/png", "image/jpeg", "text/plain"]).optional() }),
     hide: (x) => ({ ...x, account: last4(x.account), ...(x.document ? { document: `(attached ${x.docName ?? "paper"})` } : {}) }),
     second: async (c, x) => { const top = await limitOf(c, "transfer"); return x.dayLimit > top ? `A limit above ${usd(top)} for one day needs a second person.` : null; },
+    run: async (c, x) => ({ permission: await addPermission(c, x) }),
+  }),
+  "deposit.open-pull": def({
+    title: "Open an account with money from another bank", who: TELLERS,
+    input: z.strictObject({ customer: id, product: text, ...far, amount, consentWay: z.enum(["paper", "online"]), consent: z.string().trim().min(5, "Write what the person signed.").max(1000),
+      document: z.string().max(5_600_000).optional(), docName: z.string().trim().min(1).max(100).optional(), docType: z.enum(["application/pdf", "image/png", "image/jpeg", "text/plain"]).optional() }),
+    hide: (x) => ({ ...x, account: last4(x.account), ...(x.document ? { document: `(attached ${x.docName ?? "paper"})` } : {}) }),
+    second: async (c, x) => { const top = await limitOf(c, "transfer"); return x.amount > top ? `A first deposit above ${usd(top)} from another bank needs a second person.` : null; },
     run: async (c, x) => {
-      const d = await getDeposit(c, x.deposit);
-      if (d.type === "certificate") throw new RuleError("Money cannot be added to a certificate.");
-      if (x.purpose === "loan" && !(x.loan && (await one(c.q, "select 1 from loan where id = $1 and customer = $2 and status = 'active'", [x.loan, d.customer])))) throw new RuleError("Name a running loan of the same customer.");
-      if (x.document !== undefined && (!x.docName || !x.docType)) throw new RuleError("Give the name and kind of the attached paper.");
-      await guard(c, { what: "payee", name: x.name, amount: 0, kind: "transfer-pull", customer: d.customer, routing: x.routing, account: x.account });
-      const a = await one<{ id: number }>(c.q, "insert into ach_auth (deposit, name, routing, account, code, purpose, loan, consent_way, consent, consent_day, day_limit, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id",
-        [d.id, x.name, x.routing, x.account, take(x.type), x.purpose, x.purpose === "loan" ? x.loan : null, x.consentWay, x.consent, c.day, x.dayLimit, c.staff]);
-      const doc = await addDocument(c, { customer: d.customer, about: `pull-${a!.id}`, name: x.document ? x.docName! : `Recorded yes (${x.consentWay})`, type: x.document ? x.docType! : "text/plain", data: x.document ?? Buffer.from(x.consent).toString("base64") });
-      await c.q.query("update ach_auth set document = $2 where id = $1", [a!.id, doc]);
-      return { permission: a!.id };
+      const p = await one<{ type: string; min_balance: Cents; min_open: Cents | null }>(c.q, "select type, min_balance, min_open from product where id = $1", [x.product]);
+      if (p?.type === "certificate") throw new RuleError("A certificate needs its money on the day it is opened.");
+      if (c.bank.cfg.kind === "cu" && x.product === "share") throw new RuleError("The share makes a person a member. It must be paid at the counter.");
+      if (p && x.amount < (p.min_open ?? p.min_balance)) throw new RuleError(`This account needs at least ${usd(p.min_open ?? p.min_balance)}.`);
+      // The account opens empty. The money is taken when the test entry is back, and then waits on hold like any pull.
+      const deposit = await openDeposit(c, { customer: x.customer, product: x.product, amount: 0, from: "cash", moved: true });
+      const { customer: _customer, product: _product, amount: first, ...yes } = x;
+      const permission = await addPermission(c, { ...yes, deposit, purpose: "deposit", dayLimit: first });
+      await c.q.query("insert into first_pull (auth, amount) values ($1,$2)", [permission, first]);
+      return { deposit, permission };
     },
   }),
   "pull.take": def({
@@ -323,7 +347,7 @@ const commands = {
 
 export default area({
   id: "transfers", commands,
-  tables: [["ach_repeat", "id"], ["ach_skip", "repeat, due"], ["ach_company", "id"], ["ach_batch", "id"], ["ach_line", "batch, n"], ["ach_auth", "id"], ["ach_pull", "id"], ["ach_back", "id"], ["ach_noc", "id"], ["ach_window", "day, n"]],
+  tables: [["ach_repeat", "id"], ["ach_skip", "repeat, due"], ["ach_company", "id"], ["ach_batch", "id"], ["ach_line", "batch, n"], ["ach_auth", "id"], ["ach_pull", "id"], ["first_pull", "auth"], ["ach_back", "id"], ["ach_noc", "id"], ["ach_window", "day, n"]],
   sequences: ["ach_repeat_id_seq", "ach_company_id_seq", "ach_batch_id_seq", "ach_auth_id_seq", "ach_pull_id_seq", "ach_back_id_seq", "ach_noc_id_seq"],
   early: (c, n) => early(c, n.businessDay),
   night: (c) => night(c),
