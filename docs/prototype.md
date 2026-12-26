@@ -73,4 +73,4 @@ To make the practice data fresh: stop the service, run `node src/seed.ts --repla
 
 ## License
 
-Not chosen yet.
+Apache License 2.0. Decided December 26, 2026. See [LICENSE](../LICENSE) and [NOTICE](../NOTICE).

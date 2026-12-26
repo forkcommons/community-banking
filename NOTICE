@@ -1,0 +1,12 @@
+Community banking prototype
+Copyright 2026 The Forkcommons contributors
+
+The file checker/fixtures/fineract-schedules.json holds worked examples (numbers only)
+that checker/extract_fineract.py took from the test files of Apache Fineract.
+We changed their form and left some out. Fineract's notice says:
+
+Apache Fineract
+Copyright 2008-2026 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).

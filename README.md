@@ -77,4 +77,7 @@ Node 22.18 or newer. To check it: `pnpm typecheck` and `pnpm test`.
 - The city bank is a new bank for one city's money. The plan recommends a different kind of public bank.
 - It fills only a small sample of one report.
 - No bank, credit union, city or lawyer has looked at it.
-- No license has been chosen.
+
+## License
+
+[Apache License 2.0](LICENSE). See also [NOTICE](NOTICE).
