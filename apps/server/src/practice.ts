@@ -142,7 +142,7 @@ export class Practice {
       for (let i = 0; i < 3; i++) { const a = some(); await this.act(b, "demo-teller", "transfer.send", { deposit: a.id, name: person(d), routing: FAR, account: String(d.int(10_000_000, 99_999_999)), type: "checking", amount: spend(a) }, false); }
     }
     if (open) await this.act(b, "demo-manager", "ach.receive", { content: await this.file(b, day, accts, d) });
-    if (kind === "city" && open && d.next() < 0.3) await this.act(b, "demo-teller", "transfer.send", { deposit: `A-0000${d.int(1, 8)}`, name: business(d), routing: FAR, account: "5550100", type: "checking", amount: d.int(500_000, 15_000_000) });
+    if (kind === "city" && open && d.next() < 0.3) await this.act(b, "demo-teller", "transfer.send", { deposit: `A-0000${d.int(1, 8)}`, name: business(d), routing: FAR, account: "5550100", type: "checking", amount: d.int(500_000, 15_000_000) }, false);
     // Borrowers who pay by hand. About one in thirty has a bad autumn and stops.
     const due = await many<{ id: string; owe: Cents; due: Day }>(q, "select l.id, (o->>'amount')::bigint - (o->>'paid')::bigint owe, o->>'due' due from loan l, lateral (select o from jsonb_array_elements(l.owed) o where (o->>'paid')::bigint < (o->>'amount')::bigint limit 1) x where l.status = 'active' and l.autopay is null and o->>'due' <= $1 order by l.id", [day]);
     for (const l of due) {
