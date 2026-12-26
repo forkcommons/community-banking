@@ -9,6 +9,7 @@ import { loadRules, many, one } from "../db.ts";
 import { notePaid } from "../close.ts";
 import { hide } from "../secrets.ts";
 import { area, guard } from "../registry.ts";
+import { mustKnow } from "./customers/identity.ts";
 
 const UNDO = new Set(["cash-in", "cash-out", "check-in", "move"]);
 export default area({ id: "accounts", commands: {
@@ -31,10 +32,13 @@ export default area({ id: "accounts", commands: {
   }),
   "deposit.owner": def({
     title: "Add an owner to an account", who: TELLERS, input: z.strictObject({ deposit: id, customer: id, role: z.enum(["joint", "beneficiary"]) }),
+    second: async (c, x) => (await one(c.q, "select 1 from deposit_owner where deposit = $1 and customer = $2 and role <> $3", [x.deposit, x.customer, x.role])) ? "Changing the role of a person on an account needs a second person." : null,
     run: async (c, x) => {
       const d = await getDeposit(c, x.deposit);
       if (d.customer === x.customer) throw new RuleError("This person is already the main owner.");
+      if (await one(c.q, "select 1 from cust_death where customer = $1 or estate = $1", [d.customer])) throw new RuleError("The owner of this account has died, or this is an estate account. Nobody can be added now.");
       if (!(await one(c.q, "select 1 from customer where id = $1", [x.customer]))) throw new RuleError(`There is no customer ${x.customer}.`);
+      if (x.role === "joint") await mustKnow(c, x.customer);
       await c.q.query("insert into deposit_owner values ($1,$2,$3) on conflict (deposit, customer) do update set role = excluded.role", [x.deposit, x.customer, x.role]);
       return { deposit: x.deposit };
     },
