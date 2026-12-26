@@ -97,7 +97,7 @@ export default area({
       // The record of identity is kept for some years after the last account closes.
       const last = (await one<{ open: boolean; closed: Day | null }>(q, "select coalesce(bool_or(status = 'open'), false) open, max(closed) closed from deposit where customer = $1", [id]))!;
       const years = await rule({ q: q as never, bank: b, day }, "id-keep");
-      const [checks, wait, cert, doubt, fraud, actors, notes, letters, papers, tasks, links, orders, death, needs, deposits] = await Promise.all([
+      const [checks, wait, cert, doubt, fraud, actors, notes, letters, papers, tasks, links, orders, death, needs, deposits, complaints] = await Promise.all([
         many(q, "select kind, last4, place, expires, method, result, day, by_staff from cust_id where customer = $1 order by id desc", [id]),
         one(q, "select why, day, due, by_staff from cust_wait where customer = $1", [id]),
         one(q, "select c.reason, c.signed_by, c.day, c.by_staff, (select jsonb_agg(jsonb_build_object('name', o.name, 'born', o.born, 'address', o.address, 'last4', o.tax_last4, 'percent', o.percent, 'control', o.control) order by o.n) from cust_owner o where o.cert = c.id) owners from cust_cert c where c.customer = $1 order by c.id desc limit 1", [id]),
@@ -113,9 +113,11 @@ export default area({
         one(q, "select died, day, estate from cust_death where customer = $1", [id]),
         many(q, "select id, text, done from cust_need where customer = $1 order by id", [id]),
         many(q, "select d.id, p.name product from deposit d join product p on p.id = d.product where d.customer = $1 and d.status = 'open' order by d.id", [id]),
+        // The same people who may open the complaint log may see a customer's complaints here.
+        many(q, "select id, day, how, about, what, owner, due, longest, closed, outcome, answer, fair from complaint where customer = $1 order by id desc limit 100", [id]),
       ]);
       return { kind: who.kind, day, checks, keepUntil: !last.open && last.closed ? addMonths(last.closed, years * 12) : null, keepYears: years, wait: wait ?? null, cert: cert ?? null, doubt: doubt ?? null, fraud: fraud ?? null,
-        actors: actors.map((a) => ({ ...a, word: ROLE_WORDS[a.role] })), notes, letters, papers, tasks, links, orders: orders.map((o) => veil(o, w.role)), death: death ?? null, needs, deposits, insurance: await insured(q, b, id) };
+        actors: actors.map((a) => ({ ...a, word: ROLE_WORDS[a.role] })), notes, letters, papers, tasks, links, orders: orders.map((o) => veil(o, w.role)), death: death ?? null, needs, deposits, complaints, insurance: await insured(q, b, id) };
     });
     t.read("cust/account/:id", SEE, async (b, w, { params }) => {
       const id = params["id"]!, q = b.pool, d = t.need(await one<{ customer: string }>(q, "select customer from deposit where id = $1", [id]), "account");
