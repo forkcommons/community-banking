@@ -192,7 +192,8 @@ test("a court levy leaves benefit money free, writes the notice, and pays only t
   assert.equal(t!.due, "2027-03-10");
   assert.match((await one<{ body: string }>(b.pool, "select body from letter where kind = 'garnishment' and customer = $1", [c]))!.body, /Protected amount: \$1,600\.00[\s\S]*no fee[\s\S]*lawyer/);
   await refused(b, "office", "order.pay", { order: r.order, how: "check" }, /Send the letter/);
-  await b.pool.query("update letter set sent = day, way = 'mail' where customer = $1", [c]); // the Letters page of another area does this
+  await ok(b, "office", "order.notice", { order: r.order, way: "mail" });
+  assert.equal((await rows("select 1 from task where about = $1 and done is null and text like 'Send the letter%'", [`order-${r.order}`])).length, 0);
   await ok(b, "office", "order.pay", { order: r.order, how: "check" });
   assert.equal(await bal(b, d), 0, "credit balances are kept as a minus");
   await clean(b);

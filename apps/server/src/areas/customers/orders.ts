@@ -7,7 +7,7 @@ import type { Role } from "../../define.ts";
 import { many, one } from "../../db.ts";
 import { getDeposit, post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
-import { addBlock, addLetter, addTask, finishTask, liftBlock } from "../../shared.ts";
+import { addBlock, addLetter, addTask, finishTask, liftBlock, sendLetter } from "../../shared.ts";
 import { by, customerOf, roleOf, rule } from "./common.ts";
 
 export const ORDER_WORDS: Record<string, string> = { death: "Death of the owner", "court-levy": "Court levy", "tax-levy": "Tax levy (IRS)", bankruptcy: "Bankruptcy", "court-order": "Court order", "customer-wish": "The customer asked", crime: "Possible crime", other: "Frozen" };
@@ -99,6 +99,17 @@ export const orderCommands = {
       return { order: n, protected: g.protected, held: g.held, notice: tell };
     },
   }),
+  "order.notice": def({
+    title: "The letter about protected money went out", who: OFFICE, input: z.strictObject({ order: z.number().int().positive(), way: z.enum(["mail", "online", "window"]) }),
+    run: async (c, x) => {
+      const o = await one<{ letter: number | null; sent: Day | null }>(c.q, "select o.letter, l.sent from cust_order o left join letter l on l.id = o.letter where o.id = $1", [x.order]);
+      if (!o?.letter) throw new RuleError("This order needs no letter.");
+      if (!o.sent) await sendLetter(c, o.letter, x.way);
+      // The task for the payment has the same name for what it is about, so only the letter task is closed.
+      await c.q.query("update task set done = $2, done_by = $3 where area = 'customers' and about = $1 and text = 'Send the letter about protected money' and done is null", [`order-${x.order}`, c.day, by(c)]);
+      return { order: x.order };
+    },
+  }),
   "order.pay": def({
     title: "Pay the money of a levy", who: OFFICE, second: () => "Sending money to a court or the IRS needs a second person.",
     input: z.strictObject({ order: z.number().int().positive(), how: z.enum(["check", "transfer"]), routing: z.string().refine(routingOk, "That is not a good routing number.").optional(), account: z.string().regex(/^[0-9A-Za-z-]{1,17}$/).optional() }),
@@ -107,7 +118,7 @@ export const orderCommands = {
       if (!o.hold || !o.held) throw new RuleError("No money is held for this order. Lift it instead.");
       if (o.pay_after && c.day <= o.pay_after) throw new RuleError(`The law says to wait. The money can go after ${o.pay_after}.`);
       if (x.how === "transfer" && !(x.routing && x.account)) throw new RuleError("Give the routing number and the account number.");
-      if (o.kind === "court-levy" && (await one(c.q, "select 1 from cust_order where id = $1 and letter in (select id from letter where sent is null)", [o.id]))) throw new RuleError("Send the letter to the customer first. It is on the Letters page.");
+      if (o.kind === "court-levy" && (await one(c.q, "select 1 from cust_order where id = $1 and letter in (select id from letter where sent is null)", [o.id]))) throw new RuleError("Send the letter to the customer first. Then write down here that it went out.");
       await c.q.query("delete from hold where id = $1", [o.hold]);
       const d = await getDeposit(c, o.deposit), pay = Math.min(o.held, Math.max(0, d.balance));
       if (pay <= 0) throw new RuleError("The account has no money left.");
