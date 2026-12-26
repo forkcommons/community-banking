@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { routing, writeAch } from "@cb/engine";
 import type { AchEntry } from "@cb/engine";
 import { many, one } from "../src/db.ts";
+import { sha256 } from "../src/secrets.ts";
+import { buildServer } from "../src/server.ts";
 import { act, answer, bal, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
 
 // 2026-12-01 is a Tuesday.
@@ -189,4 +192,16 @@ test("a company: limits, a preview, a second person, pay that leaves when the fi
   await ok(b, "office", "company.stop", { company });
   await refused(b, "teller", "batch.make", { company, way: "pay", secc: "PPD", csv: line("1.00") }, /stopped/);
   await close(); await clean(b);
+});
+
+test("every transfer page opens with data for staff, and not for the board", async () => {
+  const app = buildServer(new Map([["ach", b]]), { web: "/nowhere" });
+  const session = async (staff: string): Promise<string> => { const token = randomUUID(); await b.pool.query("insert into session (token_hash, staff, expires) values ($1, $2, now() + interval '5 minutes')", [sha256(token), staff]); return `cb_ach=${token}`; };
+  const get = async (path: string, staff: string): Promise<{ statusCode: number; body: string }> => (await app.inject({ url: `/api/ach/${path}`, headers: { host: "bank.test", cookie: await session(staff) } })) as never;
+  for (const p of ["transfers", "transfer-returns", "companies", `account-transfers/${chk}`]) {
+    const r = await get(p, "auditor"); assert.equal(r.statusCode, 200, `${p}: ${r.body}`);
+    assert.equal((await get(p, "board")).statusCode, 403, p);
+  }
+  assert.equal((await get("account-transfers/A-99999", "auditor")).statusCode, 404);
+  await app.close();
 });

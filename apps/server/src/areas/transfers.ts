@@ -305,7 +305,7 @@ async function practiceStart(k: PracticeKit): Promise<void> {
   const make = async (name: string, kind: string, dollars: number): Promise<{ customer: string; deposit: string }> => {
     const customer = (await k.act("demo-teller", "customer.add", { name, kind }))!["customer"] as string;
     if (k.b.cfg.kind === "cu") await k.act("demo-teller", "deposit.open", { customer, product: "share", amount: 500, from: "cash" });
-    return { customer, deposit: (await k.act("demo-teller", "deposit.open", { customer, product: "checking", amount: dollars * 100, from: "cash" }))!["deposit"] as string };
+    return { customer, deposit: (await k.act("demo-teller", "deposit.open", { customer, product: k.b.cfg.kind === "cu" ? "draft" : "checking", amount: dollars * 100, from: "cash" }))!["deposit"] as string };
   };
   const nell = await make("Nell Harbor", "person", 4_000), bakery = await make("Juniper Hollow Bakery", "business", 60_000);
   await k.act("demo-manager", "company.add", { customer: bakery.customer, deposit: bakery.deposit, name: "Juniper Bakery", pays: true, collects: true, fileLimit: 1_000_000, dayLimit: 2_000_000, agreement: "Signed company payment agreement, made up for practice." });
