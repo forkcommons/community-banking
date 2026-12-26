@@ -28,7 +28,7 @@ const PLANS: Record<Kind, Plan> = {
 const ORDER: Kind[] = ["bank", "cu", "npo", "city"];
 /** Numbers that start with 99 belong to no real bank. */
 const ROUTE: Record<Kind, string> = { bank: routing("99000011"), cu: routing("99000012"), npo: routing("99000013"), city: routing("99000014") }, FAR = routing("99000099");
-export const STAFF: [string, string, Role][] = [["demo-teller", "Tess Marchetti", "teller"], ["demo-lender", "Leo Kowalke", "lender"], ["demo-manager", "Mina Okonjo", "manager"], ["demo-manager2", "Marta Greenlee", "manager"], ["demo-operations", "Omar Pellworth", "operations"], ["demo-compliance", "Cora Lindqvist", "compliance"], ["demo-admin", "Noel Yarrow", "admin"], ["demo-board", "Bea Hathorne", "board"], ["demo-auditor", "Opal Iverley", "auditor"]];
+export const STAFF: [string, string, Role][] = [["demo-teller", "Tess Marchetti", "teller"], ["demo-lender", "Leo Kowalke", "lender"], ["demo-manager", "Mina Okonjo", "manager"], ["demo-manager2", "Marta Greenlee", "manager"], ["demo-manager3", "Milo Tremblay", "manager"], ["demo-operations", "Omar Pellworth", "operations"], ["demo-compliance", "Cora Lindqvist", "compliance"], ["demo-admin", "Noel Yarrow", "admin"], ["demo-board", "Bea Hathorne", "board"], ["demo-auditor", "Opal Iverley", "auditor"]];
 const FIRST = ["Ada", "Ben", "Carla", "Dev", "Elena", "Farid", "Grace", "Hugo", "Imani", "Jonas", "Kira", "Leo", "Mina", "Noel", "Opal", "Pablo", "Quinn", "Rosa", "Sam", "Tess", "Uma", "Victor", "Wren", "Yusuf", "Zoe"];
 const LAST = ["Abernethy", "Bolanos", "Castellan", "Dunmore", "Eastwick", "Farrow", "Greenlee", "Hathorne", "Iverley", "Jessup", "Kowalke", "Lindqvist", "Marchetti", "Norcross", "Okonjo", "Pellworth", "Quintero", "Rademaker", "Silvanus", "Tremblay", "Underhay", "Vasquell", "Wetherly", "Yarrow", "Zelinka"];
 const BIZ1 = ["Alder", "Bluestem", "Cottonwood", "Dry Creek", "Elk Run", "Foothill", "Granite", "High Mesa", "Juniper", "Larkspur", "Magpie", "North Fork", "Prairie", "Red Clay", "Sagebrush", "Tumbleweed"];
@@ -56,7 +56,7 @@ const person = (d: Dice): string => `${d.pick(FIRST)} ${d.pick(LAST)}`, business
 
 export async function makeBank(kind: Kind): Promise<Bank> {
   const p = PLANS[kind], d = new Dice(p.seed), usd = (x: number): Cents => Math.round(x * 100), isBank = kind === "bank" || kind === "npo";
-  const cfg: Config = { id: kind, kind, name: p.name, what: p.what, ...(p.owner ? { owner: p.owner } : {}), people: p.people, tellerLimit: 500_000, reservePercent: p.reserve, demo: true, routing: ROUTE[kind], partners: ORDER.filter((k) => k !== kind).map((id) => ({ id, name: PLANS[id].name })) };
+  const cfg: Config = { id: kind, kind, name: p.name, what: p.what, ...(p.owner ? { owner: p.owner } : {}), people: p.people, tellerLimit: 500_000, reservePercent: p.reserve, demo: true, drawers: true, routing: ROUTE[kind], partners: ORDER.filter((k) => k !== kind).map((id) => ({ id, name: PLANS[id].name })) };
   const reserve = usd(p.lent * Number(p.reserve) / 100);
   const b = await newBank(kind, cfg, START, p.products, { capital: usd(p.capital), kept: reserve }, true);
   for (const s of STAFF) await b.pool.query("insert into staff (id, name, role) values ($1, $2, $3)", s);
@@ -121,10 +121,11 @@ export class Practice {
     return { b, day, dice: this.dice.get(b.id)!, act: (who, type, input, must = true) => this.act(b, who, type, input, must), ask: async (who, type, input) => { await this.ask(b, who, type, input); } };
   }
   /** Runs one kind of practice work in all areas. */
-  async areas(b: Bank, day: Day, when: "start" | "day" | "end"): Promise<void> { for (const a of AREAS) await a.practice?.[when]?.(this.kit(b, day)); }
+  async areas(b: Bank, day: Day, when: "start" | "open" | "day" | "end"): Promise<void> { for (const a of AREAS) await a.practice?.[when]?.(this.kit(b, day)); }
 
   /** One day at one institution, before the day closes. */
   async day(b: Bank, day: Day): Promise<void> {
+    await this.areas(b, day, "open");
     const kind = b.cfg.kind, d = this.dice.get(b.id)!, p = PLANS[kind], q = b.pool, open = isBusinessDay(day);
     const accts = kind === "city" ? [] : await many<{ id: string; number: string; free: Cents }>(q, "select d.id, d.number, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type <> 'certificate' order by md5(d.id || $1) limit 60", [day]);
     const some = (): { id: string; number: string; free: Cents } => d.pick(accts), spend = (a: { free: Cents }): Cents => Math.max(100, Math.min(Math.floor(a.free * d.next() * 0.3), d.int(2_000, 300_000)));
@@ -147,12 +148,12 @@ export class Practice {
     if (open && d.next() < 0.15) {
       const e = await one<{ id: number }>(q, "select e.id from entry e where e.kind = 'cash-in' and e.day >= $1 and not exists (select 1 from entry u where u.undoes = e.id) order by md5(e.id::text) limit 1", [addDays(day, -5)]);
       if (e) await this.act(b, "demo-teller", "entry.undo", { entry: e.id, why: "It went to the wrong account" }, false);
-      const x = await one<{ loan: string; n: number }>(q, "select e.loan, e.n from loan_event e where e.type = 'pay' and e.cash = '1000' and e.day >= $1 and not exists (select 1 from loan_event u where u.loan = e.loan and (u.undoes = e.n or u.n > e.n)) order by md5(e.loan) limit 1", [addDays(day, -5)]);
+      const x = await one<{ loan: string; n: number }>(q, "select e.loan, e.n from loan_event e where e.type = 'pay' and (e.cash = '1000' or e.cash like 'T-%') and e.day >= $1 and not exists (select 1 from loan_event u where u.loan = e.loan and (u.undoes = e.n or u.n > e.n)) order by md5(e.loan) limit 1", [addDays(day, -5)]);
       if (x) await this.act(b, "demo-lender", "loan.undo", { ...x, why: "The check came back" });
     }
     if (isMonthEnd(day)) {
-      const month = (year: number): Cents => Math.round((year * 100) / 12), cost = month(p.cost), staff = Math.round(cost * 0.55), tech = Math.round(cost * 0.12);
-      await this.act(b, "demo-manager", "books.journal", { memo: "Running costs for the month", lines: [{ account: "5100", amount: staff }, { account: "5110", amount: tech }, { account: "5120", amount: cost - staff - tech }, { account: "1005", amount: -cost }] });
+      // Running costs come from the books area: payroll, bills and wear.
+      const month = (year: number): Cents => Math.round((year * 100) / 12);
       if (p.fees) await this.act(b, "demo-manager", "books.journal", { memo: "Account fees for the month", lines: [{ account: "1005", amount: month(p.fees) }, { account: "4100", amount: -month(p.fees) }] });
     }
     if (day === "2026-12-15" && kind !== "city") {
@@ -161,7 +162,7 @@ export class Practice {
     }
   }
   private async lend(b: Bank, day: Day, d: Dice): Promise<void> {
-    const kind = b.cfg.kind, acct = await one<{ customer: string; id: string }>(b.pool, "select d.customer, d.id from deposit d join product p on p.id = d.product join customer c on c.id = d.customer where d.status = 'open' and p.type <> 'certificate' and c.kind <> 'government' order by md5(d.id || $1) limit 1", [`lend${day}`]);
+    const kind = b.cfg.kind, acct = await one<{ customer: string; id: string }>(b.pool, "select d.customer, d.id from deposit d join product p on p.id = d.product join customer c on c.id = d.customer where d.status = 'open' and p.type <> 'certificate' and c.kind <> 'government' and c.id not in (select customer from staff where customer is not null) order by md5(d.id || $1) limit 1", [`lend${day}`]);
     const who = acct ?? await one<{ customer: string; id: string }>(b.pool, "select id customer, 'cash' id from customer where kind = 'business' order by md5(id || $1) limit 1", [day]);
     if (!who) return;
     const r = await this.act(b, "demo-lender", "loan.ask", { customer: who.customer, purpose: kind === "cu" ? "Car" : "Business", amount: kind === "cu" ? d.int(800_000, 4_000_000) : d.int(3_000_000, 30_000_000), rate: (PLANS[kind].loanRate + d.next()).toFixed(2), count: kind === "cu" ? 60 : 120, dueDay: d.int(1, 28), fee: kind === "cu" ? 0 : 25_000 });
@@ -187,6 +188,7 @@ export class Practice {
       const customer = (await this.act(lead, "demo-lender", "customer.add", { name: s.borrower, kind: "business" }))!["customer"];
       const deposit = (await this.act(lead, "demo-lender", "deposit.open", { customer, product: cu ? "share" : "checking", amount: 20_000_000 }))!["deposit"];
       const loan = (await this.act(lead, "demo-lender", "loan.ask", { customer, purpose: s.purpose, amount: ORDER.reduce((t, k) => t + s[k], 0) * 100, rate: s.rate, count: s.count, dueDay: 15, parts: parts.map((k) => ({ lender: k, amount: s[k] * 100 })) }))!["loan"];
+      if (s[s.lead] > 2_000_000) await this.act(lead, "demo-board", "board.yes", { about: loan }); // above the amount where the board votes too
       await this.act(lead, "demo-manager", "loan.decide", { loan, yes: true }); await deliver();
       for (const k of parts) { const x = this.banks.get(k)!, offer = await one<{ id: string }>(x.pool, "select id from bought where lender = $1 and loan = $2", [s.lead, loan]); await this.act(x, "demo-manager", "part.answer", { part: offer!.id, yes: true }); }
       await deliver();
