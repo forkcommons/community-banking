@@ -10,12 +10,14 @@ import type { Report } from "./reports.ts";
 export interface Who { id: string; name: string; role: Role }
 /** Before something happens, each area may look at it. An area stops it with a RuleError. */
 export type Look =
-  | { what: "customer"; name: string; customer: string }          // a new customer, or a new name
-  | { what: "open"; customer: string; product: string }            // a new account
-  | { what: "in" | "out"; deposit: DepositRow; amount: Cents; kind: string } // money comes into, or leaves, a customer's account
-  | { what: "payee"; name: string; amount: Cents; kind: string; customer: string | null }; // someone outside gets or sends money
+  | { what: "customer"; name: string; customer: string; kind?: string; born?: string | null; address?: string | null } // a new customer, or a new name
+  | { what: "open"; customer: string; product: string }            // a new account or loan
+  | { what: "in" | "out"; deposit: DepositRow; amount: Cents; kind: string; cash?: boolean; customer?: string | null } // money comes into, or leaves, a customer's account
+  | { what: "loan"; loan: string }                                   // money moves on a loan
+  | { what: "cash"; acct: string; amount: Cents; way: "in" | "out"; kind: string } // paper money moves into, or out of, a cash account
+  | { what: "payee"; name: string; amount: Cents; kind: string; customer: string | null; routing?: string; account?: string }; // someone outside gets or sends money
 export interface Night { next: Day; monthEnd: boolean; yearEnd: boolean; businessDay: boolean }
-export interface LoanLook { customer: string; ownPart: Cents; rate: string; id?: string }
+export interface LoanLook { customer: string; ownPart: Cents; rate: string; id?: string; count?: number }
 export interface Ask { params: Record<string, string>; query: Record<string, string | undefined> }
 /** What a read handler can use. `log` writes in the record of looks: every page that shows customers must use it. */
 export interface Tools {
@@ -27,6 +29,8 @@ export interface Tools {
   skip: (s: string | undefined) => number;
   dates: (b: Bank, x: Record<string, string | undefined>) => Promise<[Day, Day]>;
   PAGE: number;
+  /** Stops a teller or a lender who opens a record of a colleague without a reason. The reason is kept. */
+  staffGate: (b: Bank, w: Who, customers: string[], query: Record<string, string | undefined>, what: string) => Promise<void>;
 }
 export interface PracticeKit {
   b: Bank; day: Day;
@@ -51,6 +55,8 @@ export interface Area {
   routes?: (app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools) => void;
   reports?: Record<string, { title: string; who?: Role[]; run: (q: Q, bank: Bank, from: Day, to: Day) => Promise<Report> }>;
   look?: (c: Ctx, x: Look) => Promise<void>;
+  /** Runs after a refusal that carried a Hold, outside the rolled-back part of the action. */
+  held?: (c: Ctx, data: unknown) => Promise<void>;
   /** More tests of a loan before anyone can approve it. */
   loanChecks?: (c: Ctx, x: LoanLook) => Promise<Finding[]>;
   /** The ledger account for paper money that this staff member uses now, if the area knows it. */
@@ -62,12 +68,24 @@ export interface Area {
   proof?: (q: Q) => Promise<string[]>;
   /** Details that the second person sees before saying yes, such as who and how much. */
   approval?: (q: Q, type: string, input: Record<string, unknown>) => Promise<string | null>;
+  /** The money to set aside for bad loans at month end, if this area has a method that the bank chose. Null means use the simple percent. */
+  reserve?: (c: Ctx) => Promise<Cents | null>;
   /** Things that wait for a person, for the first page. `page` is the page to open. */
   todo?: (q: Q, day: Day) => Promise<{ text: string; page: string; id?: string; bad?: boolean; who?: Role[] }[]>;
+  /** Rows that a new institution starts with, such as the table of legal keep times. Runs inside the setup transaction. */
+  seed?: (q: Q) => Promise<void>;
   /** What happens in this area at a practice institution. */
-  practice?: { start?: (k: PracticeKit) => Promise<void>; day?: (k: PracticeKit) => Promise<void>; end?: (k: PracticeKit) => Promise<void> };
+  practice?: { start?: (k: PracticeKit) => Promise<void>; open?: (k: PracticeKit) => Promise<void>; day?: (k: PracticeKit) => Promise<void>; end?: (k: PracticeKit) => Promise<void> };
 }
 export const area = (a: Area): Area => a;
 export const AREAS: Area[] = [];
-export function register(...xs: Area[]): void { for (const x of xs) { if (AREAS.some((a) => a.id === x.id)) throw new Error(`area ${x.id} is there twice`); AREAS.push(x); } }
+/** Adds the areas. Two areas can never use the same name, or one would hide the other without a word. */
+export function register(...xs: Area[]): void {
+  const names = (a: Area): string[] => [`area ${a.id}`, ...Object.keys(a.commands ?? {}).map((x) => `action ${x}`), ...Object.keys(a.reports ?? {}).map((x) => `report ${x}`), ...(a.tables ?? []).map(([x]) => `table ${x}`), ...(a.sequences ?? []).map((x) => `sequence ${x}`)];
+  for (const x of xs) {
+    const used = new Set(AREAS.flatMap(names)), twice = names(x).find((n) => used.has(n));
+    if (twice) throw new Error(`${twice} is there twice. The second one is in the area ${x.id}.`);
+    AREAS.push(x);
+  }
+}
 export async function guard(c: Ctx, x: Look): Promise<void> { for (const a of AREAS) await a.look?.(c, x); }

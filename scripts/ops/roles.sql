@@ -14,6 +14,8 @@ begin
   execute format('grant usage on schema public to %I', a);
   execute format('grant select, insert, update, delete on all tables in schema public to %I', a);
   execute format('revoke update, delete on entry, line, loan_event, log, change from %I', a);
+  -- A request that waits or was answered is never taken out.
+  execute format('revoke delete on command from %I', a);
   execute format('grant usage, select, update on all sequences in schema public to %I', a);
   execute format('alter default privileges for role %I in schema public grant select, insert, update, delete on tables to %I', o, a);
   execute format('alter default privileges for role %I in schema public grant usage, select, update on sequences to %I', o, a);

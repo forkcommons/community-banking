@@ -1,6 +1,15 @@
 // All areas with screens. A new area gets one line here and one in the list.
 import type { WebArea } from "../registry.ts";
 import access from "./access.tsx";
+import board from "./board.tsx";
+import books from "./books.tsx";
+import cards from "./cards.tsx";
+import cash from "./cash.tsx";
+import checks from "./checks.tsx";
+import crime from "./crime.tsx";
+import customers from "./customers.tsx";
+import house from "./house.tsx";
 import payments from "./payments.tsx";
+import risk from "./risk.tsx";
 
-export const AREAS: WebArea[] = [access, payments];
+export const AREAS: WebArea[] = [crime, cash, payments, cards, checks, house, board, risk, access, books, customers];

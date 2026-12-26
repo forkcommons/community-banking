@@ -29,10 +29,11 @@ export async function closeDay(c: Ctx): Promise<object> {
   if (monthEnd) { await payPartners(c); await setReserve(c); }
   for (const a of AREAS) Object.assign(more, (await a.night?.(c, n)) ?? {});
   const before = await trial(c.q), t = totals(before);
+  // The last day of the year shows its income and costs. The year-end entry moves them after those totals are saved.
+  await c.q.query("insert into day_balance select $1, gl, sum(balance)::bigint from acct group by gl", [D]);
   if (n.yearEnd) await endYear(c, before);
   const wrong = await proof(c.q);
   if (wrong.length) throw new Error(`The books do not match. The day stays open. ${wrong.join(" ")}`);
-  await c.q.query("insert into day_balance select $1, gl, sum(balance)::bigint from acct group by gl", [D]);
   const facts = { ...t, ...more, autopay, late, transfersSent: sent, renewed, waiting: waiting!.n };
   await c.q.query("insert into close_log (day, took_ms, facts) values ($1, $2, $3)", [D, Date.now() - began, facts]);
   await c.q.query("update bank_day set day = $1", [next]);
@@ -140,8 +141,11 @@ async function moveAtEnd(c: Ctx, r: { id: string; customer: string; end_to: stri
   await notePaid(c, [r.id], [pay]);
   return true;
 }
+/** Sets aside money for bad loans: the method that the bank chose, or a fixed part of all loans that we own. */
 async function setReserve(c: Ctx): Promise<void> {
-  const t = await trial(c.q), target = toCents(dec(totals(t).loans).times(c.bank.cfg.reservePercent).div(100)), change = target + (t.get(GL.reserve) ?? 0);
+  let chosen: Cents | null = null;
+  for (const a of AREAS) { chosen = (await a.reserve?.(c)) ?? null; if (chosen !== null) break; }
+  const t = await trial(c.q), target = chosen ?? toCents(dec(totals(t).loans).times(c.bank.cfg.reservePercent).div(100)), change = target + (t.get(GL.reserve) ?? 0);
   if (change !== 0) await post(c, { kind: "reserve", memo: "Money set aside for bad loans" }, [[GL.coLoss, change], [GL.reserve, -change]]);
 }
 async function endYear(c: Ctx, t: Map<string, Cents>): Promise<void> {
@@ -160,10 +164,16 @@ async function writeFile(c: Ctx, way: "out" | "returns", effective: Day, entries
 const traceOf = (routing: string, n: number): string => routing.slice(0, 8) + String(n % 10_000_000).padStart(7, "0");
 async function sendTransfers(c: Ctx): Promise<number> {
   const { routing } = c.bank.cfg, effective = addBusinessDays(c.day, 1);
-  const out = await many<{ id: number; routing: string; account: string; code: number; amount: Cents; name: string }>(c.q, "select id, routing, account, code, amount, name from transfer where status = 'waiting' order by id for update");
+  const waiting = await many<{ id: number; deposit: string; routing: string; account: string; code: number; amount: Cents; name: string }>(c.q, "select id, deposit, routing, account, code, amount, name from transfer where status = 'waiting' order by id for update");
+  const out: typeof waiting = [];
+  for (const t of waiting) {
+    const why = await blockOn(c, t.deposit, "out");
+    if (why) { await c.q.query("update transfer set why = $2 where id = $1", [t.id, `Stopped: ${why}`]); continue; }
+    out.push(t);
+  }
   if (out.length) {
     const file = await writeFile(c, "out", effective, out.map((t) => entryTo(t, `T${t.id}`, traceOf(routing, t.id))));
-    for (const t of out) await c.q.query("update transfer set status = 'sent', file = $2, effective = $3, trace = $4 where id = $1", [t.id, file, effective, traceOf(routing, t.id)]);
+    for (const t of out) await c.q.query("update transfer set status = 'sent', file = $2, effective = $3, trace = $4, why = null where id = $1", [t.id, file, effective, traceOf(routing, t.id)]);
   }
   // Money that came for an account that we could not use goes back.
   const back = await many<{ file: number; n: number; trace: string; code: number; account: string; name: string; amount: Cents; result: string }>(c.q, "update ach_item set result = result || ' sent' where result ~ '^R[0-9][0-9]$' returning file, n, trace, code, account, name, amount, left(result, 3) result");

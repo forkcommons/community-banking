@@ -1,18 +1,25 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FastifyInstance } from "fastify";
-import { decide, run } from "../src/commands.ts";
+import { routing, writeAch } from "@cb/engine";
+import { COMMANDS, decide, run } from "../src/commands.ts";
+import { def, RuleError } from "../src/define.ts";
+import { z } from "zod";
 import type { Role } from "../src/commands.ts";
 import { many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import { brokenAt } from "../src/logfile.ts";
 import { hashPassword, hide, newTotpSecret, sha256, show, totp } from "../src/secrets.ts";
-import { exportAll } from "../src/portable.ts";
-import { buildServer } from "../src/server.ts";
+import { Readable } from "node:stream";
+import { createDatabase } from "../src/db.ts";
+import { exportAll, importAll } from "../src/portable.ts";
+import { buildServer, READS } from "../src/server.ts";
+import { rightsHash } from "../src/areas/access.ts";
+import { writeLog } from "../src/logfile.ts";
 import { act, answer, bal, bank, clean, customer, loan, ok, open, refused, until } from "./helpers.ts";
 
 let b: Bank, app: FastifyInstance, ann = "", bo = "", annA = "", annB = "", boA = "";
@@ -78,6 +85,7 @@ test("a loan above the person's limit needs two other managers, and above the ba
   assert.equal((await as("boss3", "manager", "loan.vote", { loan: l })).status, "done");
   await ok(b, "boss", "loan.decide", { loan: l, yes: true });
   const lower = await act(b, "admin", "job.limit", { job: "board", what: "loan", amount: 500_000 }); assert.equal((await answer(b, "board", lower.key)).status, "done");
+  await b.pool.query("delete from staff_limit where staff = 'boss'");
   const big = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: c, purpose: "Shop", amount: 600_000, rate: "6", count: 60, dueDay: 1 })).loan;
   await refused(b, "boss", "loan.decide", { loan: big, yes: true }, /board/);
   await assert.rejects(act(b, "boss", "board.yes", { about: big }), /does not include/);
@@ -92,7 +100,7 @@ test("loans to insiders: board first above the line, a limit for one and for all
   const cheap = await ask(i, 100_000, "5"); await refused(b, "boss", "loan.decide", { loan: cheap, yes: true }, /Same terms/);
   await ok(b, "lender", "loan.cancel", { loan: cheap, why: "Test" });
   const big = await ask(kin, 60_000_000); await refused(b, "boss", "loan.decide", { loan: big, yes: true }, /insider.*board/);
-  await ok(b, "board", "board.yes", { about: big }); await ok(b, "boss", "loan.decide", { loan: big, yes: true });
+  await ok(b, "board", "board.yes", { about: big }); await ok(b, "boss", "loan.decide", { loan: big, yes: true, why: "No business loan to compare with" });
   // 15% of the owners' money for one insider and everyone who counts together with that person.
   const over = await ask(i, 100_000_000); await ok(b, "board", "board.yes", { about: over });
   await refused(b, "boss", "loan.decide", { loan: over, yes: true }, /one insider/);
@@ -251,4 +259,260 @@ test("the log outside the database is a chain, and the full copy has the new tab
   const copy = (await Array.fromAsync(exportAll(b.pool))).join("");
   for (const t of ["change", "job_limit", "staff_limit", "loan_vote", "board_yes", "rights_sign"]) assert.ok(copy.includes(`{"table":"${t}"`), t);
   assert.ok(!copy.includes("totp") && !copy.includes('"secret"'));
+});
+
+/** A made-up routing number of another bank. */
+const routing99 = (): string => routing("99000099");
+// ---- Repairs after review. Each one failed before its repair. ----
+/** A new institution with its own server, so that one test cannot change what another sees. */
+async function fresh(id: string, kind: "bank" | "cu" = "bank", day = "2026-10-01"): Promise<{ f: Bank; web: FastifyInstance; see: (path: string, staff: string) => Promise<{ code: number; body: string }>; end: () => Promise<void> }> {
+  const f = await bank(id, kind, day), web = buildServer(new Map([[id, f]]), { web: "/nowhere" });
+  const see = async (path: string, staff: string): Promise<{ code: number; body: string }> => {
+    const t = randomUUID(); await f.pool.query("insert into session (token_hash, staff, expires) values ($1, $2, now() + interval '5 minutes')", [sha256(t), staff]);
+    const r = await web.inject({ url: `/api/${id}/${path}`, headers: { cookie: `cb_${id}=${t}` } }); return { code: r.statusCode, body: r.body };
+  };
+  return { f, web, see, end: async () => { await clean(f); await web.close(); await f.pool.end(); } };
+}
+const add = (f: Bank, id: string, role: Role): Promise<unknown> => f.pool.query("insert into staff (id, name, role) values ($1,$1,$2)", [id, role]);
+const by = (f: Bank, id: string, role: Role, type: string, input: object): ReturnType<typeof run> => run(f, { id, role }, randomUUID(), type, input);
+/** Puts a command in waiting, has `who` say yes, and gives the answer or the words of the refusal. */
+const sayYes = async (f: Bank, id: string, role: Role, key: string): Promise<string> => decide(f, { id, role }, key, true).then((o) => o.status, (e: Error) => e.message);
+/** Gives a staff member a customer record with one savings account. */
+const own = async (f: Bank, staff: string, name: string, money = 1_000_000): Promise<{ c: string; a: string }> => { const c = await customer(f, name), a = await open(f, c, "savings", money); await f.pool.query("update staff set customer = $2 where id = $1", [staff, c]); return { c, a }; };
+
+test("a lock over a lock needs a second person, and the person concerned never says yes", async () => {
+  const { f, end } = await fresh("fix_lock");
+  await add(f, "xavier", "manager"); await ok(f, "boss", "staff.lock", { staff: "xavier", from: "2026-10-01", to: "2026-10-20" });
+  const move = await act(f, "boss", "staff.lock", { staff: "xavier", from: "2027-06-01", to: "2027-06-01" });
+  assert.equal(move.status, "waiting", "one person must not end a lock");
+  assert.match(await sayYes(f, "xavier", "manager", move.key), /turned off or locked|own/);
+  await ok(f, "boss", "staff.lock", { staff: "boss2", from: "2026-11-01", to: "2026-11-02" });
+  const unlock = await act(f, "admin", "staff.unlock", { staff: "boss2" });
+  assert.notEqual(await sayYes(f, "boss2", "manager", unlock.key), "done", "no one ends their own lock");
+  await end();
+});
+
+test("locks can never leave a day without a manager who can work", async () => {
+  const { f, end } = await fresh("fix_last");
+  await ok(f, "admin", "staff.lock", { staff: "boss", from: "2026-10-10", to: "2026-10-20" });
+  await refused(f, "admin", "staff.lock", { staff: "boss2", from: "2026-10-15", to: "2026-10-16" }, /last manager/);
+  await refused(f, "admin", "staff.off", { staff: "boss2", why: "Left" }, /last manager/);
+  await ok(f, "admin", "staff.lock", { staff: "boss2", from: "2026-10-21", to: "2026-10-25" });
+  await end();
+});
+
+test("an insider gets no better rate than others, at the yes and at a rate change", async () => {
+  const { f, end } = await fresh("fix_terms");
+  const i = await customer(f, "Ida Insider", "person", { insider: true }), o = await customer(f, "Otto Other");
+  const ask = async (who: string, rate: string, purpose: string, count = 60): Promise<string> => (await ok<{ loan: string }>(f, "lender", "loan.ask", { customer: who, purpose, amount: 100_000, rate, count, dueDay: 1 })).loan;
+  const first = await ask(i, "0", "A purpose no one used");
+  await refused(f, "boss", "loan.decide", { loan: first, yes: true }, /reason/);
+  await refused(f, "boss", "loan.decide", { loan: first, yes: true, why: "We have no loan to compare with" }, /board/);
+  const usual = await ask(o, "6", "Shop", 48); await ok(f, "boss", "loan.decide", { loan: usual, yes: true });
+  const cheap = await ask(i, "5", "Another purpose"); await refused(f, "boss", "loan.decide", { loan: cheap, yes: true }, /Same terms/);
+  const fair = await ask(i, "6", "Another purpose"); await ok(f, "boss", "loan.decide", { loan: fair, yes: true }); await ok(f, "lender", "loan.fund", { loan: fair, to: "cash" });
+  await refused(f, "lender", "loan.rate", { loan: fair, rate: "0" }, /Same terms/);
+  await end();
+});
+
+test("no money line may touch the own account of the person who asks, also through a transfer file", async () => {
+  const { f, end } = await fresh("fix_own");
+  await add(f, "me", "operations"); const mine = await own(f, "me", "Mo Operations");
+  const number = (await one<{ number: string }>(f.pool, "select number from deposit where id = $1", [mine.a]))!.number;
+  const far = routing99(), content = writeAch({ to: f.cfg.routing, from: far, toName: "Us", fromName: "Far", day: "2026-10-01", modifier: "A", batches: [{ company: "Made Up", companyId: "990000001", kind: "PPD", what: "PAYROLL", effective: "2026-10-01", odfi: far.slice(0, 8), entries: [{ code: 22, routing: f.cfg.routing, account: number, amount: 12_345, id: "N1", name: "Mo", trace: `${far.slice(0, 8)}0000001` }] }] });
+  const o = await by(f, "me", "operations", "ach.receive", { content });
+  assert.equal(o.status, "waiting", o.error ?? "");
+  assert.equal(await bal(f, mine.a), -1_000_000);
+  assert.equal((await answer(f, "boss", o.key)).status, "done"); assert.equal(await bal(f, mine.a), -1_012_345);
+  await end();
+});
+
+test("a request of a person who was turned off or got another job is declined", async () => {
+  const { f, end } = await fresh("fix_asker");
+  const c = await customer(f, "Ann"), a = await open(f, c, "savings", 5_000_000);
+  await add(f, "gone", "teller"); await add(f, "moved", "teller");
+  const one_ = await by(f, "gone", "teller", "cash.out", { deposit: a, amount: 900_000 }), two = await by(f, "moved", "teller", "cash.out", { deposit: a, amount: 900_000 });
+  await ok(f, "boss", "staff.off", { staff: "gone", why: "Left" }); await f.pool.query("update staff set role = 'compliance' where id = 'moved'");
+  for (const key of [one_.key, two.key]) assert.equal(await sayYes(f, "boss", "manager", key), "declined");
+  assert.equal(await bal(f, a), -5_000_000);
+  await end();
+});
+
+test("a reason uncovers a name only on the page that asks for one", async () => {
+  const { f, see, end } = await fresh("fix_reason");
+  await own(f, "boss2", "Bea Secretive");
+  for (const p of ["customers?reason=xxxxxxx", "deposits?reason=x", "reports/late-loans?reason=xxxxxxx"]) { const r = await see(p, "teller"); assert.ok(!r.body.includes("Secretive"), `${p}: ${r.body}`); }
+  await end();
+});
+
+test("the signed list is the same with and without a running server", async () => {
+  const before_ = await rightsHash(b.pool); READS.clear();
+  assert.equal(await rightsHash(b.pool), before_);
+});
+
+test("the certificate letter says what will really happen", async () => {
+  const { f, end } = await fresh("fix_letter");
+  const c = await customer(f, "Dee"), sav = await open(f, c, "savings", 1_000);
+  const [renew, move, wait] = [await open(f, c, "cd12", 100_000), await open(f, c, "cd12", 100_000), await open(f, c, "cd12", 100_000)];
+  await f.pool.query("update deposit set matures = '2026-10-20' where id = any($1)", [[renew, move, wait]]);
+  await ok(f, "teller", "cert.end", { deposit: move, choice: "move", to: sav }); await ok(f, "teller", "cert.end", { deposit: wait, choice: "wait" });
+  await ok(f, "boss", "day.close", { day: "2026-10-01" });
+  const text = async (id: string): Promise<string> => (await one<{ body: string }>(f.pool, "select body from letter where about = $1", [id]))!.body;
+  assert.match(await text(renew), /starts again on 2026-10-20.*2027-10-20/s);
+  assert.match(await text(move), new RegExp(`stops on 2026-10-20.*${sav}`, "s")); assert.doesNotMatch(await text(move), /If you do nothing, it starts again/);
+  assert.match(await text(wait), /stops on 2026-10-20.*waits/s); assert.doesNotMatch(await text(wait), /starts again on/);
+  await end();
+});
+
+test("limits count the whole day and the whole borrower, the cash payout of a loan and the second person", async () => {
+  const { f, end } = await fresh("fix_limits");
+  const c = await customer(f, "Ann"), a = await open(f, c, "savings", 50_000_000);
+  // Cash and waived fees count for the whole day.
+  assert.equal((await act(f, "teller", "cash.out", { deposit: a, amount: 300_000 })).status, "done");
+  assert.equal((await act(f, "teller", "cash.out", { deposit: a, amount: 300_000 })).status, "waiting", "cash in two parts");
+  const send = { deposit: a, name: "Shop", routing: routing99(), account: "123", type: "checking", amount: 300_000 };
+  assert.equal((await act(f, "lender", "transfer.send", send)).status, "done");
+  assert.equal((await act(f, "lender", "transfer.send", send)).status, "waiting", "a transfer in two parts");
+  const l = await loan(f, c, { amount: 1_000_000 }); const pay = await act(f, "lender", "loan.fund", { loan: l, to: "cash" });
+  assert.equal(pay.status, "waiting", "cash from a loan uses the cash limit");
+  // The second person's own limit must be enough.
+  await f.pool.query("insert into staff_limit values ('boss', 'cash', 0)");
+  const big = await act(f, "teller", "cash.out", { deposit: a, amount: 600_000 });
+  assert.match(await sayYes(f, "boss", "manager", big.key), /your limit/);
+  assert.equal(await sayYes(f, "boss2", "manager", big.key), "done");
+  // Two loans to one borrower count together for the limit of the person and for the board.
+  await f.pool.query("insert into staff_limit values ('boss', 'loan', 1500000)");
+  const second = (await ok<{ loan: string }>(f, "lender", "loan.ask", { customer: c, purpose: "Shop", amount: 1_000_000, rate: "6", count: 60, dueDay: 1 })).loan;
+  await refused(f, "boss", "loan.decide", { loan: second, yes: true }, /committee/);
+  await f.pool.query("delete from staff_limit where staff = 'boss'"); await f.pool.query("update job_limit set amount = 1500000 where job = 'board'");
+  await refused(f, "boss", "loan.decide", { loan: second, yes: true }, /board/);
+  await end();
+});
+
+test("a bought part of a loan follows the loan limits, and only the board raises a manager's limit", async () => {
+  const { f, end } = await fresh("fix_part");
+  await f.pool.query("insert into bought (id, lender, loan, borrower, purpose, rate, matures, whole, amount, status) values ('P-0001','other','L-0001','Far Farm','Farm','6','2030-01-01',2000000,1000000,'offered')");
+  await f.pool.query("insert into staff_limit values ('boss', 'loan', 500000)");
+  await refused(f, "boss", "part.answer", { part: "P-0001", yes: true }, /committee/);
+  await f.pool.query("delete from staff_limit where staff = 'boss'");
+  const up = await act(f, "admin", "limit.set", { staff: "boss", what: "loan", amount: 900_000_000 });
+  assert.equal((await answer(f, "boss2", up.key)).status, "refused", "a manager must not raise a manager's limit");
+  const again = await act(f, "admin", "limit.set", { staff: "boss", what: "loan", amount: 900_000_000 });
+  assert.equal((await answer(f, "board", again.key)).status, "done");
+  const down = await act(f, "admin", "limit.set", { staff: "boss", what: "loan", amount: 100 });
+  assert.equal((await answer(f, "boss2", down.key)).status, "done");
+  await end();
+});
+
+test("a new kind of customer needs a second person and the rules for government money", async () => {
+  const { f, end } = await fresh("fix_kind", "cu");
+  const c = await customer(f, "Town Club", "nonprofit"); await ok(f, "teller", "deposit.open", { customer: c, product: "share", amount: 500 });
+  const o = await act(f, "teller", "customer.change", { customer: c, kind: "government" });
+  assert.notEqual(o.status, "done", "one teller alone");
+  assert.equal(o.status, "refused"); assert.match(o.error ?? "", /city money|government/);
+  assert.equal((await act(f, "teller", "customer.change", { customer: c, kind: "business" })).status, "waiting");
+  await end();
+});
+
+test("a family link can be removed and a detail can be cleared", async () => {
+  const { f, end } = await fresh("fix_clear");
+  const a = await customer(f, "Ann", "person", { phone: "303-555-0100" }), k = await customer(f, "Ann Shop", "business", { linkedTo: a });
+  await ok(f, "teller", "customer.change", { customer: k, linkedTo: null }); await ok(f, "teller", "customer.change", { customer: a, phone: null });
+  assert.equal((await one<{ linked_to: string | null }>(f.pool, "select linked_to from customer where id = $1", [k]))!.linked_to, null);
+  assert.equal((await one<{ phone: string | null }>(f.pool, "select phone from customer where id = $1", [a]))!.phone, null);
+  await end();
+});
+
+test("certificate details and entries of a staff account need a reason", async () => {
+  const { f, see, end } = await fresh("fix_gate");
+  const mine = await own(f, "boss2", "Bea Secretive"), cd = await open(f, mine.c, "cd12", 100_000);
+  const entry = (await one<{ id: number }>(f.pool, "select entry id from line where acct = $1", [cd]))!.id;
+  for (const p of [`access/certificate/${cd}`, `entries/${entry}`]) {
+    assert.equal((await see(p, "teller")).code, 403, p);
+    assert.equal((await see(`${p}?reason=${encodeURIComponent("The owner asked")}`, "teller")).code, 200, p);
+    assert.equal((await see(p, "boss")).code, 200, p);
+  }
+  assert.equal((await one<{ n: number }>(f.pool, "select count(*) n from log where what = 'opened a staff account'"))!.n, 2);
+  await end();
+});
+
+test("off and on again leaves a person with a password able to sign in", async () => {
+  const { f, end } = await fresh("fix_stuck");
+  await f.pool.query("insert into staff (id, name, role, password, totp) values ('server.sam','Sam','teller',$1,$2)", [hashPassword("a long password here"), hide(newTotpSecret())]);
+  await ok(f, "boss", "staff.off", { staff: "server.sam", why: "x" }); await ok(f, "boss", "staff.on", { staff: "server.sam" });
+  assert.equal((await one<{ active: boolean }>(f.pool, "select active from staff where id = 'server.sam'"))!.active, true);
+  await end();
+});
+
+test("a person does not mark their own new limit as looked at, and the activity report says what a sign means", async () => {
+  const { f, see, end } = await fresh("fix_review");
+  const set = await act(f, "admin", "limit.set", { staff: "boss", what: "cash", amount: 5 }); await answer(f, "boss2", set.key);
+  await add(f, "boss3", "manager"); await ok(f, "boss2", "day.close", { day: "2026-10-01" });
+  await refused(f, "boss", "change.review", { day: "2026-10-01" }, /another person/);
+  const c = await customer(f, "Ivy", "person", { insider: true }), l = (await ok<{ loan: string }>(f, "lender", "loan.ask", { customer: c, purpose: "Shop", amount: 100_000, rate: "6", count: 60, dueDay: 1 })).loan;
+  await f.pool.query("update loan set status = 'approved' where id = $1", [l]); await ok(f, "lender", "loan.fund", { loan: l, to: "cash" });
+  const r = await see("reports/insider-activity?from=2026-10-01&to=2026-10-31", "watch"), rows = (JSON.parse(r.body) as { rows: (string | number)[][] }).rows;
+  assert.equal(rows.find((x) => x[4] === l)![6], 100_000, "a loan paid out makes the debt larger");
+  await end();
+});
+
+test("loans to all insiders together have a limit, and a credit union asks its board", async () => {
+  const { f, end } = await fresh("fix_all");
+  const c = await customer(f, "Ivy", "person", { insider: true });
+  await f.pool.query("update rule set value = '1' where id = 'insider-all'");
+  const l = (await ok<{ loan: string }>(f, "lender", "loan.ask", { customer: c, purpose: "Shop", amount: 20_000_000, rate: "6", count: 60, dueDay: 1 })).loan;
+  await refused(f, "boss", "loan.decide", { loan: l, yes: true, why: "none to compare" }, /all insiders/);
+  await end();
+  const u = await fresh("fix_cu", "cu"), m = await customer(u.f, "Cy", "person", { insider: true }); await ok(u.f, "teller", "deposit.open", { customer: m, product: "share", amount: 500 });
+  const n = (await ok<{ loan: string }>(u.f, "lender", "loan.ask", { customer: m, purpose: "Car", amount: 2_500_000, rate: "6", count: 60, dueDay: 1 })).loan;
+  await refused(u.f, "boss", "loan.decide", { loan: n, yes: true, why: "none to compare" }, /board/);
+  await ok(u.f, "board", "board.yes", { about: n }); await ok(u.f, "boss", "loan.decide", { loan: n, yes: true, why: "none to compare" });
+  await u.end();
+});
+
+test("a rule that the second-person question runs into is a normal refusal", async () => {
+  COMMANDS["test.throws"] = def({ title: "Test", who: ["teller"], input: z.strictObject({}), second: () => { throw new RuleError("Plain sentence."); }, run: async () => ({}) });
+  const o = await act(b, "teller", "test.throws", {});
+  delete COMMANDS["test.throws"];
+  assert.deepEqual([o.status, o.error], ["refused", "Plain sentence."]);
+  assert.equal((await one<{ status: string }>(b.pool, "select status from command where key = $1", [o.key]))!.status, "refused");
+});
+
+test("the outside log is private, keeps names out, repairs a half line and says what was lost", async () => {
+  const file = join(logs, "fix_log.log");
+  writeLog("fix_log", { kind: "action", staff: "teller", what: "customer.add", about: { name: "Nora Named", address: "1 Main", customer: "C-00001", amount: 5 } });
+  writeLog("fix_log", { kind: "look", staff: "teller", what: "opened a staff account", about: "C-00001: Nora called" });
+  const first = readFileSync(file, "utf8");
+  assert.ok(!first.includes("Nora") && !first.includes("1 Main") && first.includes("C-00001") && first.includes('"amount":5'), first);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  appendFileSync(file, '{"at":"half');
+  writeLog("fix_log", { kind: "look", staff: "teller", what: "after the half line" });
+  assert.equal(brokenAt(readFileSync(file, "utf8")), null);
+  rmSync(file); mkdirSync(file);
+  writeLog("fix_log", { kind: "look", staff: "teller", what: "lost 1" }); writeLog("fix_log", { kind: "look", staff: "teller", what: "lost 2" });
+  rmSync(file, { recursive: true });
+  writeLog("fix_log", { kind: "look", staff: "teller", what: "works again" });
+  assert.match(readFileSync(file, "utf8"), /write failed, 2 lines lost/); assert.equal(brokenAt(readFileSync(file, "utf8")), null);
+});
+
+test("many reads of the waiting loans at once do not block the institution", async () => {
+  const cookie = await session("boss");
+  const all = Promise.all(Array.from({ length: 12 }, () => get("access/loans", cookie)));
+  const out = await Promise.race([all, new Promise<null>((r) => setTimeout(() => r(null), 15_000).unref())]);
+  assert.ok(out && out.every((r) => r.code === 200));
+});
+
+test("a full copy carries a waiting request with what it hides", async () => {
+  const { f, end } = await fresh("fix_copy");
+  const c = await customer(f, "Ann");
+  const waiting = await act(f, "teller", "customer.change", { customer: c, taxId: "900445566" });
+  assert.equal(waiting.status, "waiting");
+  const lines = (await Array.fromAsync(exportAll(f.pool))).join("");
+  assert.ok(lines.includes('"open_input"'), lines.split("\n").filter((l) => l.includes('"table":"command"') && l.includes("customer.change")).join());
+  const elsewhere = lines.split("\n").filter((l) => l).map((l) => JSON.parse(l) as { table?: string; row?: Record<string, unknown> }).map(({ row, ...x }) => JSON.stringify({ ...x, ...(row ? { row: { ...row, open_input: undefined, tax_number: undefined } } : {}) })).filter((l) => l.includes("900445566"));
+  assert.deepEqual(elsewhere, [], "the tax number is open only in its own field");
+  const pool = await createDatabase("test_fix_copy2", true);
+  await importAll(pool, Readable.from([lines]));
+  assert.match(show((await one<{ secret: string }>(pool, "select secret from command where key = $1", [waiting.key]))!.secret), /900445566/);
+  await pool.end(); await end();
 });
