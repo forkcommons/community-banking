@@ -197,7 +197,11 @@ export const ACTIONS = {
     run: async (e, x) => {
       // The choice is the signed-in person's own. The letters of a business change only when its owner chooses.
       await e.b.pool.query("update online_user set language = $2 where id = $1", [e.u.id, x.language]);
-      if (e.u.role !== "member") await e.b.pool.query("insert into letter_pref (customer, language) values ($1,$2) on conflict (customer) do update set language = excluded.language", [e.u.customer, x.language]);
+      if (e.u.role !== "member") {
+        const old = (await one<{ language: string }>(e.b.pool, "select language from letter_pref where customer = $1", [e.u.customer]))?.language ?? "en";
+        await e.b.pool.query("insert into letter_pref (customer, language) values ($1,$2) on conflict (customer) do update set language = excluded.language", [e.u.customer, x.language]);
+        await onlineChange(e.b.pool, e.u.customer, "language", old, x.language, "letter choice");
+      }
       return done(x.language === "es" ? "Guardado." : "Saved.");
     },
   }),

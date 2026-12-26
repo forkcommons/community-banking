@@ -41,7 +41,9 @@ export async function* exportAll(pool: pg.Pool): AsyncGenerator<string> {
     yield out(JSON.stringify({ format: FORMAT, day: (await one<{ day: string }>(q, "select day from bank_day"))!.day, money: "whole cents", ledger: "plus is debit, minus is credit" }));
     for (const [table, order] of TABLES) {
       // A letter with a sign-up code that is not used yet leaves without its words.
-      const cols = (await columns(q, table)).map((c) => (table === "letter" && c === "body" ? `case when kind = 'online-code' then 'The code is not in a copy.' else body end as body` : `"${c}"`)).join(",");
+      const cols = (await columns(q, table)).map((c) => (table === "letter" && c === "body" ? `case when kind = 'online-code' then 'The code is not in a copy.' else body end as body`
+        // The same code is in the English words of a letter in another language.
+        : table === "letter_info" && (c === "en_title" || c === "en_body") ? `case when exists (select 1 from letter l where l.id = letter_info.letter and l.kind = 'online-code') and ${c} is not null then 'The code is not in a copy.' else ${c} end as ${c}` : `"${c}"`)).join(",");
       // Sign-in sessions of customers stay out, like those of staff.
       await q.query(`declare rows no scroll cursor for select row_to_json(x)::text r from (select ${cols} from ${table} ${table === "online_session" ? "where false " : ""}order by ${order}) x`);
       counts[table] = 0;
