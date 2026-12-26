@@ -1,23 +1,26 @@
 // The shared parts of the lending area: the file of an application, the tests before a yes or a payout.
-import { addDays, addMonths, RuleError, ruleOn, schedule } from "@cb/engine";
+import { addBusinessDays, addDays, addMonths, RuleError, ruleOn, schedule } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
 import { loadRules, many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
 import type { Ctx } from "../../ledger.ts";
-import { getLoan } from "../../loans.ts";
+import { firstDueFor, getLoan } from "../../loans.ts";
 import type { LoanRow } from "../../loans.ts";
 import { show } from "../../secrets.ts";
 import { addDocument, addLetter, addTask, finishTask, sendLetter } from "../../shared.ts";
 import { aprOf, usd } from "../../work.ts";
-import { BREACH, BUREAU, FACTORS, floodZone, isHome, militaryOf, needed, PAPERS, POLICY, REASONS, scoreOf, specificDays } from "./math.ts";
+import { BREACH, BUREAU, factorsFor, floodZone, isHome, militaryOf, needed, PAPERS, POLICY, REASONS, scoreOf, specificDays } from "./math.ts";
 import type { Breach } from "./math.ts";
-import { costPapers, noLetter } from "./papers.ts";
+import { costPapers, estimate, noLetter } from "./papers.ts";
 
 export const AREA = "origination";
+export interface Refund { day: Day; from: Day; rate: string; amount: Cents }
 export interface AppFile {
   loan: string; use: string | null; asked: Day; numbers_day: Day | null; complete: Day | null; income: Cents | null; debts: Cents | null; business_cash: Cents | null; payment: Cents | null; add_ons: Cents;
   score: number | null; dti: string | null; dscr: string | null; mapr: string | null; military: boolean; summary: string | null; exceptions: { what: Breach; why: string }[]; papers: string[]; warnings: string[];
-  outcome: string | null; decided: Day | null; reasons: string[] | null; signed: Day | null; service_from: Day | null;
+  outcome: string | null; decided: Day | null; reasons: string[] | null; signed: Day | null; service_from: Day | null; service_refunds: Refund[];
+  disclosed_apr: string | null; disclosed_product: string | null; disclosed_first_due: Day | null; disclosed_day: Day | null;
+  cancel_by: string | null; cancel_signed: boolean | null; cancel_note: string | null;
 }
 export interface Collateral {
   id: number; owner: string; kind: keyof typeof POLICY.ltv; what: string; value: Cents; valued_by: string; valued: Day; claim_no: string | null; claim_from: Day | null; claim_until: Day | null;
@@ -38,46 +41,76 @@ export async function borrower(c: Ctx, id: string): Promise<Borrower> {
   if (!r) throw new RuleError(`There is no customer ${id}.`);
   return { id: r.id, name: r.name, kind: r.kind, address: r.address, tax: r.tax_secret ? show(r.tax_secret) : null };
 }
-/** A loan to a person that is not for a business. The consumer laws are about these. */
+/** A loan to a person that is not for a business. The consumer laws are about these (12 CFR 1026.3(a)). */
 export const consumer = (person: boolean, use: string | null | undefined): boolean => person && use !== "business";
+export const homeSecured = async (q: Q, loan: string): Promise<boolean> => !!(await one(q, "select 1 from pledge p join collateral c on c.id = p.collateral where p.loan = $1 and c.kind = 'house' and c.released is null", [loan]));
+/** A loan on a home, or a consumer loan that puts a claim on a house (12 CFR 1026.19(e)(1)(i)). */
+export const homeLoan = async (q: Q, loan: string, f: AppFile | undefined, person: boolean): Promise<boolean> => consumer(person, f?.use) && (isHome(f?.use) || await homeSecured(q, loan));
 
 export const paymentOf = (l: LoanRow): Cents => { const r = schedule(l.terms).rows[0]!; return r.principal + r.interest; };
 /** The military annual percentage rate: the APR rules, with all fees and add-ons (32 CFR 232.4(c)). */
 export const maprOf = (l: LoanRow, addOns: Cents): string => aprOf(l.terms, l.fee + addOns);
-/** Loans to buy a home or a car, secured by it, are outside the military rules (32 CFR 232.3(f)(2)). */
+/** Loans to buy a home or a car, secured by it, and business loans are outside the military rules (32 CFR 232.3(f)). */
 async function militaryStop(c: Ctx, l: LoanRow, f: AppFile): Promise<void> {
-  if (!f.military || f.use === "buy-home" || f.use === "car") return;
+  if (!f.military || f.use === "business") return;
+  if (isHome(f.use) || await homeSecured(c.q, l.id) || f.use === "car") return;
   const cap = await rule(c, "military-cap"), mapr = Number(maprOf(l, f.add_ons));
   if (mapr > cap) throw new RuleError(`The law does not allow this. The borrower is in the military. The total cost rate is ${mapr.toFixed(2)}%. The most is ${cap}%.`);
+}
+/** Every person who owes on the loan counts, including co-borrowers and guarantors (32 CFR 232.3(g)). */
+export async function refreshMilitary(c: Ctx, l: LoanRow, f?: AppFile): Promise<void> {
+  const file = f ?? (await fileOf(c.q, l.id)) ?? (await one<AppFile>(c.q, "insert into app_file (loan, asked) values ($1, $2) on conflict (loan) do update set loan = excluded.loan returning *", [l.id, l.asked]))!;
+  const people = await many<{ tax_secret: string | null }>(c.q, "select tax_secret from customer where id = $1 and kind = 'person' union all select c.tax_secret from app_party p join customer c on c.id = p.customer where p.loan = $2 and c.kind = 'person'", [l.customer, l.id]);
+  const military = people.some((x) => x.tax_secret && militaryOf(show(x.tax_secret)));
+  const mapr = maprOf(l, file.add_ons);
+  if (file.military !== military || String(file.mapr ?? "") !== mapr) {
+    await c.q.query("update app_file set military = $2, mapr = $3 where loan = $1", [l.id, military, mapr]);
+    file.military = military; file.mapr = mapr;
+  }
+  await militaryStop(c, l, file);
+}
+
+/** What other loans already use of this thing, so one thing cannot secure more than it is worth. */
+export async function owedOn(q: Q, collateral: number, only: string[] = ["asked", "approved", "active"]): Promise<Cents> {
+  return (await one<{ n: Cents }>(q, "select coalesce(sum(case when l.status = 'active' then (l.state->>'principal')::bigint else (l.terms->>'principal')::bigint end), 0)::bigint n from pledge p join loan l on l.id = p.loan where p.collateral = $1 and l.status = any($2)", [collateral, only]))!.n;
+}
+export async function otherOwed(q: Q, collateral: number, notLoan: string): Promise<Cents> {
+  return (await one<{ n: Cents }>(q, "select coalesce(sum(case when l.status = 'active' then (l.state->>'principal')::bigint else (l.terms->>'principal')::bigint end), 0)::bigint n from pledge p join loan l on l.id = p.loan where p.collateral = $1 and l.id <> $2 and l.status in ('asked','approved','active')", [collateral, notLoan]))!.n;
 }
 
 export async function breaches(q: Q, l: LoanRow, f: AppFile, person: boolean): Promise<Breach[]> {
   const out: Breach[] = [];
   if (f.score !== null && f.score < POLICY.score) out.push("score");
-  if (person && consumer(person, f.use) && f.dti !== null && Number(f.dti) > POLICY.dti) out.push("debt");
+  if (person && consumer(person, f.use) && (f.dti === null || Number(f.dti) > POLICY.dti)) out.push("debt");
   if (f.dscr !== null && Number(f.dscr) < POLICY.dscr) out.push("cash");
-  const things = await many<{ kind: Collateral["kind"]; value: Cents }>(q, "select c.kind, c.value from pledge p join collateral c on c.id = p.collateral where p.loan = $1 and c.released is null", [l.id]);
-  const room = things.reduce((t, x) => t + (x.value * POLICY.ltv[x.kind]) / 100, 0);
+  const things = await many<{ id: number; kind: Collateral["kind"]; value: Cents }>(q, "select c.id, c.kind, c.value from pledge p join collateral c on c.id = p.collateral where p.loan = $1 and c.released is null", [l.id]);
+  let room = 0;
+  for (const x of things) room += Math.max(0, (x.value * POLICY.ltv[x.kind]) / 100 - (await otherOwed(q, x.id, l.id)));
   if (things.length && l.terms.principal > room) out.push("value");
   return out;
 }
 export const missingPapers = (f: AppFile, person: boolean): string[] => needed(f.use ?? "personal", person).filter((p) => !f.papers.includes(p));
+const answerDue = async (c: Ctx, l: LoanRow, f: AppFile | undefined): Promise<Day> => addDays(f?.complete ?? f?.asked ?? l.asked, await rule(c, "answer-days"));
 
 /** Before the yes: the file must be whole, and each thing outside our policy needs a written reason. */
 export async function beforeYes(c: Ctx, l: LoanRow): Promise<void> {
   const f = await fileOf(c.q, l.id), b = await borrower(c, l.customer), person = b.kind === "person", on = await required(c);
+  if (!f) throw new RuleError("The file of this application is missing.");
+  await refreshMilitary(c, l, f);
   if (on && person) {
-    if (!f?.numbers_day) throw new RuleError("Enter the numbers for this application first. Open the loan and choose “The numbers behind the yes”.");
+    if (!f.numbers_day) throw new RuleError("Enter the numbers for this application first. Open the loan and choose “The numbers behind the yes”.");
     const missing = missingPapers(f, person);
     if (missing.length) throw new RuleError(`Papers are missing: ${missing.map((p) => PAPERS[p]).join(", ")}.`);
     const open = (await breaches(c.q, l, f, person)).filter((x) => !f.exceptions.some((e) => e.what === x));
     if (open.length) throw new RuleError(`This is outside our policy. ${open.map((x) => BREACH[x]).join(". ")}. Write an exception with a reason, or say no.`);
   }
-  if (!f) return;
-  await militaryStop(c, l, f);
+  if (f.outcome === "counter") {
+    const sent = await one(c.q, "select 1 from letter where about = $1 and kind = 'counteroffer' and sent is not null limit 1", [l.id]);
+    if (!sent) throw new RuleError("Give the counteroffer letter first. The yes is for the other terms.");
+  }
   await c.q.query("update app_file set outcome = 'yes', decided = $2 where loan = $1", [l.id, c.day]);
-  for (const about of [l.id, `file-${l.id}`, `counter-${l.id}`, `wait-${l.id}`]) await finishTask(c, AREA, about);
-  if (on || f.numbers_day) await costPapers(c, l, f, b);
+  for (const about of [l.id, `file-${l.id}`, `counter-${l.id}`, `wait-${l.id}`, `send-${l.id}`, `til-${l.id}`]) await finishTask(c, AREA, about);
+  await costPapers(c, l, f, b);
 }
 
 /** Keeps a copy of an answer for as long as the law says, and writes down the reasons. */
@@ -96,11 +129,30 @@ export async function atNo(c: Ctx, l: LoanRow, why: string | undefined, chosen: 
   const body = noLetter(c, l, b, f, text);
   await addLetter(c, { customer: l.customer, about: l.id, kind: "no-letter", title: "Our answer to your loan application", body });
   await keepCopy(c, l, b, "No letter", body);
-  for (const about of [l.id, `file-${l.id}`, `counter-${l.id}`, `wait-${l.id}`, `le-${l.id}`]) await finishTask(c, AREA, about);
+  await addTask(c, { area: AREA, text: "Give the no letter", due: await answerDue(c, l, f), who: "lender", page: "loans", about: `send-${l.id}` });
+  for (const about of [`le-${l.id}`, `counter-${l.id}`, `wait-${l.id}`]) await finishTask(c, AREA, about);
+  await releaseDeposits(c, l.id);
+}
+/** Gives back a deposit that only protected this loan, after a no or a cancel. */
+export async function releaseDeposits(c: Ctx, loanId: string): Promise<void> {
+  const rows = await many<{ id: number; hold: number | null }>(c.q, "select distinct c.id, c.hold from collateral c join pledge p on p.collateral = c.id where p.loan = $1 and c.deposit is not null and c.released is null", [loanId]);
+  for (const t of rows) {
+    if (await one(c.q, "select 1 from pledge p join loan l on l.id = p.loan where p.collateral = $1 and l.id <> $2 and l.status in ('asked','approved','active','lost')", [t.id, loanId])) continue;
+    if (t.hold) await c.q.query("update hold set until = $2 where id = $1", [t.hold, c.day]);
+    await c.q.query("update collateral set released = $2 where id = $1", [t.id, c.day]);
+    for (const about of [`rel-${t.id}`, `ins-${t.id}`, `flood-${t.id}`]) await finishTask(c, AREA, about);
+  }
+}
+/** A person withdrew the application: keep who said it and whether it was signed. */
+export async function atWithdraw(c: Ctx, l: LoanRow, why: string | undefined, signed: boolean): Promise<void> {
+  await c.q.query("insert into app_file (loan, asked) values ($1, $2) on conflict do nothing", [l.id, l.asked]);
+  await c.q.query("update app_file set cancel_by = 'customer', cancel_signed = $2, cancel_note = $3 where loan = $1", [l.id, signed, why ?? null]);
+  for (const about of [l.id, `file-${l.id}`, `counter-${l.id}`, `wait-${l.id}`, `le-${l.id}`, `cd-${l.id}`, `send-${l.id}`]) await finishTask(c, AREA, about);
+  await releaseDeposits(c, l.id);
 }
 export const scoreBlock = (f: AppFile): string[] => (f.score === null ? [] : [
   `We used a credit report from ${BUREAU}. The bureau did not make this decision and cannot say why we made it.`,
-  `Your credit score: ${f.score}, on ${f.numbers_day ?? f.asked}. Scores go from 300 to 850. Main things that lowered it: ${FACTORS.join("; ")}.`,
+  `Your credit score: ${f.score}, on ${f.numbers_day ?? f.asked}. Scores go from 300 to 850. Main things that lowered it: ${factorsFor(f.score).join("; ")}.`,
   "You may get a free copy of your report from the bureau if you ask within 60 days. You may dispute anything in it that is wrong or not complete.",
 ]);
 
@@ -109,46 +161,101 @@ export async function asked(c: Ctx, id: string): Promise<void> {
   const l = await getLoan(c, id), b = await borrower(c, l.customer), person = b.kind === "person";
   const score = person && b.tax ? scoreOf(b.tax) : null, military = person && !!b.tax && militaryOf(b.tax);
   await c.q.query("insert into app_file (loan, asked, score, military, mapr) values ($1,$2,$3,$4,$5)", [id, c.day, score, military, maprOf(l, 0)]);
-  await militaryStop(c, l, (await fileOf(c.q, id))!);
+  const f = (await fileOf(c.q, id))!;
+  await refreshMilitary(c, l, f);
   if (await required(c)) await addTask(c, { area: AREA, text: "Finish the file of a loan application", due: addDays(c.day, await rule(c, "answer-days")), who: "lender", page: "loans", about: `file-${id}` });
 }
 
-/** The day a paper reached the borrower: by mail it counts three days later (12 CFR 1026.19(f)(1)(iii)). */
+/** The day a paper reached the borrower: by mail it counts three days later (12 CFR 1026.19(f)(1)(iii)). The latest paper counts. */
 export async function received(q: Q, about: string, kind: string): Promise<Day | null> {
-  const x = await one<{ sent: Day | null; way: string | null }>(q, "select sent, way from letter where about = $1 and kind = $2 and sent is not null order by id limit 1", [about, kind]);
+  const x = await one<{ sent: Day | null; way: string | null }>(q, "select sent, way from letter where about = $1 and kind = $2 and sent is not null order by id desc limit 1", [about, kind]);
   return x?.sent ? (x.way === "mail" ? specificDays(x.sent, 3) : x.sent) : null;
 }
-
-export async function owedOn(q: Q, collateral: number): Promise<Cents> {
-  return (await one<{ n: Cents }>(q, "select coalesce(sum(case when l.status = 'active' then (l.state->>'principal')::bigint else (l.terms->>'principal')::bigint end), 0)::bigint n from pledge p join loan l on l.id = p.loan where p.collateral = $1 and l.status in ('asked','approved','active')", [collateral]))!.n;
+/** The terms with the real payout day. `loan.fund` sets the same dates. */
+export const payoutTerms = (l: LoanRow, day: Day): LoanRow["terms"] => ({ ...l.terms, start: day, firstDue: firstDueFor(day, l.terms.dueDay!) });
+/** An irregular loan has unequal payments in the middle; the law allows twice the APR tolerance for it (12 CFR 1026.22(a)(3)). */
+export function irregularLoan(l: LoanRow): boolean {
+  const rows = schedule(l.terms).rows, middle = rows.slice(1, -1).map((r) => r.principal + r.interest);
+  return new Set(middle).size > 1;
 }
+export const productKey = (l: LoanRow, f: AppFile): string => `${l.terms.principal}:${l.terms.rate}:${l.terms.count}:${l.terms.basis}:${l.fee}:${l.terms.dueDay ?? 1}:${f.use ?? ""}`;
+export async function aprMoved(c: Ctx, l: LoanRow, f: AppFile, aprNow: string): Promise<boolean> {
+  if (f.disclosed_apr === null) return true;
+  const tol = await rule(c, irregularLoan(l) ? "apr-tolerance-irregular" : "apr-tolerance");
+  return Math.abs(Number(aprNow) - Number(f.disclosed_apr)) > tol + 1e-9;
+}
+
 /** Flood insurance must cover what is owed, up to the value of the building and the most that the federal program sells. */
-export async function floodNeed(c: Ctx, x: Collateral): Promise<Cents> {
-  return Math.min(await owedOn(c.q, x.id), x.building ?? x.value, await rule(c, x.kind === "house" ? "flood-max-home" : "flood-max-other"));
+export async function floodNeed(c: Ctx, x: Collateral, statuses: string[] = ["asked", "approved", "active"]): Promise<Cents> {
+  return Math.min(await owedOn(c.q, x.id, statuses), x.building ?? x.value, await rule(c, x.kind === "house" ? "flood-max-home" : "flood-max-other"));
 }
 export const isFlood = (x: { flood_zone: string | null }): boolean => x.flood_zone === "AE";
-export const zoneOf = (building: Cents | null, what: string): string | null => (building ? floodZone(what) : null);
+export const zoneOf = (building: Cents | null, what: string): string | null => (building && building > 0 ? floodZone(what) : null);
 
-export async function beforeFunding(c: Ctx, loanId: string): Promise<void> {
-  const l = await getLoan(c, loanId), f = await fileOf(c.q, loanId);
-  if (f) {
-    await militaryStop(c, l, f);
-    if (isHome(f.use) && (await borrower(c, l.customer)).kind === "person") {
-      if (!f.signed) throw new RuleError("The note is not signed yet. Record the signing first.");
-      if (f.use !== "buy-home") {
-        const got = await received(c.q, l.id, "right-to-cancel");
-        if (!got) throw new RuleError("Give the borrower the notice of the right to cancel first.");
-        const last = specificDays(got > f.signed ? got : f.signed, await rule(c, "cancel-days"));
-        if (c.day <= last) throw new RuleError(`The borrower may still cancel until the end of ${last}. No money can go out before that.`);
-      }
+/** The six facts of an application (12 CFR 1026.2(a)(3)). The Loan Estimate clock starts when they are all there. */
+export async function ensureEstimate(c: Ctx, l: LoanRow): Promise<void> {
+  const f = await fileOf(c.q, l.id), b = await borrower(c, l.customer), person = b.kind === "person";
+  if (!f || !consumer(person, f.use)) return;
+  if (!isHome(f.use) && !(await homeSecured(c.q, l.id))) return;
+  if ((await c.q.query("select 1 from letter where about = $1 and kind = 'loan-estimate'", [l.id])).rowCount) return;
+  const home = await one<{ made: Day; what: string }>(c.q, "select c.made, c.what from pledge p join collateral c on c.id = p.collateral where p.loan = $1 and c.kind in ('house','land') and c.released is null and c.value > 0 order by c.id limit 1", [l.id]);
+  if (!b.name || f.income === null || !b.tax || !home || !home.what || l.terms.principal <= 0) return;
+  const dates = [l.asked, f.numbers_day, home.made].filter((x): x is Day => !!x).sort();
+  const appDay = dates[dates.length - 1]!;
+  await addLetter(c, { customer: l.customer, about: l.id, kind: "loan-estimate", title: "Loan Estimate", body: estimate(c, l, b, f) });
+  await addTask(c, { area: AREA, text: "Give the Loan Estimate", due: addBusinessDays(appDay, await rule(c, "estimate-days")), who: "lender", page: "loans", about: `le-${l.id}` });
+}
+export { addBusinessDays };
+
+export async function beforeFunding(c: Ctx, loanId: string): Promise<Cents> {
+  const l = await getLoan(c, loanId), f = await fileOf(c.q, loanId), b = await borrower(c, l.customer), person = b.kind === "person";
+  const home = person && await homeLoan(c.q, l.id, f, person), consumerLoan = !!f && consumer(person, f.use);
+  if (f) await refreshMilitary(c, l, f);
+  if (person) {
+    if (!f) throw new RuleError("The file of this application is missing.");
+    if (!f.signed) throw new RuleError("The note is not signed yet. Record the signing first.");
+    if (home && f.use !== "buy-home") {
+      const got = await received(c.q, l.id, "right-to-cancel");
+      if (!got) throw new RuleError("Give the borrower the notice of the right to cancel first.");
+      const last = specificDays(got > f.signed ? got : f.signed, await rule(c, "cancel-days"));
+      if (c.day <= last) throw new RuleError(`The borrower may still cancel until the end of ${last}. No money can go out before that.`);
+    }
+    if (f.use) {
+      const kinds = new Set((await many<{ kind: string }>(c.q, "select c.kind from pledge p join collateral c on c.id = p.collateral where p.loan = $1 and c.released is null", [l.id])).map((x) => x.kind));
+      if ((isHome(f.use) || await homeSecured(c.q, l.id)) && !kinds.has("house") && !kinds.has("land")) throw new RuleError("A home loan needs the house or land on file that protects it.");
+      if (f.use === "car" && !kinds.has("car")) throw new RuleError("A car loan needs the car on file that protects it.");
+      if (f.use === "business" && !kinds.size) throw new RuleError("A business loan needs the thing on file that protects it.");
+    }
+    const on = await required(c);
+    if (on) {
+      if (!f.numbers_day) throw new RuleError("Enter the numbers for this application first. Open the loan and choose “The numbers behind the yes”.");
+      const missing = missingPapers(f, person);
+      if (missing.length) throw new RuleError(`Papers are missing: ${missing.map((p) => PAPERS[p]).join(", ")}.`);
+      const open = (await breaches(c.q, l, f, person)).filter((x) => !f.exceptions.some((e) => e.what === x));
+      if (open.length) throw new RuleError(`This is outside our policy. ${open.map((x) => BREACH[x]).join(". ")}. Write an exception with a reason, or say no.`);
+    }
+    if (home) {
+      const terms = payoutTerms(l, c.day), aprNow = aprOf(terms, l.fee), product = productKey(l, f);
+      if (await aprMoved(c, l, f, aprNow) || f.disclosed_product !== product) throw new RuleError("The loan terms changed. Work out the cost papers again before the money goes out.");
+      const lastCd = await one<{ sent: Day | null; way: string | null }>(c.q, "select sent, way from letter where about = $1 and kind = 'closing-disclosure' order by id desc limit 1", [l.id]);
+      if (!lastCd?.sent) throw new RuleError("Give the Closing Disclosure first.");
+      const got = lastCd.way === "mail" ? specificDays(lastCd.sent, 3) : lastCd.sent;
+      const earliest = specificDays(got, await rule(c, "closing-before"));
+      if (c.day < earliest) throw new RuleError(`The Closing Disclosure is too new. The money can go out on ${earliest} at the earliest.`);
+    } else if (consumerLoan) {
+      const terms = payoutTerms(l, c.day), aprNow = aprOf(terms, l.fee), product = productKey(l, f);
+      if (await aprMoved(c, l, f, aprNow) || f.disclosed_product !== product) throw new RuleError("The loan terms changed. Work out the cost papers again before the money goes out.");
+      const last = await one<{ sent: Day | null }>(c.q, "select sent from letter where about = $1 and kind = 'truth-in-lending' order by id desc limit 1", [l.id]);
+      if (!last?.sent) throw new RuleError("Give the paper that says what the loan costs first.");
     }
   }
   for (const x of await many<Collateral>(c.q, "select c.* from pledge p join collateral c on c.id = p.collateral where p.loan = $1 and c.released is null order by c.id", [loanId])) {
     if (!isFlood(x)) continue;
     if (!x.flood_told || x.flood_told >= c.day) throw new RuleError(`${x.what} is in a flood zone. The borrower must get the flood notice at least one day before the money goes out.`);
-    const need = await floodNeed(c, x);
+    const need = await floodNeed(c, x, ["approved", "active"]);
     if ((x.insured ?? 0) < need || !x.insured_until || x.insured_until <= c.day) throw new RuleError(`${x.what} is in a flood zone. It needs flood insurance of at least ${usd(need)} that has not ended.`);
   }
+  return f?.add_ons ?? 0;
 }
 /** Sends a letter at once. Night work uses it for a notice that must not wait for a person. */
 export async function tellNow(c: Ctx, customer: string, about: string, kind: string, title: string, body: string[]): Promise<void> {

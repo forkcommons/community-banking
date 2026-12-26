@@ -1,11 +1,11 @@
 // The words of the letters and the cost papers. All of them are practice drafts, not the official forms.
-import { addBusinessDays, schedule } from "@cb/engine";
+import { schedule } from "@cb/engine";
 import type { Cents } from "@cb/engine";
 import type { Ctx } from "../../ledger.ts";
 import type { LoanRow } from "../../loans.ts";
 import { addLetter, addTask } from "../../shared.ts";
 import { aprOf, usd } from "../../work.ts";
-import { AREA, consumer, paymentOf, rule, scoreBlock } from "./core.ts";
+import { AREA, consumer, homeSecured, paymentOf, productKey, rule, scoreBlock } from "./core.ts";
 import type { AppFile, Borrower } from "./core.ts";
 import { isHome, specificDays } from "./math.ts";
 
@@ -66,23 +66,18 @@ export const note = (c: Ctx, l: LoanRow, b: Borrower, others: { name: string; ro
   ...others.filter((o) => o.role === "guarantor").map((o) => `Guarantee: ${o.name} promises to pay if the borrower does not. Signature: ______________`),
   "Borrower: ______________  Date: ________"];
 
-/** The papers that go out at the yes. */
+/** The papers that go out at the yes. A loan to a person always needs its papers and its note. */
 export async function costPapers(c: Ctx, l: LoanRow, f: AppFile, b: Borrower): Promise<void> {
   const add = (kind: string, title: string, body: string[]): Promise<number> => addLetter(c, { customer: l.customer, about: l.id, kind, title, body });
   const person = b.kind === "person", others = (await c.q.query<{ name: string; role: string }>("select c.name, p.role from app_party p join customer c on c.id = p.customer where p.loan = $1 order by c.name", [l.id])).rows;
   if (consumer(person, f.use)) {
-    if (isHome(f.use)) {
+    if (isHome(f.use) || await homeSecured(c.q, l.id)) {
       await add("closing-disclosure", "Closing Disclosure", disclosure(c, l, b, f));
       await addTask(c, { area: AREA, text: "Give the Closing Disclosure before signing", who: "lender", page: "loans", about: `cd-${l.id}` });
       if (f.use !== "buy-home") await add("right-to-cancel", "Your right to cancel", cancelNotice(c, l, b, await rule(c, "cancel-days")));
     } else await add("truth-in-lending", "What this loan costs", truthPaper(c, l, b));
+    await c.q.query("update app_file set disclosed_apr = $2, disclosed_product = $3, disclosed_first_due = $4, disclosed_day = $5 where loan = $1", [l.id, aprOf(l.terms, l.fee), productKey(l, f), l.terms.firstDue, c.day]);
   }
   await add("note", "Note to sign", note(c, l, b, others));
-}
-/** A home loan estimate goes out in the first business days after the application. */
-export async function homeEstimate(c: Ctx, l: LoanRow, f: AppFile, b: Borrower): Promise<void> {
-  if ((await c.q.query("select 1 from letter where about = $1 and kind = 'loan-estimate'", [l.id])).rowCount) return;
-  await addLetter(c, { customer: l.customer, about: l.id, kind: "loan-estimate", title: "Loan Estimate", body: estimate(c, l, b, f) });
-  await addTask(c, { area: AREA, text: "Give the Loan Estimate", due: addBusinessDays(f.asked, await rule(c, "estimate-days")), who: "lender", page: "loans", about: `le-${l.id}` });
 }
 export { specificDays };

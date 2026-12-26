@@ -17,15 +17,18 @@ const OPEN = "select l.id, l.status, c.name borrower, c.kind, l.purpose, l.asked
 /** What a person still has to do with this application. */
 async function missing(b: Bank, l: Open, f: AppFile | undefined): Promise<string[]> {
   const person = l.kind === "person", out: string[] = [];
+  const decisions = await many<{ title: string }>(b.pool, "select title from letter where about = $1 and sent is null and kind in ('no-letter','counteroffer','incomplete') order by id", [l.id]);
+  out.push(...decisions.map((x) => `Give: ${x.title}`));
   if (l.status === "asked") {
-    if (!f?.numbers_day) return ["The numbers behind the yes"];
+    if (!f?.numbers_day) return ["The numbers behind the yes", ...out];
     out.push(...missingPapers(f, person).map((p) => PAPERS[p]!));
     out.push(...(await breaches(b.pool, l as never, f, person)).filter((x) => !f.exceptions.some((e) => e.what === x)).map((x) => `${BREACH[x]} (needs an exception)`));
     return out;
   }
+  if (l.status !== "approved") return out;
   const unsent = await many<{ title: string }>(b.pool, "select title from letter where about = $1 and sent is null and kind in ('closing-disclosure','right-to-cancel','truth-in-lending','loan-estimate') order by id", [l.id]);
   out.push(...unsent.map((x) => `Give: ${x.title}`));
-  if (f && person && isHome(f.use) && !f.signed) out.push("The signed note");
+  if (f && person && !f.signed) out.push("The signed note");
   return out;
 }
 
@@ -43,18 +46,19 @@ export function fairReads({ read, log, today, need }: Tools): void {
   read("loan-file/:id", SEE, async (b, w, { params }) => {
     const l = need(await one<Open & { customer: string }>(b.pool, `${OPEN.replace("select l.id,", "select l.customer, l.id,")} where l.id = $1`, [params["id"]]), "loan");
     await log(b, w.id, "looked at a loan file", l.id);
-    const f = await fileOf(b.pool, l.id);
+    const f = await fileOf(b.pool, l.id), teller = w.role === "teller";
     const parties = await many(b.pool, "select p.customer, c.name, p.role, p.share, p.benefit, p.common, p.spouse, p.joint from app_party p join customer c on c.id = p.customer where p.loan = $1 order by c.name", [l.id]);
-    const letters = await many(b.pool, "select id, kind, title, body, day, sent, way from letter where about = $1 or about in (select 'col-' || collateral from pledge where loan = $1) order by id desc limit 30", [l.id]);
-    return { loan: l.id, status: l.status, kind: l.kind, file: f ?? null, parties, letters, things: await collateralList(b, l.id), missing: ["asked", "approved"].includes(l.status) ? await missing(b, l, f) : [],
+    const letters = teller ? [] : await many(b.pool, "select id, kind, title, body, day, sent, way from letter where about = $1 or about in (select 'col-' || collateral from pledge where loan = $1) order by id desc limit 30", [l.id]);
+    const shown = f && teller ? { ...f, score: null, income: null, debts: null, business_cash: null, payment: null, dti: null, dscr: null, summary: null, exceptions: [], military: false, mapr: null } : f ?? null;
+    return { loan: l.id, status: l.status, kind: l.kind, file: shown, parties, letters, things: await collateralList(b, l.id), missing: ["asked", "approved"].includes(l.status) ? await missing(b, l, f) : [],
       reasons: f?.reasons?.map((r) => REASONS[r] ?? r) ?? [], clocks: await many(b.pool, "select text, due from task where area = 'origination' and done is null and about like '%' || $1 order by due", [l.id]) };
   });
   read("applications", SEE, async (b, w) => {
     await log(b, w.id, "looked at the loan desk");
-    const rows = await many<Open>(b.pool, `${OPEN} where l.status in ('asked','approved') order by l.asked, l.id limit 100`), out: object[] = [];
+    const rows = await many<Open>(b.pool, `${OPEN} where l.status in ('asked','approved') or exists (select 1 from letter x where x.about = l.id and x.sent is null and x.kind in ('no-letter','counteroffer','incomplete')) order by l.asked, l.id limit 100`), out: object[] = [];
     for (const l of rows) {
       const f = await fileOf(b.pool, l.id), clock = await one<{ text: string; due: Day }>(b.pool, "select text, due from task where area = 'origination' and done is null and about like '%' || $1 and due is not null order by due limit 1", [l.id]);
-      out.push({ id: l.id, status: l.status, borrower: l.borrower, purpose: l.purpose, amount: l.amount, asked: l.asked, score: f?.score ?? null, missing: await missing(b, l, f), outcome: f?.outcome ?? null, clock: clock ?? null });
+      out.push({ id: l.id, status: l.status, borrower: l.borrower, purpose: l.purpose, amount: l.amount, asked: l.asked, score: w.role === "teller" ? null : f?.score ?? null, missing: await missing(b, l, f), outcome: f?.outcome ?? null, clock: clock ?? null });
     }
     return { day: await today(b), rows: out };
   });

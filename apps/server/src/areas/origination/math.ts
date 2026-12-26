@@ -17,6 +17,14 @@ const byte = (s: string): number => parseInt(sha256(s).slice(0, 2), 16);
 /** Pretend credit bureau: a fixed rule on the made-up tax number. */
 export const scoreOf = (tax: string): number => 540 + (parseInt(sha256(`score${tax}`).slice(0, 8), 16) % 311);
 export const FACTORS = ["Short credit history", "High balances compared to limits", "A late payment in the past", "Many recent requests for credit"];
+/** The main things that lowered a made-up score. Four sets, picked by the score, so not every letter says the same. */
+const FACTOR_SETS: string[][] = [
+  ["Length of credit history", "Few credit accounts", "A recent request for credit", "High balances compared to limits"],
+  ["High balances compared to limits", "Length of credit history", "A recent request for credit", "Many recent requests for credit"],
+  ["A late payment in the past", "High balances compared to limits", "Short credit history", "Many recent requests for credit"],
+  ["A collection or court judgment", "A late payment in the past", "High balances compared to limits", "Many recent requests for credit"],
+];
+export const factorsFor = (score: number): string[] => (score >= 760 ? FACTOR_SETS[0] : score >= 700 ? FACTOR_SETS[1] : score >= 640 ? FACTOR_SETS[2] : FACTOR_SETS[3])!;
 export const BUREAU = "Pretend Credit Bureau, 1 Example Road, Vista Verde, 800-555-0100 (made up)";
 /** Pretend military list: a fixed rule on the made-up tax number. About one in twenty is on it. */
 export const militaryOf = (tax: string): boolean => byte(`military${tax}`) < 13;

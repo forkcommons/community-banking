@@ -31,7 +31,7 @@ const yes = (k: PracticeKit, loan: string): Promise<unknown> => k.act("demo-mana
 async function homeApplication(k: PracticeKit, who: { id: string }, use: "buy-home" | "refinance-home" | "home-equity", what: string, answers: boolean, flood = false): Promise<string> {
   const loan = await ask(k, who.id, "Home", use === "home-equity" ? 4_000_000 : 12_000_000, use === "home-equity" ? 120 : 240);
   await numbers(k, loan, use);
-  await k.act("demo-lender", "col.add", { loan, kind: "house", what, value: 25_000_000, valuedBy: "Pretend Appraisers", claimNo: `DT-${k.dice.int(1000, 9999)}`, insuredBy: "Pretend Mutual Insurance", insuredUntil: addMonths(k.day, 12), insured: 20_000_000, ...(flood ? { building: 18_000_000 } : {}) });
+  await k.act("demo-lender", "col.add", { loan, kind: "house", what, value: 25_000_000, valuedBy: "Pretend Appraisers", claimNo: `DT-${k.dice.int(1000, 9999)}`, insuredBy: "Pretend Mutual Insurance", insuredUntil: addMonths(k.day, 12), insured: 20_000_000, building: flood ? 18_000_000 : 20_000_000 });
   if (answers && use !== "home-equity") await k.act("demo-lender", "fair.answers", { loan, ethnicity: k.dice.pick(["hispanic", "not-hispanic", "not-hispanic"]), race: k.dice.pick(["white", "white", "black", "asian", "not-given"]), sex: k.dice.pick(["female", "male"]), marital: k.dice.pick(["married", "unmarried"]) });
   return loan;
 }
@@ -47,7 +47,7 @@ export const practice = {
     await yes(k, car); await give(k, car); await k.act("demo-lender", "papers.sign", { loan: car }, false); await k.act("demo-lender", "loan.fund", { loan: car, to: ann.account }, false);
     // A loan from before military service, so that a visitor can lower its rate.
     const vet = await person(k, "Victor Norcross", soldier), old = await ask(k, vet.id, "Personal", 900_000, 36);
-    await numbers(k, old, "personal"); await yes(k, old); await give(k, old); await k.act("demo-lender", "loan.fund", { loan: old, to: vet.account }, false);
+    await numbers(k, old, "personal"); await yes(k, old); await give(k, old); await k.act("demo-lender", "papers.sign", { loan: old }, false); await k.act("demo-lender", "loan.fund", { loan: old, to: vet.account }, false);
     // A loan on a house in a flood zone: it waits for its papers and for the time to cancel.
     const ben = await person(k, "Ben Silvanus", good), equity = await homeApplication(k, ben, "home-equity", house(100, true), false, true);
     await give(k, equity); await yes(k, equity); await give(k, equity);
@@ -75,7 +75,10 @@ export const practice = {
       if (!l.signed) await k.act("demo-lender", "papers.sign", { loan: l.id }, false);
       const d = await one<{ id: string }>(q, "select id from deposit where customer = $1 and status = 'open' order by id limit 1", [l.customer]);
       // Money goes out some days after the signing, when the time to cancel is over.
-      if (d && l.signed && l.signed <= addDays(k.day, -5)) await k.act("demo-lender", "loan.fund", { loan: l.id, to: d.id }, false);
+      if (d && l.signed && l.signed <= addDays(k.day, -5)) {
+        await k.act("demo-lender", "papers.again", { loan: l.id }, false);
+        await k.act("demo-lender", "loan.fund", { loan: l.id, to: d.id }, false);
+      }
     }
     // Now and then a new home application, so that the fair-treatment figures have something in them.
     if (k.dice.next() < 0.2) {

@@ -47,11 +47,12 @@ export default area({ id: "lending", commands: {
     },
   }),
   "loan.cancel": def({
-    title: "Cancel a loan before it is paid out", who: LENDERS, input: z.strictObject({ loan: id, why: text }),
+    title: "Cancel a loan before it is paid out", who: LENDERS, input: z.strictObject({ loan: id, why: text, by: z.enum(["bank", "customer"]).default("bank"), signed: z.boolean().default(false) }),
     run: async (c, x) => {
       const l = await getLoan(c, x.loan);
       if (!["asked", "approved"].includes(l.status)) throw new RuleError("Only a loan that is not paid out yet can be canceled.");
       await c.q.query("update loan set status = 'declined' where id = $1", [l.id]);
+      for (const a of AREAS) await a.loanDecided?.(c, l.id, { yes: false, why: x.why, cancel: { by: x.by, signed: x.signed } });
       if (l.status === "approved") for (const p of await many<{ lender: string }>(c.q, "select lender from loan_part where loan = $1", [l.id])) await send(c, p.lender, { type: "cancel", loan: l.id });
       return { loan: l.id };
     },
@@ -63,7 +64,8 @@ export default area({ id: "lending", commands: {
       if (l.status !== "approved") throw new RuleError("This loan is not approved.");
       if (await one(c.q, "select 1 from loan_part where loan = $1 and status <> 'accepted'", [l.id])) throw new RuleError("Not every partner lender said yes yet.");
       mustPass(await testLoan(c, { customer: l.customer, ownPart: l.own_part, rate: l.terms.rate, id: l.id }));
-      for (const a of AREAS) await a.loanFunding?.(c, l.id);
+      let extras: Cents = 0;
+      for (const a of AREAS) { const r = await a.loanFunding?.(c, l.id); if (typeof r === "number") extras += r; }
       const terms: LoanTerms = { ...l.terms, start: c.day, firstDue: firstDueFor(c.day, l.terms.dueDay!) };
       await c.q.query("update loan set terms = $2, apr = $3 where id = $1", [l.id, terms, aprOf(terms, l.fee)]);
       l.terms = terms;
@@ -72,6 +74,7 @@ export default area({ id: "lending", commands: {
       // The money goes through our Fed account, because partner lenders pay for their parts there.
       await post(c, { kind: x.to === "cash" ? "loan-out-cash" : "loan-out", memo: `Money from loan ${l.id}`, customer: l.customer }, [[GL.fed, terms.principal], [dest, -terms.principal]]);
       if (l.fee > 0) await post(c, { kind: "fee", memo: `Fee for loan ${l.id}`, customer: l.customer }, [[dest, l.fee], [GL.inFees, -l.fee]]);
+      if (extras > 0) await post(c, { kind: "fee", memo: `Extra charges for loan ${l.id}`, customer: l.customer }, [[dest, extras], [GL.inOther, -extras]]);
       return { loan: l.id, entry };
     },
   }),

@@ -5,7 +5,7 @@ import type { Kind } from "@cb/engine";
 import { decide, run } from "../src/commands.ts";
 import type { Outcome, Role } from "../src/commands.ts";
 import { closeDay, proof } from "../src/close.ts";
-import { one } from "../src/db.ts";
+import { many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import { deliver } from "../src/deliver.ts";
 import { newBank } from "../src/setup.ts";
@@ -44,6 +44,13 @@ export const clean = async (b: Bank): Promise<void> => assert.deepEqual(await pr
 export const loan = async (b: Bank, who: string, more: object = {}): Promise<string> => {
   const l = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: who, purpose: "Shop", amount: 10_000_000, rate: "6", count: 60, dueDay: 1, ...more })).loan;
   await ok(b, "boss", "loan.decide", { loan: l, yes: true });
+  // A loan to a person needs its cost paper given and its note signed before the money goes out.
+  const kind = (await one<{ kind: string }>(b.pool, "select kind from customer where id = $1", [who]))!.kind;
+  if (kind === "person") {
+    const papers = await many<{ id: number }>(b.pool, "select id from letter where about = $1 and sent is null and kind in ('truth-in-lending','closing-disclosure','right-to-cancel','loan-estimate') order by id", [l]);
+    for (const x of papers) await ok(b, "lender", "papers.give", { letter: x.id, way: "window" });
+    await ok(b, "lender", "papers.sign", { loan: l });
+  }
   return l;
 };
 export { closeDay, deliver };
