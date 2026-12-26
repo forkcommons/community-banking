@@ -68,6 +68,8 @@ export interface Area {
   proof?: (q: Q) => Promise<string[]>;
   /** Things that wait for a person, for the first page. `page` is the page to open. */
   todo?: (q: Q, day: Day) => Promise<{ text: string; page: string; id?: string; bad?: boolean; who?: Role[] }[]>;
+  /** Rows that a new institution starts with, such as the table of legal keep times. Runs inside the setup transaction. */
+  seed?: (q: Q) => Promise<void>;
   /** What happens in this area at a practice institution. */
   practice?: { start?: (k: PracticeKit) => Promise<void>; day?: (k: PracticeKit) => Promise<void>; end?: (k: PracticeKit) => Promise<void> };
 }
