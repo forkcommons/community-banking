@@ -37,7 +37,7 @@ export const commands = {
       if (f.back) throw new RuleError("That fee was given back before.");
       const d = await getDeposit(c, f.deposit);
       // A fee that was part of a written-off balance only lowers the debt. It puts no money in the account.
-      const writtenOff = await one<{ id: number }>(c.q, "select e.id from entry e where e.kind = 'charge-off' and e.day >= $2 and e.id > $3 and e.memo like $4 order by e.id limit 1", [f.deposit, f.day, f.entry, `%account ${f.deposit}%`]);
+      const writtenOff = await one<{ id: number }>(c.q, "select e.id from entry e where e.kind = 'charge-off' and e.day >= $1 and e.id > $2 and e.memo like $3 order by e.id limit 1", [f.day, f.entry, `%account ${f.deposit}%`]);
       const loss = writtenOff ? await one<{ id: number; amount: Cents; recovered: Cents }>(c.q, "select id, amount, recovered from od_loss where deposit = $1 and day >= $2 order by day, id limit 1 for update", [f.deposit, f.day]) : undefined;
       if (loss) {
         const reduce = Math.min(f.amount, Math.max(0, loss.amount - loss.recovered));

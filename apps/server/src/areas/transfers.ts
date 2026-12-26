@@ -4,7 +4,7 @@ import type { Cents } from "@cb/engine";
 import { z } from "zod";
 import { def, id, money, OFFICE, TELLERS, text } from "../define.ts";
 import { canPay, DEPOSIT, getDeposit, mustHave, post } from "../ledger.ts";
-import { overdraftFee, takeFee } from "../fees.ts";
+import { overdraftFee } from "../fees.ts";
 import { addTask, blockOn } from "../shared.ts";
 import { kindStop } from "./products/guard.ts";
 import type { Ctx, DepositRow } from "../ledger.ts";

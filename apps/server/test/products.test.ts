@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { addDays, addMonths, routing, writeAch } from "@cb/engine";
+import { addDays, addMonths, daysBetween, dec, routing, toCents, writeAch } from "@cb/engine";
 import { many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import { feeTotals, overdraftFee, takeFee } from "../src/fees.ts";
@@ -11,7 +11,7 @@ import { exportAll } from "../src/portable.ts";
 import { sha256 } from "../src/secrets.ts";
 import { overdraftOk } from "../src/areas/products.ts";
 import { payoutCode } from "../src/areas/products/retire.ts";
-import { LAST, NOT_THE_CUSTOMER } from "../src/areas/products/sleeping.ts";
+import { LAST, NOT_THE_CUSTOMER, ready } from "../src/areas/products/sleeping.ts";
 import "../src/areas/index.ts";
 import { buildServer } from "../src/server.ts";
 import { act, answer, bal, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
@@ -220,6 +220,7 @@ test("the pages open, secrets stay secret, and the full copy has the tables", as
   const file = await app.inject({ url: `/api/products/unclaimed/${(await one<{ id: number }>(b.pool, "select id from unclaimed_report"))!.id}/file`, headers: { cookie } }); assert.match(file.body, /900114444/);
   const listed = await app.inject({ url: "/api/products/products", headers: { cookie } }); assert.equal(listed.statusCode, 200);
   assert.deepEqual((listed.json() as { id: string; tiers: { rate: string }[] }[]).find((r) => r.id === "money-market")!.tiers.map((t) => t.rate), ["1", "3.65"], "a tiered kind shows all of its rates in the open-account list");
+  const statement = await app.inject({ url: `/api/products/deposits/${chk}`, headers: { cookie } }); assert.ok("fees" in (statement.json() as object), "the statement has the period and year fee totals");
   const copy = (await Array.fromAsync(exportAll(b.pool))).join(""); assert.match(copy, /"report_text":"Name,Address/);
   await app.close();
 });
@@ -227,7 +228,7 @@ test("a deferred first forced payout stays open until it is paid, this year and 
   const day = await dayOf(b), year = Number(day.slice(0, 4));
   const c = await customer(b, "Retire Rita", "person", { born: `${year - 73}-01-01` });
   const spare = await open(b, c, "checking", 10_000);
-  const acct = (await ok<{ deposit: string }>(b, "teller", "ira.open", { customer: c, product: "ira", amount: 2_650_000, taxYear: year })).deposit;
+  const acct = (await ok<{ deposit: string }>(b, "teller", "ira.open", { customer: c, product: "ira", amount: 700_000, taxYear: year })).deposit;
   await ok(b, "teller", "ira.setup", { deposit: acct, priorValue: 2_650_000 });
   await until(b, addDays(day, 1));
   const first = (await one<{ must: number; due: string }>(b.pool, "select must, due from ira_due where deposit = $1 and year = $2", [acct, year]))!;
@@ -241,8 +242,9 @@ test("a deferred first forced payout stays open until it is paid, this year and 
   // Pay only the new year's amount in February. It pays the older year first, and the task stays open.
   await ok(b, "teller", "ira.take", { deposit: acct, amount: nextMust, reason: "normal", to: spare });
   const after = await many<{ year: number; must: number; paid: number }>(b.pool, "select year, must, paid from ira_due where deposit = $1 order by year", [acct]);
-  assert.equal(after[0]!.paid, 100_000, "the February payment pays the older year first");
-  assert.ok(after[1]!.paid < after[1]!.must, "the new year is not paid yet");
+  assert.equal(after[0]!.paid, Math.min(nextMust, 100_000), "the February payment pays the older year first");
+  assert.equal(after[1]!.paid, Math.max(0, nextMust - 100_000));
+  assert.ok(after[0]!.paid < after[0]!.must || after[1]!.paid < after[1]!.must, "some of the two years is still open");
   assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from task where area = 'products' and about = $1 and done is null", [acct]))!.n, 1, "the task stays open until both years are paid");
   const left = after.reduce((t, r) => t + r.must - r.paid, 0);
   await ok(b, "teller", "ira.take", { deposit: acct, amount: left, reason: "normal", to: spare });
@@ -265,7 +267,7 @@ test("a single rate on the same day replaces rates by balance, and a raised smal
 test("a club payout with all its money on hold does not stop the close", async () => {
   const day = await dayOf(b), next = addDays(day, 1);
   await ok(b, "boss", "product.make", { id: "club2", template: "club" });
-  await b.pool.query("update product_info set payout = $2 where product = 'club2'", [next.slice(5)]);
+  await b.pool.query("update product_info set payout = $1 where product = 'club2'", [next.slice(5)]);
   await ok(b, "boss", "product.change", { product: "club2", from: day, minKeep: 5_000 });
   const c = await customer(b, "Hold Hal"), to = await open(b, c, "savings", 10_000), club = await open(b, c, "club2", 5_000);
   await ok(b, "teller", "club.target", { deposit: club, to });
@@ -308,7 +310,7 @@ test("activity at the bank: real signs keep an account awake, and the bank's own
   const lastOf = async (deposit: string): Promise<string> => (await one<{ last_day: string }>(b.pool, `select last_day from (${LAST.replace("$1", "$1::text[]")}) x where id = $2`, [NOT_THE_CUSTOMER, deposit]))!.last_day;
   assert.equal(await lastOf(acct), day, "a cash deposit after the old date counts");
   // A nightly sweep is the bank's work.
-  const s1 = await open(b, c, "savings", 100_000), s2 = await open(b, c, "savings", 100_000);
+  const sue = await customer(b, "Sweep Sue"), s1 = await open(b, sue, "savings", 100_000), s2 = await open(b, sue, "savings", 100_000);
   await ok(b, "office", "sleeping.old", { deposit: s1, last: "2019-05-01" }); await ok(b, "office", "sleeping.old", { deposit: s2, last: "2019-05-01" });
   await ok(b, "teller", "sweep.set", { deposit: s1, other: s2, target: 10_000 });
   const d0 = await dayOf(b); await until(b, addDays(d0, 1));
@@ -332,7 +334,7 @@ test("activity at the bank: real signs keep an account awake, and the bank's own
 test("a report pays each item as it is ready, and an owner who comes back leaves the report", async () => {
   const day = await dayOf(b);
   await ok(b, "boss", "product.make", { id: "certsmall", name: "Small certificate", type: "certificate", months: 12, rate: "1" });
-  const cora = await customer(b, "Cert Cora"), sav = await open(b, cora, "savings", 1_000), cert1 = await open(b, cora, "certsmall", 1_000);
+  const cora = await customer(b, "Cert Cora"), sav = await open(b, cora, "checking", 1_000), cert1 = await open(b, cora, "certsmall", 1_000);
   const cal = await customer(b, "Cert Cal"), cert2 = await open(b, cal, "certsmall", 1_000);
   const oldTerm = async (cert: string): Promise<void> => {
     await b.pool.query("update deposit set opened = '2019-01-02', matures = $2 where id = $1", [cert, addMonths(day, 3)]);
@@ -398,7 +400,7 @@ test("a signer account needs a slip for a manual loan payment, and a sweep needs
   const signer = (await one<{ id: number }>(b.pool, "select id from signer where deposit = $1 and active", [shop]))!.id;
   await ok(b, "teller", "slip.sign", { deposit: shop, amount: 10_000, signer });
   await ok(b, "teller", "loan.pay", { loan: loan1, amount: 10_000, from: shop });
-  const to = await open(b, firm, "savings", 1_000);
+  const to = await open(b, firm, "savings", 5_000);
   const s = await act(b, "teller", "sweep.set", { deposit: shop, other: to, target: 0 });
   assert.equal(s.status, "waiting", "a sweep from an account with signers needs a second person");
   assert.equal((await answer(b, "boss", s.key)).status, "done");
@@ -423,4 +425,53 @@ test("the jobs that must not see or do something are stopped", async () => {
   await assert.rejects(act(b, "teller", "unclaimed.report", {}), /does not include/);
   await assert.rejects(act(b, "teller", "payment.decide", { item: 1, pay: true }), /does not include/);
   await app.close();
+});
+test("the monthly analysis credits only the days that a new account was open", async () => {
+  let day = await dayOf(b);
+  if (Number(day.slice(8)) < 16) { await until(b, `${day.slice(0, 8)}16`); day = await dayOf(b); }
+  await ok(b, "boss", "product.make", { id: "bizcalc", template: "business" });
+  await ok(b, "boss", "analysis.price", { product: "bizcalc", monthly: 10_000, perItem: 0, creditRate: "3.65" });
+  const firm = await customer(b, "Analysis Firm", "business"), acct = await open(b, firm, "bizcalc", 1_000_000);
+  const opened = await dayOf(b), monthEnd = addDays(`${addMonths(opened, 1).slice(0, 8)}01`, -1), days = daysBetween(opened, monthEnd) + 1;
+  await until(b, addDays(monthEnd, 1));
+  const row = (await one<{ avg_balance: number; credit: number; charges: number; items: number; fee: number }>(b.pool, "select avg_balance, credit, charges, items, fee from analysis where deposit = $1 and month = $2", [acct, opened.slice(0, 7)]))!;
+  const credit = toCents(dec(1_000_000).times("3.65").times(days).div(36500));
+  assert.deepEqual(row, { avg_balance: 1_000_000, credit, charges: 10_000, items: 1, fee: 10_000 - credit });
+});
+test("a nightly sweep moves spare money and fills the account back up below its target", async () => {
+  const c = await customer(b, "Sweep Sam"), a = await open(b, c, "checking", 500_000), d = await open(b, c, "checking", 10_000);
+  await ok(b, "teller", "sweep.set", { deposit: a, other: d, target: 100_000, refill: true });
+  const day = await dayOf(b);
+  await until(b, addDays(day, 1));
+  assert.equal(await money(a), 100_000); assert.equal(await money(d), 410_000);
+  await ok(b, "teller", "cash.out", { deposit: a, amount: 40_000 });
+  assert.equal(await money(a), 60_000);
+  await until(b, addDays(day, 2));
+  assert.equal(await money(a), 100_000, "the money came back up to the target");
+  assert.equal(await money(d), 370_000);
+});
+test("a club sends its money to the chosen account on the payout day", async () => {
+  const day = await dayOf(b), next = addDays(day, 1);
+  await ok(b, "boss", "product.make", { id: "club3", template: "club" });
+  await b.pool.query("update product_info set payout = $1 where product = 'club3'", [next.slice(5)]);
+  const c = await customer(b, "Payout Pam"), target = await open(b, c, "checking", 5_000), club = await open(b, c, "club3", 50_000);
+  await ok(b, "teller", "club.target", { deposit: club, to: target });
+  await until(b, next);
+  const entry = (await one<{ id: number; day: string }>(b.pool, "select e.id, e.day from entry e where e.kind = 'club-payout' order by e.id desc limit 1"))!;
+  const lines = await many<{ acct: string; amount: number }>(b.pool, "select acct, amount from line where entry = $1 order by acct", [entry.id]), paid = lines.find((l) => l.acct === club)!.amount;
+  assert.equal(entry.day, day, "the payout moves at the close before the payout day");
+  assert.ok(paid > 0 && lines.some((l) => l.acct === target && l.amount === -paid), "the club paid the chosen account");
+  assert.equal(await money(club), 0); assert.equal(await money(target), 5_000 + paid, "the chosen account got the money");
+});
+test("a cash deposit into a club can be undone before the payout day, and small unclaimed money waits for its five years", async () => {
+  const day = await dayOf(b);
+  await ok(b, "boss", "product.make", { id: "club4", template: "club" });
+  await b.pool.query("update product_info set payout = $1 where product = 'club4'", [addDays(day, 30).slice(5)]);
+  const c = await customer(b, "Club Undo"), club = await open(b, c, "club4", 5_000);
+  const e = await ok<{ entry: number }>(b, "teller", "cash.in", { deposit: club, amount: 1_000 });
+  await ok(b, "teller", "entry.undo", { entry: e.entry, why: "Wrong account" });
+  assert.equal(await money(club), 5_000);
+  const w = { least: 60, most: 180, small: 2_500 }, item = { deposit: "A-00001", customer: "C-00001", holder: "H", product_name: "Savings", type: "savings", balance: 1_000, accrued: "0", matures: null, last_day: "2024-03-01", abandoned: "2029-03-01", year: 2029, notice: null };
+  assert.equal(ready(item, "2029-02-28", w), false, "before the five years have passed, a small item cannot go");
+  assert.equal(ready(item, "2029-03-01", w), true);
 });

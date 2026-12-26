@@ -18,19 +18,19 @@ export const SLEEP_MONTHS = 12;
 export const NOT_THE_CUSTOMER = ["interest", "interest-fix", "start", "undo", "fee", "fee-back", "charge-off", "close", "sweep", "club-payout"];
 /** Each open account with the last day that its owner did something at the bank: any account or loan (C.R.S. 38-13-210). */
 export const LAST = `with act as (
-  select d.customer, max(e.day) day from line l join entry e on e.id = l.entry join deposit d on d.id = l.acct
+  select d.customer, max(e.day) act_day from line l join entry e on e.id = l.entry join deposit d on d.id = l.acct
     where e.kind <> all($1) and e.memo not like 'First deposit,%' group by d.customer
-  union all select l.customer, max(le.day) from loan_event le join loan l on l.id = le.loan where le.type = 'pay' group by l.customer
-  union all select d.customer, max(o.day) from od_consent o join deposit d on d.id = o.deposit group by d.customer
-  union all select customer, max(day) from customer_touch group by customer
-), cust as (select customer, max(day) last_day from act group by customer)
+  union all select l.customer, max(le.day) act_day from loan_event le join loan l on l.id = le.loan where le.type = 'pay' group by l.customer
+  union all select d.customer, max(o.day) act_day from od_consent o join deposit d on d.id = o.deposit group by d.customer
+  union all select customer, max(day) act_day from customer_touch group by customer
+), cust as (select customer, max(act_day) last_day from act group by customer)
 select d.id, d.customer, greatest(coalesce(o.last_day, d.opened), coalesce(c.last_day, coalesce(o.last_day, d.opened))) last_day
   from deposit d left join old_activity o on o.deposit = d.id left join cust c on c.customer = d.customer where d.status = 'open'`;
 
 /** The last day that the owner did something at the bank, for one customer. */
 async function latestActivity(q: Q, customer: string): Promise<Day | null> {
-  const r = await one<{ d: Day | null }>(q, `select max(day) d from (
-    select max(e.day) day from line l join entry e on e.id = l.entry join deposit d on d.id = l.acct where d.customer = $1 and e.kind <> all($2) and e.memo not like 'First deposit,%'
+  const r = await one<{ d: Day | null }>(q, `select max(act_day) d from (
+    select max(e.day) act_day from line l join entry e on e.id = l.entry join deposit d on d.id = l.acct where d.customer = $1 and e.kind <> all($2) and e.memo not like 'First deposit,%'
     union all select max(le.day) from loan_event le join loan l on l.id = le.loan where l.customer = $1 and le.type = 'pay'
     union all select max(o.day) from od_consent o join deposit d on d.id = o.deposit where d.customer = $1
     union all select max(day) from customer_touch where customer = $1
