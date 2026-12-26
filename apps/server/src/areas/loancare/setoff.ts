@@ -10,30 +10,13 @@ import type { Ctx, DepositRow } from "../../ledger.ts";
 import { available, getDeposit } from "../../ledger.ts";
 import { activeLoan } from "../../loans.ts";
 import { payLoan } from "../../work.ts";
+import { protectedAmount } from "../customers.ts";
 import { ADDRESS, PHONE } from "./common.ts";
-
-type ProtectFn = (c: Ctx, deposit: DepositRow) => Promise<number> | number;
-let cached: ProtectFn | null | undefined;
-
-/** Looks for protectedAmount(c, deposit) in the customers area. */
-async function customersProtect(): Promise<ProtectFn | null> {
-  if (cached !== undefined) return cached;
-  for (const rel of ["../customers.ts", "../customers/index.ts", "./customers.ts", "./customers/index.ts"]) {
-    try {
-      const mod = await import(new URL(rel, import.meta.url).href) as Record<string, unknown>;
-      if (typeof mod["protectedAmount"] === "function") { cached = mod["protectedAmount"] as ProtectFn; return cached; }
-    } catch { /* try the next place */ }
-  }
-  cached = null;
-  return null;
-}
 
 /** The part of an account that protected benefits fill. If it cannot be worked out, setoff refuses. */
 export async function protectedOf(c: Ctx, d: DepositRow): Promise<Cents> {
-  const fn = await customersProtect();
-  if (!fn) throw new RuleError("We could not work out the protected amount for this account, so we did not take any money. Ask a manager.");
   let n: number;
-  try { n = Number(await fn(c, d)); } catch { throw new RuleError("We could not work out the protected amount for this account, so we did not take any money. Try again."); }
+  try { n = Number(await protectedAmount(c, d)); } catch { throw new RuleError("We could not work out the protected amount for this account, so we did not take any money. Try again."); }
   if (!Number.isFinite(n) || n < 0) throw new RuleError("We could not work out the protected amount for this account, so we did not take any money.");
   return Math.round(n);
 }

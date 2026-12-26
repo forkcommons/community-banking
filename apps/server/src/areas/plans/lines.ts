@@ -1,7 +1,7 @@
 // Credit lines: borrow, pay back, borrow again, with a bill each month.
 import { langOf, write } from "../letters/core.ts";
-import { add, addDays, addMonths, advanceLine, applyLine, dayOfMonth, GL, lineDaysLate, lineFree, lineInterest, linePayoff, linePosting, movedRate, openLine, replayLine, RuleError, ruleOn, usd as money } from "@cb/engine";
-import type { Cents, Day, LineEvent, LineState, LineTerms, Posting } from "@cb/engine";
+import { add, addDays, addMonths, advanceLine, applyLine, apply, dayOfMonth, GL, lineDaysLate, lineFree, lineInterest, linePayoff, linePosting, movedRate, openLine, payoff, replayLine, RuleError, ruleOn, usd as money } from "@cb/engine";
+import type { Cents, Day, LineEvent, LineState, LineTerms, LoanEvent, Posting } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, def, from, id, LENDERS, money as amountIn, rate, TELLERS, text } from "../../define.ts";
 import type { Commands } from "../../define.ts";
@@ -9,12 +9,14 @@ import { loadRules, many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
 import { available, cashOf, getDeposit, post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
-import { mustPass, testLoan } from "../../loans.ts";
+import { activeLoan, addEvent, moveLoan, mustPass, testLoan } from "../../loans.ts";
 import { addLetter, blockOn } from "../../shared.ts";
-import { isMember, no, source } from "../../work.ts";
+import { isMember, no, payLoan, source } from "../../work.ts";
 import { latestValue } from "./rates.ts";
+import { writeBankCheck } from "../cash/helpers.ts";
 import { giveBackSecond } from "../products/money.ts";
 import { rule } from "../origination/core.ts";
+import { creditLine } from "../products/moves.ts";
 
 export interface LineRow { id: string; customer: string; borrower: string; person: boolean; kind: "business" | "home" | "overdraft"; purpose: string; status: string; terms: LineTerms; state: LineState | null; idx: string | null; margin: string | null; max_rate: string | null; deposit: string | null; asked_by: string | null; asked: Day; checks: unknown }
 export const LINE = "select l.*, c.name borrower, c.kind = 'person' person from credit_line l join customer c on c.id = l.customer";
@@ -41,23 +43,67 @@ export async function lineEvents(q: Q, line: string): Promise<LineEvent[]> {
   return (await many<{ day: Day; type: string; data: object }>(q, "select day, type, data from line_event where line = $1 order by n", [line])).map((r) => ({ type: r.type, day: r.day, ...r.data }) as LineEvent);
 }
 
+/** What the overdraft line would have to give so that a payment of `amount` does not bounce, or null when it cannot. */
+async function lineGap(c: Ctx, acct: string, amount: Cents): Promise<{ line: LineRow; gap: Cents } | null> {
+  const l = await one<LineRow>(c.q, `${LINE} where l.deposit = $1 and l.kind = 'overdraft' and l.status = 'open' for update of l`, [acct]);
+  if (!l?.state) return null;
+  const d = await getDeposit(c, acct), short = amount - available(d);
+  if (short <= 0) return null;
+  if (await blockOn(c, acct, "in") || await blockOn(c, acct, "out")) return null;
+  // Money that the account is below zero, or must keep, counts in the gap too.
+  const gap = short + Math.max(0, d.held + d.min_balance - d.balance);
+  return gap > lineFree(l.terms, l.state) ? null : { line: l, gap };
+}
+/** True when the line has room for this payment. Nothing is drawn. */
+export const lineRoom = async (c: Ctx, acct: string, amount: Cents): Promise<boolean> => (await lineGap(c, acct, amount)) !== null;
+
 /**
  * Fills a checking account from its overdraft line when a payment of `amount` would bounce.
- * Gives the money that was moved, or 0 when there is no line or it cannot cover all of the gap.
+ * Call it only in the same command that pays. Gives the money that was moved, or 0 when there is no line or it cannot cover all of the gap.
  */
 export async function coverFromLine(c: Ctx, deposit: string | { id: string }, amount: Cents): Promise<Cents> {
   const acct = typeof deposit === "string" ? deposit : deposit.id;
-  const l = await one<LineRow>(c.q, `${LINE} where l.deposit = $1 and l.kind = 'overdraft' and l.status = 'open' for update of l`, [acct]);
-  if (!l?.state) return 0;
-  const d = await getDeposit(c, acct), short = amount - available(d);
-  if (short <= 0) return 0;
-  if (await blockOn(c, acct, "in") || await blockOn(c, acct, "out")) return 0;
-  // Money that the account is below zero, or must keep, counts in the gap too.
-  const gap = short + Math.max(0, d.held + d.min_balance - d.balance);
-  if (gap > lineFree(l.terms, l.state)) return 0;
-  await move(c, l, { type: "draw", day: l.state.day, amount: gap }, acct, { kind: "line-out", memo: `Overdraft line ${l.id} filled the account` });
-  return gap;
+  const g = await lineGap(c, acct, amount);
+  if (!g) return 0;
+  await move(c, g.line, { type: "draw", day: g.line.state!.day, amount: g.gap }, acct, { kind: "line-out", memo: `Overdraft line ${g.line.id} filled the account` });
+  return g.gap;
 }
+/** A payment that the line covered came back: the money goes to the line again. */
+export async function payBackLine(c: Ctx, acct: string, amount: Cents): Promise<void> {
+  const l = await one<LineRow>(c.q, `${LINE} where l.deposit = $1 and l.kind = 'overdraft' and l.status = 'open' for update of l`, [acct]);
+  if (!l?.state || await blockOn(c, acct, "out")) return;
+  const pay = Math.min(amount, linePayoff(l.state));
+  if (pay > 0) await move(c, l, { type: "pay", day: l.state.day, amount: pay }, acct, { kind: "line-back", memo: `The payment came back, so overdraft line ${l.id} got its money back` });
+}
+
+/** Extra money above the sweep target pays down the business credit line or loan that the sweep names. */
+creditLine.pay = async (c: Ctx, deposit, amount: Cents): Promise<Cents> => {
+  const s = await one<{ other: string }>(c.q, "select other from sweep where deposit = $1", [deposit.id]);
+  if (!s) return 0;
+  const l = await one<LineRow>(c.q, `${LINE} where l.id = $1 for update of l`, [s.other]);
+  if (l) {
+    if (l.kind !== "business" || l.customer !== deposit.customer || l.status !== "open" || !l.state) return 0;
+    if (await blockOn(c, deposit.id, "out")) return 0;
+    const pay = Math.min(amount, linePayoff(l.state));
+    if (pay <= 0) return 0;
+    await move(c, l, { type: "pay", day: l.state.day, amount: pay }, deposit.id, { kind: "sweep", memo: `Extra money of ${deposit.id} paid credit line ${l.id}` });
+    return pay;
+  }
+  const loan = await one<{ id: string; customer: string; status: string }>(c.q, "select id, customer, status from loan where id = $1", [s.other]);
+  if (loan) {
+    if (loan.customer !== deposit.customer || loan.status !== "active") return 0;
+    if (await blockOn(c, deposit.id, "out")) return 0;
+    const st = await activeLoan(c, loan.id);
+    const pay = Math.min(amount, payoff(st.state));
+    if (pay <= 0) return 0;
+    // Night work on loans has already moved the loan to the next day, so the pay event is on that day.
+    const e: LoanEvent = { type: "pay", day: st.state.day, amount: pay };
+    const entry = await moveLoan(c, st, apply(st.state, st.terms, e), deposit.id, { kind: "loan-pay", memo: `Extra money of ${deposit.id} paid loan ${loan.id}, loan ${loan.id}` });
+    await addEvent(c, st.id, e, deposit.id, entry);
+    return pay;
+  }
+  return 0;
+};
 
 /** The highest rate of a line of a person in military service (50 USC 3937), or null. A line asked for before the service is protected when the line, or a loan of the same person, was marked. */
 export async function lineCap(c: Ctx, line: string): Promise<string | null> {
@@ -82,7 +128,8 @@ export async function protectLine(c: Ctx, line: string, from: Day): Promise<{ lo
   await c.q.query("insert into line_service (line, from_day, given_back) values ($1,$2,$3) on conflict (line) do update set from_day = excluded.from_day, given_back = line_service.given_back + excluded.given_back", [line, since, back]);
   if (back > 0) {
     const d = await one<{ id: string }>(c.q, "select d.id from deposit d join product p on p.id = d.product where d.customer = $1 and d.status = 'open' and p.type <> 'certificate' order by d.id limit 1", [l.customer]);
-    await post(c, { kind: "refund", memo: `Interest above ${cap}% given back, line ${l.id}`, customer: l.customer, forced: true }, [[GL.inLoans, back], [d?.id ?? GL.bankChecks, -back]]);
+    const entry = await post(c, { kind: "refund", memo: `Interest above ${cap}% given back, line ${l.id}`, customer: l.customer, forced: true }, [[GL.inLoans, back], [d?.id ?? GL.bankChecks, -back]]);
+    if (!d) await writeBankCheck(c, { amount: back, payee: l.borrower, entry, about: `service-${l.id}`, customer: l.customer });
   }
   return { loan: line, rate: cap, givenBack: back };
 }

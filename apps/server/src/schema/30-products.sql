@@ -58,5 +58,5 @@ create table trust_client (id bigint generated always as identity primary key, d
 create table trust_line (id bigint generated always as identity primary key, client bigint not null references trust_client, day date not null, amount bigint not null, what text not null, entry bigint not null references entry);
 create table coltaf_interest (deposit text not null references deposit, day date not null, amount bigint not null check (amount > 0), primary key (deposit, day));
 
-create table sweep (deposit text primary key references deposit, other text not null references deposit, target bigint not null check (target >= 0), refill boolean not null default false);
+create table sweep (deposit text primary key references deposit, other text not null references acct, target bigint not null check (target >= 0), refill boolean not null default false);
 create table club_link (deposit text primary key references deposit, payout_to text not null references deposit);

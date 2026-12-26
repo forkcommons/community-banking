@@ -12,6 +12,7 @@ import { AREAS, area } from "../registry.ts";
 import { addTask, finishTask } from "../shared.ts";
 import { sectorName } from "../naics.ts";
 import { standing } from "../standing.ts";
+import { guaranteed } from "../loans.ts";
 import { usd } from "../work.ts";
 
 const SEES: Role[] = ["teller", "lender", "manager", "operations", "compliance", "auditor"];
@@ -114,9 +115,10 @@ const groupFor = (purpose: string, groups: readonly CeclGroup[]): string => grou
 export async function ceclNow(q: Q, bank: Bank, day: Day): Promise<{ total: Cents; simple: Cents; reserveNow: Cents; rows: ReturnType<typeof ceclCalc>["rows"]; byGroup: ReturnType<typeof ceclCalc>["byGroup"]; groups: CeclGroup[]; saved: Map<string, GroupRow>; assume: Meta<CeclAssume> }> {
   const { groups, saved } = await groupsOf(q), assume = await latest(q, "cecl", CECL_ASSUME);
   const loans: { id: string; group: string; principal: Cents; daysLate: number; matures: Day; warmYears?: number }[] = [];
-  const own = await many<{ id: string; purpose: string; terms: LoanTerms; state: LoanState; weights: number[] }>(q, "select l.id, l.purpose, l.terms, l.state || jsonb_build_object('owed', l.owed) state, l.weights from loan l where l.status = 'active'");
+  const own = await many<{ id: string; purpose: string; terms: LoanTerms; state: LoanState; weights: number[]; percent: string }>(q, "select l.id, l.purpose, l.terms, l.state || jsonb_build_object('owed', l.owed) state, l.weights, coalesce(g.percent, 0) percent from loan l left join gov_loan g on g.loan = l.id where l.status = 'active'");
   for (const l of own) {
-    const principal = split(l.state.principal, l.weights)[0]!;
+    // The part that a government promises to pay does not need money set aside.
+    const gross = split(l.state.principal, l.weights)[0]!, principal = gross - Math.round((gross * Number(l.percent)) / 100);
     if (principal > 0) {
       // WARM uses the average years left of each principal payment, not the years to the final payment.
       // One step for each payment, not one for each night: this is an average of years, not a bill.
@@ -146,7 +148,7 @@ export async function ceclNow(q: Q, bank: Bank, day: Day): Promise<{ total: Cent
       loans.push({ id: b.id, group: groupFor(b.purpose, groups), principal: b.principal, daysLate: b.days_late, matures: b.matures, ...(w !== undefined ? { warmYears: w } : {}) });
     }
   }
-  const r = ceclCalc(loans, groups, day, { lateDays: assume.value.lateDays, late30: String(assume.value.late30), late90: String(assume.value.late90) }), t = await trial(q), simple = toCents(dec(totals(t).loans).times(bank.cfg.reservePercent).div(100));
+  const r = ceclCalc(loans, groups, day, { lateDays: assume.value.lateDays, late30: String(assume.value.late30), late90: String(assume.value.late90) }), t = await trial(q), simple = toCents(dec(totals(t).loans - (await guaranteed(q))).times(bank.cfg.reservePercent).div(100));
   return { total: r.total, simple, reserveNow: Math.max(0, -(t.get(GL.reserve) ?? 0)), rows: r.rows, byGroup: r.byGroup, groups, saved, assume };
 }
 /** The quarter whose figures are complete at the end of `day`. A quarter-end day counts as complete. */

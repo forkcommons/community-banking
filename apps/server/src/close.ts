@@ -8,6 +8,7 @@ import { ratesByProduct } from "./areas/products/interest.ts";
 import type { Ctx, DepositRow } from "./ledger.ts";
 import { addEvent, guaranteed, LOAN, moveLoan, payPartners, saveLoan } from "./loans.ts";
 import { coverFromLine } from "./areas/plans/lines.ts";
+import { sweepDebts } from "./areas/products/moves.ts";
 import type { LoanRow } from "./loans.ts";
 import { AREAS } from "./registry.ts";
 import { holdBack, nightHold, noteHeld } from "./areas/letters/backup.ts";
@@ -25,7 +26,9 @@ export async function closeDay(c: Ctx): Promise<object> {
   const n = { next, monthEnd, yearEnd: D.endsWith("-12-31"), businessDay: isBusinessDay(D) }, more: Record<string, number> = {};
   for (const a of AREAS) await a.early?.(c, n);
   await settleTransfers(c);
-  const autopay = await payLoans(c), late = await nightOnLoans(c, next);
+  const autopay = await payLoans(c);
+  more["sweptToDebts"] = await sweepDebts(c);
+  const late = await nightOnLoans(c, next);
   await nightOnDeposits(c, monthEnd);
   // The tax comes off before a certificate ends and moves its money away.
   more["taxHeld"] = await nightHold(c);

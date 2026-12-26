@@ -259,6 +259,7 @@ export const RULES: readonly Rule[] = [
   r("hmda-partial-open", ALL, "Home loan data: small lender part-exemption, open-end", "The same part-exemption for open-end lines of credit: fewer than this many in each of the two years before.", "number", "500", "12 CFR 1003.3(d)(3)", cfr("1003.3")),
   r("hmda-open-min", ALL, "Home loan data: home equity lines in the file", "Open-end lines of credit are reported only when the lender opened at least this many in each of the two years before.", "number", "200", "12 CFR 1003.3(c)(12)", cfr("1003.3")),
   r("form-1099r", ALL, "Retirement payout form", "Send a form 1099-R for a retirement payout of this much or more in a year.", "cents", "1000", "IRS Instructions for Forms 1099-R and 5498 (2026)", "https://www.irs.gov/instructions/i1099r"),
+  r("stop-oral-days", ALL, "A stop by voice without writing", "A bank may ask for a written confirmation of a stop given by voice. Without it, the stop ends after this many calendar days.", "calendar-days", "14", "12 CFR 1005.10(c)(2)", cfr("1005.10")),
 ];
 export const ruleOn = (rules: readonly Rule[], id: string, kind: Kind, day: Day): Rule | undefined =>
   rules.filter((x) => x.id === id && x.kinds.includes(kind) && x.from <= day && (x.to === null || day <= x.to)).sort((a, b) => (a.from < b.from ? 1 : -1))[0];

@@ -22,7 +22,11 @@ create table card_auth (
   reason text, forced boolean not null default false, hold bigint, until date,
   entry bigint references entry, settle_on date, settled date, settle_entry bigint references entry,
   -- True when the yes used the customer's overdraft. Only then does the payment cost the overdraft fee.
-  overdraws boolean not null default false
+  overdraws boolean not null default false,
+  -- True when the yes counted on the room of the overdraft line. The line is drawn when the payment posts, not before.
+  on_line boolean not null default false,
+  -- The entry of the cash machine fee. It links the fee to its row in fee_taken, so it is given back only once.
+  fee_entry bigint references entry
 );
 create index on card_auth (card, day);
 create index on card_auth (deposit, day);

@@ -314,6 +314,7 @@ const commands = {
       const d = await getDeposit(c, x.deposit);
       if (d.customer !== x.customer || d.owner_kind === "person") throw new RuleError("Use an account of this business.");
       if (!x.pays && !x.collects) throw new RuleError("Choose what the company may do: pay, collect, or both.");
+      await guard(c, { what: "payee", name: x.name, amount: 0, kind: "company", customer: d.customer });
       const o = await one<{ id: number }>(c.q, "insert into ach_company (customer, deposit, name, pays, collects, file_limit, day_limit, agreement, made, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id", [x.customer, x.deposit, x.name, x.pays, x.collects, x.fileLimit, x.dayLimit, x.agreement, c.day, c.staff]);
       return { company: o!.id };
     },
@@ -331,6 +332,7 @@ const commands = {
       if (!(x.way === "pay" ? o.pays : o.collects)) throw new RuleError(`The agreement does not let ${o.name} ${x.way === "pay" ? "pay" : "collect"} this way.`);
       let lines; try { lines = readCsv(x.csv); } catch (e) { if (e instanceof AchError) throw new RuleError(e.message); throw e; }
       const total = lines.reduce((t, l) => t + l.amount, 0);
+      for (const l of lines) await guard(c, { what: "payee", name: l.name, amount: l.amount, kind: x.way === "pay" ? "transfer-out" : "transfer-pull", customer: o.customer, routing: l.routing, account: l.account });
       const b = (await one<{ id: number }>(c.q, "insert into ach_batch (company, way, secc, total, items, made, made_by) values ($1,$2,$3,$4,$5,$6,$7) returning id", [o.id, x.way, x.secc, total, lines.length, c.day, c.staff]))!.id;
       for (const [n, l] of lines.entries()) await c.q.query("insert into ach_line values ($1,$2,$3,$4,$5,$6,$7)", [b, n + 1, l.name, l.routing, l.account, (x.way === "pay" ? pay : take)(l.type), l.amount]);
       return { batch: b, total, items: lines.length };

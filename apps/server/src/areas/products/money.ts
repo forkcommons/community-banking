@@ -5,7 +5,7 @@ import { z } from "zod";
 import { BOSSES, def, from, id, money, TELLERS, text } from "../../define.ts";
 import type { Q } from "../../db.ts";
 import { noteChange } from "../../limits.ts";
-import { getDeposit, post } from "../../ledger.ts";
+import { available, getDeposit, post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { many, one } from "../../db.ts";
 import { addLetter, finishTask } from "../../shared.ts";
@@ -13,6 +13,7 @@ import { source } from "../../work.ts";
 import { feeNow, overdraftFee, takeFee } from "../../fees.ts";
 import type { FeeRow } from "../../fees.ts";
 import { depositRow, plainAccount, touch } from "./common.ts";
+import { coverFromLine } from "../plans/lines.ts";
 
 /** What one person may give back in one day without a second person. It starts at 0: every fee given back needs a second person. */
 export const giveBackAlone = async (q: Q): Promise<Cents> => Number((await one<{ value: number }>(q, "select value from setting where key = 'fee-back-alone'"))?.value ?? 0);
@@ -39,9 +40,13 @@ export const commands = {
     title: "Give a fee back", who: TELLERS, input: z.strictObject({ fee: z.number().int().positive(), why: text }),
     second: async (c, x) => giveBackSecond(c, (await one<{ amount: Cents }>(c.q, "select amount from fee_taken where id = $1", [x.fee]))?.amount ?? 0),
     run: async (c, x) => {
+      // The card payment is locked first, so a card case and this command cannot both give the same fee back.
+      const auth = await one<{ id: number }>(c.q, "select a.id from card_auth a join fee_taken f on f.entry = a.fee_entry where f.id = $1 for update of a", [x.fee]);
       const f = await one<{ deposit: string; amount: Cents; day: Day; entry: number; back: Day | null }>(c.q, "select deposit, amount, day, entry, back from fee_taken where id = $1 for update", [x.fee]);
       if (!f) throw new RuleError("There is no such fee.");
       if (f.back) throw new RuleError("That fee was given back before.");
+      const claim = auth ? await one<{ id: string }>(c.q, "select d.id from card_dispute_item i join card_dispute d on d.id = i.dispute where i.auth = $1 and (d.state in ('open','provisional') or d.result = 'right') and i.amount > (select final from card_auth where id = $1) limit 1", [auth.id]) : undefined;
+      if (claim) throw new RuleError(`This fee is part of card case ${claim.id}. It comes back there if the customer was right.`);
       const d = await getDeposit(c, f.deposit);
       // A fee that was part of a written-off balance only lowers the debt. It puts no money in the account.
       const writtenOff = await one<{ id: number }>(c.q, "select e.id from entry e where e.kind = 'charge-off' and e.day >= $1 and e.id > $2 and e.memo like $3 order by e.id limit 1", [f.day, f.entry, `%account ${f.deposit}%`]);
@@ -52,7 +57,9 @@ export const commands = {
         await c.q.query("update fee_taken set back = $2, back_entry = null where id = $1", [x.fee, c.day]);
         return { reduced: reduce };
       }
-      const entry = await post(c, { kind: "fee-back", memo: `Fee given back: ${x.why}`, customer: d.customer, forced: true }, [[GL.inAccountFees, f.amount], [d.id, -f.amount]]);
+      // It comes out of the line of the books where the fee was booked (card, box and other fees have their own).
+      const income = (await one<{ acct: string }>(c.q, "select acct from line where entry = $1 and acct <> $2", [f.entry, f.deposit]))!.acct;
+      const entry = await post(c, { kind: "fee-back", memo: `Fee given back: ${x.why}`, customer: d.customer, forced: true }, [[income, f.amount], [d.id, -f.amount]]);
       await c.q.query("update fee_taken set back = $2, back_entry = $3 where id = $1", [x.fee, c.day, entry]);
       return { entry };
     },
@@ -130,10 +137,11 @@ export const commands = {
       const o = await one<{ id: number; file: number; n: number; deposit: string; company: string; what: string; amount: Cents; state: string }>(c.q, "select * from ach_decision where id = $1 for update", [x.item]);
       if (!o) throw new RuleError(`There is no payment ${x.item} in the list.`);
       if (o.state !== "waiting") throw new RuleError("This payment does not wait for an answer.");
-      const d = await depositRow(c.q, o.deposit);
+      let d = await depositRow(c.q, o.deposit);
       if (x.pay) {
         if (!d || d.status !== "open") throw new RuleError("The account is closed. Send the payment back instead.");
         if (d.type === "certificate") throw new RuleError("A payment cannot be paid from a certificate account. Send it back instead.");
+        if (available(d) < o.amount && (await coverFromLine(c, d.id, o.amount))) d = (await depositRow(c.q, o.deposit))!;
         const entry = await post(c, { kind: "transfer-debit", memo: `${o.company}: ${o.what}`, customer: d.customer }, [[d.id, o.amount], [GL.fed, -o.amount]]);
         const fee = await overdraftFee(c, d.id, `${o.company}: ${o.what}`);
         await c.q.query("update ach_item set result = 'posted', entry = $3 where file = $1 and n = $2", [o.file, o.n, entry]);
@@ -141,7 +149,7 @@ export const commands = {
         await finishTask(c, "products", `ach-${o.id}`);
         return { item: o.id, state: "paid", entry, fee };
       }
-      const fee = await takeFee(c, o.deposit, "returned", `${o.company}: ${o.what}`);
+      const fee = await takeFee(c, o.deposit, "returned", `${o.company}: ${o.what} (item ${o.file}-${o.n})`);
       await goBack(c, o.file, o.n);
       await c.q.query("update ach_decision set state = 'returned', reason = $2, fee = $3, decided_by = $4, decided = $5 where id = $1", [o.id, x.why ?? "Not enough money", fee, c.staff, c.day]);
       await finishTask(c, "products", `ach-${o.id}`);
@@ -158,7 +166,7 @@ async function goBack(c: Ctx, file: number, n: number): Promise<void> {
 /** An incoming payment with no answer by the close goes back to the other bank. Runs before the return file is written. */
 export async function closeDecisions(c: Ctx): Promise<void> {
   for (const o of await many<{ id: number; file: number; n: number; deposit: string; company: string; what: string }>(c.q, "select * from ach_decision where state = 'waiting' order by id for update")) {
-    const fee = await takeFee(c, o.deposit, "returned", `${o.company}: ${o.what}`);
+    const fee = await takeFee(c, o.deposit, "returned", `${o.company}: ${o.what} (item ${o.file}-${o.n})`);
     await goBack(c, o.file, o.n);
     await c.q.query("update ach_decision set state = 'returned', reason = 'No answer by the close', fee = $2 where id = $1", [o.id, fee]);
     await finishTask(c, "products", `ach-${o.id}`);

@@ -4,7 +4,7 @@ import { addBusinessDays, addMonths, dayOfMonth, daysBetween, GL, nextBusinessDa
 import type { Cents, Day } from "@cb/engine";
 import { z } from "zod";
 import { id, money, text } from "../../define.ts";
-import { balance, getDeposit, mustHave, post } from "../../ledger.ts";
+import { available, balance, getDeposit, mustHave, post } from "../../ledger.ts";
 import type { Ctx, DepositRow } from "../../ledger.ts";
 import { loadRules, many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
@@ -12,6 +12,8 @@ import { addTask, finishTask } from "../../shared.ts";
 import { blockOn } from "../../shared.ts";
 import { guard } from "../../registry.ts";
 import { lockMoneyChecks } from "../../limits.ts";
+import { takeFee } from "../../fees.ts";
+import { coverFromLine, payBackLine } from "../plans/lines.ts";
 import { no } from "../../work.ts";
 import { payBankCheck } from "../cash.ts";
 import { writeBankCheck } from "../cash/helpers.ts";
@@ -38,7 +40,7 @@ export interface WireRow {
 export interface InstantRow {
   id: string; direction: "in" | "out"; deposit: string; customer: string; name: string; bank: string; routing: string | null; account: string | null;
   amount: Cents; status: "asked" | "received" | "refused" | "expired" | "sent" | "notsure" | "returned" | "settled" | "declined";
-  asked_day: Day; answered_day: Day | null; answer: string | null; fraud_ok: boolean; entry: number | null; return_entry: number | null; unclear_acct: string | null; day: Day; made_by: string | null;
+  asked_day: Day; answered_day: Day | null; answer: string | null; fraud_ok: boolean; entry: number | null; return_entry: number | null; unclear_acct: string | null; day: Day; made_by: string | null; from_line: Cents;
 }
 export interface PayeeRow { id: string; customer: string; name: string; address: string; routing: string; account: string; type: "checking" | "savings"; check_name: string; status: "active" | "stopped"; stopped_why: string | null; stopped_day: Day | null; day: Day; made_by: string | null }
 export interface PlanRow { id: string; customer: string; deposit: string; payee: string; amount: Cents; way: "transfer" | "instant" | "check"; day_of_month: number; next_due: Day; status: "active" | "stopped"; day: Day; made_by: string | null }
@@ -46,12 +48,6 @@ export interface PaymentRow {
   id: string; customer: string; deposit: string; payee: string; amount: Cents; way: "transfer" | "instant" | "check";
   status: "scheduled" | "sent" | "stopped" | "failed" | "returned"; after_cutoff: boolean; go_day: Day; done_day: Day | null; why: string | null;
   transfer: number | null; instant: string | null; check_no: string | null; check_text: string | null; entry: number | null; clear_day: Day | null; clear_entry: number | null; plan: string | null; day: Day; made_by: string | null;
-}
-
-/** The fee goes to the account-fee line of the books. */
-export async function takeFee(c: Ctx, d: DepositRow, amount: Cents, memo: string): Promise<number | null> {
-  if (amount <= 0) return null;
-  return post(c, { kind: "fee", memo, customer: d.customer }, [[d.id, amount], [GL.inAccountFees, -amount]]);
 }
 
 async function wireRules(c: Ctx): Promise<{ at: Cents; years: number }> {
@@ -153,11 +149,11 @@ export async function sendWire(c: Ctx, x: z.infer<typeof wireSendInput>): Promis
   // Work out the day when the wire is sent. The cut-off tick only pushes a wire sent on the same bank day it was typed.
   const late = w.after_cutoff && w.day === c.day, effective = late ? addBusinessDays(c.day, 1) : nextBusinessDay(c.day);
   const entry = await post(c, { kind: "wire-out", memo: `Wire to ${w.receiver} at ${w.bank}`, customer: d.customer }, [[d.id, w.amount], [GL.fed, -w.amount]]);
-  await takeFee(c, d, w.fee, `Wire fee for ${w.id}`);
+  const fee = await takeFee(c, d.id, "wire", `Wire fee for ${w.id}`, w.fee);
   const pacs = fedwire.pacs008({ msgId: `${w.id}-${c.day.replaceAll("-", "")}`, created: c.day, settleDay: effective, amount: w.amount, debtorName: w.sender, debtorAddress: w.sender_address, debtorAccount: d.number, debtorRouting: c.bank.cfg.routing, creditorName: w.receiver, creditorAddress: w.receiver_address, creditorAccount: w.account, creditorBank: w.bank, creditorRouting: w.routing, reason: w.reason });
-  await c.q.query("update pay_wire set status = 'sent', effective = $2, sent_day = $3, entry = $4, pacs = $5 where id = $1", [w.id, effective, c.day, entry, pacs]);
+  await c.q.query("update pay_wire set status = 'sent', effective = $2, sent_day = $3, entry = $4, pacs = $5, fee = $6 where id = $1", [w.id, effective, c.day, entry, pacs, fee]);
   await finishTask(c, "payments", w.id);
-  return { wire: w.id, entry, fee: w.fee, effective };
+  return { wire: w.id, entry, fee, effective };
 }
 
 export const wireStopInput = z.strictObject({ wire: id, why: text });
@@ -305,6 +301,7 @@ export async function recallInstant(c: Ctx, x: z.infer<typeof instantRecallInput
   if (dep && dep.status === "open" && !blocked) {
     const d = await getDeposit(c, r.deposit);
     const entry = await post(c, { kind: "instant-back", memo: `Instant payment ${r.id} came back`, customer: d.customer }, [[GL.fed, r.amount], [d.id, -r.amount]]);
+    if (r.from_line) await payBackLine(c, dep.id, r.from_line);
     await c.q.query("update pay_instant set status = 'returned', answered_day = $2, return_entry = $3 where id = $1", [r.id, c.day, entry]);
     await finishTask(c, "payments", r.id);
     return { instant: r.id, status: "returned", entry };
@@ -436,6 +433,7 @@ export async function addPlanFor(c: Ctx, customer: string, x: PlanAdd): Promise<
   if (x.amount > PAY_MAX) throw new RuleError(`One bill payment can be at most ${usd(PAY_MAX)}.`);
   if (x.way === "instant" && !x.fraudOk) throw new RuleError("Read the fraud warning to the customer first. Only send to people they know. Money sent cannot be taken back.");
   if (x.first < c.day) throw new RuleError("A repeat payment must start today or later.");
+  await guard(c, { what: "payee", name: p.name, amount: x.amount, kind: "bill-plan", customer: d.customer });
   const dom = dayOfMonth(x.first);
   if (dom > 28) throw new RuleError("Choose a first date from the 1st to the 28th.");
   const plan = await nextId(c, "pay_plan_no", "R");
@@ -470,18 +468,30 @@ async function payeeName(c: Ctx, id: string): Promise<string> {
 }
 
 async function runScheduled(c: Ctx, pay: PaymentRow): Promise<void> {
+  // A payment that fails leaves nothing behind, also not money that the overdraft line gave for it.
+  await c.q.query("savepoint bill_payment");
   try {
-    const d = await getDeposit(c, pay.deposit);
+    let d = await getDeposit(c, pay.deposit);
     const blocked = await blockOn(c, d.id, "out");
     if (blocked) throw new RuleError(`Account ${d.id} is blocked. ${blocked}`);
     if ((await usedOn(c, pay.customer, c.day, pay.id)) + pay.amount > PAY_DAY_MAX) throw new RuleError(`The daily bill pay limit of ${usd(PAY_DAY_MAX)} was reached.`);
     const p = await one<PayeeRow>(c.q, "select * from pay_payee where id = $1", [pay.payee]);
     if (!p) throw new RuleError("The payee is gone.");
     if (p.status !== "active") throw new RuleError("The payee is stopped.");
+    const fromLine = available(d) < pay.amount ? await coverFromLine(c, d.id, pay.amount) : 0;
+    if (fromLine) d = await getDeposit(c, d.id);
     const r = await sendBillNow(c, pay.customer, d, p, pay.amount, pay.way, true);
+    if (fromLine && r.transfer !== null) await c.q.query("update transfer set from_line = $2 where id = $1", [r.transfer, fromLine]);
+    if (fromLine && r.instant !== null) {
+      await c.q.query("update pay_instant set from_line = $2 where id = $1", [r.instant, fromLine]);
+      // A payment that the other bank refused at once never needed the line.
+      if (r.entry === null) await payBackLine(c, d.id, fromLine);
+    }
     await c.q.query("update pay_payment set status = 'sent', done_day = $2, transfer = $3, instant = $4, check_no = $5, check_text = $6, entry = $7 where id = $1", [pay.id, c.day, r.transfer, r.instant, r.check_no, r.check_text, r.entry]);
+    await c.q.query("release savepoint bill_payment");
   } catch (e) {
     if (!(e instanceof RuleError)) throw e;
+    await c.q.query("rollback to savepoint bill_payment");
     await c.q.query("update pay_payment set status = 'failed', why = $2 where id = $1", [pay.id, e.message]);
     await addTask(c, { area: "payments", text: `Bill payment ${pay.id} to ${await payeeName(c, pay.payee)} did not go: ${e.message}`, due: c.day, who: "operations", page: "bill-pay", about: pay.id });
     // A repeat plan on an account that is closed stops, instead of failing every month.

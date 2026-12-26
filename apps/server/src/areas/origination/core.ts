@@ -6,6 +6,7 @@ import type { Q } from "../../db.ts";
 import type { Ctx } from "../../ledger.ts";
 import { events, firstDueFor, getLoan } from "../../loans.ts";
 import { post } from "../../ledger.ts";
+import { writeBankCheck } from "../cash/helpers.ts";
 import type { LoanRow } from "../../loans.ts";
 import { show } from "../../secrets.ts";
 import { addDocument, addLetter, addTask, finishTask, sendLetter } from "../../shared.ts";
@@ -132,7 +133,8 @@ export async function giveBack(c: Ctx, loan: string, from: Day, cap: string): Pr
   await c.q.query("insert into app_file (loan, asked, service_from, service_refunds) values ($1,$2,$3,$4) on conflict (loan) do update set service_from = $3, service_refunds = $4, military = true", [loan, l.asked, from, JSON.stringify(refunds)]);
   if (back > 0) {
     const d = await one<{ id: string }>(c.q, "select d.id from deposit d join product p on p.id = d.product where d.customer = $1 and d.status = 'open' and p.type <> 'certificate' order by (d.id = $2) desc, d.id limit 1", [l.customer, l.autopay]);
-    await post(c, { kind: "refund", memo: `Interest above ${cap}% given back, loan ${l.id}`, customer: l.customer, forced: true }, [[GL.inLoans, back], [d?.id ?? GL.bankChecks, -back]]);
+    const entry = await post(c, { kind: "refund", memo: `Interest above ${cap}% given back, loan ${l.id}`, customer: l.customer, forced: true }, [[GL.inLoans, back], [d?.id ?? GL.bankChecks, -back]]);
+    if (!d) await writeBankCheck(c, { amount: back, payee: (await one<{ name: string }>(c.q, "select name from customer where id = $1", [l.customer]))!.name, entry, about: `service-${l.id}`, customer: l.customer });
   }
   return back;
 }

@@ -202,7 +202,7 @@
           "code": "RCON 2930",
           "line": "RC-2 20",
           "name": "Other liabilities",
-          "how": "fn:otherLiabilities",
+          "how": "fn:otherLiabilitiesBank",
           "unit": "cents"
         },
         {
@@ -824,6 +824,22 @@
           "line": "RC-6 6.d",
           "name": "Other consumer loans",
           "how": "fn:rcOtherConsumer",
+          "why": null,
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2107",
+          "line": "RC-6 8",
+          "name": "Obligations of states and political subdivisions in the U.S. (overdrawn deposit accounts)",
+          "how": "fn:rcOverdrawnGov",
+          "why": null,
+          "unit": "cents"
+        },
+        {
+          "code": "RCON J464",
+          "line": "RC-6 9.b",
+          "name": "Other loans (overdrawn deposit accounts)",
+          "how": "fn:rcOverdrawnOther",
           "why": null,
           "unit": "cents"
         },

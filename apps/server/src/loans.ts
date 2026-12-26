@@ -50,7 +50,8 @@ export async function borrowerOther(c: Ctx, customer: string, notId = ""): Promi
 }
 /** The part of our own loans that a government promises to pay. For one borrower's group, or for all loans. */
 export async function guaranteed(q: Q, customer: string | null = null, notLoan = ""): Promise<Cents> {
-  const sum = "coalesce(sum(round((case when l.status = 'approved' then l.own_part else (l.state->>'principal')::numeric end) * g.percent / 100)), 0)::bigint total from gov_loan g join loan l on l.id = g.loan";
+  // Our part of a shared loan is the first weight. The partners' parts are not on our books.
+  const sum = "coalesce(sum(round((case when l.status = 'approved' then l.own_part else (l.state->>'principal')::numeric * (l.weights->>0)::numeric / (select sum(w::numeric) from jsonb_array_elements_text(l.weights) w) end) * g.percent / 100)), 0)::bigint total from gov_loan g join loan l on l.id = g.loan";
   if (customer === null) return (await one<{ total: Cents }>(q, `select ${sum} where l.status = 'active'`))!.total;
   return (await one<{ total: Cents }>(q, `${GROUP} select ${sum} join grp on grp.id = l.customer where l.status in ('approved','active') and l.id <> $2`, [customer, notLoan]))!.total;
 }

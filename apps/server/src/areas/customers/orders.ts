@@ -10,6 +10,7 @@ import type { Ctx } from "../../ledger.ts";
 import { writeBankCheck } from "../cash/helpers.ts";
 import { addBlock, addLetter, addTask, finishTask, liftBlock, sendLetter } from "../../shared.ts";
 import { by, customerOf, noOtherStop, roleOf, rule } from "./common.ts";
+import { guard } from "../../registry.ts";
 
 export const ORDER_WORDS: Record<string, string> = { death: "Death of the owner", "court-levy": "Court levy", "tax-levy": "Tax levy (IRS)", bankruptcy: "Bankruptcy", "court-order": "Court order", "customer-wish": "The customer asked", crime: "Possible crime", other: "Frozen" };
 /** Who may lift each kind. A death ends on its own page, with the papers. */
@@ -72,6 +73,7 @@ export const orderCommands = {
     input: z.strictObject({ deposit: id, kind: z.enum(["court-levy", "tax-levy"]), amount: money, source: text, reference: text, federalNotice: z.boolean().default(false) }),
     run: async (c, x) => {
       const d = await getDeposit(c, x.deposit), who = await customerOf(c.q, d.customer);
+      await guard(c, { what: "payee", name: x.source, amount: x.amount, kind: x.kind, customer: d.customer });
       // The account is looked at one time for each order, also when the order is served again. One order covers all accounts of the person, so it cannot hold the same money twice.
       if (await one(c.q, "select 1 from cust_order o join deposit a on a.id = o.deposit where a.customer = $1 and o.source = $2 and o.reference = $3", [d.customer, x.source, x.reference])) throw new RuleError("This order was entered before for this customer. It is looked at only one time.");
       // An order that carries the federal or child support notice, and an IRS levy, do not follow the benefit rule.
@@ -128,6 +130,7 @@ export const orderCommands = {
       await c.q.query("delete from hold where id = $1", [o.hold]);
       const d = await getDeposit(c, o.deposit), pay = Math.min(o.held, Math.max(0, d.balance));
       if (pay <= 0) throw new RuleError("The account has no money left.");
+      await guard(c, { what: "payee", name: o.source ?? "The court", amount: pay, kind: "levy-pay", customer: d.customer });
       const line = x.how === "check" ? GL.bankChecks : GL.transfersOut;
       const entry = await post(c, { kind: "levy-pay", memo: `${ORDER_WORDS[o.kind]} paid to ${o.source}, ${o.reference}`, customer: d.customer, forced: true }, [[d.id, pay], [line, -pay]]);
       if (x.how === "check") await writeBankCheck(c, { amount: pay, payee: o.source ?? "The court", entry, about: `order-${o.id}`, customer: d.customer, from: d.id });

@@ -54,6 +54,7 @@ test("money between two owners needs a second person above a small limit, money 
 });
 
 test("a late fee above the person's limit needs a second person", async () => {
+  await ok(b, "boss", "fee.back-alone", { amount: 100_000 }); // by default every fee taken off needs a second person; this test is about the limit of the person
   const l = await loan(b, bo, { amount: 1_000_000, lateFee: 5_000 }); await ok(b, "lender", "loan.fund", { loan: l, to: "cash" }); await until(b, "2026-11-25");
   assert.equal((await act(b, "lender", "loan.waive", { loan: l, amount: 2_501 })).status, "waiting");
   assert.equal((await act(b, "lender", "loan.waive", { loan: l, amount: 2_500 })).status, "done");

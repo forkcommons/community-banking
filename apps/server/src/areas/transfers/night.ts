@@ -2,7 +2,7 @@
 import { add, addBusinessDays, addDays, addMonths, GL, isCredit, payoff, prenoteCode, returnCode, writeAch } from "@cb/engine";
 import type { AchBatch, AchEntry, Cents, Day } from "@cb/engine";
 import { many, one } from "../../db.ts";
-import { DEPOSIT, getDeposit, mustHave, post } from "../../ledger.ts";
+import { available, DEPOSIT, getDeposit, mustHave, post } from "../../ledger.ts";
 import type { Ctx, DepositRow } from "../../ledger.ts";
 import { activeLoan } from "../../loans.ts";
 import { guard } from "../../registry.ts";
@@ -10,6 +10,7 @@ import { sha256 } from "../../secrets.ts";
 import { addTask, blockOn } from "../../shared.ts";
 import { payLoan } from "../../work.ts";
 import { closeDecisions } from "../products/money.ts";
+import { coverFromLine } from "../plans/lines.ts";
 import { attempt, makeTransfer, rule, senderOf, traceOf } from "./common.ts";
 
 type Item = { entry: AchEntry; company: string; companyId: string; secc: string; what: string };
@@ -87,8 +88,19 @@ async function runBatches(c: Ctx): Promise<void> {
   for (const b of batches) {
     const made = await attempt(c, async () => {
       const lines = await many<{ name: string; routing: string; account: string; code: number; amount: Cents }>(c.q, "select name, routing, account, code, amount from ach_line where batch = $1 order by n", [b.id]);
-      const d = await getDeposit(c, b.deposit);
-      if (b.way === "pay") { mustHave(d, b.total); for (const l of lines) await makeTransfer(c, { ...l, deposit: d.id, secc: b.secc, company: b.name, companyId: `9${String(b.company).padStart(9, "0")}`, source: "payroll", ref: b.id }); }
+      let d = await getDeposit(c, b.deposit);
+      if (b.way === "pay") {
+        let fromLine = available(d) < b.total ? await coverFromLine(c, d.id, b.total) : 0;
+        if (fromLine) d = await getDeposit(c, b.deposit);
+        mustHave(d, b.total);
+        for (const l of lines) {
+          const t = await makeTransfer(c, { ...l, deposit: d.id, secc: b.secc, company: b.name, companyId: `9${String(b.company).padStart(9, "0")}`, source: "payroll", ref: b.id });
+          // The line gave once for the whole file. Each transfer carries its share, so that a returned one pays it back.
+          const part = Math.min(fromLine, l.amount);
+          if (part) await c.q.query("update transfer set from_line = $2 where id = $1", [t.transfer, part]);
+          fromLine -= part;
+        }
+      }
       else for (const l of lines) {
         await guard(c, { what: "payee", name: l.name, amount: l.amount, kind: "transfer-pull", customer: d.customer, routing: l.routing, account: l.account });
         await c.q.query("insert into ach_pull (batch, deposit, name, routing, account, code, amount, made) values ($1,$2,$3,$4,$5,$6,$7,$8)", [b.id, d.id, l.name, l.routing, l.account, l.code, l.amount, c.day]);

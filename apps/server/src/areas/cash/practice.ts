@@ -184,8 +184,11 @@ export default {
           if (box) await k.act("demo-teller", "box.open", { box: box.id, visitor: "Practice renter", signature: true, keys: true, note: "Opened the box" });
         }
       }
-      // Cash orders: Monday's order arrives on a later day.
+      // Cash orders: Monday's order arrives on a later day. The city bank orders cash before its vault runs low.
       if (!city && weekday(day) === 1) await k.act("demo-operations", "cash.order", { branch: "BR-01", amount: 2_000_000, bags: [`BAG-${day}`], courier: "Practice Courier (pretend)", note: "Weekly cash order" });
+      if (city && (await acctBalance(k, "1000")) < 100_000_000 && !(await one(q, "select 1 from cash_order where status = 'shipped'"))) {
+        await k.act("demo-operations", "cash.order", { branch: "BR-01", amount: 200_000_000, bags: [`BAG-${day}`], courier: "Practice Courier (pretend)", note: "Cash for the city bank before the vault runs low" }, false);
+      }
       for (const o of await many<{ id: string; amount: Cents }>(q, "select id, amount from cash_order where status = 'shipped' and day < $1 order by id", [day])) {
         const short = d.next() < 0.1 ? 5000 : 0;
         const amount = o.amount - short;

@@ -123,7 +123,9 @@ create table bond (id text primary key, issuer text not null, what text not null
 
 create table transfer (
   id bigint generated always as identity primary key, deposit text not null references deposit, name text not null, routing text not null, account text not null, code int not null,
-  amount bigint not null check (amount > 0), status text not null default 'waiting' check (status in ('waiting','sent','settled','returned')), file bigint, effective date, trace text unique, why text
+  amount bigint not null check (amount > 0), status text not null default 'waiting' check (status in ('waiting','sent','settled','returned')), file bigint, effective date, trace text unique, why text,
+  -- What the overdraft line gave for this transfer. It goes back to the line if the transfer comes back.
+  from_line bigint not null default 0
 );
 create table ach_file (id bigint generated always as identity primary key, way text not null check (way in ('in','out','returns')), day date not null, hash text not null unique, content text not null, items int not null, debit bigint not null, credit bigint not null);
 create table ach_item (file bigint not null references ach_file, n int not null, trace text not null, code int not null, account text not null, name text not null, amount bigint not null, result text not null, entry bigint references entry, primary key (file, n));

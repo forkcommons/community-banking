@@ -60,6 +60,9 @@ create table check_stop (
   check_from int,
   check_to int,
   company text,
+  company_id text,
+  -- A stop on one payment that stopped its payment. It still stops the same payment when the company sends it again.
+  used boolean not null default false,
   amount bigint check (amount is null or amount > 0),
   reason text not null,
   day date not null,
