@@ -4,7 +4,8 @@ import { addDays, daysLate, nextDue, pastDue, RuleError } from "@cb/engine";
 import type { Cents, Day, LoanState, LoanTerms } from "@cb/engine";
 import { z } from "zod";
 import { def, id, text } from "../../define.ts";
-import { addLetter, addTask, finishTask } from "../../shared.ts";
+import { addTask, finishTask } from "../../shared.ts";
+import { langOf, write } from "../letters/core.ts";
 import { loadRules, many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
 import type { Ctx } from "../../ledger.ts";
@@ -81,12 +82,13 @@ export async function makeBureauFile(c: Ctx, day: Day, monthEnd = false): Promis
   // Negative information: the customer gets a written notice no later than 30 days after we report it (15 USC 1681s-2(a)(7)).
   for (const n of neg) {
     if (await one(c.q, "select 1 from collect_letter where loan = $1 and kind = 'credit-neg'", [n.loan])) continue;
-    const letter = await addLetter(c, { customer: n.customer, about: n.loan, kind: "credit-neg", title: `Late payment reported to a credit bureau for loan ${n.loan}`, body: [
+    const lang = await langOf(c.q, n.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
+    const letter = await write(c, { customer: n.customer, about: n.loan, kind: "credit-neg", title: T(`Late payment reported to a credit bureau for loan ${n.loan}`, `Pago atrasado reportado a una agencia de crédito por el préstamo ${n.loan}`), body: [
       `${c.bank.cfg.name}`,
-      `We reported to the credit bureaus that loan ${n.loan} is ${n.late} days late.`,
-      "Federal law (15 USC 1681s-2(a)(7)) lets us report late payment information. It also asks us to tell you in writing no later than 30 days after we do.",
-      "If you think this is wrong, call us. You can also send us a dispute, and we will look into it within 30 days.",
-    ] });
+      T(`We reported to the credit bureaus that loan ${n.loan} is ${n.late} days late.`, `Reportamos a las agencias de crédito que el préstamo ${n.loan} tiene ${n.late} días de atraso.`),
+      T("Federal law (15 USC 1681s-2(a)(7)) lets us report late payment information. It also asks us to tell you in writing no later than 30 days after we do.", "La ley federal (15 USC 1681s-2(a)(7)) nos permite reportar información de pagos atrasados. También nos pide avisarle por escrito a más tardar 30 días después de hacerlo."),
+      T("If you think this is wrong, call us. You can also send us a dispute, and we will look into it within 30 days.", "Si cree que esto es un error, llámenos. También puede enviarnos una disputa, y la revisaremos dentro de 30 días."),
+    ] }, lang);
     await c.q.query("insert into collect_letter (loan, kind, day, episode, letter) values ($1,'credit-neg',$2,$3,$4)", [n.loan, day, day, letter]);
   }
   return { file, items: rows.length };

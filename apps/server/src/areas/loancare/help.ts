@@ -6,7 +6,8 @@ import { addDays, addMonths, advance, apply, dayOfMonth, daysBetween, GL, intere
 import type { Cents, Day, LoanEvent, LoanTerms } from "@cb/engine";
 import { z } from "zod";
 import { def, id, LENDERS, money, rate as rateSchema, text } from "../../define.ts";
-import { addLetter, addTask } from "../../shared.ts";
+import { addTask } from "../../shared.ts";
+import { langOf, write } from "../letters/core.ts";
 import { many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
 import type { Ctx } from "../../ledger.ts";
@@ -20,6 +21,16 @@ import { loanEvents } from "./bills.ts";
 
 export interface TermChange { rate?: string; extendMonths?: number; skipPayments?: number; forgive?: Cents; note?: string }
 export interface TermResult { loan: string; newLoan: string; principal: Cents; forgiven: Cents; rate: string; firstDue: Day; count: number; monthly: Cents }
+
+/** The same changes in Spanish, for the letter. */
+const helpTextEs = (before: string, after: string, extend: number, skip: number, forgive: Cents): string => {
+  const parts: string[] = [];
+  if (Number(before) !== Number(after)) parts.push(`tasa de ${before}% a ${after}%`);
+  if (extend > 0) parts.push(`${extend} pagos mensuales más`);
+  if (skip > 0) parts.push(`${skip} pagos saltados añadidos al final`);
+  if (forgive > 0) parts.push(`${usd(forgive)} perdonados`);
+  return parts.join(", ");
+};
 
 const helpText = (before: string, after: string, extend: number, skip: number, forgive: Cents): string => {
   const parts: string[] = [];
@@ -97,15 +108,16 @@ export async function newTerms(c: Ctx, loan: string, change: TermChange): Promis
   await c.q.query("update promise set loan = $2, paid_start = case when status = 'open' then 0 else paid_start end where loan = $1", [l.id, newId]);
   const monthly = schedule(terms).payment;
   const what = helpText(s.rate, rate, extend, skip, forgive);
-  await addLetter(c, { customer: l.customer, about: newId, kind: "help", title: `New terms for loan ${l.id}, now loan ${newId}`, body: [
+  const lang = await langOf(c.q, l.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
+  await write(c, { customer: l.customer, about: newId, kind: "help", title: T(`New terms for loan ${l.id}, now loan ${newId}`, `Nuevas condiciones del préstamo ${l.id}, ahora préstamo ${newId}`), body: [
     `${c.bank.cfg.name}`,
-    `We changed the terms of loan ${l.id} for ${l.borrower}. The new loan is ${newId}. On ${c.day}, ${newId} paid off all of loan ${l.id}.`,
-    `Changes: ${what}.`,
-    `New balance: ${usd(terms.principal)}. New rate: ${Number(rate).toFixed(2)}% a year. First payment of ${usd(monthly)} is due on ${firstDue}. There are ${terms.count} monthly payments.`,
-    forgive > 0 ? `We forgave ${usd(forgive)} of what you owed.` : "No part of what you owed was forgiven.",
-    ...(wasStopped ? ["This loan was 90 days or more late, so we did not count its interest as income. The new loan keeps that mark until you catch up and we count interest again."] : []),
-    "If you have questions, call us or write to us.",
-  ] });
+    T(`We changed the terms of loan ${l.id} for ${l.borrower}. The new loan is ${newId}. On ${c.day}, ${newId} paid off all of loan ${l.id}.`, `Cambiamos las condiciones del préstamo ${l.id} de ${l.borrower}. El nuevo préstamo es ${newId}. El ${c.day}, ${newId} pagó todo el préstamo ${l.id}.`),
+    T(`Changes: ${what}.`, `Cambios: ${lang === "es" ? helpTextEs(s.rate, rate, extend, skip, forgive) : what}.`),
+    T(`New balance: ${usd(terms.principal)}. New rate: ${Number(rate).toFixed(2)}% a year. First payment of ${usd(monthly)} is due on ${firstDue}. There are ${terms.count} monthly payments.`, `Nuevo saldo: ${usd(terms.principal)}. Nueva tasa: ${Number(rate).toFixed(2)}% al año. El primer pago de ${usd(monthly)} vence el ${firstDue}. Hay ${terms.count} pagos mensuales.`),
+    forgive > 0 ? T(`We forgave ${usd(forgive)} of what you owed.`, `Le perdonamos ${usd(forgive)} de lo que debía.`) : T("No part of what you owed was forgiven.", "No se perdonó ninguna parte de lo que debía."),
+    ...(wasStopped ? [T("This loan was 90 days or more late, so we did not count its interest as income. The new loan keeps that mark until you catch up and we count interest again.", "Este préstamo tenía 90 días o más de atraso, así que no contamos su interés como ingreso. El nuevo préstamo mantiene esa marca hasta que se ponga al día y volvamos a contar el interés.")] : []),
+    T("If you have questions, call us or write to us.", "Si tiene preguntas, llámenos o escríbanos."),
+  ] }, lang);
   return { loan: l.id, newLoan: newId, principal: terms.principal, forgiven: forgive, rate, firstDue, count: terms.count, monthly };
 }
 
