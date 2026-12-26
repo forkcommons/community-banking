@@ -205,3 +205,163 @@ test("R7: each paper gets its keep-until day from the keep-time table by itself"
   await next();
   assert.equal(await count("document where about like 'check-paid-%' and keep_until is null"), 0);
 });
+
+// The second reading of the code (a local folder/reviews/restb.md). One test for each finding.
+const readyDay = async (permission: number): Promise<void> => {
+  for (let i = 0; i < 8; i++) {
+    const a = await one<{ ready_on: string | null }>(b.pool, "select ready_on from ach_auth where id = $1", [permission]);
+    if (a!.ready_on && a!.ready_on <= (await dayOf(b))) return;
+    await next();
+  }
+};
+const openPull = (who: string, amount: number): object => ({ customer: who, product: "checking", name: "Payer", routing: routing("99000099"), account: "888001", type: "checking", amount, consentWay: "paper", consent: "Signed form on file" });
+
+test("review 1: a permission for a first deposit is for one pull, and the limit counts all pulls of the person", async () => {
+  const uno = await customer(b, "Uno Pull");
+  const r = await ok<{ deposit: string; permission: number }>(b, "teller", "deposit.open-pull", openPull(uno, 40_000));
+  await readyDay(r.permission);
+  await ok(b, "teller", "pull.take", { permission: r.permission, amount: 40_000 });
+  for (let i = 0; i < 8; i++) await next();
+  assert.equal(await count("ach_pull where auth = $1", [r.permission]), 1, "the night did not take it a second time");
+  assert.equal(await bal(b, r.deposit), -40_000);
+  await refused(b, "teller", "pull.take", { permission: r.permission, amount: 100 }, /no such permission|stopped|one/);
+  const two = await customer(b, "Dos Pulls");
+  assert.equal((await act(b, "teller", "deposit.open-pull", openPull(two, 300_000))).status, "done");
+  assert.equal((await act(b, "teller", "deposit.open-pull", openPull(two, 300_000))).status, "waiting", "together above the limit");
+});
+
+test("review 2: a code is never stored, not even in a refused command", async () => {
+  await refused(b, "office", "code.changed", { kind: "door", name: "Side door", why: "now 4821" }, /Do not write the code/);
+  await refused(b, "office", "code.changed", { kind: "safe", name: "Vault", why: "12-34-56" }, /Do not write the code/);
+  await refused(b, "office", "code.changed", { kind: "alarm", name: "Panel 4 then 8 then 2", why: "New" }, /Do not write the code/);
+  await refused(b, "boss", "key.give", { kind: "code", name: "Safe 9 1.7", holder: "lender" }, /Do not write the code/);
+  assert.equal(await count("command where input::text ~ '4821|12-34-56|then 8|9 1[.]7'"), 0);
+});
+
+test("review 3: an identity paper is not deleted while the person still has a role, or came back", async () => {
+  const main = await customer(b, "Main Holder"), joint = await customer(b, "Joint Holder"), back = await customer(b, "Came Back"), acct = await open(b, main, "checking", 10_000);
+  await ok(b, "teller", "deposit.owner", { deposit: acct, customer: joint, role: "joint" });
+  const data = Buffer.from("made-up identity paper").toString("base64");
+  const paper = async (who: string): Promise<number> => (await ok<{ paper: number }>(b, "teller", "paper.add", { customer: who, name: "ID", type: "text/plain", data })).paper;
+  const p1 = await paper(joint), old = await open(b, back, "checking", 10_000), p2 = await paper(back);
+  await ok(b, "teller", "deposit.close", { deposit: old });
+  await next();
+  await open(b, back, "checking", 10_000);
+  await next();
+  const row = (id: number): Promise<{ keep_until: string | null; name: string } | undefined> => one(b.pool, "select keep_until, name from document where id = $1", [id]);
+  assert.equal((await row(p1))!.keep_until, null, "a joint owner is still a customer");
+  assert.equal((await row(p2))!.keep_until, null, "a person who came back");
+  // Even with a day in the past, typed or left over, the purge leaves them.
+  await b.pool.query("update document set keep_until = '2026-01-01' where id = any($1::bigint[])", [[p1, p2]]);
+  await ok(b, "boss", "records.purge", {});
+  assert.equal((await row(p1))!.name, "ID"); assert.equal((await row(p2))!.name, "ID");
+});
+
+test("review 4 and 5: undo keeps the military cap, and after new terms the first loan's date counts", async () => {
+  const una = await customer(b, "Una Undo", "person", { taxId: taxWith(true, 900400000) }), acct = await open(b, una, "checking", 500_000);
+  const l = await personalLoan(una);
+  await approveAndPay(l, acct);
+  const start = await dayOf(b);
+  await next(); await next();
+  await ok(b, "lender", "loan.service-rate", { loan: l, from: addDays(start, 1) });
+  const ev = (await one<{ n: number }>(b.pool, "select n from loan_event where loan = $1 and type = 'rate'", [l]))!.n;
+  await ok(b, "lender", "loan.undo", { loan: l, n: ev, why: "Entered by mistake" });
+  const rate = async (id: string): Promise<number> => Number((await one<{ r: string }>(b.pool, "select state->>'rate' r from loan where id = $1", [id]))!.r);
+  assert.equal(await rate(l), 6);
+  // A second person with service that is recorded only after the terms changed.
+  const vic = await customer(b, "Vic Later", "person", { taxId: taxWith(true, 900500000) }), acct2 = await open(b, vic, "checking", 500_000);
+  const l2 = await personalLoan(vic);
+  await approveAndPay(l2, acct2);
+  const start2 = await dayOf(b);
+  for (let i = 0; i < 20; i++) await next();
+  await ok(b, "lender", "help.terms", { loan: l2, skipPayments: 1 });
+  const fresh = (await one<{ new_loan: string }>(b.pool, "select new_loan from loan_help where old_loan = $1", [l2]))!.new_loan;
+  const given = await ok<{ givenBack: number }>(b, "lender", "loan.service-rate", { loan: fresh, from: addDays(start2, 1) });
+  assert.equal(await rate(fresh), 6);
+  assert.ok(given.givenBack > 0, "the interest above 6% on the first loan comes back");
+});
+
+test("review 6: papers, the pull permission, the floating rate and the guarantee follow new terms", async () => {
+  const flo = await customer(b, "Flo Float", "person", { taxId: taxWith(false, 900600000) }), acct = await open(b, flo, "checking", 100_000);
+  const index = (await ok<{ index: string }>(b, "lender", "index.add", { name: "Test rate", source: "Made up" })).index;
+  await ok(b, "office", "index.value", { index, day: "2026-10-01", value: "8" });
+  const l = await personalLoan(flo);
+  await ok(b, "lender", "loan.float", { loan: l, index, margin: "4", firstChange: addDays(await dayOf(b), 200), every: 12 });
+  const g = await personalLoan(flo, { amount: 1_000_000 });
+  await ok(b, "lender", "loan.guarantee", { loan: g, program: "sba", percent: "50", number: "1234567890", firstFee: 0, yearly: "0.55" });
+  await approveAndPay(l, acct); await approveAndPay(g, acct);
+  await ok(b, "lender", "paper.need", { loan: l, kind: "financial", name: "Yearly numbers" });
+  const perm = (await ok<{ permission: number }>(b, "teller", "pull.add", { deposit: acct, name: "Flo", routing: routing("99000099"), account: "999001", type: "checking", purpose: "loan", loan: l, dayLimit: 50_000, consentWay: "paper", consent: "Signed form" })).permission;
+  await ok(b, "lender", "help.terms", { loan: l, rate: "10", skipPayments: 1 });
+  await ok(b, "lender", "help.terms", { loan: g, rate: "9" });
+  const to = async (old: string): Promise<string> => (await one<{ new_loan: string }>(b.pool, "select new_loan from loan_help where old_loan = $1", [old]))!.new_loan;
+  const nl = await to(l), ng = await to(g);
+  assert.equal(await count("loan_paper where loan = $1", [nl]), 1);
+  assert.deepEqual(await one(b.pool, "select loan, day_limit from ach_auth where id = $1", [perm]), { loan: nl, day_limit: 50_000 });
+  const f = (await one<{ margin: string; start_rate: string }>(b.pool, "select margin, start_rate from loan_float where loan = $1", [nl]))!;
+  assert.equal(Number(f.start_rate), 10); assert.equal(Number(f.margin), 2, "the next change does not take the lower rate back");
+  assert.equal(await count("gov_loan where loan = $1", [ng]), 0, "not moved without the agency");
+  assert.equal(await count("task where about = $1 and done is null", [`${ng}-guarantee`]), 1);
+  await ok(b, "lender", "loan.guarantee", { loan: ng, program: "sba", percent: "50", number: "1234567890", firstFee: 0, yearly: "0.55" });
+  assert.equal(await count("task where about = $1 and done is null", [`${ng}-guarantee`]), 0);
+});
+
+test("review 7: opening with a pull needs no drawer", async () => {
+  b.cfg.drawers = true;
+  try { await ok(b, "teller", "deposit.open-pull", openPull(await customer(b, "No Drawer"), 10_000)); } finally { b.cfg.drawers = false; }
+});
+
+test("review 8: the list of check files shows only the last four digits, and opening one is logged", async () => {
+  const files = (await get("office", "checks-files")).json().files;
+  assert.ok(files.length >= 1);
+  assert.ok(!JSON.stringify(files).includes("|12345|"), "no full account number");
+  assert.match(files.at(-1).content, /\|\.\.\.2345\|/);
+  const before_ = await count("log where what = 'took a check picture file'");
+  assert.match((await get("office", `checks-files/${files.at(-1).id}`)).body, /\|12345\|/);
+  assert.equal(await count("log where what = 'took a check picture file'"), before_ + 1);
+});
+
+test("review 9: taking off a late fee needs a second person above the same amount", async () => {
+  await ok(b, "boss", "fee.back-alone", { amount: 0 });
+  const wes = await customer(b, "Wes Waive"), acct = await open(b, wes, "checking", 100);
+  const l = await personalLoan(wes);
+  await approveAndPay(l, acct);
+  const R = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: wes, kind: "business", purpose: "Stock", limit: 500_000, rate: "7", months: 24 })).line;
+  await ok(b, "boss", "line.decide", { line: R, yes: true });
+  await ok(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct });
+  await ok(b, "teller", "cash.out", { deposit: acct, amount: Math.abs(await bal(b, acct)) });
+  for (let i = 0; i < 80; i++) await next();
+  const fees = async (table: string, id: string): Promise<number> => Number((await one<{ f: string }>(b.pool, `select state->>'fees' f from ${table} where id = $1`, [id]))!.f);
+  assert.ok(await fees("loan", l) > 0 && await fees("credit_line", R) > 0, "both have a late fee");
+  assert.equal((await act(b, "boss", "loan.waive", { loan: l, amount: 500 })).status, "waiting");
+  assert.equal((await act(b, "boss", "line.waive", { line: R, amount: 500 })).status, "waiting");
+});
+
+test("review 10: a credit line gets the military cap, and a complaint is linked to its note", async () => {
+  const lee = await customer(b, "Lee Line", "person", { taxId: taxWith(true, 900700000) });
+  const index = (await ok<{ index: string }>(b, "lender", "index.add", { name: "Line rate", source: "Made up" })).index;
+  await ok(b, "office", "index.value", { index, day: "2026-10-01", value: "9" });
+  const line = async (more: object): Promise<string> => { const R = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: lee, kind: "business", purpose: "Stock", limit: 200_000, months: 24, ...more })).line; await ok(b, "boss", "line.decide", { line: R, yes: true }); return R; };
+  const fixed = await line({ rate: "12" }), moving = await line({ index, margin: "3" }), start = await dayOf(b);
+  await next();
+  await ok(b, "lender", "loan.service-rate", { loan: fixed, from: addDays(start, 1) });
+  await ok(b, "lender", "loan.service-rate", { loan: moving, from: addDays(start, 1) });
+  await refused(b, "lender", "line.rate", { line: fixed, rate: "8" }, /military service/);
+  const month = (await dayOf(b)).slice(0, 7);
+  while ((await dayOf(b)).slice(0, 7) === month) await next();
+  await next();
+  const rates = await many<{ r: string }>(b.pool, "select state->>'rate' r from credit_line where id = any($1)", [[fixed, moving]]);
+  assert.deepEqual(rates.map((x) => Number(x.r)), [6, 6]);
+  // Q1: a note written one day and logged the next counts once; two complaints on one day count twice.
+  const day = await dayOf(b), m = day.slice(0, 7), base = (await packetNumbers(b.pool, b, day, m))["complaints"] as number;
+  const quin = await customer(b, "Quin Two");
+  await ok(b, "teller", "note.add", { customer: quin, kind: "complaint", text: "Slow service." });
+  await ok(b, "teller", "note.add", { customer: quin, kind: "complaint", text: "A wrong fee." });
+  await ok(b, "teller", "complaint.add", { customer: quin, how: "person", about: "fee", what: "A wrong fee." });
+  assert.equal((await packetNumbers(b.pool, b, day, m))["complaints"], base + 2);
+  const note = (await one<{ id: number }>(b.pool, "select id from cust_note where customer = $1 order by id limit 1", [quin]))!.id;
+  await next();
+  await ok(b, "teller", "complaint.add", { customer: quin, how: "person", about: "other", what: "Slow service, written down late.", note });
+  const day2 = await dayOf(b);
+  assert.equal((await packetNumbers(b.pool, b, day2, m))["complaints"], base + 2);
+});
