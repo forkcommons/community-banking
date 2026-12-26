@@ -5,5 +5,6 @@ import lending from "./lending.ts";
 import office from "./office.ts";
 import shared from "./shared.ts";
 import transfers from "./transfers.ts";
+import loancare from "./loancare/index.ts";
 
-register(shared, accounts, lending, transfers, office);
+register(shared, accounts, lending, transfers, office, loancare);

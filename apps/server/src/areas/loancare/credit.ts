@@ -1,0 +1,155 @@
+// I11: the monthly file to the credit bureaus in a simple pretend form, corrections, and disputes.
+// Metro 2 is a paid standard, so this file only borrows public field names. It is not Metro 2.
+import { addDays, daysLate, nextDue, pastDue, RuleError } from "@cb/engine";
+import type { Cents, Day, LoanState, LoanTerms } from "@cb/engine";
+import { z } from "zod";
+import { def, id, text } from "../../define.ts";
+import { addLetter, addTask, finishTask } from "../../shared.ts";
+import { loadRules, many, one } from "../../db.ts";
+import type { Bank, Q } from "../../db.ts";
+import type { Ctx } from "../../ledger.ts";
+import { LOAN } from "../../loans.ts";
+import type { LoanRow } from "../../loans.ts";
+import { sha256 } from "../../secrets.ts";
+import { homeLoan, ruleNum } from "./common.ts";
+
+/** Field names that public CFPB and CDIA descriptions of Metro 2 show. */
+export const BUREAU_FIELDS = ["Account Status", "Payment Rating", "Current Balance", "Amount Past Due", "High Credit", "Scheduled Monthly Payment Amount", "Date Opened", "Date of First Delinquency", "Terms Duration"] as const;
+export type BureauField = (typeof BUREAU_FIELDS)[number];
+
+export const HEAD = ["Identification Number", "Consumer Account Number", "Portfolio Type", "Account Status", "Payment Rating", "Current Balance", "Amount Past Due", "High Credit", "Scheduled Monthly Payment Amount", "Date Opened", "Date of First Delinquency", "Date of Last Payment", "Terms Duration", "Terms Frequency", "Consumer Name", "Consumer Address"];
+export const PRETEND_NOTE = "PRETEND FORM. This is not the Metro 2 file format (Metro 2 is a paid standard). The field names come from public CFPB and CDIA descriptions of Metro 2. Pipe-separated rows. Money in dollars with two decimals. All data is made up.";
+
+/** A pretend credit bureau. It sends nothing over the internet. */
+export interface BureauLink { name: string; send(content: string, day: Day): Promise<{ ack: string }> }
+export const pretendBureau: BureauLink = {
+  name: "Pretend Credit Bureau (no real connection)",
+  send: async (content, day) => ({ ack: `PRETEND-${day.replaceAll("-", "")}-${sha256(content).slice(0, 10)}` }),
+};
+
+const dollars = (c: Cents): string => (c / 100).toFixed(2);
+const statusFor = (l: { status: string; state: LoanState }): { status: string; rating: string } => {
+  if (l.status === "paid") return { status: "13", rating: "" };
+  if (l.status === "lost") return { status: "97", rating: "L" };
+  const d = daysLate(l.state);
+  if (d === 0) return { status: "11", rating: "0" };
+  if (d <= 29) return { status: "11", rating: "1" };
+  if (d <= 59) return { status: "71", rating: "2" };
+  if (d <= 89) return { status: "78", rating: "3" };
+  if (d <= 119) return { status: "80", rating: "4" };
+  if (d <= 149) return { status: "83", rating: "5" };
+  return { status: "84", rating: "6" };
+};
+
+interface ReportLoan { id: string; customer: string; name: string; address: string | null; purpose: string; terms: LoanTerms; state: LoanState & { owed: LoanState["owed"] }; status: string; last_pay: Day | null }
+
+/** Builds the monthly file from our own loan records. */
+export async function makeBureauFile(c: Ctx, day: Day): Promise<{ file: number; items: number }> {
+  const month = day.slice(0, 7);
+  if (await one(c.q, "select 1 from bureau_file where month = $1", [month])) throw new RuleError(`A credit report file for ${month} was made already.`);
+  const loans = await many<ReportLoan>(c.q, `select l.id, l.customer, c.name, c.address, l.purpose, l.terms, l.status,
+      l.state || jsonb_build_object('owed', l.owed) state,
+      (select max(e.day) from loan_event e where e.loan = l.id and e.type = 'pay' and not exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n)) last_pay
+    from loan l join customer c on c.id = l.customer where l.state is not null and l.status in ('active','paid','lost') order by l.id`);
+  const fixes = await many<{ id: number; loan: string; field: string; new_value: string }>(c.q, "select id, loan, field, new_value from bureau_fix where file is null order by id");
+  const override = new Map<string, string>();
+  for (const f of fixes) override.set(`${f.loan}|${f.field}`, f.new_value);
+  const rows: string[] = [];
+  const neg: { loan: string; customer: string; name: string; late: number }[] = [];
+  for (const l of loans) {
+    const s = l.state, st = statusFor({ status: l.status, state: s }), n = l.status === "active" ? daysLate(s) : 0;
+    const firstDel = l.status === "active" && n > 0 ? s.owed.find((o) => o.amount > o.paid)?.due ?? "" : "";
+    const next = nextDue(s);
+    const values: Record<BureauField, string> = {
+      "Account Status": st.status, "Payment Rating": st.rating, "Current Balance": dollars(l.status === "paid" || l.status === "lost" ? 0 : s.principal),
+      "Amount Past Due": dollars(l.status === "active" ? pastDue(s) : 0), "High Credit": dollars(l.terms.principal),
+      "Scheduled Monthly Payment Amount": dollars(next ? next.amount - next.paid : 0), "Date Opened": l.terms.start,
+      "Date of First Delinquency": firstDel, "Terms Duration": String(l.terms.count),
+    };
+    for (const f of BUREAU_FIELDS) { const v = override.get(`${l.id}|${f}`); if (v !== undefined) values[f] = v; }
+    const row = [c.bank.cfg.routing, l.id, homeLoan(l.purpose) ? "M" : "I", values["Account Status"], values["Payment Rating"], values["Current Balance"], values["Amount Past Due"], values["High Credit"], values["Scheduled Monthly Payment Amount"], values["Date Opened"], values["Date of First Delinquency"], l.last_pay ?? "", values["Terms Duration"], "Monthly", l.name, l.address ?? ""];
+    rows.push(row.map((x) => String(x).replaceAll("|", "/").replaceAll("\n", " ")).join("|"));
+    if (l.status === "active" && n >= 30) neg.push({ loan: l.id, customer: l.customer, name: l.name, late: n });
+  }
+  const content = [`# ${PRETEND_NOTE}`, `# Bank: ${c.bank.cfg.name}`, HEAD.join("|"), ...rows, `# End of file. ${rows.length} accounts. Made on ${day}.`].join("\n") + "\n";
+  const file = (await one<{ id: number }>(c.q, "insert into bureau_file (day, month, content, items) values ($1,$2,$3,$4) returning id", [day, month, content, rows.length]))!.id;
+  if (fixes.length) await c.q.query("update bureau_fix set file = $1 where id = any($2::bigint[])", [file, fixes.map((f) => f.id)]);
+  // Negative information: the customer gets a written notice no later than 30 days after we report it (15 USC 1681s-2(a)(7)).
+  for (const n of neg) {
+    if (await one(c.q, "select 1 from collect_letter where loan = $1 and kind = 'credit-neg'", [n.loan])) continue;
+    const letter = await addLetter(c, { customer: n.customer, about: n.loan, kind: "credit-neg", title: `Late payment reported to a credit bureau for loan ${n.loan}`, body: [
+      `${c.bank.cfg.name}`,
+      `We reported to the credit bureaus that loan ${n.loan} is ${n.late} days late.`,
+      "Federal law (15 USC 1681s-2(a)(7)) lets us report late payment information. It also asks us to tell you in writing no later than 30 days after we do.",
+      "If you think this is wrong, call us. You can also send us a dispute, and we will look into it within 30 days.",
+    ] });
+    await c.q.query("insert into collect_letter (loan, kind, day, letter) values ($1,'credit-neg',$2,$3) on conflict do nothing", [n.loan, day, letter]);
+  }
+  return { file, items: rows.length };
+}
+
+export async function bureauNight(c: Ctx, monthEnd: boolean): Promise<{ bureauFiles: number }> {
+  if (!monthEnd) return { bureauFiles: 0 };
+  const month = c.day.slice(0, 7);
+  if (await one(c.q, "select 1 from bureau_file where month = $1", [month])) return { bureauFiles: 0 };
+  await makeBureauFile(c, c.day);
+  return { bureauFiles: 1 };
+}
+
+export const bureauLists = async (q: Q): Promise<{ files: { id: number; day: Day; month: string; items: number; status: string; ack: string | null; sent: Day | null }[]; fixes: { id: number; loan: string; day: Day; field: string; new_value: string; why: string; file: number | null }[]; disputes: { id: number; loan: string; borrower: string; day: Day; what: string; due: Day; status: string; result: string | null; closed: Day | null }[] }> => ({
+  files: await many(q, "select id, day, month, items, status, ack, sent from bureau_file order by id desc limit 36"),
+  fixes: await many(q, "select id, loan, day, field, new_value, why, file from bureau_fix order by id desc limit 50"),
+  disputes: await many(q, "select d.id, d.loan, c.name borrower, d.day, d.what, d.due, d.status, d.result, d.closed from bureau_dispute d join loan l on l.id = d.loan join customer c on c.id = l.customer order by d.status, d.due desc limit 50"),
+});
+
+export const bureauCommands = {
+  "bureau.make": def({
+    title: "Make this month's credit report file", who: ["operations", "manager"], input: z.strictObject({}),
+    run: async (c) => makeBureauFile(c, c.day),
+  }),
+  "bureau.send": def({
+    title: "Send a credit report file to the pretend bureau", who: ["operations", "manager"],
+    input: z.strictObject({ file: z.number().int().positive() }),
+    run: async (c, x) => {
+      const f = await one<{ id: number; content: string; status: string }>(c.q, "select id, content, status from bureau_file where id = $1 for update", [x.file]);
+      if (!f) throw new RuleError("There is no such credit report file.");
+      if (f.status === "sent") throw new RuleError("That file went out already.");
+      const ack = await pretendBureau.send(f.content, c.day);
+      await c.q.query("update bureau_file set status = 'sent', ack = $2, sent = $3 where id = $1", [f.id, ack.ack, c.day]);
+      return { file: f.id, ack: ack.ack };
+    },
+  }),
+  "bureau.correct": def({
+    title: "Correct a field in the next credit report file", who: ["operations", "manager", "lender"],
+    input: z.strictObject({ loan: id, field: z.enum(BUREAU_FIELDS), value: text, why: text }),
+    run: async (c, x) => {
+      if (!(await one(c.q, "select 1 from loan where id = $1", [x.loan]))) throw new RuleError(`There is no loan ${x.loan}.`);
+      const row = await one<{ id: number }>(c.q, "insert into bureau_fix (loan, day, field, old_value, new_value, why, by) values ($1,$2,$3,null,$4,$5,$6) returning id", [x.loan, c.day, x.field, x.value, x.why, c.staff]);
+      return { fix: row!.id };
+    },
+  }),
+  "bureau.dispute": def({
+    title: "Record a credit report dispute", who: ["teller", "lender", "manager", "operations", "compliance"],
+    input: z.strictObject({ loan: id, what: text }),
+    run: async (c, x) => {
+      if (!(await one(c.q, "select 1 from loan where id = $1", [x.loan]))) throw new RuleError(`There is no loan ${x.loan}.`);
+      const rules = await loadRules(c.q, c.bank.cfg.kind), days = ruleNum(rules, "dispute-days", c.bank.cfg.kind, c.day, 30);
+      const due = addDays(c.day, days);
+      const row = await one<{ id: number }>(c.q, "insert into bureau_dispute (loan, day, what, due, by) values ($1,$2,$3,$4,$5) returning id", [x.loan, c.day, x.what, due, c.staff]);
+      await addTask(c, { area: "bureau", text: `Answer credit report dispute for loan ${x.loan}, due ${due} (15 USC 1681s-2)`, due, who: "lender", page: "grades", about: x.loan });
+      return { dispute: row!.id, due };
+    },
+  }),
+  "bureau.resolve": def({
+    title: "Finish a credit report dispute", who: ["operations", "manager", "lender"],
+    input: z.strictObject({ dispute: z.number().int().positive(), result: text }),
+    run: async (c, x) => {
+      const d = await one<{ id: number; loan: string; status: string }>(c.q, "select id, loan, status from bureau_dispute where id = $1 for update", [x.dispute]);
+      if (!d) throw new RuleError("There is no such dispute.");
+      if (d.status === "resolved") throw new RuleError("That dispute is closed already.");
+      await c.q.query("update bureau_dispute set status = 'resolved', result = $2, closed = $3 where id = $1", [d.id, x.result, c.day]);
+      await finishTask(c, "bureau", d.loan);
+      return { dispute: d.id };
+    },
+  }),
+};
