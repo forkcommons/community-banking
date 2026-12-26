@@ -184,7 +184,7 @@ test("E3: the daily file pays, holds for a decision, returns for stop/block/stal
   assert.equal(cb.fee, 1_500);
   await ok(b, "teller", "match.file", { deposit: ken.id, items: [{ number: "1700", amount: 100_000, payee: "Alder Bakery" }] });
   const seller = await makeAcct("Bank Check Seller", 100_000);
-  const bankNo = hasCash ? (await ok<{ check: string }>(b, "teller", "bankcheck.sell", { amount: 25_000, from: seller.id, payee: "Cashier check", buyerName: "Bank Check Buyer" })).check : "900";
+  const bankNo = hasCash ? (await ok<{ check: string }>(b, "teller", "bankcheck.sell", { amount: 25_000, from: seller.id, payee: "Cashier check", buyer: seller.c })).check : "900";
   const lines = [
     `101|${grace.no}|100000|Alder Bakery|${day}`,
     `150|${grace.no}|15000|Alder Bakery|${day}`,
@@ -601,6 +601,8 @@ test("Fix 14: tasks finish when the debt is paid or an unclear item is cleared, 
   await ok(b, "office", "check.file", { content: `CHECKFILE 1 ${today}\n451|7999999999|30000|Mystery|${today}\n` });
   const u1 = await one<{ id: number }>(b.pool, "select id from on_us where check_no = '451'"), x1 = await one<{ id: string }>(b.pool, "select id from unclear where about = $1", [`on_us-${u1!.id}`]);
   assert.ok(await one(b.pool, "select 1 from task where about = $1 and done is null", [`on_us-${u1!.id}`]));
+  await assert.rejects(withCtx((c) => clearItem(c, x1!.id, deb.id, "Found the account")), /Not enough money/);
+  await ok(b, "teller", "cash.in", { deposit: deb.id, amount: 30_000 });
   await withCtx((c) => clearItem(c, x1!.id, deb.id, "Found the account"));
   assert.ok((await one<{ done: string | null }>(b.pool, "select done from task where about = $1", [`on_us-${u1!.id}`]))!.done, "clearing the unclear item finishes its task");
   // An open unclear task past its due day is not counted as a returned check for collection.
@@ -631,7 +633,7 @@ test("Fix 15: a returned check on a closed account leaves a debt that can be pai
 test("Fix 16/17: a bank check from the file is paid once; a repeated line goes back as the same check twice", async () => {
   const day = await dayOf(b);
   const seller = await makeAcct("Bank Check Seller 2", 200_000);
-  const bankNo = hasCash ? (await ok<{ check: string }>(b, "teller", "bankcheck.sell", { amount: 25_000, from: seller.id, payee: "Cashier check", buyerName: "Bank Check Buyer" })).check : "777001";
+  const bankNo = hasCash ? (await ok<{ check: string }>(b, "teller", "bankcheck.sell", { amount: 25_000, from: seller.id, payee: "Cashier check", buyer: seller.c })).check : "777001";
   const beforeFed = await bal(b, GL.fed), beforeBankChecks = await bal(b, GL.bankChecks);
   await ok(b, "office", "check.file", { content: `CHECKFILE 1 ${day}\n${bankNo}|BANK|25000|Cashier check|${day}|bank\n${bankNo}|BANK|25000|Cashier check|${day}|bank\n` });
   const rows = await many<{ state: string; reason: string | null }>(b.pool, "select state, reason from on_us where check_no = $1 order by id", [bankNo]);

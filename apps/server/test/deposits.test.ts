@@ -65,7 +65,7 @@ test("transfer files: in, out, sent back, and never twice", async () => {
   const file = writeAch({ to: b.cfg.routing, from: FROM, toName: "T", fromName: "F", day: "2026-12-01", modifier: "A", batches: [{ company: "Bakery", companyId: "1", kind: "PPD", what: "PAYROLL", effective: "2026-12-01", odfi: FROM.slice(0, 8), entries: [
     { code: 22, routing: b.cfg.routing, account: await number(chk), amount: 5_000, id: "1", name: "ANN", trace: FROM.slice(0, 8) + "0000001" }, { code: 22, routing: b.cfg.routing, account: "123", amount: 9_000, id: "2", name: "NO ONE", trace: FROM.slice(0, 8) + "0000002" },
     { code: 27, routing: b.cfg.routing, account: await number(sav), amount: 99_000_000, id: "3", name: "ANN", trace: FROM.slice(0, 8) + "0000003" }] }] });
-  assert.deepEqual(await ok(b, "boss", "ach.receive", { content: file }), { file: 1, posted: 1, sentBack: 2 });
+  assert.deepEqual(await ok(b, "boss", "ach.receive", { content: file }), { file: 1, posted: 1, sentBack: 1, waiting: 1 });
   await refused(b, "boss", "ach.receive", { content: file }, /before/); await refused(b, "boss", "ach.receive", { content: file.replaceAll("\n", "\r\n") }, /before/);
   assert.equal(await bal(b, chk), start - 5_000);
   await ok(b, "teller", "transfer.send", { deposit: chk, amount: 30_000, ...far });
