@@ -6,6 +6,8 @@ import { createDatabase, one, tx } from "./db.ts";
 import { post } from "./ledger.ts";
 import type { Ctx } from "./ledger.ts";
 import { getLoan, moveLoan } from "./loans.ts";
+import "./areas/index.ts";
+import { AREAS } from "./registry.ts";
 
 export interface Product { id: string; name: string; type: "checking" | "savings" | "certificate"; months?: number; penaltyDays?: number; min?: Cents; rate: string }
 export async function newBank(id: string, cfg: Config, day: Day, products: Product[], start: { capital: Cents; kept: Cents; vault?: Cents }, replace = false): Promise<Bank> {
@@ -18,6 +20,7 @@ export async function newBank(id: string, cfg: Config, day: Day, products: Produ
     for (const r of RULES) if (r.kinds.includes(cfg.kind)) await q.query("insert into rule values ($1,$2,$3,$4,$5,$6,$7,$8,$9)", [r.id, r.from, r.to, r.value, r.name, r.plain, r.unit, r.cite, r.url]);
     for (const p of products) { await q.query("insert into product (id, name, type, months, penalty_days, min_balance) values ($1,$2,$3,$4,$5,$6)", [p.id, p.name, p.type, p.months ?? null, p.penaltyDays ?? 0, p.min ?? 0]); await q.query("insert into product_rate values ($1, '2026-01-01', $2)", [p.id, p.rate]); }
     await post({ q, bank, day, staff: "system", command: null }, { kind: "start", memo: "Owners' money on the first day" }, [["1000", vault], ["1005", start.capital + start.kept - vault], ["3000", -start.capital], ["3100", -start.kept]]);
+    for (const a of AREAS) await a.seed?.(q);
   });
   return bank;
 }

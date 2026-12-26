@@ -33,5 +33,6 @@ export async function clearItem(c: Ctx, id: string, to: string, memo: string): P
   const v = x.side === "in" ? x.amount : -x.amount;
   const entry = await post(c, { kind: "unclear", memo }, [[id, v], [to, -v]]);
   await c.q.query("update unclear set cleared = $2, cleared_entry = $3 where id = $1", [id, c.day, entry]);
+  if (x.about) await c.q.query("update task set done = $2, done_by = $3 where about = $1 and done is null", [x.about, c.day, c.staff === "system" ? null : c.staff]);
   return entry;
 }
