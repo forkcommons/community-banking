@@ -340,6 +340,11 @@ test("one teller cannot pass the daily limit by splitting wires, instant payment
   await ok(b, "lender", "wire.callback", { wire: w.wire, calledBy: "Dana Fix", number: "303-555-0201" });
   const wSend = await act(b, "teller", "wire.send", { wire: w.wire });
   assert.equal(wSend.status, "waiting", "a wire after bill pay and instant payments waits"); assert.match(wSend.why ?? "", /second person/);
+  // A repeat payment for today counts in the same daily total, and one above the limit needs a second person.
+  const planToday = await act(b, "teller", "plan.add", { deposit: a1, payee: fresh.payee, amount: 10_000, way: "transfer", first: day });
+  assert.equal(planToday.status, "waiting", "a repeat payment for today counts in the same daily total"); assert.match(planToday.why ?? "", /second person/);
+  const planBig = await act(b, "teller", "plan.add", { deposit: a1, payee: fresh.payee, amount: 600_000, way: "transfer", first: "2026-12-28" });
+  assert.equal(planBig.status, "waiting", "a repeat payment above the teller limit needs a second person"); assert.match(planBig.why ?? "", /second person/);
   // Two wires of $3,000 each by one teller would pass $5,000 together; the second waits.
   const c2 = await oldCustomer("Eli Fix", "303-555-0202"), a2 = await open(b, c2, "checking", 20_000_000);
   for (const n of [1, 2]) {
