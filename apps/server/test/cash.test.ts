@@ -659,7 +659,7 @@ test("actions that move no paper money do not ask for a drawer; a cash loan paym
   await closeT1();
 });
 
-test("an approved waiting visit keeps the real ID number", { skip: "Needs command.secret from area-lock; enable after that merge" }, async () => {
+test("an approved waiting visit keeps the real ID number", async () => {
   await openT1();
   const ivy = await customer(b, "Ivy", "person", { address: "5 Main St", born: "1982-02-03" });
   const ivyAcct = await open(b, ivy, "checking", 700_000);

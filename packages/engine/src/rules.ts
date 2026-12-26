@@ -133,6 +133,8 @@ export const RULES: readonly Rule[] = [
   r("req314-days", ALL, "Government name request answer time", "Answer a government name request within this many calendar days after it is posted.", "calendar-days", "14", "31 CFR 1010.520; FinCEN 314(a) fact sheet", "https://www.fincen.gov/system/files/shared/314afactsheet.pdf"),
   r("req314-accounts", ALL, "Government name request account search", "Search accounts kept during this many months before the request.", "months", "12", "31 CFR 1010.520(b)(3)(i)", cfr31("1010.520")),
   r("req314-transactions", ALL, "Government name request transaction search", "Search transactions during this many months before the request.", "months", "6", "31 CFR 1010.520(b)(3)(i)", cfr31("1010.520")),
+  r("wire-record", ALL, "Wire records", "Keep a record of each wire of this amount or more, with the sender, the receiver and the bank.", "cents", "300000", "31 CFR 1020.410(a)", "https://www.ecfr.gov/current/title-31/section-1020.410"),
+  r("wire-keep", ALL, "How long to keep wire records", "Keep each wire record for this many years.", "years", "5", "31 CFR 1010.430(d)", "https://www.ecfr.gov/current/title-31/section-1010.430"),
 ];
 export const ruleOn = (rules: readonly Rule[], id: string, kind: Kind, day: Day): Rule | undefined =>
   rules.filter((x) => x.id === id && x.kinds.includes(kind) && x.from <= day && (x.to === null || day <= x.to)).sort((a, b) => (a.from < b.from ? 1 : -1))[0];

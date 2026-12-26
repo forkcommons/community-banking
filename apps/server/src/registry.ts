@@ -66,6 +66,8 @@ export interface Area {
   night?: (c: Ctx, n: Night) => Promise<Record<string, number> | void>;
   /** Tests that the area's own lists agree with the books. An empty list means that all is well. */
   proof?: (q: Q) => Promise<string[]>;
+  /** Details that the second person sees before saying yes, such as who and how much. */
+  approval?: (q: Q, type: string, input: Record<string, unknown>) => Promise<string | null>;
   /** The money to set aside for bad loans at month end, if this area has a method that the bank chose. Null means use the simple percent. */
   reserve?: (c: Ctx) => Promise<Cents | null>;
   /** Things that wait for a person, for the first page. `page` is the page to open. */
