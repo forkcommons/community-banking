@@ -106,7 +106,10 @@ export async function decide(bank: Bank, staff: { id: string; role: Role }, key:
       await q.query("update command set decided_by = $2, decided_at = now(), status = 'declined', error = $3, secret = null where key = $1", [key, staff.id, gone.why]);
       return { ...outcome(r), status: "declined", error: gone.why };
     }
-    const { online: _asker, ...full } = r.secret ? (JSON.parse(show(r.secret)) as Record<string, unknown>) : (r.input as Record<string, unknown>), c: Ctx = { q, bank, day, staff: r.made_by, command: key };
+    const full = { ...(r.secret ? (JSON.parse(show(r.secret)) as Record<string, unknown>) : (r.input as Record<string, unknown>)) };
+    // The customer's number was added to the log of an online command. Other commands may have a field of that name.
+    if (r.made_by === "online") delete full["online"];
+    const c: Ctx = { q, bank, day, staff: r.made_by, command: key };
     if (yes) {
       try { await notOwn(q, staff.id, r.input); } catch (e) { if (e instanceof RuleError) throw new BadRequest(e.message, 403); throw e; }
       if (r.type === "ach.receive" && (await ownInFile(q, staff.id, String(full["content"])))) throw new BadRequest("The file moves money on your own account. Another person must say yes.", 403);
