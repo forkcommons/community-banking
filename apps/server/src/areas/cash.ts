@@ -1,6 +1,7 @@
 // Cash: branches, teller drawers, the vault, cash orders, bank checks, night drops, machines and safe boxes.
 import { addDays, addMonths, GL, RuleError, ruleOn } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
+import { overToday } from "../limits.ts";
 import { z } from "zod";
 import { BOSSES, BadRequest, date, def, from, id, money, TELLERS, text } from "../define.ts";
 import type { Role } from "../define.ts";
@@ -643,6 +644,10 @@ export default area({
       input: z.strictObject({ customer: id, steps: z.array(visitStep).min(1).max(12) }),
       hide: (x) => ({ ...x, steps: x.steps.map((s) => (s.type === "bankcheck.sell" && s.idNumber ? { ...s, idNumber: `(ends in ${s.idNumber.slice(-4)})` } : s)) }),
       second: async (c, x) => {
+        // All cash of the visit counts together, so that many small steps are not smaller than one large one.
+        const out = x.steps.reduce((t, s) => t + (s.type === "cash.out" ? s.amount : s.type === "cashback" ? s.back : 0), 0);
+        const much = out > 0 ? await overToday(c, "cash", out, "in cash") : null;
+        if (much) return much;
         const { COMMANDS } = await import("../commands.ts");
         for (const step of x.steps) for (const call of stepCalls(step)) {
           const d = COMMANDS[call.type] as CommandsMap[string] | undefined;
@@ -656,11 +661,6 @@ export default area({
       },
       run: async (c, x) => {
         if (!(await one(c.q, "select 1 from customer where id = $1", [x.customer]))) throw new RuleError(`There is no customer ${x.customer}.`);
-        const waits = (s: VisitStep): boolean =>
-          s.type === "cash.out" ? s.amount > c.bank.cfg.tellerLimit
-            : s.type === "cashback" ? s.back > c.bank.cfg.tellerLimit
-              : s.type === "bankcheck.sell" ? s.from !== "cash" && s.amount > c.bank.cfg.tellerLimit
-                : false;
         const ownDeposit = async (deposit: string): Promise<void> => {
           const d = await one<{ customer: string; joint: boolean }>(c.q, "select d.customer, exists (select 1 from deposit_owner o where o.deposit = d.id and o.customer = $2 and o.role = 'joint') joint from deposit d where d.id = $1", [deposit, x.customer]);
           if (!d) throw new RuleError(`There is no account ${deposit}.`);

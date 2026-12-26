@@ -58,7 +58,7 @@ async function authorize(c: Ctx, r: AuthRequest): Promise<AuthAnswer> {
   if (card.status === "ended" || card.ends < c.day) return decline(c, card, r, "This card has ended.");
   let d: DepositRow;
   try { d = await getDeposit(c, card.deposit); } catch (e) { if (e instanceof RuleError) return decline(c, card, r, e.message); throw e; }
-  const blocked = await one<{ why: string }>(c.q, "select why from block where deposit = $1 and lifted is null and (until is null or until >= $2) and way in ('both','out') order by id limit 1", [d.id, c.day]);
+  const blocked = await one<{ why: string }>(c.q, "select case when kind = 'sanctions' then 'Ask the compliance officer.' else why end why from block where deposit = $1 and lifted is null and (until is null or until >= $2) and way in ('both','out') order by id limit 1", [d.id, c.day]);
   if (blocked) return decline(c, card, r, `This account is blocked. ${blocked.why}`);
   // Simple fraud rules: too many tries in one day.
   const today = (await one<{ n: number; refused: number }>(c.q, "select count(*) filter (where status in ('held','posted'))::int n, count(*) filter (where status = 'declined')::int refused from card_auth where card = $1 and day = $2", [card.id, c.day]))!;

@@ -9,7 +9,7 @@ import { available, DEPOSIT, getDeposit, post } from "../ledger.ts";
 import type { Ctx, DepositRow } from "../ledger.ts";
 import { loadRules, many, one } from "../db.ts";
 import type { Q } from "../db.ts";
-import { addDocument, addLetter, addTask, blockOn, finishTask } from "../shared.ts";
+import { NORMAL, addDocument, addLetter, addTask, blockOn, finishTask } from "../shared.ts";
 import { sha256 } from "../secrets.ts";
 import { unclear } from "../unclear.ts";
 import { windowReceipt } from "./cash/helpers.ts";
@@ -771,7 +771,7 @@ export default area({
   },
   practice: {
     start: async (k) => {
-      const accts = await many<{ id: string }>(k.b.pool, "select d.id from deposit d join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings') order by md5(d.id) limit 2");
+      const accts = await many<{ id: string }>(k.b.pool, "select d.id from deposit d join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings')" + NORMAL + " order by md5(d.id) limit 2");
       for (const [i, a] of accts.entries()) {
         const first = 1001 + i * 200;
         await k.act("demo-teller", "checkbook.order", { deposit: a.id, first, last: first + 99 }, false);
@@ -786,7 +786,7 @@ export default area({
     },
     day: async (k) => {
       const d = k.dice, s = await settingOf(k.b.pool), bizDay = isBusinessDay(k.day);
-      const accts = await many<{ id: string; number: string; customer: string; free: Cents }>(k.b.pool, "select d.id, d.number, d.customer, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings') order by md5(d.id || $1) limit 16", [k.day]);
+      const accts = await many<{ id: string; number: string; customer: string; free: Cents }>(k.b.pool, "select d.id, d.number, d.customer, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings')" + NORMAL + " order by md5(d.id || $1) limit 16", [k.day]);
       const biz = await one<{ id: string; number: string; customer: string }>(k.b.pool, "select d.id, d.number, d.customer from deposit d join customer c on c.id = d.customer where c.name = 'Check Sample Business' and d.status = 'open' limit 1");
       const ranges = new Map<string, { first_no: number; last_no: number }[]>();
       for (const a of accts) ranges.set(a.id, await many<{ first_no: number; last_no: number }>(k.b.pool, "select first_no, last_no from checkbook where deposit = $1 order by id", [a.id]));
@@ -864,12 +864,12 @@ export default area({
     },
     end: async (k) => {
       const d = k.dice, s = await settingOf(k.b.pool);
-      const acct = await one<{ id: string; free: Cents }>(k.b.pool, "select d.id, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings') order by md5(d.id || $1) limit 1", [`end${k.day}`]);
+      const acct = await one<{ id: string; free: Cents }>(k.b.pool, "select d.id, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings')" + NORMAL + " order by md5(d.id || $1) limit 1", [`end${k.day}`]);
       if (!acct) return;
       // Leave one picture deposit for a visitor to review and one check that waits for a decision.
       const no = `E${k.day.replaceAll("-", "")}${d.int(100, 999)}`;
       await k.act("demo-teller", "check.picture", { deposit: acct.id, amount: Math.min(35_000, s.picture_limit_item), number: no, front: { data: TINY_PNG, type: "image/png", name: `front ${no}.png` }, back: { data: TINY_PNG, type: "image/png", name: `back ${no}.png` } }, false);
-      const accts = await many<{ id: string }>(k.b.pool, "select d.id from deposit d join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings') order by d.id limit 1");
+      const accts = await many<{ id: string }>(k.b.pool, "select d.id from deposit d join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings')" + NORMAL + " order by d.id limit 1");
       if (accts.length) {
         const a = accts[0]!, large = 900_000_000; // more than any balance, so it waits for a person
         await k.act("demo-operations", "check.file", { content: `CHECKFILE 1 ${k.day}\n9099|${(await one<{ number: string }>(k.b.pool, "select number from deposit where id = $1", [a.id]))!.number}|${large}|Leave For Visitor|${k.day}\n` }, false);

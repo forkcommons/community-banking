@@ -1,4 +1,5 @@
 // The four made-up institutions, and what their staff do on a made-up day. Same start, same numbers, every time.
+import { NORMAL } from "./shared.ts";
 import { addDays, addMonths, isBusinessDay, isMonthEnd, routing, split, writeAch } from "@cb/engine";
 import type { AchEntry, Cents, Day, Kind } from "@cb/engine";
 import { COMMANDS, decide, run } from "./commands.ts";
@@ -121,13 +122,17 @@ export class Practice {
     return { b, day, dice: this.dice.get(b.id)!, act: (who, type, input, must = true) => this.act(b, who, type, input, must), ask: async (who, type, input) => { await this.ask(b, who, type, input); } };
   }
   /** Runs one kind of practice work in all areas. */
-  async areas(b: Bank, day: Day, when: "start" | "open" | "day" | "end"): Promise<void> { for (const a of AREAS) await a.practice?.[when]?.(this.kit(b, day)); }
+  async areas(b: Bank, day: Day, when: "start" | "open" | "day" | "end"): Promise<void> {
+    // The drawers open before other work and close after it.
+    const cash = AREAS.filter((a) => a.id === "cash"), rest = AREAS.filter((a) => a.id !== "cash");
+    for (const a of when === "day" ? [...rest, ...cash] : [...cash, ...rest]) await a.practice?.[when]?.(this.kit(b, day));
+  }
 
   /** One day at one institution, before the day closes. */
   async day(b: Bank, day: Day): Promise<void> {
     await this.areas(b, day, "open");
     const kind = b.cfg.kind, d = this.dice.get(b.id)!, p = PLANS[kind], q = b.pool, open = isBusinessDay(day);
-    const accts = kind === "city" ? [] : await many<{ id: string; number: string; free: Cents; type: string }>(q, "select d.id, d.number, p.type, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type <> 'certificate' order by md5(d.id || $1) limit 60", [day]);
+    const accts = kind === "city" ? [] : await many<{ id: string; number: string; free: Cents; type: string }>(q, "select d.id, d.number, p.type, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type <> 'certificate'" + NORMAL + " order by md5(d.id || $1) limit 60", [day]);
     const some = (): { id: string; number: string; free: Cents } => d.pick(accts), spend = (a: { free: Cents }): Cents => Math.max(100, Math.min(Math.floor(a.free * d.next() * 0.3), d.int(2_000, 300_000)));
     if (open && accts.length) {
       for (let i = 0; i < 12; i++) await this.act(b, "demo-teller", "cash.in", { deposit: some().id, amount: d.next() < 0.02 ? d.int(1_000_100, 1_400_000) : d.int(2_000, 300_000) }, false);
@@ -137,7 +142,7 @@ export class Practice {
       for (let i = 0; i < 3; i++) { const a = some(); await this.act(b, "demo-teller", "transfer.send", { deposit: a.id, name: person(d), routing: FAR, account: String(d.int(10_000_000, 99_999_999)), type: "checking", amount: spend(a) }, false); }
     }
     if (open) await this.act(b, "demo-manager", "ach.receive", { content: await this.file(b, day, accts, d) });
-    if (kind === "city" && open && d.next() < 0.3) await this.act(b, "demo-teller", "transfer.send", { deposit: `A-0000${d.int(1, 8)}`, name: business(d), routing: FAR, account: "5550100", type: "checking", amount: d.int(500_000, 15_000_000) });
+    if (kind === "city" && open && d.next() < 0.3) await this.act(b, "demo-teller", "transfer.send", { deposit: `A-0000${d.int(1, 8)}`, name: business(d), routing: FAR, account: "5550100", type: "checking", amount: d.int(500_000, 15_000_000) }, false);
     // Borrowers who pay by hand. About one in thirty has a bad autumn and stops.
     const due = await many<{ id: string; owe: Cents; due: Day }>(q, "select l.id, (o->>'amount')::bigint - (o->>'paid')::bigint owe, o->>'due' due from loan l, lateral (select o from jsonb_array_elements(l.owed) o where (o->>'paid')::bigint < (o->>'amount')::bigint limit 1) x where l.status = 'active' and l.autopay is null and o->>'due' <= $1 order by l.id", [day]);
     for (const l of due) {
@@ -149,7 +154,7 @@ export class Practice {
       const e = await one<{ id: number }>(q, "select e.id from entry e where e.kind = 'cash-in' and e.day >= $1 and not exists (select 1 from entry u where u.undoes = e.id) order by md5(e.id::text) limit 1", [addDays(day, -5)]);
       if (e) await this.act(b, "demo-teller", "entry.undo", { entry: e.id, why: "It went to the wrong account" }, false);
       const x = await one<{ loan: string; n: number }>(q, "select e.loan, e.n from loan_event e where e.type = 'pay' and (e.cash = '1000' or e.cash like 'T-%') and e.day >= $1 and not exists (select 1 from loan_event u where u.loan = e.loan and (u.undoes = e.n or u.n > e.n)) order by md5(e.loan) limit 1", [addDays(day, -5)]);
-      if (x) await this.act(b, "demo-lender", "loan.undo", { ...x, why: "The check came back" });
+      if (x) await this.act(b, "demo-lender", "loan.undo", { ...x, why: "The check came back" }, false);
     }
     if (isMonthEnd(day)) {
       // Running costs come from the books area: payroll, bills and wear.
@@ -162,7 +167,7 @@ export class Practice {
     }
   }
   private async lend(b: Bank, day: Day, d: Dice): Promise<void> {
-    const kind = b.cfg.kind, acct = await one<{ customer: string; id: string }>(b.pool, "select d.customer, d.id from deposit d join product p on p.id = d.product join customer c on c.id = d.customer where d.status = 'open' and p.type <> 'certificate' and c.kind <> 'government' and c.id not in (select customer from staff where customer is not null) and not exists (select 1 from product_info i where i.product = d.product and (i.trust or i.ira is not null or i.payout is not null)) order by md5(d.id || $1) limit 1", [`lend${day}`]);
+    const kind = b.cfg.kind, acct = await one<{ customer: string; id: string }>(b.pool, "select d.customer, d.id from deposit d join product p on p.id = d.product join customer c on c.id = d.customer where d.status = 'open' and p.type <> 'certificate'" + NORMAL + " and c.kind <> 'government' and c.id not in (select customer from staff where customer is not null) and not exists (select 1 from product_info i where i.product = d.product and (i.trust or i.ira is not null or i.payout is not null)) order by md5(d.id || $1) limit 1", [`lend${day}`]);
     const who = acct ?? await one<{ customer: string; id: string }>(b.pool, "select id customer, 'cash' id from customer where kind = 'business' order by md5(id || $1) limit 1", [day]);
     if (!who) return;
     const amount = kind === "cu" ? d.int(800_000, 4_000_000) : d.int(3_000_000, 30_000_000);
@@ -211,7 +216,7 @@ export class Practice {
   /** Leaves some work open, so that a visitor has something to do. */
   async leaveWork(deliver: () => Promise<number>): Promise<void> {
     for (const b of this.banks.values()) {
-      const city = b.cfg.kind === "city", acct = await one<{ id: string; customer: string }>(b.pool, "select d.id, d.customer from deposit d join acct a on a.id = d.id join product p on p.id = d.product where p.type <> 'certificate' and d.status = 'open' order by a.balance limit 1");
+      const city = b.cfg.kind === "city", acct = await one<{ id: string; customer: string }>(b.pool, "select d.id, d.customer from deposit d join acct a on a.id = d.id join product p on p.id = d.product where p.type <> 'certificate'" + NORMAL + " and d.status = 'open' order by a.balance limit 1");
       await this.ask(b, "demo-teller", "transfer.send", { deposit: acct!.id, name: "Bluestem Roofing", routing: FAR, account: "5550142", type: "checking", amount: 1_250_000 });
       const biz = await one<{ id: string }>(b.pool, "select id from customer where kind in ('business','person') and not is_owner order by id limit 1"), t = b.cfg.kind === "cu" ? 12_000_000 : 0;
       await this.act(b, "demo-lender", "loan.ask", { customer: biz!.id, purpose: city ? "Small business" : "Business", amount: t || 24_000_000, rate: "6.9", count: 120, dueDay: 10 });

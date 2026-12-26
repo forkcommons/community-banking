@@ -9,7 +9,7 @@ import type { PracticeKit } from "../registry.ts";
 import { finishTask, sendLetter } from "../shared.ts";
 import { taxHeld } from "../ledger.ts";
 import type { Ctx } from "../ledger.ts";
-import { askForNumber, nightHold } from "./letters/backup.ts";
+import { askForNumber } from "./letters/backup.ts";
 import { complaintCommands, complaintReport } from "./letters/complaints.ts";
 import { by, DEFAULTS, num, page, settings, write } from "./letters/core.ts";
 import { disputeCommands, disputeProof, nightTakeBack } from "./letters/disputes.ts";
@@ -136,11 +136,10 @@ export default area({
     if (await one(c.q, "select 1 from customer where id = $1 and kind = 'person' and tax_secret is null", [x.customer])) await askForNumber(c, x.customer);
   },
   night: async (c, n) => {
-    const tax = await nightHold(c);
     await nightTakeBack(c);
     const statements = n.monthEnd ? (await makeStatements(c, c.day)).length : 0;
     if (n.yearEnd) { await snapshotLoans(c); await yearlyPrivacy(c); }
-    return { statements, taxHeld: tax };
+    return { statements };
   },
   proof: async (q) => [...await disputeProof(q), ...await taxProof(q)],
   todo: async (q) => {

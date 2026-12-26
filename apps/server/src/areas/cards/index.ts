@@ -11,7 +11,7 @@ import type { Ctx } from "../../ledger.ts";
 import { area } from "../../registry.ts";
 import type { PracticeKit, Tools } from "../../registry.ts";
 import { hide } from "../../secrets.ts";
-import { addLetter, addTask, blockOn, finishTask } from "../../shared.ts";
+import { NORMAL, addLetter, addTask, blockOn, finishTask } from "../../shared.ts";
 import { INTERCHANGE_PER_MILLE, leftOnAuth, NETWORK, NETWORK_NAME } from "./network.ts";
 
 const SEE: Role[] = ["teller", "lender", "manager", "operations", "compliance", "auditor"];
@@ -546,7 +546,7 @@ export default area({
     start: async (k: PracticeKit) => {
       if (k.b.cfg.kind === "city") return;
       const accts = await many<{ id: string }>(k.b.pool, `select d.id from deposit d join product p on p.id = d.product join customer c on c.id = d.customer
-        where d.status = 'open' and p.type <> 'certificate' and c.kind <> 'government' and not exists (select 1 from card x where x.deposit = d.id) order by md5(d.id || 'card') limit 40`);
+        where d.status = 'open' and p.type <> 'certificate'${NORMAL} and c.kind <> 'government' and not exists (select 1 from card x where x.deposit = d.id) order by md5(d.id || 'card') limit 40`);
       for (const a of accts) {
         const made = await k.act("demo-teller", "card.issue", { deposit: a.id }, false);
         if (made && typeof made["card"] === "string") await k.act("demo-teller", "card.activate", { card: made["card"] }, false);
