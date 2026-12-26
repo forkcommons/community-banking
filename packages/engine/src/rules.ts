@@ -31,6 +31,14 @@ export const RULES: readonly Rule[] = [
   r("check-days", ALL, "The rest of a check", "The customer can use the rest after this many business days.", "days", "2", "12 CFR 229.12(b)", cfr("229.12")),
   r("cash-report", ALL, "Large cash report", "Report a person who uses more than this much cash in one day.", "cents", "1000000", "31 CFR 1010.311", "https://www.ecfr.gov/current/title-31/section-1010.311"),
   r("tax-form", ALL, "Interest tax form", "Send a form 1099-INT for this much interest or more in a year.", "cents", "1000", "IRS instructions for Form 1099-INT", "https://www.irs.gov/instructions/i1099int"),
+  // Read on December 26, 2026.
+  r("tax-federal", ["bank", "npo"], "Federal income tax", "The part of a company's taxable income that goes to the United States.", "percent", "21", "26 USC 11(b)", "https://www.law.cornell.edu/uscode/text/26/11"),
+  r("tax-state", ["bank", "npo"], "Colorado income tax", "The part of a company's taxable income that goes to Colorado. The state's page lists this number up to tax year 2025.", "percent", "4.4", "Colorado Department of Revenue, Corporate Income Tax Guide", "https://tax.colorado.gov/corporate-income-tax-guide"),
+  r("tax-loss-use", ["bank", "npo"], "Loss of an earlier year", "An old loss can lower the taxable income of a later year by no more than this part of it.", "percent", "80", "26 USC 172(a)(2)", "https://www.law.cornell.edu/uscode/text/26/172"),
+  r("dividend-capital", BANKS, "Payments to owners only from profit", "A bank must not pay its owners out of their own first money, or more than the profit that it kept.", "yes", "1", "12 USC 56", "https://www.law.cornell.edu/uscode/text/12/56"),
+  r("dividend-recent", BANKS, "Payments to owners and recent profit", "In one year a bank pays no more than this year's profit and the profit kept in the two years before, without the regulator's yes.", "yes", "1", "12 USC 60(b)", "https://www.law.cornell.edu/uscode/text/12/60"),
+  r("dividend-state", BANKS, "Payments to owners, Colorado", "A Colorado state bank pays its owners from retained earnings, under the rules of the state's banking board.", "yes", "1", "Colorado law 11-103-406", "https://content.leg.colorado.gov/sites/default/files/images/olls/crs2024-title-11.pdf"),
+  r("dividend-form", BANKS, "Dividend tax form", "Send a form 1099-DIV for this much or more in a year.", "cents", "1000", "IRS instructions for Form 1099-DIV", "https://www.irs.gov/instructions/i1099div"),
 ];
 export const ruleOn = (rules: readonly Rule[], id: string, kind: Kind, day: Day): Rule | undefined =>
   rules.filter((x) => x.id === id && x.kinds.includes(kind) && x.from <= day && (x.to === null || day <= x.to)).sort((a, b) => (a.from < b.from ? 1 : -1))[0];
