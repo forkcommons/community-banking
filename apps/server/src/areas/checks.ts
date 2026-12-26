@@ -737,7 +737,7 @@ export default area({
       }
       // Returned checks can be deposited a second time once.
       if (bizDay && d.next() < 0.12) {
-        const old = await one<{ id: number; deposit: string; routing: string; account: string; number: string; amount: Cents }>(k.b.pool, "select id, deposit, routing, account, number, amount from check_item i join deposit dep on dep.id = i.deposit where i.state = 'returned' and not i.redeposited and dep.status = 'open' and not exists (select 1 from check_item n where n.redeposit_of = i.id) order by i.id desc limit 1");
+        const old = await one<{ id: number; deposit: string; routing: string; account: string; number: string; amount: Cents }>(k.b.pool, "select i.id, i.deposit, i.routing, i.account, i.number, i.amount from check_item i join deposit dep on dep.id = i.deposit where i.state = 'returned' and not i.redeposited and dep.status = 'open' and not exists (select 1 from check_item n where n.redeposit_of = i.id) order by i.id desc limit 1");
         if (old) await k.act("demo-teller", "check.in", { deposit: old.deposit, amount: old.amount, routing: old.routing, account: old.account, number: old.number }, false);
       }
     },
@@ -748,7 +748,7 @@ export default area({
       // Leave one picture deposit for a visitor to review and one check that waits for a decision.
       const no = `E${k.day.replaceAll("-", "")}${d.int(100, 999)}`;
       await k.act("demo-teller", "check.picture", { deposit: acct.id, amount: Math.min(35_000, s.picture_limit_item), number: no, front: { data: TINY_PNG, type: "image/png", name: `front ${no}.png` }, back: { data: TINY_PNG, type: "image/png", name: `back ${no}.png` } }, false);
-      const accts = await many<{ id: string }>(k.b.pool, "select d.id from deposit d join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings') order by id limit 1");
+      const accts = await many<{ id: string }>(k.b.pool, "select d.id from deposit d join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings') order by d.id limit 1");
       if (accts.length) {
         const a = accts[0]!, large = 900_000_000; // more than any balance, so it waits for a person
         await k.act("demo-operations", "check.file", { content: `CHECKFILE 1 ${k.day}\n9099|${(await one<{ number: string }>(k.b.pool, "select number from deposit where id = $1", [a.id]))!.number}|${large}|Leave For Visitor|${k.day}\n` }, false);

@@ -260,7 +260,8 @@ test("E3: the daily file pays, holds for a decision, returns for stop/block/stal
 
 test("E5: stops by check, range and company; six months; renew; fee; written yes; stopped() for other areas", async () => {
   const day = await dayOf(b), months = Number(ruleOn(RULES, "check-stop-months", "bank", day)!.value), end = addMonths(day, months);
-  assert.equal(months, 6);
+  assert.equal(months, 6); assert.equal(ruleOn(RULES, "check-stop-oral-days", "bank", day)?.value, "14");
+  assert.equal(ruleOn(RULES, "check-stale-months", "bank", day)?.value, "6");
   const grace = await one<{ id: string }>(b.pool, "select d.id from deposit d join customer c on c.id = d.customer where c.name = 'Grace Pay'"), dep = grace!.id;
   const beforeFee = await bal(b, GL.inAccountFees);
   const one1 = await ok<{ stop: number; end: string; fee: number }>(b, "teller", "stop.add", { deposit: dep, kind: "check", check: "200", reason: "Lost check", written: true });
