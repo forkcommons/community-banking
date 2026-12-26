@@ -927,7 +927,7 @@ export default area({
   },
   loanChecks: async (c, x) => {
     if (!(await personBlocked(c.q, x.customer))) return [];
-    return [{ id: "sanctions-block", name: "Sanctions block", plain: "This person is blocked under the sanctions rules and cannot take a new loan.", now: "Blocked", limit: "No new loan", status: "fail", cite: "31 CFR 501.201", url: "https://www.ecfr.gov/current/title-31/section-501.201" }];
+    return [{ id: "sanctions-block", name: "Sanctions block", plain: "This person is blocked under the sanctions rules and cannot take a new loan.", now: "Blocked", limit: "No new loan", status: "fail", cite: "31 CFR 501.801", url: "https://www.ecfr.gov/current/title-31/section-501.801" }];
   },
   night: async (c) => {
     await ensureAlertRules(c.q);
