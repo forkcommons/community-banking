@@ -590,7 +590,13 @@ test("call report: an ended quarter does not move with today's balances, checks 
     const bl2 = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: biz, kind: "business", purpose: "More", limit: 700_000, rate: "7.3", months: 12 })).line;
     await ok(b, "boss", "line.decide", { line: bl2, yes: true });
     await ok(b, "boss", "bond.buy", { issuer: "US Treasury", what: "Note", amount: 5_000_000, rate: "4", matures: "2029-12-31" });
+    // A part of a partner's loan that we paid for after the quarter end.
+    const part = JSON.stringify({ principal: 3_000_000 });
+    await b.pool.query("insert into bought (id, lender, loan, borrower, purpose, rate, matures, whole, amount, status, part) values ('P-9', 'x', 'L-9', 'Somebody', 'Business', '7', '2030-01-01', 9000000, 3000000, 'active', $1)", [part]);
+    await b.pool.query("insert into bought_history (bought, day, part, status, days_late) values ('P-9', '2027-01-02', $1, 'active', 0)", [part]);
     assert.deepEqual(values(await report()), values(before));
+    await b.pool.query("delete from bought_history where bought = 'P-9'");
+    await b.pool.query("delete from bought where id = 'P-9'");
     // By March the home loan is late. Which lien it has is not kept, so those lines are not known.
     await until(b, "2027-04-02");
     const q1 = await buildReport(b.pool, b, "2027-04-02", "051", "2027-03-31");

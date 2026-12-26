@@ -409,8 +409,12 @@ async function calc(q: Q, bank: Bank, day: Day, period: Day): Promise<Calc> {
         coalesce(d.rate, (select r.rate from product_rate r where r.product = d.product and r.from_day <= $1 order by r.from_day desc limit 1), 0)::text rate,
         coalesce((select template from product_info i where i.product = d.product), '') template
         from deposit d join acct a on a.id = d.id join product p on p.id = d.product join customer c on c.id = d.customer where d.status = 'open' order by d.id`, [asOf]);
-  const bought = (await many<{ id: string; borrower: string; purpose: string; part: Part; whole: Cents; amount: Cents; days_late: number; insider: boolean }>(q,
-    "select b.id, b.borrower, b.purpose, b.part, b.whole, b.amount, b.days_late, coalesce(c.insider, false) insider from bought b left join customer c on lower(c.name) = lower(b.borrower) where b.status = 'active' and b.part is not null order by b.id")).map((b) => ({ ...b }));
+  // Bought parts as they stood: today's row, or for a quarter that is over the last notice that had come by then.
+  const bought = await many<BoughtRow>(q, ended
+    ? `select b.id, b.borrower, b.purpose, h.part, b.whole, b.amount, h.days_late, coalesce(c.insider, false) insider from bought b
+        join lateral (select part, status, days_late from bought_history where bought = b.id and day <= $1 order by id desc limit 1) h on h.status = 'active'
+        left join customer c on lower(c.name) = lower(b.borrower) order by b.id`
+    : "select b.id, b.borrower, b.purpose, b.part, b.whole, b.amount, b.days_late, coalesce(c.insider, false) insider from bought b left join customer c on lower(c.name) = lower(b.borrower) where b.status = 'active' and b.part is not null order by b.id", ended ? [asOf] : []);
   const rows = await many<{ day: Day; gl: string; balance: Cents }>(q, "select day, gl, balance from day_balance where day >= $1 and day <= $2 order by day, gl", [priorDay, asOf]);
   const days = new Map<Day, Map<string, Cents>>();
   for (const r of rows) { let m = days.get(r.day); if (!m) { m = new Map(); days.set(r.day, m); } m.set(r.gl, r.balance); }

@@ -14,7 +14,7 @@ export const FORMAT = "forkcommons-bank-copy/1";
 const TABLES: [string, string][] = [
   ["setting", "key"], ["staff", "id"], ["command", "made_at, key"], ["log", "id"], ["bank_day", "day"], ["close_log", "day"], ["gl", "code"], ["acct", "id"], ["entry", "id"], ["line", "entry, acct"], ["day_balance", "day, gl"],
   ["customer", "linked_to nulls first, id"], ["product", "id"], ["product_rate", "product, from_day"], ["deposit", "id"], ["deposit_term", "deposit, from_day"], ["interest_paid", "deposit, year"], ["deposit_owner", "deposit, customer"], ["hold", "id"], ["loan", "id"], ["loan_event", "loan, n"], ["loan_part", "loan, n"],
-  ["bought", "id"], ["notice_out", "seq"], ["notice_in", "at, id"], ["bond", "id"], ["ach_file", "id"], ["ach_item", "file, n"], ["transfer", "id"], ["rule", "id, from_day"],
+  ["bought", "id"], ["bought_history", "id"], ["notice_out", "seq"], ["notice_in", "at, id"], ["bond", "id"], ["ach_file", "id"], ["ach_item", "file, n"], ["transfer", "id"], ["rule", "id, from_day"],
   ...AREAS.flatMap((a) => a.tables ?? []),
 ];
 /** Secret columns, and the names that they have as open text in a copy. */

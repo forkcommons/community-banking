@@ -113,6 +113,8 @@ create table bought (
   whole bigint not null, amount bigint not null, status text not null check (status in ('offered','accepted','declined','active','paid','lost')),
   part jsonb, seq int not null default 0, paid_over bigint not null default 0, days_late int not null default 0, checks jsonb, unique (lender, loan)
 );
+-- Each notice that changed a bought part, so that a quarter that is over is worked out as it stood then.
+create table bought_history (id bigint generated always as identity primary key, bought text not null references bought, day date not null, part jsonb not null, status text not null, days_late int not null);
 create table notice_out (id uuid primary key default gen_random_uuid(), seq bigint generated always as identity, partner text not null, body jsonb not null, sent timestamptz);
 create index on notice_out (seq) where sent is null;
 create table notice_in (id uuid primary key, partner text not null, body jsonb not null, at timestamptz not null default now());
