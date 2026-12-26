@@ -273,6 +273,7 @@ test("wire 6: vendors, bills, legal orders, transfers, pay lists, bill pay, inst
     await checked("order.levy", () => act(x, "office", "order.levy", { deposit: annAcct, kind: "court-levy", amount: 5_000, source: "Viktor Sorokov", reference: "CV-2" }));
     await checked("order.pay", () => act(x, "office", "order.pay", { order: order.order, how: "check" }));
     await checked("transfer.send", () => act(x, "teller", "transfer.send", { deposit: annAcct, name: "Viktor Sorokov", routing: FAR, account: "555010002", type: "checking", amount: 5_000 }));
+    await checked("company.add", () => act(x, "office", "company.add", { customer: firm, deposit: firmAcct, name: "Viktor Sorokov", pays: true, collects: true, fileLimit: 1_000_000, dayLimit: 2_000_000, agreement: "Signed company file agreement, made up." }));
     await checked("batch.make", () => act(x, "teller", "batch.make", { company, way: "pay", secc: "PPD", csv: `Viktor Sorokov,${FAR},555010001,checking,100.00` }));
     await checked("payment.send", () => act(x, "teller", "payment.send", { deposit: annAcct, payee, amount: 5_000, way: "transfer" }));
     await checked("plan.add", () => act(x, "teller", "plan.add", { deposit: annAcct, payee, amount: 5_000, way: "transfer", first: addDays("2026-10-01", 1) }));
@@ -330,6 +331,10 @@ test("wire 8: every line of the chart has a place in the Call Report and the 530
             await post(c, { kind: "move", memo: "wire test balance", forced: true }, [[`Z-${code}`, delta], [`Z-${counter}`, -delta]]);
             const rep = await buildReport(q, x, day, form, day);
             assert.equal(rep.unplaced.length, 0, `${kind} ${code} unplaced: ${rep.unplaced.map((u) => u.code).join(",")}`);
+            if (code === "2100") {
+              const m = new Map(rep.lines.map((l) => [l.code, l])), k = form === "5300" ? "820A" : "RCON 2930";
+              assert.equal((m.get(k)!.value ?? 0) - (baseMap.get(k)!.value ?? 0), 1_000_000, `${kind}: accrued deposit interest has its form line`);
+            }
             if (!rep.lines.some((l) => baseMap.get(l.code)?.value !== l.value)) notPlaced.push(code);
             throw sentinel;
           });
