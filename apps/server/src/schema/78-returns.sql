@@ -109,8 +109,9 @@ create table parent_typed (
 create index on parent_typed (form, period, field, id);
 -- A paper that was marked as filed is kept as it was on that day.
 create table parent_filed (
-  form text not null check (form in ('Y-6', 'Y-9SP')),
-  period date not null,
+  form text not null check (form in ('Y-6', 'Y-9SP', 'Y-10')),
+  -- A period end day, or E and the number of a recorded event for FR Y-10.
+  period text not null,
   day date not null,
   made_by text references staff,
   paper jsonb not null,

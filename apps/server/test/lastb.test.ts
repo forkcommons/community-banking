@@ -616,3 +616,45 @@ test("late and stopped home loans land on the first or junior line that was writ
     await clean(x);
   } finally { await x.pool.end(); }
 });
+
+test("N7: shareholders, insiders and Y-10 events are separate entries, and a sent Y-10 is kept", async () => {
+  const x = await bank("n7", "bank", "2026-12-28");
+  try {
+    const big = await customer(x, "Big Holder", "person"), small = await customer(x, "Small Holder", "person"), boss = await customer(x, "Inside Person", "person");
+    await x.pool.query("update customer set insider = true where id = $1", [boss]);
+    await ok(x, "admin", "shares.total", { total: 1000 });
+    for (const [to, shares] of [[big, 600], [small, 40], [boss, 50]] as const) await ok(x, "office", "share.move", { from: null, to, shares, why: "Start" });
+    await until(x, "2027-01-01");
+    type Row = { name?: string; code?: string; value: string; source: string; label: string };
+    const read = async (want?: string) => (await parentRead(x.pool, x, await dayOf(x), want)) as { papers: Record<"Y-6" | "Y-10", { period: string; rows: Row[]; filed?: object }> };
+    const rowsOf = (rows: Row[], code: string, schedule: string): [string, string][] => rows.filter((r) => !!r.code?.endsWith(code) && !!r.name?.startsWith(schedule)).map((r) => [r.name!.split("#")[1]!, r.value]);
+    let y6 = (await read("2026-12-31")).papers["Y-6"].rows;
+    assert.deepEqual(rowsOf(y6, "PV73", "Report Item 3(1)"), [[big, "Big Holder"], [boss, "Inside Person"]], "5% or more, not 4%");
+    assert.deepEqual(rowsOf(y6, "PV81", "Report Item 3(1)").map((r) => r[1]), ["60.00% (600 shares)", "5.00% (50 shares)"]);
+    assert.deepEqual(rowsOf(y6, "PW00", "Report Item 4"), [[boss, "Inside Person"]]);
+    const nameField = PARENT_FIELDS["Y-6"].find((f) => f.code.endsWith("PW00"))!.name, stateField = PARENT_FIELDS["Y-6"].find((f) => f.code.endsWith("PW02"))!.name;
+    await ok(x, "office", "parent.fill", { form: "Y-6", period: "2026-12-31", values: { [`${nameField}#1`]: "Second Insider", [`${stateField}#1`]: "CO", [`${stateField}#${boss}`]: "NM" } });
+    y6 = (await read("2026-12-31")).papers["Y-6"].rows;
+    assert.deepEqual(rowsOf(y6, "PW00", "Report Item 4"), [[boss, "Inside Person"], ["1", "Second Insider"]]);
+    assert.deepEqual(rowsOf(y6, "PW02", "Report Item 4"), [[boss, "NM"], ["1", "CO"]]);
+    await refused(x, "office", "parent.fill", { form: "Y-6", period: "2026-12-31", values: { "cover 9110#2": "x" } }, /not a field/);
+
+    const company = PARENT_FIELDS["Y-10"].find((f) => f.code === "SCNB 9017")!.name, street = PARENT_FIELDS["Y-10"].find((f) => f.code === "SCCP 9028")!.name;
+    const event = async (name: string): Promise<number> => (await ok<{ event: number }>(x, "office", "parent.event", { kind: "nonbank-interest", name, day: "2026-12-30" })).event;
+    const one1 = await event("Bought a company"), two = await event("Sold a company");
+    await ok(x, "office", "parent.fill", { form: "Y-10", period: "2027", values: { [street]: "12 Made Up Street" } });
+    await ok(x, "office", "parent.fill", { form: "Y-10", period: `E${one1}`, values: { [`${company}#1`]: "First Co", [`${company}#2`]: "Other Co" } });
+    await ok(x, "office", "parent.fill", { form: "Y-10", period: `E${two}`, values: { [`${company}#1`]: "Sold Co" } });
+    const y10 = async (n: number) => (await read(`E${n}`)).papers["Y-10"];
+    assert.deepEqual(rowsOf((await y10(one1)).rows, "SCNB 9017", "SCNB").map((r) => r[1]), ["First Co", "Other Co"]);
+    assert.deepEqual(rowsOf((await y10(two)).rows, "SCNB 9017", "SCNB").map((r) => r[1]), ["Sold Co"]);
+    await ok(x, "office", "parent.filed", { event: one1 });
+    const sent = await y10(one1);
+    assert.ok(sent.filed);
+    await refused(x, "office", "parent.fill", { form: "Y-10", period: `E${one1}`, values: { [`${company}#1`]: "Changed" } }, /does not change/);
+    await ok(x, "office", "parent.fill", { form: "Y-10", period: "2027", values: { [street]: "99 New Street" } });
+    assert.deepEqual((await y10(one1)).rows, sent.rows, "what was sent stays as it was");
+    assert.equal((await y10(two)).rows.find((r) => r.name === street)!.value, "99 New Street");
+    await clean(x);
+  } finally { await x.pool.end(); }
+});

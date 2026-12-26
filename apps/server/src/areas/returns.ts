@@ -12,7 +12,7 @@ import type { Tools } from "../registry.ts";
 import { draftCsv, formFor, homePlaces, loanGroup, typedLoanTotals } from "./returns/form.ts";
 import { draftOf, makeDraft, quarterRead, setTyped, signReport } from "./returns/quarter.ts";
 import { communityRead, INCOME_OPTIONS, isPlace, REVENUE_OPTIONS } from "./returns/community.ts";
-import { EVENT_KINDS, eventLabel, ownerCompanyOnly, parentFill, parentRead, parentSend } from "./returns/parent.ts";
+import { EVENT_KINDS, eventLabel, ownerCompanyOnly, parentFill, parentRead, parentSend, parentSendEvent } from "./returns/parent.ts";
 import { columnsOf, movingRead, parseCsv } from "./returns/moving.ts";
 
 const incomeValues = INCOME_OPTIONS.map(([k]) => k) as [string, ...string[]], revenueValues = REVENUE_OPTIONS.map(([k]) => k) as [string, ...string[]];
@@ -115,6 +115,7 @@ export default area({
         ownerCompanyOnly(c.bank);
         const r = await c.q.query("update parent_event set filed = $2, filed_by = $3 where id = $1 and filed is null", [x.event, c.day, c.staff]);
         if (!r.rowCount) throw new RuleError("There is no such event, or it was marked as sent already.");
+        await parentSendEvent(c, x.event);
         await finishTask(c, "returns", `parent-event-${x.event}`);
         return { event: x.event, filed: true };
       },
@@ -162,7 +163,11 @@ export default area({
       return reply.type("text/csv").header("content-disposition", `attachment; filename="quarterly-draft-${t.skip(r.params["id"])}.csv"`).send(csv);
     });
     t.read("returns/community", [...SEE], async (b) => communityRead(b.pool, b, await t.today(b)));
-    t.read("returns/parent", [...BOARD], async (b, _w, r) => parentRead(b.pool, b, await t.today(b), r.query["period"]));
+    t.read("returns/parent", [...BOARD], async (b, w, r) => {
+      // FR Y-6 shows the names of shareholders and insiders, so the look is written down.
+      await t.log(b, w.id, "looked at a list", "owner company forms");
+      return parentRead(b.pool, b, await t.today(b), r.query["period"]);
+    });
     t.read("returns/moving", ["operations", "manager", "admin", "auditor", "compliance"], async (b, w) => movingRead(b.pool, b.id, await t.today(b), w.role === "admin"));
   },
   practice: {

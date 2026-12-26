@@ -133,16 +133,20 @@ function Community(): ReactNode {
 
 type OForm = "Y-6" | "Y-9SP" | "Y-10";
 /** One field at a time, so an old open page cannot write over the other fields. */
-function FillField({ form, period, fields, rows }: { form: OForm; period: string; fields: { name: string; label: string; worked: boolean }[]; rows: { name?: string; value: string; source: string }[] }): ReactNode {
-  const [name, setName] = useState("");
+function FillField({ form, period, fields, rows }: { form: OForm; period: string; fields: { name: string; label: string; worked: boolean; repeats?: boolean }[]; rows: { name?: string; value: string; source: string }[] }): ReactNode {
+  const [name, setName] = useState(""), [pick, setEntry] = useState("");
   const open = fields.filter((f) => !f.worked), field = open.find((f) => f.name === name) ?? open[0];
   if (!field) return null;
-  const row = rows.find((r) => r.name === field.name), now = row?.source === "typed by staff" ? row.value : "";
-  const shape = (x: Record<string, unknown>): object => ({ form, period, values: { [field.name]: String(x["value"] ?? "") } });
+  // A shareholder, insider or company is one entry. The next free number starts a new one.
+  const entries = [...new Set(rows.flatMap((r) => (field.repeats && r.name?.startsWith(`${field.name}#`) ? [r.name.slice(field.name.length + 1)] : [])))];
+  const next = String(1 + Math.max(0, ...entries.map((e) => Number(e) || 0))), entry = pick || entries[0] || next, key = field.repeats ? `${field.name}#${entry}` : field.name;
+  const row = rows.find((r) => r.name === key), now = row?.source === "typed by staff" ? row.value : "";
+  const shape = (x: Record<string, unknown>): object => ({ form, period, values: { [key]: String(x["value"] ?? "") } });
   return <div className="noprint">
-    <p><label>Item of {form} to fill <select value={field.name} onChange={(e) => setName(e.target.value)}>{open.map((f) => <option key={f.name} value={f.name}>{f.label}</option>)}</select></label></p>
-    <Act key={`${form} ${period} ${field.name} ${now}`} type="parent.fill" title={`Fill or correct this item of ${form}`} button="Save the item" shape={shape} fields={[{ name: "value", label: form === "Y-9SP" ? `${field.label} (amounts in thousands of dollars)` : field.label, value: now }]} />
-    {now && <Act key={`clear ${form} ${period} ${field.name}`} type="parent.fill" title={`Clear this item of ${form}`} button="Clear the item" shape={shape} fields={[]} />}
+    <p><label>Item of {form} to fill <select value={field.name} onChange={(e) => setName(e.target.value)}>{open.map((f) => <option key={f.name} value={f.name}>{f.label}</option>)}</select></label>
+      {field.repeats && <> <label>Entry <select value={entry} onChange={(e) => setEntry(e.target.value)}>{entries.map((e, i) => <option key={e} value={e}>{i + 1}</option>)}{!entries.includes(next) && <option value={next}>A new one</option>}</select></label></>}</p>
+    <Act key={`${form} ${period} ${key} ${now}`} type="parent.fill" title={`Fill or correct this item of ${form}`} button="Save the item" shape={shape} fields={[{ name: "value", label: form === "Y-9SP" ? `${field.label} (amounts in thousands of dollars)` : field.label, value: now }]} />
+    {now && <Act key={`clear ${form} ${period} ${key}`} type="parent.fill" title={`Clear this item of ${form}`} button="Clear the item" shape={shape} fields={[]} />}
   </div>;
 }
 interface ParentData {
@@ -153,7 +157,7 @@ interface ParentData {
   cityBank?: boolean;
   periods: string[];
   papers: Record<OForm, { title: string; period: string; draft: string; basis: string; filed?: { day: string; by: string | null }; rows: { name?: string; label: string; value: string; source: string; by?: string | null; day?: string | null }[]; checks?: { id: string; text: string; pass: boolean | null; detail: string }[] }>;
-  parentFields: Record<OForm, { name: string; label: string; worked: boolean }[]>;
+  parentFields: Record<OForm, { name: string; label: string; worked: boolean; repeats?: boolean }[]>;
   events: { id: number; kind: string; label: string; name: string; day: string; due: string; note: string | null; filed: string | null; filed_by: string | null; daysLeft: number; state: string }[];
   eventKinds: [string, string][];
 }
@@ -172,13 +176,13 @@ function Parent({ id }: { id: string }): ReactNode {
     <h2>What we do not have</h2><ul>{d.notHeld.map((x) => <li key={x}>{x}</li>)}</ul>
     <h2>Changes that need FR Y-10 within 30 days</h2>
     <p className="note">A top-tier holding company files FR Y-10 within 30 calendar days after one of these events. The list is from the FR Y-10 instructions.</p>
-    <Table heads={["Event", "What happened", "Day", "Due", "Days left", "State", ""]} rows={d.events.map((e) => [e.label, e.name + (e.note ? ` (${e.note})` : ""), date(e.day), date(e.due), e.filed ? "" : e.daysLeft, EV_STATE[e.state] ?? e.state, e.filed ? `${e.filed_by ?? "someone"} sent it ${date(e.filed)}` : <Act key={e.id} type="parent.filed" title={`Mark event ${e.id} as sent`} fixed={{ event: e.id }} fields={[]} button="Mark as sent" />])} />
+    <Table heads={["Event", "What happened", "Day", "Due", "Days left", "State", "Its FR Y-10", ""]} rows={d.events.map((e) => [e.label, e.name + (e.note ? ` (${e.note})` : ""), date(e.day), date(e.due), e.filed ? "" : e.daysLeft, EV_STATE[e.state] ?? e.state, <Link key="y10" page="parent" id={`E${e.id}`}>{e.filed ? "Paper as sent" : "Fill and print"}</Link>, e.filed ? `${e.filed_by ?? "someone"} sent it ${date(e.filed)}` : <Act key={e.id} type="parent.filed" title={`Mark event ${e.id} as sent`} fixed={{ event: e.id }} fields={[]} button="Mark as sent" />])} />
     <Act type="parent.event" title="Record a change in the owner company" fields={[{ name: "kind", label: "Kind of change", kind: "choice", options: d.eventKinds }, { name: "name", label: "What happened" }, { name: "day", label: "Day", kind: "date", value: d.day }, { name: "note", label: "Note", optional: true }]} />
     {d.cityBank ? null : <>
       <h2>A paper of each form to print (draft)</h2>
       <p className="note">Each paper lists every item of the form in the order of the form. The program fills what it knows; staff type the rest. A paper for a period that has ended uses the books of its last day.</p>
       <p>Period: {d.periods.map((p) => <span key={p}>{" "}<Link page="parent" id={p}>{date(p)}</Link></span>)}</p>
-      {(["Y-6", "Y-9SP", "Y-10"] as const).map((f) => { const p = d.papers[f]; return <details key={f} open={f === "Y-6"}>
+      {(["Y-6", "Y-9SP", "Y-10"] as const).map((f) => { const p = d.papers[f]; return <details key={`${f} ${p.period}`} open={id.startsWith("E") ? f === "Y-10" : f === "Y-6"}>
         <summary>{p.title} ({p.period})</summary>
         <article className="paper">
           <p className="say wait">{p.draft}</p>

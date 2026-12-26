@@ -45,6 +45,9 @@ export const WORKED: Record<ParentFormId, Set<string>> = {
   "Y-9SP": new Set(PARENT_FIELDS["Y-9SP"].filter((f) => (f.schedule === "SC" && f.item === "4.a") || (f.schedule === "SC-M" && f.item === "1") || (f.schedule === "SI" && f.item === "13.a")).map((f) => f.name)),
   "Y-10": new Set(PARENT_FIELDS["Y-10"].filter((f) => f.code === "SCCP 9017").map((f) => f.name))
 };
+/** The parts of a form where one report has several entries: each shareholder, insider or company is its own row. */
+export const repeats = (form: ParentFormId, schedule: string): boolean => (form === "Y-6" ? ["Report Item 3(1)", "Report Item 3(2)", "Report Item 4"].includes(schedule) : form === "Y-10" && schedule !== "Cover");
+const ENTRY = /^(\d{1,3}|C-\d+)$/;
 /** A city owns its bank directly. It has no holding company, so no owner company form. */
 export function ownerCompanyOnly(bank: Bank): void {
   if (bank.cfg.kind === "city") throw new RuleError("A city-owned bank has no holding company forms (FR Y-6, FR Y-9SP or FR Y-10).");
@@ -52,7 +55,7 @@ export function ownerCompanyOnly(bank: Bank): void {
 const PERIOD: Record<ParentFormId, [RegExp, string]> = {
   "Y-6": [/^\d{4}-12-31$/, "FR Y-6 is for a fiscal year end, like 2026-12-31."],
   "Y-9SP": [/^\d{4}-(06-30|12-31)$/, "FR Y-9SP is for June 30 or December 31."],
-  "Y-10": [/^\d{4}$/, "FR Y-10 is kept by year, like 2026."]
+  "Y-10": [/^(\d{4}|E\d{1,9})$/, "FR Y-10 is kept by year, like 2026, or by recorded event, like E3."]
 };
 interface Typed { value: string; day: Day; by: string | null }
 async function typedOf(q: Q, form: ParentFormId, period: string): Promise<Map<string, Typed>> {
@@ -63,20 +66,32 @@ async function typedOf(q: Q, form: ParentFormId, period: string): Promise<Map<st
 export async function parentFill(c: Ctx, form: ParentFormId, period: string, values: Record<string, string>): Promise<{ form: ParentFormId; period: string; changed: number }> {
   ownerCompanyOnly(c.bank);
   const [shape, say] = PERIOD[form];
-  if (!shape.test(period) || Number(period.slice(0, 4)) > Number(c.day.slice(0, 4)) + 1) throw new RuleError(say);
-  const known = new Set(PARENT_FIELDS[form].map((f) => f.name)), bad = Object.keys(values).find((k) => !known.has(k));
-  if (bad) throw new RuleError(`${bad} is not a field of form ${form}.`);
-  if (Object.keys(values).some((k) => WORKED[form].has(k))) throw new RuleError("The program fills this item from the books. It cannot be typed.");
-  if (form !== "Y-10" && (await one(c.q, "select 1 from parent_filed where form = $1 and period = $2", [form, period]))) throw new RuleError("This paper is marked as filed and does not change.");
+  if (!shape.test(period) || (!period.startsWith("E") && Number(period.slice(0, 4)) > Number(c.day.slice(0, 4)) + 1)) throw new RuleError(say);
+  if (period.startsWith("E") && !(await one(c.q, "select 1 from parent_event where id = $1", [period.slice(1)]))) throw new RuleError(`There is no recorded event ${period.slice(1)}.`);
+  const known = new Map(PARENT_FIELDS[form].map((f) => [f.name, f])), named: [string, string][] = [];
+  for (const [k, v] of Object.entries(values)) {
+    const [key = "", entry, more] = k.split("#"), f = known.get(key);
+    if (!f || more !== undefined || (entry !== undefined && (!repeats(form, f.schedule) || !ENTRY.test(entry)))) throw new RuleError(`${k} is not a field of form ${form}.`);
+    // An item of a part that repeats, sent with no row, belongs to the first one.
+    named.push([repeats(form, f.schedule) ? `${key}#${entry ?? "1"}` : key, v]);
+  }
+  if (named.some(([k]) => WORKED[form].has(k))) throw new RuleError("The program fills this item from the books. It cannot be typed.");
+  if ((form !== "Y-10" || period.startsWith("E")) && (await one(c.q, "select 1 from parent_filed where form = $1 and period = $2", [form, period]))) throw new RuleError("This paper is marked as filed and does not change.");
   const old = await typedOf(c.q, form, period), who = c.staff === "system" ? null : c.staff;
   let changed = 0;
-  for (const [field, raw] of Object.entries(values)) {
+  for (const [field, raw] of named) {
     const value = raw.trim();
     if (value === (old.get(field)?.value ?? "")) continue;
     await c.q.query("insert into parent_typed (form, period, field, value, day, made_by) values ($1,$2,$3,$4,$5,$6)", [form, period, field, value, c.day, who]);
     changed++;
   }
   return { form, period, changed };
+}
+/** Keeps the FR Y-10 of one recorded event as it was sent. */
+export async function parentSendEvent(c: Ctx, event: number): Promise<void> {
+  const e = (await one<EventRow>(c.q, "select id, kind, name, day, due, note, filed, filed_by from parent_event where id = $1", [event]))!;
+  const paper = await paperOf(c.q, c.bank, c.day, "Y-10", `E${event}`, [e]);
+  await c.q.query("insert into parent_filed (form, period, day, made_by, paper) values ('Y-10',$1,$2,$3,$4)", [`E${event}`, c.day, c.staff, JSON.stringify(paper)]);
 }
 /** Marks the paper of a period as filed and keeps it as it is today. */
 export async function parentSend(c: Ctx, form: "Y-6" | "Y-9SP", period: Day): Promise<{ form: string; period: Day }> {
@@ -97,6 +112,33 @@ const DRAFT = "DRAFT - not filed. All names and numbers in this prototype are ma
 
 interface EventRow { id: number; kind: string; name: string; day: Day; due: Day; note: string | null; filed: Day | null; filed_by: string | null }
 
+interface Entry { id: string; values: Map<string, string> }
+/** Holders of 5% or more (from the list of shares) and insiders (from the insider list), as FR Y-6 asks for them. */
+async function prefill(q: Q, owner: string, period: string): Promise<Map<string, Entry[]>> {
+  const moves = await many<{ day: Day; from_owner: string | null; to_owner: string; shares: number }>(q, "select day, from_owner, to_owner, shares from share_move where day <= $1 order by day, id", [period]);
+  const total = (await one<{ total: number }>(q, "select total from share_total"))?.total ?? moves.filter((m) => m.from_owner === null).reduce((n, m) => n + m.shares, 0);
+  const held = new Map<string, number>(), most = new Map<string, number>(), yearStart = `${period.slice(0, 4)}-01-01`;
+  const note = (): void => { for (const [id, n] of held) most.set(id, Math.max(most.get(id) ?? 0, n)); };
+  let started = false;
+  for (const m of moves) {
+    // What was held when the year began also counts for the year.
+    if (!started && m.day >= yearStart) { note(); started = true; }
+    held.set(m.to_owner, (held.get(m.to_owner) ?? 0) + m.shares);
+    if (m.from_owner) held.set(m.from_owner, (held.get(m.from_owner) ?? 0) - m.shares);
+    if (started) note();
+  }
+  note();
+  const five = (n: number): boolean => total > 0 && n * 20 >= total, pct = (n: number): string => `${(total > 0 ? (n * 100) / total : 0).toFixed(2)}% (${n} shares)`;
+  const people = await many<{ id: string; name: string; address: string | null; insider: boolean }>(q, "select id, name, address, insider from customer where insider or id in (select to_owner from share_move) order by id");
+  const city = (a: string | null): string => a?.split(",")[1]?.trim() ?? "";
+  const entry = (p: { id: string }, pairs: [string, string][]): Entry => ({ id: p.id, values: new Map(pairs.filter(([, v]) => v)) });
+  return new Map([
+    ["Report Item 3(1)", people.filter((p) => five(held.get(p.id) ?? 0)).map((p) => entry(p, [["PV71", owner], ["PV73", p.name], ["PV74", city(p.address)], ["PV81", pct(held.get(p.id)!)]]))],
+    ["Report Item 3(2)", people.filter((p) => !five(held.get(p.id) ?? 0) && five(most.get(p.id) ?? 0)).map((p) => entry(p, [["PV85", owner], ["PV87", p.name], ["PV88", city(p.address)], ["PV95", pct(held.get(p.id) ?? 0)]]))],
+    ["Report Item 4", people.filter((p) => p.insider).map((p) => entry(p, [["PV98", owner], ["PW00", p.name], ["PW01", city(p.address)], ["PW05", held.get(p.id) ? pct(held.get(p.id)!) : ""]]))]
+  ]);
+}
+
 /** The paper of one form and period. A period that has ended uses the books of its last day. */
 async function paperOf(q: Q, bank: Bank, day: Day, form: ParentFormId, period: string, events: EventRow[]): Promise<Paper> {
   const text = new Map<string, string>(), amounts = new Map<string, number>();
@@ -116,13 +158,29 @@ async function paperOf(q: Q, bank: Bank, day: Day, form: ParentFormId, period: s
       if (f) { text.set(f.name, thousands(cents).toLocaleString("en-US")); amounts.set(f.code, thousands(cents)); }
     }
   }
-  const typed = await typedOf(q, form, period);
-  const rows: PaperRow[] = PARENT_FIELDS[form].map((f) => {
-    const base = { name: f.name, label: f.label, item: f.item, code: f.code, schedule: f.schedule }, w = text.get(f.name), t = typed.get(f.name);
-    if (w !== undefined) return { ...base, value: w, source: "from the program" };
-    if (t?.value) return { ...base, value: t.value, source: "typed by staff", by: t.by, day: t.day };
-    return { ...base, value: "not filled", source: "not filled" };
-  });
+  // A recorded event of FR Y-10 has its own entries. The items of the cover page are kept by year.
+  const own = await typedOf(q, form, period), typed = form === "Y-10" && period.startsWith("E") ? new Map([...(await typedOf(q, form, day.slice(0, 4))), ...own]) : own;
+  const program = form === "Y-6" ? await prefill(q, ownerOf(bank), period) : new Map<string, Entry[]>();
+  const rows: PaperRow[] = [];
+  const add = (f: ParentField, name: string, label: string, w: string | undefined): void => {
+    const base = { name, label, item: f.item, code: f.code, schedule: f.schedule }, t = typed.get(name);
+    if (t?.value) rows.push({ ...base, value: t.value, source: "typed by staff", by: t.by, day: t.day });
+    else if (w !== undefined) rows.push({ ...base, value: w, source: "from the program" });
+    else rows.push({ ...base, value: "not filled", source: "not filled" });
+  };
+  const done = new Set<string>();
+  for (const f of PARENT_FIELDS[form]) {
+    if (!repeats(form, f.schedule)) { add(f, f.name, f.label, text.get(f.name)); continue; }
+    if (done.has(f.schedule)) continue;
+    done.add(f.schedule);
+    const part = PARENT_FIELDS[form].filter((x) => x.schedule === f.schedule), names = new Set(part.map((x) => x.name)), worked = program.get(f.schedule) ?? [];
+    const byStaff = [...typed].filter(([k, t]) => t.value && names.has(k.split("#")[0]!)).map(([k]) => k.split("#")[1] ?? "1");
+    const ids = [...new Set([...worked.map((e) => e.id), ...byStaff.sort((a, b) => a.localeCompare(b, "en", { numeric: true }))])];
+    for (const [i, id] of (ids.length ? ids : ["1"]).entries()) {
+      const w = worked.find((e) => e.id === id);
+      for (const x of part) add(x, `${x.name}#${id}`, ids.length > 1 ? `${x.label} (entry ${i + 1})` : x.label, w?.values.get(x.code.split(" ").pop()!));
+    }
+  }
   if (form === "Y-10") for (const e of events) rows.push({ label: `Recorded event ${e.id}: ${eventLabel(e.kind)}`, value: `${e.name}, ${e.day}. Due ${e.due}. ${e.filed ? `Sent ${e.filed}.` : "Not sent yet."}`, source: "from the program" });
   return { title: FORMS_DATA.forms[form].title, period, draft: DRAFT, basis, rows, checks: runParentChecks(form, rows, amounts) };
 }
@@ -220,14 +278,14 @@ export async function parentRead(q: Q, bank: Bank, day: Day, want?: string): Pro
   const ends = first ? Array.from({ length: Number(day.slice(0, 4)) - Number(first.slice(0, 4)) + 1 }, (_, i) => Number(first.slice(0, 4)) + i).flatMap((y) => [`${y}-06-30`, `${y}-12-31`]).filter((p) => p >= first && p < day) : [];
   const periods = [...new Set([...ends, ...next])].sort();
   const picked = want && periods.includes(want) ? want : null;
-  const y6p = picked?.endsWith("-12-31") ? picked : y6?.asOf ?? `${day.slice(0, 4)}-12-31`, y9p = picked ?? y9?.asOf ?? `${day.slice(0, 4)}-12-31`, y10p = day.slice(0, 4);
+  const y6p = picked?.endsWith("-12-31") ? picked : y6?.asOf ?? `${day.slice(0, 4)}-12-31`, y9p = picked ?? y9?.asOf ?? `${day.slice(0, 4)}-12-31`, y10e = events.find((e) => `E${e.id}` === want), y10p = y10e ? `E${y10e.id}` : day.slice(0, 4);
   const paper = async (form: ParentFormId, period: string): Promise<Paper> => {
-    const kept = form === "Y-10" ? undefined : await one<{ day: Day; made_by: string | null; paper: Paper }>(q, "select day, made_by, paper from parent_filed where form = $1 and period = $2", [form, period]);
-    return kept ? { ...kept.paper, draft: `Marked as filed on ${kept.day}. It does not change. All names and numbers in this prototype are made up.`, filed: { day: kept.day, by: kept.made_by } } : paperOf(q, bank, day, form, period, events);
+    const kept = form === "Y-10" && !period.startsWith("E") ? undefined : await one<{ day: Day; made_by: string | null; paper: Paper }>(q, "select day, made_by, paper from parent_filed where form = $1 and period = $2", [form, period]);
+    return kept ? { ...kept.paper, draft: `Marked as filed on ${kept.day}. It does not change. All names and numbers in this prototype are made up.`, filed: { day: kept.day, by: kept.made_by } } : paperOf(q, bank, day, form, period, y10e && form === "Y-10" ? [y10e] : events);
   };
   const papers: Record<ParentFormId, Paper> = { "Y-6": await paper("Y-6", y6p), "Y-9SP": await paper("Y-9SP", y9p), "Y-10": await paper("Y-10", y10p) };
   const checks = { "Y-6": papers["Y-6"].checks ?? [], "Y-9SP": papers["Y-9SP"].checks ?? [], "Y-10": papers["Y-10"].checks ?? [] };
-  const fields = Object.fromEntries((Object.keys(PARENT_FIELDS) as ParentFormId[]).map((f) => [f, PARENT_FIELDS[f].map((x) => ({ ...x, worked: WORKED[f].has(x.name) }))]));
+  const fields = Object.fromEntries((Object.keys(PARENT_FIELDS) as ParentFormId[]).map((f) => [f, PARENT_FIELDS[f].map((x) => ({ ...x, worked: WORKED[f].has(x.name), repeats: repeats(f, x.schedule) }))]));
   return {
     day, owner, example, cityBank, ownerKind: bank.cfg.owner ? "The nonprofit named in the bank's setting owns this bank." : "This bank has no owner company in the prototype. This page shows how it would look if a holding company owned it.",
     assets, equity, income, underLimit, limit, needsAudit, audit, overdue: overdue?.n ?? 0,
