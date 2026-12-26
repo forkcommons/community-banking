@@ -25,6 +25,17 @@ begin
 end $$;
 create trigger quarter_report_frozen before update or delete on quarter_report for each row execute function returns_frozen();
 
+-- A value that staff type for one line of a quarterly report and one quarter. The line is not worked out from the books.
+create table quarter_typed (
+  form text not null check (form in ('051', '5300')),
+  period date not null,
+  code text not null,
+  value numeric not null,
+  day date not null,
+  made_by text references staff,
+  primary key (form, period, code)
+);
+
 -- A service that helps the community (a class, a branch, advice). It belongs to our public file.
 create table community_service (
   id bigint generated always as identity primary key,
@@ -78,6 +89,7 @@ create table parent_form (
   form text not null check (form in ('Y-6', 'Y-9SP', 'Y-10')),
   period text not null,
   values jsonb not null default '{}',
+  meta jsonb not null default '{}',
   day date not null,
   made_by text references staff,
   primary key (form, period)

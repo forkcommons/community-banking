@@ -1,24 +1,32 @@
+import { useState } from "react";
 import type { ReactNode } from "react";
 import { date, full } from "../api.ts";
 import { Act, Link, Load, Table, Tile, useApp, useBank } from "../parts.tsx";
 import { webArea } from "../registry.ts";
 import type { AreaPage } from "../registry.ts";
 
-interface QLine { code: string; schedule: string; line: string; name: string; how: string | null; why: string | null; unit: "cents" | "percent" | "count"; state: "filled" | "zero" | "unknown"; value: number | null; note?: string }
+interface QLine { code: string; schedule: string; line: string; name: string; how: string | null; why: string | null; unit: "cents" | "percent" | "count"; state: "filled" | "zero" | "unknown"; value: number | null; note?: string; zeroRule?: string; typed_by?: string | null; typed_day?: string | null }
 interface QCheck { id: string; name: string; pass: boolean | null; text: string }
 interface QReport { form: string; title: string; source: string; period: string; day: string; schedules: { id: string; name: string }[]; lines: QLine[]; checks: QCheck[]; unplaced?: { code: string; name: string; balance: number }[]; counts: { filled: number; zero: number; unknown: number } }
-interface QuarterData { period: string; form: string; title: string; formTitle: string; preview: boolean; lastEnded: string; due: string; unit: string; periods: { period: string; ended: boolean; saved: boolean; signed: boolean; version: number | null }[]; versions: { id: number; version: number; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null }[]; report: QReport; saved: boolean; id: number | null; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null; fingerprint: string }
-const val = (l: QLine): string => (l.state === "zero" ? "0 (we do not do this)" : l.state === "unknown" || l.value === null ? "not known" : l.unit === "cents" ? full(l.value) : l.unit === "percent" ? `${l.value}%` : l.value.toLocaleString("en-US"));
+interface QuarterData { period: string; form: string; title: string; formTitle: string; preview: boolean; lastEnded: string; due: string; unit: string; officialChecks?: number; periods: { period: string; ended: boolean; saved: boolean; signed: boolean; version: number | null }[]; versions: { id: number; version: number; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null }[]; report: QReport; saved: boolean; id: number | null; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null; fingerprint: string }
+const val = (l: QLine): string => (l.state === "zero" ? "0 (we do not do this)" : l.how === "typed" && l.value === null ? "still to type" : l.state === "unknown" || l.value === null ? "not known" : l.unit === "cents" ? full(l.value) : l.unit === "percent" ? `${l.value}%` : l.value.toLocaleString("en-US"));
+const sourceOf = (l: QLine): string => l.how === "typed" ? (l.typed_by ? `a person types it: ${l.typed_by} on ${date(l.typed_day)}` : "a person types it") : l.how && l.how !== "fn:" && !l.how.startsWith("fn:") && !l.how.startsWith("gl:") ? l.how : l.how?.startsWith("gl:") ? `books line ${l.how.slice(3)}` : l.how?.startsWith("fn:") ? "worked out from the books" : l.why ? `${l.why}${l.zeroRule ? `. ${l.zeroRule}` : ""}` : l.state === "zero" ? `we do not do this${l.zeroRule ? `. ${l.zeroRule}` : ""}` : "not known";
 
 function Quarter({ id }: { id: string }): ReactNode {
   const { me } = useApp(), { data: d, error } = useBank<QuarterData>(`returns/quarter${id ? `?period=${encodeURIComponent(id)}` : ""}`);
+  const [pick, setPick] = useState(""), [find, setFind] = useState(""), [todo, setTodo] = useState(false);
   if (!d) return <Load error={error} />;
   const r = d.report, signed = d.signed_by !== null;
+  const shown = r.schedules.find((s) => s.id === pick) ?? r.schedules[0];
+  const search = find.trim().toLowerCase();
+  const lines = r.lines.filter((l) => shown && l.schedule === shown.id).filter((l) => !search || l.code.toLowerCase().includes(search) || l.name.toLowerCase().includes(search)).filter((l) => !todo || (l.how === "typed" && l.value === null));
+  const typedHere = r.lines.filter((l) => shown && l.schedule === shown.id && l.how === "typed");
+  const toType = typedHere.filter((l) => l.value === null);
   return <>
     <h2>Quarters</h2>
     <p>{d.periods.map((p) => p.period === d.period ? <b key={p.period}>{date(p.period)}</b> : <span key={p.period}> <Link page="quarter" id={p.period}>{date(p.period)}{p.ended ? "" : " (preview)"}</Link> </span>)}</p>
     <div className="tiles"><Tile label="Report date" value={date(d.period)} /><Tile label="Due" value={date(d.due)} /><Tile label="Form" value={d.formTitle} /><Tile label="Lines filled" value={String(r.counts.filled)} /><Tile label="Zero because we do not do it" value={String(r.counts.zero)} /><Tile label="Not known" value={String(r.counts.unknown)} /></div>
-    <p className="note">{d.title}. {d.formTitle} has {r.lines.length} lines in this table. {d.form === "051" ? "The FFIEC form is not free to test, so the file to send is a plain CSV draft with code, value and unit. Money is in whole thousands of dollars." : "The NCUA files are sent through CUOnline; this file is a plain CSV draft with code, value and unit. Money is in whole dollars."} A quarterly report is due 30 calendar days after the quarter ends.</p>
+    <p className="note">{d.title}. {d.formTitle} has {r.lines.length} lines in this table. {d.form === "051" ? "The FFIEC form is not free to test, so the file to send is a plain CSV draft with code, value and unit. Money is in whole thousands of dollars." : "The NCUA files are sent through CUOnline; this file is a plain CSV draft with code, value and unit. Money is in whole dollars."} A quarterly report is due 30 calendar days after the quarter ends. Official validity checks in data: {d.officialChecks ?? 0}.</p>
     {d.preview && <p className="say wait">This is a preview for the quarter that is still running. It uses today's books. Nobody can sign it.</p>}
     {!d.preview && !d.saved && <p className="say wait">This is a draft from the books at the end of {date(d.period)}. It is not saved yet. Make the draft to keep it and sign it.</p>}
     {d.saved && (signed ? <p className="say">Version {d.versions[0]?.version ?? 1} is signed by {d.signed_by} on {date(d.signed_day)}, with {d.second_by} as the second person. It cannot change. Make an amended report to change it.</p> : <p className="say wait">Version {d.versions[0]?.version ?? 1} is a saved draft. It can change until a manager signs it with a second person.</p>)}
@@ -28,9 +36,14 @@ function Quarter({ id }: { id: string }): ReactNode {
     {r.unplaced && r.unplaced.length > 0 && <><h2>Lines that fit nowhere (not placed)</h2><Table heads={["Line of the books", "Name", ">Balance"]} rows={r.unplaced.map((u) => [u.code, u.name || "(no name)", full(u.balance)])} /></>}
     <h2>Edit checks</h2>
     <Table heads={["Check", "Result", "What it found"]} rows={r.checks.map((c) => [c.name, c.pass === true ? "OK" : c.pass === false ? "Not OK" : "Not checked", c.text])} />
-    {r.schedules.map((s, i) => <details key={s.id} open={i === 0}><summary>{s.id}: {s.name} ({r.lines.filter((l) => l.schedule === s.id).length} lines)</summary>
-      <Table heads={["Code", "Line", "Name", ">Value", "Where it comes from"]} rows={r.lines.filter((l) => l.schedule === s.id).map((l) => [l.code, l.line, <>{l.name}{l.note ? <><br /><small>{l.note}</small></> : null}</>, val(l), l.how ?? l.why ?? (l.state === "zero" ? "we do not do this" : "not known")])} />
-    </details>)}
+    <h2>Lines of the report</h2>
+    <p><label>Schedule <select value={shown?.id ?? ""} onChange={(e) => setPick(e.target.value)}>{r.schedules.map((s) => <option key={s.id} value={s.id}>{s.id}: {s.name} ({r.lines.filter((l) => l.schedule === s.id).length} lines)</option>)}</select></label>{" "}
+      <label>Search by code or name <input type="search" value={find} onChange={(e) => setFind(e.target.value)} placeholder="like RCON 2170" /></label>{" "}
+      <label className="check"><input type="checkbox" checked={todo} onChange={(e) => setTodo(e.target.checked)} />Still to type</label></p>
+    <p className="note">Showing {lines.length} of {r.lines.filter((l) => shown && l.schedule === shown.id).length} lines in this schedule. {typedHere.length} lines are typed by a person; {toType.length} are still to type.</p>
+    {shown && <Table heads={["Code", "Line", "Name", ">Value", "Where it comes from"]} rows={lines.map((l) => [l.code, l.line, <>{l.name}{l.note ? <><br /><small>{l.note}</small></> : null}</>, val(l), sourceOf(l)])} />}
+    {!d.preview && !signed && toType.length > 0 && <Act type="quarter.typed" title="Type a value for one line of this report" fixed={{ period: d.period }}
+      fields={[{ name: "code", label: "Line that a person types", kind: "choice", options: toType.map((l) => [l.code, `${l.code} — ${l.name}`]) }, { name: "value", label: "Value: dollars for an amount (like 125.50), a percent, or a count" }]} />}
     {d.versions.length > 0 && <><h2>Versions of this report</h2><Table heads={["Version", "Signed", "Second person", "Amends", "File"]} rows={d.versions.map((v) => [v.version, v.signed_by ? `${v.signed_by}, ${date(v.signed_day)}` : "draft", v.second_by ?? "", v.amends ?? "", <a key={v.id} href={`/api/${me.bank.id}/returns/quarter/${v.id}/draft.csv`}>Save the CSV file (money in {d.unit})</a>])} /></>}
     <p className="note">Where a code came from: {r.source}</p>
   </>;
@@ -188,7 +201,7 @@ const pages: AreaPage[] = [
 export default webArea({
   id: "returns", pages,
   actions: {
-    "quarter.make": "Make the quarterly report draft", "quarter.sign": "Sign the quarterly report", "community.income": "Set a borrower's income level",
+    "quarter.make": "Make the quarterly report draft", "quarter.sign": "Sign the quarterly report", "quarter.typed": "Type a line of the quarterly report", "community.income": "Set a borrower's income level",
     "community.service": "Add a community service", "community.comment": "Add a public comment", "community.answer": "Answer a public comment",
     "parent.event": "Record a change in the owner company", "parent.filed": "Mark the FR Y-10 as sent", "parent.fill": "Fill the owner company form", "moving.map": "Set an old-system column name"
   }

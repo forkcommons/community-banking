@@ -11,10 +11,11 @@ import type { Totals } from "../../ledger.ts";
 
 export type FormId = "051" | "5300";
 export type Unit = "cents" | "percent" | "count";
-export interface LineDef { code: string; line: string; name: string; how: string | null; report?: "zero"; why?: string; unit?: Unit; note?: string }
+export interface LineDef { code: string; line: string; name: string; how: string | null; report?: "zero"; why?: string; zeroRule?: string; unit?: Unit; note?: string }
 export interface ScheduleDef { id: string; name: string; lines: LineDef[] }
-export interface FormDef { form: FormId; title: string; source: string; note: string; schedules: ScheduleDef[] }
-export interface LineResult { code: string; schedule: string; line: string; name: string; how: string | null; why: string | null; unit: Unit; state: "filled" | "zero" | "unknown"; value: number | null; note?: string }
+export interface ValidityCheck { id: string; kind: "sum" | "formula" | "equal" | "lte"; schedule: string; total?: string; left?: string; right?: string; parts?: string[]; expression?: string; text: string; source: string }
+export interface FormDef { form: FormId; title: string; source: string; note: string; schedules: ScheduleDef[]; validityChecks?: ValidityCheck[] }
+export interface LineResult { code: string; schedule: string; line: string; name: string; how: string | null; why: string | null; unit: Unit; state: "filled" | "zero" | "unknown"; value: number | null; note?: string; zeroRule?: string; typed_by?: string | null; typed_day?: Day | null }
 export interface CheckResult { id: string; name: string; pass: boolean | null; text: string }
 export interface Unplaced { code: string; name: string; balance: Cents }
 export interface ReportData { form: FormId; title: string; source: string; period: Day; day: Day; schedules: { id: string; name: string }[]; lines: LineResult[]; checks: CheckResult[]; unplaced: Unplaced[]; counts: { filled: number; zero: number; unknown: number } }
@@ -562,13 +563,83 @@ export function checksFor(form: FormId, map: Record<string, LineResult>, c: Pick
   }
   if (c.unplaced.length) out.push({ id: "placed", name: "Every line of the books fits a form line", pass: false, text: `Not placed: ${c.unplaced.map((u) => `${u.code} ${u.name || "(no name)"} ${usd(u.balance)}`).join("; ")}.` });
   else out.push({ id: "placed", name: "Every line of the books fits a form line", pass: true, text: "Every line of the books is in a form line." });
+  out.push(...dataChecks(form, map));
   return out;
+}
+
+/** The published checks are data in the form file. This one small runner reads all of them. */
+function dataChecks(form: FormId, map: Record<string, LineResult>): CheckResult[] {
+  const defs = loadDefs(form).validityChecks ?? [];
+  const val = (code: string): number | null => {
+    const l = map[code];
+    if (!l || l.value === null || l.state === "unknown") return null;
+    return l.value;
+  };
+  const calcExpr = (expr: string): number | null => {
+    const parts = expr.split(/\s+([+-])\s+/);
+    const out: { sign: number; code: string }[] = [];
+    let sign = 1;
+    for (const p of parts) {
+      const t = p.trim();
+      if (t === "+") { sign = 1; continue; }
+      if (t === "-") { sign = -1; continue; }
+      out.push({ sign, code: t });
+      sign = 1;
+    }
+    let total = 0;
+    for (const x of out) { const v = val(x.code); if (v === null) return null; total += x.sign * v; }
+    return total;
+  };
+  return defs.map((d): CheckResult => {
+    const name = d.text;
+    if (d.kind === "sum") {
+      const total = val(d.total!), parts = (d.parts ?? []).map(val);
+      if (total === null || parts.some((x) => x === null)) return { id: d.id, name, pass: null, text: "Not checked: a line it uses is not known yet." };
+      const sum = parts.reduce<number>((a, b) => a + b!, 0);
+      return { id: d.id, name, pass: total === sum, text: total === sum ? `It matches: ${usd(total)} = the parts.` : `It does not match: ${usd(total)} does not equal the parts ${usd(sum)}.` };
+    }
+    if (d.kind === "formula") {
+      const total = val(d.total!), got = calcExpr(d.expression ?? "");
+      if (total === null || got === null) return { id: d.id, name, pass: null, text: "Not checked: a line it uses is not known yet." };
+      return { id: d.id, name, pass: total === got, text: total === got ? `It matches: ${usd(total)}.` : `It does not match: ${usd(total)} and the formula gives ${usd(got)}.` };
+    }
+    if (d.kind === "equal") {
+      const a = val(d.left!), b = val(d.right!);
+      if (a === null || b === null) return { id: d.id, name, pass: null, text: "Not checked: a line it uses is not known yet." };
+      return { id: d.id, name, pass: a === b, text: a === b ? `It matches: ${usd(a)}.` : `It does not match: ${usd(a)} and ${usd(b)}.` };
+    }
+    const a = val(d.left!), b = val(d.right!);
+    if (a === null || b === null) return { id: d.id, name, pass: null, text: "Not checked: a line it uses is not known yet." };
+    return { id: d.id, name, pass: a <= b, text: `${usd(a)} must not be more than ${usd(b)}.` };
+  });
+}
+
+export interface TypedRow { value: number; day: Day; made_by: string | null }
+export async function loadTyped(q: Q, form: FormId, period: Day): Promise<Map<string, TypedRow>> {
+  const rows = await many<{ code: string; value: string; day: Day; made_by: string | null }>(q, "select code, value::text value, day, made_by from quarter_typed where form = $1 and period = $2", [form, period]);
+  return new Map(rows.map((r) => [r.code, { value: Number(r.value), day: r.day, made_by: r.made_by }]));
+}
+/** A saved draft shows the typed values that were saved after it was made. A signed report never changes. */
+export function applyTyped(lines: LineResult[], typed: Map<string, TypedRow>): LineResult[] {
+  return lines.map((l) => {
+    if (l.how !== "typed") return l;
+    const t = typed.get(l.code);
+    if (!t) return { ...l, state: "unknown", value: null, why: "a person types it", typed_by: null, typed_day: null };
+    return { ...l, state: "filled", value: t.value, why: null, typed_by: t.made_by, typed_day: t.day };
+  });
 }
 
 export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, period: Day): Promise<ReportData> {
   const def = loadDefs(form), c = await calc(q, bank, day, period), prior = await signedPrior(q, form, period), lines: LineResult[] = [];
+  const typed = await loadTyped(q, form, period);
   for (const s of def.schedules) for (const l of s.lines) {
-    const unit = l.unit ?? "cents", base = { code: l.code, schedule: s.id, line: l.line, name: l.name, how: l.how, unit, ...(l.note ? { note: l.note } : {}) };
+    const unit = l.unit ?? "cents", base = { code: l.code, schedule: s.id, line: l.line, name: l.name, how: l.how, unit, ...(l.note ? { note: l.note } : {}), ...(l.zeroRule ? { zeroRule: l.zeroRule } : {}) };
+    if (l.how === "typed") {
+      const t = typed.get(l.code);
+      if (t) lines.push({ ...base, why: null, state: "filled", value: t.value, typed_by: t.made_by, typed_day: t.day });
+      else lines.push({ ...base, why: "a person types it", state: "unknown", value: null });
+      continue;
+    }
     if (l.how === null) {
       if (l.report === "zero") lines.push({ ...base, why: l.why ?? "we do not do this", state: "zero", value: 0 });
       else lines.push({ ...base, why: l.why ?? "we do not have this", state: "unknown", value: null });
@@ -576,7 +647,8 @@ export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, peri
     }
     let v: number | null;
     if (l.how.startsWith("gl:")) v = c.t.get(l.how.slice(3)) ?? 0;
-    else { const fn = F[l.how.slice(3)]; if (!fn) throw new Error(`There is no way to work out ${l.code}: ${l.how}`); v = await fn(c); }
+    else if (l.how.startsWith("fn:")) { const fn = F[l.how.slice(3)]; if (!fn) throw new Error(`There is no way to work out ${l.code}: ${l.how}`); v = await fn(c); }
+    else throw new Error(`There is no way to work out ${l.code}: ${l.how}`);
     if (v === null) lines.push({ ...base, why: l.why ?? "we do not have this", state: "unknown", value: null });
     else {
       const val = unit === "percent" ? r4(v) : Math.round(v);

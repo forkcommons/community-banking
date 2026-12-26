@@ -6,7 +6,7 @@ import type { Bank, Q } from "../../db.ts";
 import { sha256 } from "../../secrets.ts";
 import { addTask, finishTask } from "../../shared.ts";
 import type { Ctx } from "../../ledger.ts";
-import { buildReport, draftCsv, formFor, isQuarterEnd, lastEndedOf, loadDefs, quarterEndOf } from "./form.ts";
+import { buildReport, draftCsv, formFor, isQuarterEnd, lastEndedOf, loadDefs, applyTyped, loadTyped, quarterEndOf } from "./form.ts";
 import type { CheckResult, FormId, LineResult, ReportData } from "./form.ts";
 
 export interface QuarterRow {
@@ -59,7 +59,7 @@ export async function signReport(c: Ctx, id: number, fingerprint: string): Promi
 }
 
 export async function quarterRead(q: Q, bank: Bank, day: Day, want?: Day): Promise<{
-  period: Day; form: FormId; title: string; preview: boolean; lastEnded: Day; due: Day; unit: string;
+  period: Day; form: FormId; title: string; preview: boolean; lastEnded: Day; due: Day; unit: string; officialChecks: number;
   periods: { period: Day; ended: boolean; saved: boolean; signed: boolean; version: number | null }[];
   versions: Omit<QuarterRow, "lines" | "checks">[]; view: QuarterView | null; report: ReportData;
   saved: boolean; id: number | null; signed_by: string | null; signed_day: Day | null; second_by: string | null; amends: number | null; fingerprint: string;
@@ -83,15 +83,38 @@ export async function quarterRead(q: Q, bank: Bank, day: Day, want?: Day): Promi
   if (preview || !latest) {
     report = await buildReport(q, bank, day, form, period);
   } else {
-    report = { form, title: `${def.title}: ${bank.cfg.name}`, source: def.source, period, day: latest.made_day, schedules: def.schedules.map((s) => ({ id: s.id, name: s.name })), lines: latest.lines, checks: latest.checks, unplaced: [], counts: { filled: latest.lines.filter((l) => l.state === "filled").length, zero: latest.lines.filter((l) => l.state === "zero").length, unknown: latest.lines.filter((l) => l.state === "unknown").length } };
+    // A signed report never changes. A saved draft shows typed lines saved since it was made, so it must be refreshed before signing.
+    const lines = latest.signed_by === null ? applyTyped(latest.lines, await loadTyped(q, form, period)) : latest.lines;
+    report = { form, title: `${def.title}: ${bank.cfg.name}`, source: def.source, period, day: latest.made_day, schedules: def.schedules.map((s) => ({ id: s.id, name: s.name })), lines, checks: latest.checks, unplaced: [], counts: { filled: lines.filter((l) => l.state === "filled").length, zero: lines.filter((l) => l.state === "zero").length, unknown: lines.filter((l) => l.state === "unknown").length } };
     saved = true;
   }
   const view: QuarterView | null = latest && !preview ? { ...latest, report, saved: true } : null;
   const fingerprint = latest && !preview ? fingerprintOf(period, form, latest.lines, latest.checks) : fingerprintOf(period, form, report.lines, report.checks);
-  return { period, form, title: def.title, preview, lastEnded, due, unit, periods, versions, view, report, saved, id: view?.id ?? null, signed_by: view?.signed_by ?? null, signed_day: view?.signed_day ?? null, second_by: view?.second_by ?? null, amends: view?.amends ?? null, fingerprint };
+  return { period, form, title: def.title, preview, lastEnded, due, unit, officialChecks: (def.validityChecks ?? []).length, periods, versions, view, report, saved, id: view?.id ?? null, signed_by: view?.signed_by ?? null, signed_day: view?.signed_day ?? null, second_by: view?.second_by ?? null, amends: view?.amends ?? null, fingerprint };
 }
 
 export async function draftOf(q: Q, id: number): Promise<string | null> {
   const r = await one<{ form: FormId; lines: LineResult[] }>(q, "select form, lines from quarter_report where id = $1", [id]);
   return r ? draftCsv({ form: r.form, lines: r.lines }) : null;
+}
+
+/** Saves a value that staff type for one line of a quarterly report and one quarter. */
+export async function setTyped(c: Ctx, period: Day, code: string, raw: number | string): Promise<{ form: FormId; period: Day; code: string; value: number; day: Day; made_by: string }> {
+  const form = formFor(c.bank.cfg.kind), def = loadDefs(form);
+  if (!isQuarterEnd(period)) throw new RuleError("A quarterly report date is March 31, June 30, September 30 or December 31.");
+  if (period >= c.day) throw new RuleError(`A typed line is for a quarter that ended. The last ended quarter is ${lastEndedOf(c.day)}.`);
+  const line = def.schedules.flatMap((s) => s.lines).find((l) => l.code === code);
+  if (!line) throw new RuleError(`${code} is not a line of the ${form} form.`);
+  if (line.how !== "typed") throw new RuleError("This line is worked out from the books and is not typed. Choose a line that says a person types it.");
+  if (await one(c.q, "select 1 from quarter_report where period = $1 and form = $2 and signed_by is not null limit 1", [period, form])) throw new RuleError("This report is signed and cannot change. Make an amended report to change a line.");
+  let value: number;
+  if (typeof raw === "number") value = raw;
+  else {
+    const clean = raw.replace(/[$,\s]/g, "");
+    if (clean === "" || !Number.isFinite(Number(clean))) throw new RuleError("The value is not a number.");
+    value = line.unit === "cents" ? Math.round(Number(clean) * 100) : Number(clean);
+  }
+  if (!Number.isFinite(value)) throw new RuleError("The value is not a number.");
+  await c.q.query("insert into quarter_typed (form, period, code, value, day, made_by) values ($1,$2,$3,$4,$5,$6) on conflict (form, period, code) do update set value = excluded.value, day = excluded.day, made_by = excluded.made_by", [form, period, code, value, c.day, c.staff]);
+  return { form, period, code, value, day: c.day, made_by: c.staff };
 }
