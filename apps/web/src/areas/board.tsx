@@ -32,7 +32,7 @@ function UploadPaper({ label }: { label: string }): ReactNode {
     const data = await new Promise<string>((ok, bad) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1] ?? ""); r.onerror = () => bad(r.error); r.readAsDataURL(f); });
     setSay("Keeping the paper…");
     try {
-      const o = await call<Outcome>(app.url("commands"), { key: newKey(), type: "paper.add", input: { name: f.name, type: f.type, data } });
+      const o = await call<Outcome>(app.url("commands"), { key: newKey(), type: "board.paper", input: { name: f.name, type: f.type, data } });
       setSay(o.status === "done" ? `Kept. The paper number is ${String(o.result?.["paper"])}. Type it in the form.` : `Not kept. ${o.error ?? ""}`);
       app.changed();
     } catch (e) { setSay((e as Error).message); }
@@ -271,7 +271,7 @@ const page = (id: string, name: string, asks: string, group: AreaPage["group"], 
 export default webArea({
   id: "board",
   actions: {
-    "packet.send": "Send the board packet for a month", "body.add": "Add a board or committee", "member.add": "Add a person to a board or committee", "meeting.add": "Write down a meeting", "motion.add": "Add a motion", "motion.vote": "Write down a vote result", "room.leave": "Write who left the room", "minutes.write": "Write the minutes", "board.yes": "Count the board's yes and no", "policy.add": "Add a policy or version", "shares.total": "Set the number of shares", "share.move": "Move shares", "yearly.meet": "Set the yearly meeting", "yearly.vote": "Write the yearly votes", "yearly.close": "Close the yearly meeting", "membership.set": "Set the field of membership", "join.check": "Check a person who wants to join", "volunteer.add": "Add a volunteer", "volunteer.end": "End a volunteer's time", "committee.check": "Record the yearly audit", "dealing.add": "Write a dealing with the owner", "audit.make": "Make an audit packet", "confirm.make": "Send letters to prove balances", "confirm.answer": "Write a letter answer", "confirm.second": "Send a second letter", "paper.add": "Keep a paper", "finding.add": "Write down a finding", "finding.answer": "Answer a finding", "finding.close": "Close a finding",
+    "packet.send": "Send the board packet for a month", "body.add": "Add a board or committee", "member.add": "Add a person to a board or committee", "meeting.add": "Write down a meeting", "motion.add": "Add a motion", "motion.vote": "Write down a vote result", "room.leave": "Write who left the room", "minutes.write": "Write the minutes", "board.yes": "Count the board's yes and no", "policy.add": "Add a policy or version", "shares.total": "Set the number of shares", "share.move": "Move shares", "yearly.meet": "Set the yearly meeting", "yearly.vote": "Write the yearly votes", "yearly.close": "Close the yearly meeting", "membership.set": "Set the field of membership", "join.check": "Check a person who wants to join", "volunteer.add": "Add a volunteer", "volunteer.end": "End a volunteer's time", "committee.check": "Record the yearly audit", "dealing.add": "Write a dealing with the owner", "audit.make": "Make an audit packet", "confirm.make": "Send letters to prove balances", "confirm.answer": "Write a letter answer", "confirm.second": "Send a second letter", "board.paper": "Keep a paper", "finding.add": "Write down a finding", "finding.answer": "Answer a finding", "finding.close": "Close a finding",
   },
   pages: [
     page("board", "Board papers", "What does the board read this month?", "Reports and board", BOARD, () => <BoardPapers />),

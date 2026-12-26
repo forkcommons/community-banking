@@ -525,7 +525,7 @@ export default area({
         return { letter };
       },
     }),
-    "paper.add": def({
+    "board.paper": def({
       title: "Keep a paper, such as a policy or proof", who: STAFF_ROLES, hide: (x) => ({ ...x, data: `(${x.data.length} characters)` }),
       input: z.strictObject({ name: text, type: z.enum(["application/pdf", "image/png", "image/jpeg", "text/plain"]), data: z.string().min(1).max(6_000_000) }),
       run: async (c, x) => ({ paper: await addDocument(c, { customer: null, about: "board", name: x.name, type: x.type, data: x.data }) }),

@@ -273,7 +273,7 @@ test("letters to prove balances: a disagreement needs an amount, a second letter
 
 test("findings: the owner answers, an auditor closes with the proof, the owner cannot close, and the job is checked", async () => {
   const f = await bank("boardtfindings", "bank", "2026-10-01");
-  const proofPaper = await ok<{ paper: number }>(f, "office", "paper.add", { name: "proof.txt", type: "text/plain", data: Buffer.from("Fixed on Oct 2").toString("base64") });
+  const proofPaper = await ok<{ paper: number }>(f, "office", "board.paper", { name: "proof.txt", type: "text/plain", data: Buffer.from("Fixed on Oct 2").toString("base64") });
   await refused(f, "auditor", "finding.add", { text: "Old date", risk: "low", source: "inside", owner: "office", due: "2026-09-01" }, /not be in the past/);
   const id = (await ok<{ finding: number }>(f, "auditor", "finding.add", { text: "Two forms are missing.", risk: "medium", source: "audit", owner: "office", due: "2026-11-30" })).finding;
   await refused(f, "boss", "finding.answer", { finding: id, answer: "Done" }, /Only the owner/);
@@ -301,9 +301,9 @@ test("the auditor can open the board pages and the audit files, wrong jobs are s
   await ok(w, "auditor", "audit.make", { purpose: "Visit", from: "2026-10-01", to: "2026-10-01", seed: 5 });
   await ok(w, "office", "confirm.make", { kind: "balances", method: "above", cutoff: 100, seed: 3 });
   await ok(w, "boss", "policy.add", { id: "textpol", name: "Text policy", owner: "boss", kind: "text", body: "Keep good records." });
-  const policyPaper = (await ok<{ paper: number }>(w, "office", "paper.add", { name: "policy.txt", type: "text/plain", data: Buffer.from("Paper policy text.").toString("base64") })).paper;
+  const policyPaper = (await ok<{ paper: number }>(w, "office", "board.paper", { name: "policy.txt", type: "text/plain", data: Buffer.from("Paper policy text.").toString("base64") })).paper;
   await ok(w, "boss", "policy.add", { id: "paperpol", name: "Paper policy", owner: "boss", kind: "paper", paper: policyPaper });
-  const proofPaper = (await ok<{ paper: number }>(w, "office", "paper.add", { name: "proof.txt", type: "text/plain", data: Buffer.from("Fixed.").toString("base64") })).paper;
+  const proofPaper = (await ok<{ paper: number }>(w, "office", "board.paper", { name: "proof.txt", type: "text/plain", data: Buffer.from("Fixed.").toString("base64") })).paper;
   const fid = (await ok<{ finding: number }>(w, "auditor", "finding.add", { text: "Fix this.", risk: "low", source: "inside", owner: "office", due: "2026-11-30" })).finding;
   await ok(w, "office", "finding.answer", { finding: fid, answer: "Fixed.", proof: proofPaper });
   const app = buildServer(new Map([[w.id, w]]), { web: "C:/nonexistent-board-web" });
