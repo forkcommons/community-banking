@@ -1,0 +1,17 @@
+/* Online banking: made for a phone first. */
+.my{max-width:620px;margin:0 auto;padding:16px 14px 70px}
+.myhead{display:flex;gap:12px;align-items:flex-start;justify-content:space-between}.myhead h1{font-size:22px}
+.mytabs{position:static;display:flex;flex-direction:row;flex-wrap:wrap;gap:4px;padding:0;margin:8px 0 18px;background:none;border:0}
+.my .mytabs button{border:1px solid var(--rule);background:var(--surface);border-radius:20px;padding:8px 14px;min-height:42px;white-space:nowrap}.my .mytabs button[aria-current]{background:var(--accent);color:var(--on);border-color:var(--accent);font-weight:600}
+.mycards{display:grid;gap:10px}.mycard{display:grid;text-align:left;gap:2px;border:1px solid var(--rule);background:var(--surface);border-radius:12px;padding:14px 16px}.mycard strong{font-size:26px}.mycard .warn{color:var(--warn);font-weight:600}
+.history{list-style:none;margin:0 0 14px;padding:0 14px;background:var(--surface);border-radius:10px}
+.history li{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--rule)}.history li:first-child{border:0}.history li>span{min-width:0;overflow-wrap:anywhere}.history small{display:block}.history li.new{border-left:3px solid var(--accent);padding-left:8px}
+.my .act form{grid-template-columns:minmax(0,1fr)}
+.my textarea,.my input[type=file]{display:block;width:100%;margin-top:4px;padding:9px 11px;border:1px solid var(--axis);border-radius:8px;background:var(--surface);color:var(--ink);font:inherit}
+.my select,.my label input:not([type=checkbox]):not([type=file]){display:block;width:100%;margin-top:4px;padding:9px 11px;border:1px solid var(--axis);border-radius:8px;background:var(--surface);color:var(--ink);font-size:16px;min-height:42px}
+.my .login{max-width:none}
+.phone{background:var(--wash);border:1px dashed var(--accent);border-radius:10px;padding:10px 14px;font-weight:600;overflow-wrap:anywhere}
+.press{display:inline-flex;flex-direction:column;gap:6px;align-items:flex-end;margin:0 0 6px 6px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0}.tabs button{border:1px solid var(--rule);background:var(--surface);border-radius:8px;padding:9px 12px;min-height:42px}.tabs button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);font-weight:650}
+.paper{background:var(--surface);border-radius:10px;padding:18px}.apaper{max-width:220px;margin:0 8px 8px 0;border:1px solid var(--rule)}
+@media print{.mytabs,.myhead button,.back,.paper button,.fake,header{display:none}}

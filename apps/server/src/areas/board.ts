@@ -132,7 +132,7 @@ async function auditFile(q: Q, p: { from_day: Day; to_day: Day; sample: { deposi
   if (file === "entries") return [["entry", "day", "kind", "memo", "undoes", "account", "gl", "amount_cents"], values(await many<Row>(q, "select e.id entry, e.day, e.kind, e.memo, e.undoes, l.acct account, a.gl, l.amount as amount_cents from entry e join line l on l.entry = e.id join acct a on a.id = l.acct where e.day between $1 and $2 order by e.id, l.acct", [p.from_day, p.to_day]))];
   if (file === "rights") {
     const { COMMANDS } = await import("../commands.ts");
-    const rows = await many<{ id: string; name: string; role: string; active: boolean }>(q, "select id, name, role, active from staff order by id");
+    const rows = await many<{ id: string; name: string; role: string; active: boolean }>(q, "select id, name, role, active from staff where id <> 'online' order by id");
     return [["staff", "name", "job", "active", "commands the job may start"], rows.map((r) => [r.id, r.name, r.role, r.active ? "yes" : "no", Object.entries(COMMANDS).filter(([, d]) => (d.who as Role[]).includes(r.role as Role)).map(([k]) => k).join(" ")])];
   }
   if (file === "changes") return [["key", "type", "status", "day", "made_by", "decided_by", "made_at"], values(await many<Row>(q, "select key, type, status, day, made_by, decided_by, made_at from command where day between $1 and $2 order by made_at, key", [p.from_day, p.to_day]))];
