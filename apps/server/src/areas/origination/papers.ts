@@ -53,7 +53,7 @@ const boxes = (l: LoanRow, lang: Lang): string => {
 };
 const planOf = (l: LoanRow, lang: Lang): string => (lang === "es" ? tila(l).planEs : tila(l).plan);
 
-export const truthPaper = (c: Ctx, l: LoanRow, b: Borrower, lang: Lang = "en"): string[] => [P(lang, DRAFT, DRAFT_ES), P(lang, `To ${b.name}. From ${creditor(c)}.`, `Para ${b.name}. De ${creditor(c)}.`), boxes(l, lang), P(lang, `Payment schedule: ${tila(l).plan}`, `Calendario de pagos: ${tila(l).planEs}`),
+export const truthPaper = (c: Ctx, l: LoanRow, b: Borrower, lang: Lang = "en"): string[] => [P(lang, DRAFT, DRAFT_ES), P(lang, `To ${b.name}. From ${creditor(c)}.`, `Para ${b.name}. De ${creditor(c)}.`), boxes(l, lang), P(lang, `Payment schedule: ${planOf(l, lang)}`, `Calendario de pagos: ${planOf(l, lang)}`),
   P(lang, `Late charge: ${usd(l.terms.lateFee)} if a payment is ${l.terms.graceDays} days late. Paying early: there is no penalty. Fee taken from the loan: ${usd(l.fee)}.`, `Cargo por pago tardío: ${usd(l.terms.lateFee)} si un pago tiene ${l.terms.graceDays} días de atraso. Pago anticipado: no hay penalidad. Cargo descontado del préstamo: ${usd(l.fee)}.`),
   P(lang, "Look at the note for what happens if you do not pay.", "Vea el pagaré para saber qué pasa si no paga.")];
 
@@ -68,7 +68,7 @@ export const disclosure = (c: Ctx, l: LoanRow, b: Borrower, f: AppFile, lang: La
   P(lang, `Loan Terms: amount ${usd(l.terms.principal)}; interest rate ${Number(l.terms.rate).toFixed(3)}%; monthly principal and interest ${usd(paymentOf(l))}; prepayment penalty: no; balloon payment: no.`, `Condiciones del préstamo: cantidad ${usd(l.terms.principal)}; tasa de interés ${Number(l.terms.rate).toFixed(3)}%; capital e interés mensuales ${usd(paymentOf(l))}; penalidad por pago anticipado: no; pago global: no.`),
   P(lang, `Closing Cost Details: origination charge ${usd(l.fee)}; other costs ${usd(f.add_ons)}; total ${usd(l.fee + f.add_ons)}.`, `Detalle de los costos de cierre: cargo de originación ${usd(l.fee)}; otros costos ${usd(f.add_ons)}; total ${usd(l.fee + f.add_ons)}.`),
   P(lang, `Summaries of Transactions: loan ${usd(l.terms.principal)}; less costs ${usd(l.fee + f.add_ons)}.`, `Resumen de la transacción: préstamo ${usd(l.terms.principal)}; menos costos ${usd(l.fee + f.add_ons)}.`),
-  P(lang, `Loan Calculations:\n${boxes(l, lang)}`, `Cálculos del préstamo:\n${boxes(l, lang)}`), P(lang, `Payment schedule: ${tila(l).plan}`, `Calendario de pagos: ${tila(l).planEs}`)];
+  P(lang, `Loan Calculations:\n${boxes(l, lang)}`, `Cálculos del préstamo:\n${boxes(l, lang)}`), P(lang, `Payment schedule: ${planOf(l, lang)}`, `Calendario de pagos: ${planOf(l, lang)}`)];
 
 export const cancelNotice = (c: Ctx, l: LoanRow, b: Borrower, days: number, lang: Lang = "en"): string[] => [P(lang, DRAFT, DRAFT_ES), P(lang, `NOTICE OF YOUR RIGHT TO CANCEL. ${creditor(c)} to ${b.name}. Loan ${l.id}.`, `AVISO DE SU DERECHO A CANCELAR. ${creditor(c)} para ${b.name}. Préstamo ${l.id}.`),
   P(lang, "This loan puts a claim on your home. You have a legal right to cancel it, at no cost to you.", "Este préstamo pone un reclamo sobre su casa. Usted tiene el derecho legal de cancelarlo, sin costo para usted."),
@@ -78,7 +78,7 @@ export const cancelNotice = (c: Ctx, l: LoanRow, b: Borrower, days: number, lang
 
 export const note = (c: Ctx, l: LoanRow, b: Borrower, others: { name: string; role: string }[], lang: Lang = "en"): string[] => [P(lang, DRAFT, DRAFT_ES), P(lang, `PROMISSORY NOTE (promise to pay). Loan ${l.id}.`, `PAGARÉ (promesa de pago). Préstamo ${l.id}.`),
   P(lang, `For value received, ${[b.name, ...others.filter((o) => o.role === "co").map((o) => o.name)].join(" and ")} promises to pay ${creditor(c)} ${usd(l.terms.principal)} with interest at ${Number(l.terms.rate).toFixed(3)}% a year.`, `Por el valor recibido, ${[b.name, ...others.filter((o) => o.role === "co").map((o) => o.name)].join(" y ")} prometen pagar a ${creditor(c)} ${usd(l.terms.principal)} con interés de ${Number(l.terms.rate).toFixed(3)}% al año.`),
-  P(lang, `Payments: ${tila(l).plan} A payment more than ${l.terms.graceDays} days late has a fee of ${usd(l.terms.lateFee)}. You may pay early at no cost.`, `Pagos: ${tila(l).planEs} Un pago con más de ${l.terms.graceDays} días de atraso tiene un cargo de ${usd(l.terms.lateFee)}. Puede pagar antes sin costo.`),
+  P(lang, `Payments: ${planOf(l, lang)} A payment more than ${l.terms.graceDays} days late has a fee of ${usd(l.terms.lateFee)}. You may pay early at no cost.`, `Pagos: ${planOf(l, lang)} Un pago con más de ${l.terms.graceDays} días de atraso tiene un cargo de ${usd(l.terms.lateFee)}. Puede pagar antes sin costo.`),
   P(lang, "If payments are not made, the lender may ask for all that is owed and use what protects the loan, as the law allows.", "Si no se hacen los pagos, el prestamista puede pedir todo lo que se debe y usar lo que protege el préstamo, como lo permite la ley."),
   ...others.filter((o) => o.role === "guarantor").map((o) => P(lang, `Guarantee: ${o.name} promises to pay if the borrower does not. Signature: ______________`, `Garantía: ${o.name} promete pagar si el deudor no paga. Firma: ______________`)),
   P(lang, "Borrower: ______________  Date: ________", "Deudor: ______________  Fecha: ________")];

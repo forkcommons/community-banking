@@ -67,6 +67,30 @@ function parts(lit: string): { code: string[]; text: string } {
   }
   return { code, text };
 }
+/** The code of an expression with the words taken out: quoted text and template text are removed, the code inside them stays. */
+function codeOf(expr: string): string {
+  let out = "", i = 0;
+  while (i < expr.length) {
+    const ch = expr[i]!;
+    if (ch === '"' || ch === "'") { i++; while (i < expr.length && expr[i] !== ch) i += expr[i] === "\\" ? 2 : 1; i++; out += '""'; continue; }
+    if (ch === "`") {
+      i++;
+      while (i < expr.length && expr[i] !== "`") {
+        if (expr[i] === "$" && expr[i + 1] === "{") {
+          let d = 1, j = i + 2;
+          for (; j < expr.length && d > 0; j++) { if (expr[j] === "{") d++; else if (expr[j] === "}") d--; }
+          out += "${" + codeOf(expr.slice(i + 2, j - 1)) + "}";
+          i = j;
+          continue;
+        }
+        i++;
+      }
+      i++; out += "``"; continue;
+    }
+    out += ch; i++;
+  }
+  return out.replace(/\s+/g, "");
+}
 const numbersOf = (s: string): string[] => (s.match(/\d+(?:[.,]\d+)*/g) ?? []).sort();
 
 const EXEMPT_ENGLISH = new Set(["areas/letters.ts"]); // a staff person types the words of this letter, so there is no language to choose
@@ -102,7 +126,7 @@ test("each English and Spanish pair of words has the same numbers and the same c
       if (!en || !es || !/^["'`]/.test(en) || !/^["'`]/.test(es)) continue;
       pairs++;
       const a = parts(en), b = parts(es);
-      if (JSON.stringify([...a.code].sort()) !== JSON.stringify([...b.code].sort())) bad.push(`${rel(f)}: code differs: ${en.slice(0, 50)}`);
+      if (JSON.stringify(a.code.map(codeOf).sort()) !== JSON.stringify(b.code.map(codeOf).sort())) bad.push(`${rel(f)}: code differs: ${en.slice(0, 50)}`);
       if (JSON.stringify(numbersOf(a.text)) !== JSON.stringify(numbersOf(b.text))) bad.push(`${rel(f)}: numbers differ: ${en.slice(0, 50)}`);
     }
   }

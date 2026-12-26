@@ -153,8 +153,9 @@ export const peopleCommands = {
       }
       for (const p of papers) await c.q.query("insert into cust_need (customer, text) values ($1,$2)", [x.customer, p]);
       const lang = await langOf(c.q, x.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
+      const paperList = lang === "es" ? [...papers].map((p) => PAPER_ES[p] ?? p).join("; ") : [...papers].join("; ");
       await write(c, { customer: x.customer, about: x.customer, kind: "death", title: T("To the family: what we need now", "A la familia: lo que necesitamos ahora"), body: [
-        T(`We are sorry about the death of ${who.name}.`, `Lamentamos el fallecimiento de ${who.name}.`), ...(lang === "es" ? linesEs : lines), T(`Please bring these papers: ${[...papers].join("; ")}.`, `Por favor, traiga estos documentos: ${[...papers].map((p) => PAPER_ES[p] ?? p).join("; ")}.`), T("Until we have them, money cannot leave the accounts that are frozen.", "Hasta que los tengamos, no puede salir dinero de las cuentas congeladas.")] }, lang);
+        T(`We are sorry about the death of ${who.name}.`, `Lamentamos el fallecimiento de ${who.name}.`), ...(lang === "es" ? linesEs : lines), T(`Please bring these papers: ${paperList}.`, `Por favor, traiga estos documentos: ${paperList}.`), T("Until we have them, money cannot leave the accounts that are frozen.", "Hasta que los tengamos, no puede salir dinero de las cuentas congeladas.")] }, lang);
       await addTask(c, { area: "customers", text: "Settle the accounts after a death", due: addBusinessDays(c.day, 30), who: "operations", page: "blocks", about: `death-${x.customer}` });
       await done(c, x.customer);
       return { customer: x.customer };

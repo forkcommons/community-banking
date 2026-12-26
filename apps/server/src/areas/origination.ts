@@ -131,7 +131,8 @@ export default area({
       run: async (c, x) => {
         const l = await stillAsked(c, x.loan), b = await borrower(c, l.customer), by = addDays(c.day, x.days);
         const lang = await langOf(c.q, l.customer), T = (en: string, es: string): string => (lang === "es" ? es : en);
-        const body = [T(`To ${b.name}. From ${c.bank.cfg.name} (made up).`, `Para ${b.name}. De ${c.bank.cfg.name} (ficticio).`), T(`Your application ${l.id} is not complete. We need: ${x.need.map((p) => PAPERS[p]).join(", ")}.`, `Su solicitud ${l.id} está incompleta. Necesitamos: ${x.need.map((p) => PAPERS_ES[p] ?? PAPERS[p]).join(", ")}.`), T(`Please send it by ${by}. If you do not, we will not look at your application further.`, `Por favor, envíelo antes del ${by}. Si no lo envía, no seguiremos revisando su solicitud.`)];
+        const needT = lang === "es" ? x.need.map((p) => PAPERS_ES[p] ?? PAPERS[p]).join(", ") : x.need.map((p) => PAPERS[p]).join(", ");
+        const body = [T(`To ${b.name}. From ${c.bank.cfg.name} (made up).`, `Para ${b.name}. De ${c.bank.cfg.name} (ficticio).`), T(`Your application ${l.id} is not complete. We need: ${needT}.`, `Su solicitud ${l.id} está incompleta. Necesitamos: ${needT}.`), T(`Please send it by ${by}. If you do not, we will not look at your application further.`, `Por favor, envíelo antes del ${by}. Si no lo envía, no seguiremos revisando su solicitud.`)];
         await write(c, { customer: l.customer, about: l.id, kind: "incomplete", title: T("Your application is not complete", "Su solicitud está incompleta"), body }, lang);
         await keepCopy(c, l, b, "Not complete", body);
         await c.q.query("insert into app_file (loan, asked) values ($1, $2) on conflict do nothing", [l.id, l.asked]);
