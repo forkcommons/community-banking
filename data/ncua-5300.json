@@ -8431,5 +8431,10 @@
    "text": "Schedule A Section 7: other non-commercial real estate total equals Account 386B on Schedule A Section 1",
    "source": "NCUA 5300 Call Report Instructions September 2025 and Form 5300 Version 2025.1"
   }
- ]
+ ],
+ "sendFormat": {
+  "accepted": "NCUA CUOnline (https://cuonline.ncua.gov/) is the filing system for Form 5300.",
+  "public": "Read December 26, 2026 at https://cuonline.ncua.gov/ and https://ncua.gov/analysis/credit-union-corporate-call-report-data/call-report-forms-instructions-archive. The CUOnline public page is a sign-in shell; NCUA publishes the 5300 form, instructions and account descriptions but no public file upload format.",
+  "missing": "A CUOnline account and its upload/template specification, which are not public. This prototype therefore writes a plain CSV draft with code, value and unit."
+ }
 }

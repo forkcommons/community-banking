@@ -14,7 +14,7 @@ export type Unit = "cents" | "percent" | "count";
 export interface LineDef { code: string; line: string; name: string; how: string | null; report?: "zero"; why?: string; zeroRule?: string; unit?: Unit; note?: string }
 export interface ScheduleDef { id: string; name: string; lines: LineDef[] }
 export interface ValidityCheck { id: string; kind: "sum" | "formula" | "equal" | "lte"; schedule: string; total?: string; left?: string; right?: string; parts?: string[]; expression?: string; text: string; source: string }
-export interface FormDef { form: FormId; title: string; source: string; note: string; schedules: ScheduleDef[]; validityChecks?: ValidityCheck[] }
+export interface FormDef { form: FormId; title: string; source: string; note: string; schedules: ScheduleDef[]; validityChecks?: ValidityCheck[]; sendFormat?: { accepted: string; public: string; missing: string } }
 export interface LineResult { code: string; schedule: string; line: string; name: string; how: string | null; why: string | null; unit: Unit; state: "filled" | "zero" | "unknown"; value: number | null; note?: string; zeroRule?: string; typed_by?: string | null; typed_day?: Day | null }
 export interface CheckResult { id: string; name: string; pass: boolean | null; text: string }
 export interface Unplaced { code: string; name: string; balance: Cents }
