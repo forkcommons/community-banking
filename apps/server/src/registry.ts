@@ -29,6 +29,8 @@ export interface Tools {
   skip: (s: string | undefined) => number;
   dates: (b: Bank, x: Record<string, string | undefined>) => Promise<[Day, Day]>;
   PAGE: number;
+  /** Cookies go only over a protected line. */
+  secure: boolean;
   /** Stops a teller or a lender who opens a record of a colleague without a reason. The reason is kept. */
   staffGate: (b: Bank, w: Who, customers: string[], query: Record<string, string | undefined>, what: string) => Promise<void>;
 }
