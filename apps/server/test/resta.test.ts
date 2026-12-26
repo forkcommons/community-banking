@@ -482,7 +482,6 @@ test("HMDA: a home loan that got new terms is in the file once, with the value o
   const b = await bank("resta_hm4", "bank", "2026-10-05");
   try {
     const x = await home(b, "Later Terms", { house: 20_000_000 }), acct = await open(b, x.who, "checking", 100_000);
-    await ok(b, "boss", "loan.decide", { loan: x.l, yes: true });
     await payOut(b, x.l, acct);
     const read = async (): Promise<[string, string, string | null][]> => (await hmdaReport(b.pool, b, await dayOf(b), "2026-01-01", "2026-12-31", true)).lines.map((l) => [l.row.id, l.action!, l.row.value === null ? null : String(l.row.value)]);
     assert.deepEqual(await read(), [[x.l, "1", "20000000"]]);
@@ -492,8 +491,12 @@ test("HMDA: a home loan that got new terms is in the file once, with the value o
     await clean(b);
   } finally { await b.pool.end(); }
 });
+/** Gives each paper when its time comes: the estimate, seven days, the yes, the closing paper, three days, the money. */
 const payOut = async (b: Bank, l: string, to: string): Promise<void> => {
-  for (const p of await many<{ id: number }>(b.pool, "select id from letter where about = $1 and sent is null order by id", [l])) await act(b, "lender", "papers.give", { letter: p.id, way: "window" });
+  const give = async (): Promise<void> => { for (const p of await many<{ id: number }>(b.pool, "select id from letter where about = $1 and sent is null order by id", [l])) await act(b, "lender", "papers.give", { letter: p.id, way: "window" }); };
+  await give(); await until(b, specificDays(await dayOf(b), 7));
+  await ok(b, "boss", "loan.decide", { loan: l, yes: true });
+  await give(); await until(b, specificDays(await dayOf(b), 3));
   await ok(b, "lender", "papers.sign", { loan: l });
   await ok(b, "lender", "loan.fund", { loan: l, to });
 };
