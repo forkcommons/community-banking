@@ -1,6 +1,6 @@
 // Joint owners, people who act for others, the death of an owner, notes, links and papers.
 import { giveHome } from "../cash/helpers.ts";
-import { addBusinessDays, addDays, addMonths, dec, GL, RuleError, split, toCents, usd } from "@cb/engine";
+import { addBusinessDays, addMonths, dec, GL, RuleError, split, toCents, usd } from "@cb/engine";
 import type { Cents } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, date, def, id, LENDERS, longText, money, OFFICE, TELLERS, text, WATCH } from "../../define.ts";
@@ -60,12 +60,10 @@ async function endDeathBlock(c: Ctx, deposit: string, why: string): Promise<void
 const living = (c: Ctx, deposit: string, role: "joint" | "beneficiary"): Promise<{ id: string; name: string }[]> =>
   many(c.q, "select c.id, c.name from deposit_owner o join customer c on c.id = o.customer where o.deposit = $1 and o.role = $2 and not exists (select 1 from cust_death x where x.customer = c.id) order by c.id", [deposit, role]);
 
-/** What one owner set up before stops when the owners must act together: cards, nightly moves and automatic loan payments. */
+/** What one owner set up before stops when the owners must act together: cards and nightly moves. */
 async function stopOnePerson(c: Ctx, deposit: string): Promise<void> {
   await c.q.query("update card set status = 'closed', closed = $2 where deposit = $1 and status in ('ordered','active','locked')", [deposit, c.day]);
   await c.q.query("delete from sweep where deposit = $1 or (other = $1 and refill)", [deposit]);
-  for (const l of await many<{ id: string }>(c.q, "update loan set autopay = null where autopay = $1 and status = 'active' returning id", [deposit]))
-    await addTask(c, { area: "lending", text: `Loan ${l.id}: automatic payment stopped, because the owners of account ${deposit} must now act together. Ask how the loan will be paid.`, due: addDays(c.day, 5), who: "teller", page: "loans", about: l.id });
 }
 
 export const peopleCommands = {
