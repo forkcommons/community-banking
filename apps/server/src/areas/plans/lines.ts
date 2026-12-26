@@ -160,6 +160,8 @@ export const lineCommands: Commands = {
         const value = await latestValue(c.q, x.index, c.day);
         if (value === null) throw new RuleError("That public rate has no value yet.");
         start = movedRate(value, { margin: x.margin ?? "0", floor: "0", round: "0", start: "0" }, "0");
+        const top = ruleOn(await loadRules(c.q, c.bank.cfg.kind), "top-rate", c.bank.cfg.kind, c.day);
+        if (top && Number(start) > Number(top.value)) start = top.value;
         if (x.maxRate !== undefined && Number(start) > Number(x.maxRate)) throw new RuleError("The rate today is above the highest rate.");
       }
       if (start === undefined) throw new RuleError("Give a rate, or a public rate to follow.");

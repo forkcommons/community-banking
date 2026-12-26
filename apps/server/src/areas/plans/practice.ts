@@ -31,6 +31,10 @@ async function creditLine(k: PracticeKit, who: { id: string }, ask: object, draw
 /** The city bank pays its loans out in cash from a small vault, because borrowers hold no accounts there. So it gets only two small things.
  * They are nonprofits: the daily practice lends in cash to businesses, and more of those would empty the vault. */
 async function startCity(k: PracticeKit): Promise<void> {
+  for (const [teller, amount] of [["demo-lender", 2_000_000], ["demo-teller", 1_000_000]] as const) {
+    const drawer = (await one<{ id: string }>(k.b.pool, "select id from drawer where teller = $1", [teller]))?.id;
+    if (drawer) await k.act(teller, "vault.move", { drawer, way: "to_drawer", amount, reason: "Cash for city loans and lines" });
+  }
   await lend(k, await borrower(k, "Vista Verde Housing Trust", "nonprofit"), { purpose: "Roof work, paid every three months", amount: 1_000_000, rate: "6.8", count: 8, dueDay: 12, plan: { kind: "every", months: 3 } });
   await creditLine(k, await borrower(k, "Vista Verde Food Pantry", "nonprofit"), { kind: "business", purpose: "Food between grants", limit: 2_000_000, rate: "8.25", months: 24 }, 500_000, "cash");
 }
@@ -107,8 +111,9 @@ async function day(k: PracticeKit): Promise<void> {
 /** Leaves a line to say yes to, and a sale that waits for the other lender. */
 async function end(k: PracticeKit): Promise<void> {
   if (k.b.cfg.kind === "city") return;
-  const who = await borrower(k, "Magpie Books", "business");
-  await k.act("demo-lender", "line.ask", { customer: who.id, kind: "business", purpose: "Books before the holidays", limit: 3_000_000, rate: "8.5", months: 12 }, false);
+  // The drawers are closed after the last day, so make a customer without a cash deposit.
+  const who = String((await k.act("demo-teller", "customer.add", { name: "Magpie Books", kind: "business", address: "12 Mesa Street, Vista Verde" }))!["customer"]);
+  await k.act("demo-lender", "line.ask", { customer: who, kind: "business", purpose: "Books before the holidays", limit: 3_000_000, rate: "8.5", months: 12 }, false);
   const loan = await one<{ id: string }>(k.b.pool, "select l.id from loan l where l.status = 'active' and jsonb_array_length(l.weights) = 1 and l.purpose like '%one big last payment' and not exists (select 1 from loan_part p where p.loan = l.id) order by l.id limit 1");
   if (loan) await k.act("demo-lender", "loan.sell", { loan: loan.id, lender: OUTSIDE, amount: 5_000_000 }, false);
 }
