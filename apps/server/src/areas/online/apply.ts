@@ -42,13 +42,25 @@ export async function signWords(b: Bank, x: z.infer<typeof textInput>): Promise<
 }
 function paperOk(p: { data: string; type: string }): Buffer {
   const b = Buffer.from(p.data, "base64");
-  const ok = p.type === "image/png" ? b.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])) : b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+  const ok = p.type === "image/png" ? b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) : b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
   if (!ok || b.length > 1_500_000) throw new BadRequest("Each picture must be a small JPEG or PNG picture.");
   return b;
 }
 
+/** More pictures for a form, when staff asked for them. The form is locked, so a yes or no at the same moment cannot be undone. */
+export async function addPapers(b: Bank, apply: number, papers: { name: string; type: string; data: string }[]): Promise<void> {
+  const clean = papers.map((p) => ({ ...p, data: paperOk(p) }));
+  await tx(b.pool, async (q) => {
+    const row = (await one<{ state: string }>(q, "select state from online_apply where id = $1 for update", [apply]))!;
+    if (row.state !== "more") throw new BadRequest("We did not ask for more.");
+    if ((await one<{ n: number }>(q, "select count(*) n from online_apply_paper where apply = $1", [apply]))!.n + clean.length > 9) throw new BadRequest("There are many pictures on this form already. Please call us.", 429);
+    for (const p of clean) await q.query("insert into online_apply_paper (apply, name, type, data) values ($1,$2,$3,$4)", [apply, p.name || "picture", p.type, p.data]);
+    await q.query("update online_apply set state = 'sent', note = null where id = $1", [apply]);
+  });
+}
+
 /** Takes in a form from a new person, or from a signed-in customer. */
-export async function applyFor(b: Bank, x: Application, u: User | null): Promise<{ application: number; ticket?: string }> {
+export async function applyFor(b: Bank, x: Application, u: User | null, address?: string): Promise<{ application: number; ticket?: string }> {
   const words = await signWords(b, { kind: x.kind, product: x.product, amount: x.amount, months: x.months, purpose: x.purpose, fromAccount: x.fromAccount, signName: x.signName });
   if (words.sha !== x.signSha) throw new BadRequest("The words changed since you read them. Read them again and sign.");
   const me = u ? await one<{ name: string; born: string | null; address: string | null; phone: string | null; email: string | null }>(b.pool, "select name, born, address, phone, email from customer where id = $1", [u.customer]) : null;
@@ -60,10 +72,15 @@ export async function applyFor(b: Bank, x: Application, u: User | null): Promise
   const day = await today(b.pool), ticket = u ? null : code(10), tax = u ? null : x.taxId!.replace(/-/g, "");
   return tx(b.pool, async (q) => {
     await q.query("lock table online_apply in exclusive mode");
+    const fromHash = !u && address ? sha256(address) : null;
+    if (fromHash) {
+      const n = (await one<{ open: number; today: number }>(q, "select count(*) filter (where state in ('sent','more','identity'))::int open, count(*) filter (where at > now() - interval '1 day')::int today from online_apply where from_hash = $1", [fromHash]))!;
+      if (n.open >= 3 || n.today >= 5) throw new BadRequest("There are forms from here that wait already. Please call us.", 429);
+    }
     if ((await one<{ n: number }>(q, "select count(*) n from online_apply where state in ('sent','more') and ($1::text is null or customer = $1)", [u?.customer ?? null]))!.n >= (u ? 3 : 200)) throw new BadRequest("There are forms that wait already. Please call us.", 429);
-    const row = await one<{ id: number }>(q, `insert into online_apply (kind, customer, "user", name, born, address, phone, email, tax_secret, tax_last4, product, amount, months, purpose, from_account, sign_name, sign_day, sign_text, sign_sha, ticket_hash, day)
-      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$17) returning id`,
-    [x.kind, u?.customer ?? null, u?.id ?? null, who.name, who.born ?? null, who.address ?? null, who.phone ?? null, who.email ?? null, tax && hide(tax), tax?.slice(-4) ?? null, x.product ?? null, x.amount, x.months ?? null, x.purpose ?? null, x.fromAccount ?? null, x.signName, day, words.text, words.sha, ticket && sha256(ticket)]);
+    const row = await one<{ id: number }>(q, `insert into online_apply (kind, customer, "user", name, born, address, phone, email, tax_secret, tax_last4, product, amount, months, purpose, from_account, sign_name, sign_day, sign_text, sign_sha, ticket_hash, day, from_hash)
+      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$17,$21) returning id`,
+    [x.kind, u?.customer ?? null, u?.id ?? null, who.name, who.born ?? null, who.address ?? null, who.phone ?? null, who.email ?? null, tax && hide(tax), tax?.slice(-4) ?? null, x.product ?? null, x.amount, x.months ?? null, x.purpose ?? null, x.fromAccount ?? null, x.signName, day, words.text, words.sha, ticket && sha256(ticket), fromHash]);
     for (const p of papers) await q.query("insert into online_apply_paper (apply, name, type, data) values ($1,$2,$3,$4)", [row!.id, p.name, p.type, p.data]);
     await addTask({ q, bank: b, day, staff: "system", command: null }, { area: "online", text: `Look at online application ${row!.id} of ${who.name}`, due: day, who: x.kind === "loan" ? "lender" : "teller", page: "online", about: `apply-${row!.id}` });
     return { application: row!.id, ...(ticket ? { ticket } : {}) };

@@ -1,9 +1,9 @@
 // Online banking: the customer's own side, and the staff pages that belong to it.
 // Every customer route is under /api/:bank/my. The rights test is `mine` in online/core.ts.
-import { RuleError, usd } from "@cb/engine";
+import { RuleError } from "@cb/engine";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { many, one, tx } from "../db.ts";
+import { many, one } from "../db.ts";
 import type { Bank } from "../db.ts";
 import { BadRequest, TELLERS } from "../define.ts";
 import type { Role } from "../define.ts";
@@ -12,13 +12,13 @@ import type { Tools } from "../registry.ts";
 import { ACTIONS } from "./online/act.ts";
 import type { Action } from "./online/act.ts";
 import { consentPaper, deliverPapers, scan } from "./online/alerts.ts";
-import { applyFor, applyInput, signWords, statusRow, textInput } from "./online/apply.ts";
-import { Again, changePassword, enter, limited, login, signedIn, signOut, signUp, stepUp, textCode, token } from "./online/auth.ts";
+import { addPapers, applyFor, applyInput, signWords, statusRow, textInput } from "./online/apply.ts";
+import { Again, changePassword, deviceOf, enter, limited, login, signedIn, signOut, signUp, stepUp, textCode, token } from "./online/auth.ts";
 import { plain } from "./online/core.ts";
 import type { User } from "./online/core.ts";
 import * as practice from "./online/practice.ts";
 import * as show from "./online/read.ts";
-import { staffCommands } from "./online/staff.ts";
+import { listWords, pictureTasks, staffCommands } from "./online/staff.ts";
 import { sha256 } from "../secrets.ts";
 
 const SEE: Role[] = ["teller", "lender", "manager", "operations", "compliance", "auditor"];
@@ -49,7 +49,7 @@ function routes(app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools
   open("post", "login", async (b, r, reply) => {
     limited(`login:${b.id}:${r.ip}`, 30);
     const x = parse(z.strictObject({ user: z.string().max(50), password: z.string().max(200), code: z.string().max(10).optional() }), r.body);
-    const out = await login(b, x);
+    const out = await login(b, x, { device: deviceOf(r, b), address: r.ip });
     if (!("user" in out)) return out;
     await enter(b, r, reply, out.user, t.secure);
     return { name: out.user.name };
@@ -71,7 +71,7 @@ function routes(app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools
     return { name: u.name };
   });
   open("post", "apply/text", async (b, r) => { limited(`text:${b.id}:${r.ip}`, 60); return signWords(b, parse(textInput, r.body)); });
-  open("post", "apply", async (b, r) => { limited(`apply:${b.id}:${r.ip}`, 10); return applyFor(b, parse(applyInput, r.body), null); });
+  open("post", "apply", async (b, r) => { limited(`apply:${b.id}:${r.ip}`, 10); return applyFor(b, parse(applyInput, r.body), null, r.ip); });
   // The applicant looks at their own form with the code that they got. More pictures go along when staff ask.
   open("post", "apply/status", async (b, r) => {
     limited(`status:${b.id}:${r.ip}`, 20);
@@ -79,11 +79,7 @@ function routes(app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools
     const row = await one<{ id: number; kind: string; day: string; state: string; note: string | null; amount: number }>(b.pool, "select id, kind, day, state, note, amount from online_apply where ticket_hash = $1", [sha256(x.ticket.trim().toUpperCase())]);
     if (!row) throw new BadRequest("That code does not work.", 404);
     if (x.papers.length) {
-      if (row.state !== "more") throw new BadRequest("We did not ask for more.");
-      await tx(b.pool, async (q) => {
-        for (const p of x.papers) await q.query("insert into online_apply_paper (apply, name, type, data) values ($1,$2,$3,$4)", [row.id, p.name || "picture", p.type, Buffer.from(p.data, "base64")]);
-        await q.query("update online_apply set state = 'sent', note = null where id = $1", [row.id]);
-      });
+      await addPapers(b, row.id, x.papers);
       return statusRow({ ...row, state: "sent" });
     }
     return statusRow(row);
@@ -127,24 +123,29 @@ function routes(app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools
   });
 
   // ----- staff pages -----
-  t.read("online", SEE, async (b) => ({
+  // Lists are written down, and one record of a colleague needs a reason, as on the other customer pages.
+  const listed = (b: Bank, w: { id: string }, what: string): Promise<unknown> => t.log(b, w.id, "looked at a list", what);
+  t.read("online", SEE, async (b, w) => (await listed(b, w, "online banking"), {
     users: await many(b.pool, "select u.id, u.customer, c.name customer_name, u.name, u.role, u.status, u.login, u.locked, u.lock_why from online_user u join customer c on c.id = u.customer order by u.status = 'closed', u.id limit 200"),
     applications: await many(b.pool, "select id, kind, name, customer, amount, state, day, loan, deposit from online_apply order by state in ('approved','declined','loan'), id desc limit 100"),
   }));
-  t.read("online/apply/:id", SEE, async (b, w, { params }) => {
+  t.read("online/apply/:id", SEE, async (b, w, { params, query }) => {
     const a = t.need(await one<{ customer: string | null }>(b.pool, "select id, kind, customer, name, born, address, phone, email, tax_last4, product, amount, months, purpose, from_account, sign_name, sign_day, sign_text, sign_sha, state, note, loan, deposit, day, decided_by, decided from online_apply where id = $1", [t.skip(params["id"])]), "application");
+    if (a.customer) await t.staffGate(b, w, [a.customer], query, `online application ${params["id"]}`);
     await t.log(b, w.id, "opened an online application", a.customer);
     return { ...a, papers: await many(b.pool, "select id, name, type from online_apply_paper where apply = $1 order by id", [t.skip(params["id"])]) };
   });
-  t.read("online/apply-paper/:id", SEE, async (b, w, { params }, reply) => {
-    const p = t.need(await one<{ type: string; data: Buffer }>(b.pool, "select type, data from online_apply_paper where id = $1", [t.skip(params["id"])]), "picture");
-    await t.log(b, w.id, "opened a picture of an online application");
+  t.read("online/apply-paper/:id", SEE, async (b, w, { params, query }, reply) => {
+    const p = t.need(await one<{ type: string; data: Buffer; customer: string | null }>(b.pool, "select p.type, p.data, a.customer from online_apply_paper p join online_apply a on a.id = p.apply where p.id = $1", [t.skip(params["id"])]), "picture");
+    if (p.customer) await t.staffGate(b, w, [p.customer], query, `picture of an online application`);
+    await t.log(b, w.id, "opened a picture of an online application", p.customer);
     return reply.type(p.type).send(p.data);
   });
-  t.read("messages", SEE, async (b) => ({ rows: await many(b.pool, `select u.id "user", u.name, c.id customer, c.name customer_name, m.subject, m.day, count(*) filter (where not m.from_bank and m.staff is null) over (partition by u.id) waiting
+  t.read("messages", SEE, async (b, w) => (await listed(b, w, "messages of online customers"), { rows: await many(b.pool, `select u.id "user", u.name, c.id customer, c.name customer_name, m.subject, m.day, count(*) filter (where not m.from_bank and m.staff is null) over (partition by u.id) waiting
     from online_user u join customer c on c.id = u.customer join lateral (select * from online_msg x where x."user" = u.id and x.kind = 'message' order by x.id desc limit 1) m on true order by waiting desc, m.id desc limit 100`) }));
-  t.read("messages/:id", SEE, async (b, w, { params }) => {
+  t.read("messages/:id", SEE, async (b, w, { params, query }) => {
     const u = t.need(await one<{ id: string; name: string; customer: string }>(b.pool, "select id, name, customer from online_user where id = $1", [params["id"]]), "online customer");
+    await t.staffGate(b, w, [u.customer], query, `messages of ${u.id}`);
     await t.log(b, w.id, "read messages", u.customer);
     return { ...u, rows: await many(b.pool, `select m.id, m.from_bank, m.kind, m.subject, m.text, m.day, s.name staff from online_msg m left join staff s on s.id = m.staff where m."user" = $1 and m.kind = 'message' order by m.id desc limit 100`, [u.id]) };
   });
@@ -154,7 +155,7 @@ export default area({
   id: "online",
   commands: staffCommands,
   tables: [["online_user", "id"], ["online_session", "token_hash"], ["online_device", "\"user\", hash"], ["online_right", "\"user\", account"], ["online_business", "customer"], ["online_request", "id"], ["online_spent", "id"], ["online_deposit", "check_item"],
-    ["online_msg", "id"], ["online_alert", "\"user\""], ["online_told", "key"], ["online_consent", "id"], ["online_apply", "id"], ["online_apply_paper", "id"]],
+    ["online_msg", "id"], ["online_alert", "\"user\""], ["online_told", "key"], ["online_consent", "id"], ["online_apply", "id"], ["online_apply_paper", "id"], ["online_try", "key"]],
   sequences: ["online_user_no", "online_request_id_seq", "online_spent_id_seq", "online_msg_id_seq", "online_consent_id_seq", "online_apply_id_seq", "online_apply_paper_id_seq"],
   secrets: { online_apply: { tax_secret: "applicant_tax_number" } },
   // Nobody can sign in as this name: it has no password, and the sign-in of staff does not take its role.
@@ -165,17 +166,15 @@ export default area({
     if (typeof user !== "string") return null;
     const u = await one<{ name: string }>(q, "select name from online_user where id = $1", [user]);
     let words = `Asked in online banking by ${u?.name ?? "a customer"} (${user}).`;
-    if (type === "my.batch") {
-      // What the bank is asked to send, and which second person of the business said yes.
-      const r = await one<{ what: string; amount: number; yes: string }>(q, `select r.what, r.amount, s.name yes from online_request r join online_user s on s.id = r.second join command c on c.key = r.command where r.type = 'my.batch' and r."user" = $1 and c.status = 'waiting' and (r.input->>'company')::bigint = $2 order by r.id desc limit 1`, [user, input["company"]]);
-      if (r) words = `${r.what}, ${usd(r.amount)} in all. ${words} ${r.yes} of the business said yes.`;
-    }
+    if (type === "my.batch") words = `${await listWords(q, Number(input["request"]), String(input["sha"]))} ${words}`;
     return words;
   },
   night: async (c, n) => {
     const papers = await deliverPapers(c);
     await scan(c.q, n.next);
     await c.q.query("delete from online_session where expires < now()");
+    await c.q.query("delete from online_try where until < now()");
+    await pictureTasks(c, n.next);
     return { onlinePapers: papers };
   },
   todo: async (q) => {

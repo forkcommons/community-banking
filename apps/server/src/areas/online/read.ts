@@ -8,6 +8,8 @@ import { DEFAULTS, page } from "../letters/core.ts";
 import { consentOf, DISCLOSURE, paperless, scanUser } from "./alerts.ts";
 import { statusRow } from "./apply.ts";
 import { commandOf, mine, RISKY_ABOVE, seen, today } from "./core.ts";
+import { NEVER } from "./staff.ts";
+import { CUSTOMER_LOCK } from "../cards/index.ts";
 import type { User } from "./core.ts";
 import { spentToday } from "./act.ts";
 
@@ -27,7 +29,7 @@ export async function home(b: Bank, u: User): Promise<object> {
   const has = (type: string): boolean => !!commandOf(type);
   return {
     day, name: u.name, role: u.role, bank: b.cfg.name, riskyAbove: RISKY_ABOVE, dayLimit: u.day_limit, spent: await spentToday(b, u.id), second: u.second,
-    accounts: deposits.map((d) => ({ id: d.id, number: d.number, name: d.product_name, type: d.type, owner: d.holder, balance: d.balance, free: d.balance - d.held, holds: holds.filter((h) => h.deposit === d.id).map((h) => ({ until: h.until, amount: h.amount })), notice: blocked.has(d.id) ? "Some money cannot leave this account now. Please call us." : null, ...what(d.id) })),
+    accounts: deposits.map((d) => ({ id: d.id, number: d.number, name: d.product_name, type: d.type, owner: d.holder, balance: d.balance, free: d.balance - d.held, holds: holds.filter((h) => h.deposit === d.id).map((h) => ({ until: h.until === NEVER ? null : h.until, amount: h.amount })), notice: blocked.has(d.id) ? "Some money cannot leave this account now. Please call us." : null, ...what(d.id) })),
     loans: loans.map((l) => ({ id: l.id, purpose: l.purpose, owed: l.state ? payoff(l.state) : 0, next: l.state ? nextDue(l.state) ?? null : null, late: l.state ? daysLate(l.state, day) > 0 : false, started: l.status === "active", ...what(l.id) })),
     unread: (await one<{ n: number }>(b.pool, 'select count(*) n from online_msg where "user" = $1 and from_bank and not seen', [u.id]))!.n,
     requests: (await one<{ n: number }>(b.pool, "select count(*) n from online_request where customer = $1 and state = 'waiting' and account = any($2)", [u.customer, ids]))!.n,
@@ -54,7 +56,8 @@ export async function account(b: Bank, u: User, id: string, find: string, skip: 
 
 export async function cards(b: Bank, u: User): Promise<object> {
   const rows = await many<{ id: string; last4: string; deposit: string; status: string; lock_why: string | null; ends: Day }>(b.pool, "select id, last4, deposit, status, lock_why, ends from card where deposit = any($1) and status in ('ordered','active','locked') order by id", [await visible(b, u)]);
-  return { rows: rows.map((r) => ({ id: r.id, last4: r.last4, deposit: r.deposit, ends: r.ends, status: r.status, mine: r.status === "locked" && r.lock_why === "Locked in online banking" })) };
+  const mineCards = new Set((await many<{ id: string }>(b.pool, "select id from deposit where customer = $1", [u.customer])).map((d) => d.id));
+  return { rows: rows.map((r) => ({ id: r.id, last4: r.last4, deposit: r.deposit, ends: r.ends, status: r.status, mine: r.status === "locked" && r.lock_why === CUSTOMER_LOCK && u.role !== "member" && !!mineCards.has(r.deposit) })) };
 }
 export async function checks(b: Bank, u: User): Promise<object> {
   const ids = await visible(b, u);

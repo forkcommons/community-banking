@@ -1,5 +1,6 @@
 // Every change to an institution is one of these commands. Nothing else writes money.
 // The same key never runs twice. Big actions wait for a second person.
+import { stillMay } from "./areas/online/core.ts";
 import { isDeepStrictEqual } from "node:util";
 import type pg from "pg";
 import { RuleError, usd } from "@cb/engine";
@@ -99,7 +100,8 @@ export async function decide(bank: Bank, staff: { id: string; role: Role }, key:
     input = r.input;
     // The person who asked must still be allowed to ask.
     // A request of a customer is worth nothing once that person's online banking is closed or locked.
-    const gone = r.made_by === "online" ? await one<{ why: string | null }>(q, "select case when not exists (select 1 from online_user where id = $1 and status = 'active' and locked is null) then 'The customer''s online banking is closed or locked now.' end why", [(r.input as { online?: string }).online]) : r.made_by === "system" ? null : await one<{ why: string | null }>(q, "select case when not s.active or coalesce($2::date between s.lock_from and s.lock_to, false) then 'The person who asked is turned off or locked now.' when not s.role = any($3) then 'The person who asked has another job now, which cannot ask for this.' end why from staff s where s.id = $1", [r.made_by, day, d.who]);
+    const asked = r.input as Record<string, unknown>;
+    const gone = r.made_by === "online" ? { why: await stillMay(q, key, r.type, asked, String(asked["online"])) } : r.made_by === "system" ? null : await one<{ why: string | null }>(q, "select case when not s.active or coalesce($2::date between s.lock_from and s.lock_to, false) then 'The person who asked is turned off or locked now.' when not s.role = any($3) then 'The person who asked has another job now, which cannot ask for this.' end why from staff s where s.id = $1", [r.made_by, day, d.who]);
     if (gone?.why) {
       await q.query("update command set decided_by = $2, decided_at = now(), status = 'declined', error = $3, secret = null where key = $1", [key, staff.id, gone.why]);
       return { ...outcome(r), status: "declined", error: gone.why };

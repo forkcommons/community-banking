@@ -7,12 +7,16 @@ create table online_user (
   role text not null check (role in ('person','owner','member')),
   status text not null default 'invited' check (status in ('invited','active','closed')),
   login text unique, password text, second text not null default 'text' check (second in ('app','text')), totp text, totp_step bigint not null default 0, phone text,
-  -- The bank's lock. Mistakes at sign-in lock the name for a short time (`locked_until`).
-  locked date, lock_why text, failed int not null default 0, locked_until timestamptz,
+  -- The bank's lock. Mistakes at sign-in are counted in online_try and lock only for a short time.
+  locked date, lock_why text,
   -- The code in a letter for the first sign-up, and the code of a pretend text message.
   invite_hash text, invite_until date, code_hash text, code_until timestamptz,
-  day_limit bigint not null default 250000 check (day_limit >= 0), made date not null, made_by text
+  day_limit bigint not null default 250000 check (day_limit >= 0),
+  -- A higher limit that the person asked for. It counts from the next bank day.
+  limit_next bigint, limit_from date, made date not null, made_by text
 );
+-- Tries at a password or code, for each person and place (a known device, or else an address).
+create table online_try (key text primary key, n int not null, until timestamptz not null);
 create index on online_user (customer);
 create table online_session (token_hash text primary key, "user" text not null references online_user, made timestamptz not null default now(), expires timestamptz not null);
 create table online_device ("user" text not null references online_user, hash text not null, day date not null, primary key ("user", hash));
@@ -59,7 +63,8 @@ create table online_apply (
   tax_secret text, tax_last4 text, product text, amount bigint not null check (amount > 0), months int, purpose text, from_account text,
   sign_name text not null, sign_day date not null, sign_text text not null, sign_sha text not null,
   state text not null default 'sent' check (state in ('sent','more','identity','approved','declined','loan')),
-  note text, ticket_hash text, loan text references loan, deposit text references deposit, day date not null, decided_by text references staff, decided date
+  -- The fingerprint of the address that a public form came from, for the limit for each address.
+  note text, ticket_hash text, from_hash text, at timestamptz not null default now(), loan text references loan, deposit text references deposit, day date not null, decided_by text references staff, decided date
 );
 create index on online_apply (state);
 create index on online_apply (customer);

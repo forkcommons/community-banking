@@ -10,7 +10,10 @@ import { BadRequest, id, money, text } from "../../define.ts";
 
 import { MOST_LIMIT, ONLINE, mine, note, notify, plain, RISKY_ABOVE, system, userRow } from "./core.ts";
 import type { User } from "./core.ts";
-import { sendCode } from "./auth.ts";
+import { dropCode, sendCode } from "./auth.ts";
+import { bare, ROUTE_DEFAULT } from "../checks.ts";
+import { CUSTOMER_LOCK } from "../cards/index.ts";
+import { sha256 } from "../../secrets.ts";
 import { applyFor, applyInput } from "./apply.ts";
 import { consentAsk, consentOff, consentYes, marks } from "./alerts.ts";
 
@@ -31,8 +34,8 @@ export async function send(e: Env, type: string, input: object): Promise<Done> {
   return o.status === "waiting" ? { status: "waiting", message: "The bank looks at this first. It waits for a yes." } : done("Done.", { result: o.result });
 }
 const owns = (u: User): void => { if (u.role === "member") throw no("Only the owner of the business can do this."); };
-async function depositOf(e: Env, account: string, need: "see" | "pay" = "pay"): Promise<{ id: string; customer: string; top: Cents | null }> {
-  const m = await mine(e.b.pool, e.u, account, need);
+async function depositOf(e: Env, account: string, need: "see" | "pay" = "pay", takesMoney = true): Promise<{ id: string; customer: string; top: Cents | null }> {
+  const m = await mine(e.b.pool, e.u, account, need, takesMoney);
   if (!m.deposit) throw new BadRequest("There is no such account.", 404);
   return { id: m.deposit.id, customer: m.deposit.customer, top: m.top };
 }
@@ -87,11 +90,12 @@ export function checkPicture(p: { data: string; type: string }): void {
   const ok = p.type === "image/png" ? b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) : p.type === "image/jpeg" && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
   if (!ok) throw no("Only a real JPEG or PNG picture can be used.", 400);
 }
-async function cardOf(e: Env, card: string): Promise<void> {
+async function cardOf(e: Env, card: string): Promise<string> {
   const k = await one<{ deposit: string }>(e.b.pool, "select deposit from card where id = $1", [card]);
   if (!k) throw new BadRequest("There is no such card.", 404);
   await mine(e.b.pool, e.u, k.deposit, "see").catch(() => { throw new BadRequest("There is no such card.", 404); });
   if (e.u.role === "member" && !(await one(e.b.pool, 'select 1 from online_right where "user" = $1 and account = $2 and may_pay', [e.u.id, k.deposit]))) throw no("Your business did not give you this right.");
+  return k.deposit;
 }
 async function payeeOf(e: Env, payee: string): Promise<void> {
   if (!(await one(e.b.pool, "select 1 from pay_payee where id = $1 and customer = $2", [payee, e.u.customer]))) throw new BadRequest("There is no such payee.", 404);
@@ -138,11 +142,13 @@ export const ACTIONS = {
       return pay(e, { from: x.from, amount: x.amount, toOthers: true, type: "payment.send", input: { deposit: x.from, payee: x.payee, amount: x.amount, way: x.way, fraudOk: x.fraudOk }, what: `Pay ${name}` });
     },
   }),
-  "card.lock": act({ input: z.strictObject({ card: id }), run: async (e, x) => { await cardOf(e, x.card); return send(e, "card.lock", { card: x.card, why: "Locked in online banking" }); } }),
+  "card.lock": act({ input: z.strictObject({ card: id }), run: async (e, x) => { await cardOf(e, x.card); return send(e, "card.lock", { card: x.card, why: CUSTOMER_LOCK }); } }),
   "card.unlock": act({ input: z.strictObject({ card: id }), run: async (e, x) => {
-    await cardOf(e, x.card);
+    // Only the person whose card it is (the main owner of the account) may turn it on again.
+    const deposit = await cardOf(e, x.card);
+    if (e.u.role === "member" || !(await one(e.b.pool, "select 1 from deposit where id = $1 and customer = $2", [deposit, e.u.customer]))) throw no("Only the main owner of the account can unlock this card.");
     // A card that the bank locked stays locked until the bank opens it.
-    if (!(await one(e.b.pool, "select 1 from card where id = $1 and status = 'locked' and lock_why = 'Locked in online banking'", [x.card]))) throw no("Please call us to unlock this card.");
+    if (!(await one(e.b.pool, "select 1 from card where id = $1 and status = 'locked' and lock_why = $2", [x.card, CUSTOMER_LOCK]))) throw no("Please call us to unlock this card.");
     return send(e, "card.unlock", x);
   } }),
   "check.stop": act({
@@ -161,8 +167,10 @@ export const ACTIONS = {
   "deposit.picture": act({
     input: z.strictObject({ account: id, amount: money, routing: z.string().regex(/^\d{9}$/, "A routing number has nine digits.").refine(routingOk, "That is not a good routing number."), checkAccount: z.string().trim().min(1).max(30), number: z.string().trim().min(1).max(30), front: picture, back: picture }),
     run: async (e, x) => {
-      await depositOf(e, x.account);
+      await depositOf(e, x.account, "pay", false);
       checkPicture(x.front); checkPicture(x.back);
+      // These two mean "not known" to the check rules, so a person cannot type them.
+      if (x.routing === ROUTE_DEFAULT || bare(x.checkAccount) === "") throw no("Type the numbers that are printed on the check.", 400);
       return send(e, "my.check", { deposit: x.account, amount: x.amount, routing: x.routing, account: x.checkAccount, number: x.number, front: x.front, back: x.back });
     },
   }),
@@ -191,7 +199,14 @@ export const ACTIONS = {
   }),
   "limit.set": act({
     input: z.strictObject({ limit: z.number().int().min(0).max(MOST_LIMIT) }), risky: (e, x) => x.limit > e.u.day_limit,
-    run: async (e, x) => { await e.b.pool.query("update online_user set day_limit = $2 where id = $1", [e.u.id, x.limit]); await note(e.b, e.u.id, "changed the online daily limit"); await notify(e.b.pool, e.u.id, "Your daily limit changed", `It is now ${usd(x.limit)}.`); return done("Saved."); },
+    // Lower counts at once. Higher counts from the next bank day, so a stolen sign-in cannot raise it and spend it.
+    run: async (e, x) => {
+      const higher = x.limit > e.u.day_limit;
+      await e.b.pool.query(higher ? "update online_user set limit_next = $2, limit_from = (select day + 1 from bank_day) where id = $1" : "update online_user set day_limit = $2, limit_next = null, limit_from = null where id = $1", [e.u.id, x.limit]);
+      const words = higher ? `It will be ${usd(x.limit)} from the next bank day.` : `It is now ${usd(x.limit)}.`;
+      await note(e.b, e.u.id, "changed the online daily limit"); await notify(e.b.pool, e.u.id, "Your daily limit changed", words);
+      return done(`Saved. ${words}`);
+    },
   }),
   "consent.ask": act({ input: z.strictObject({}), run: async (e) => { owns(e.u); return done("", await consentAsk(e.b, e.u)); } }),
   "consent.yes": act({ input: z.strictObject({ code: z.string().max(12) }), run: async (e, x) => { owns(e.u); await consentYes(e.b, e.u, x.code); return done("Saved. Your papers will come here."); } }),
@@ -211,7 +226,7 @@ export const ACTIONS = {
       if (m.top !== null && total > m.top) throw no(`Your business lets you pay up to ${usd(m.top)} at one time.`, 400);
       if (await one(e.b.pool, "select 1 from online_request where asked = $1", [e.key])) return { status: "business", message: "It waits for a second person of your business." };
       await e.b.pool.query(`insert into online_request (customer, "user", type, input, amount, account, what, asked, day) values ($1,$2,'my.batch',$3,$4,$5,$6,$7,(select day from bank_day))`,
-        [e.u.customer, e.u.id, x, total, o.deposit, `${x.way === "pay" ? "Pay list" : "Collect list"} of ${lines.length} for ${o.name}`, e.key]);
+        [e.u.customer, e.u.id, { ...x, sha: sha256(x.csv) }, total, o.deposit, `${x.way === "pay" ? "Pay list" : "Collect list"} of ${lines.length} for ${o.name}`, e.key]);
       return { status: "business", message: "It waits for a second person of your business. Then the bank looks at it." };
     },
   }),
@@ -225,10 +240,11 @@ export const ACTIONS = {
       // The person who asked must still be allowed to pay.
       const maker = (await userRow(e.b.pool, r.user))!;
       const m = await mine(e.b.pool, maker, r.account, "pay");
+      if (await samePerson(e.b, maker, e.u)) throw no("Another person must say yes. These two sign-ins look like one person.");
       if (m.top !== null && r.amount > m.top) throw no("The person who asked may not pay this much now.");
       if (!(await e.b.pool.query("update online_request set state = 'sent', second = $2, command = null where id = $1 and state = 'waiting'", [r.id, e.u.id])).rowCount) throw no("Someone else answered this already.", 409);
       try {
-        const out = await submit({ b: e.b, u: maker, key: e.key }, r.type, r.input, r.spent);
+        const out = await submit({ b: e.b, u: maker, key: e.key }, r.type, r.type === "my.batch" ? { ...r.input, request: r.id } : r.input, r.spent);
         await e.b.pool.query("update online_request set command = $2 where id = $1", [r.id, e.key]);
         return out;
       } catch (x) { await e.b.pool.query("update online_request set state = 'declined' where id = $1", [r.id]); throw x; }
@@ -240,7 +256,8 @@ export const ACTIONS = {
       const r = await one<{ id: number; user: string; account: string; spent: number | null }>(e.b.pool, "select * from online_request where id = $1 and customer = $2 and state = 'waiting'", [x.request, e.u.customer]);
       if (!r) throw new BadRequest("There is no such request.", 404);
       if (r.user !== e.u.id) await mine(e.b.pool, e.u, r.account, "approve");
-      await e.b.pool.query("update online_request set state = 'declined', second = $2 where id = $1", [r.id, e.u.id]);
+      // The same row as a yes: whichever comes first wins, and the other changes nothing.
+      if (!(await e.b.pool.query("update online_request set state = 'declined', second = $2 where id = $1 and state = 'waiting'", [r.id, e.u.id])).rowCount) throw no("Someone else answered this already.", 409);
       if (r.spent !== null) await e.b.pool.query("delete from online_spent where id = $1", [r.spent]);
       return done("It will not be paid.");
     },
@@ -250,6 +267,7 @@ export const ACTIONS = {
     run: async (e, x) => {
       if (e.u.role !== "owner") throw no("Only the owner of the business can do this.");
       if ((await one<{ n: number }>(e.b.pool, "select count(*) n from online_user where customer = $1 and status <> 'closed'", [e.u.customer]))!.n >= 20) throw no("A business can have 20 people. Close one first.", 400);
+      if (await one(e.b.pool, "select 1 from online_user where customer = $1 and status <> 'closed' and lower(trim(name)) = lower(trim($2))", [e.u.customer, x.name])) throw no("A person with this name has a sign-in already.", 400);
       const user = await system(e.b, async (c) => {
         const u = await newUser(c.q, e.u.customer, x.name, "member");
         await sendCode(c, u);
@@ -294,6 +312,12 @@ export const ACTIONS = {
   }),
 };
 
+/** Two sign-ins that have one name, or were used on one browser, count as one person. The made-up people of a demo share the visitor's browser. */
+async function samePerson(b: Bank, a: User, c: User): Promise<boolean> {
+  if (a.name.trim().toLowerCase() === c.name.trim().toLowerCase()) return true;
+  if (b.cfg.demo && [a.login, c.login].every((x) => x?.startsWith("demo-"))) return false;
+  return !!(await one(b.pool, 'select 1 from online_device x join online_device y on y.hash = x.hash where x."user" = $1 and y."user" = $2', [a.id, c.id]));
+}
 export async function newUser(q: import("../../db.ts").Q, customer: string, name: string, role: User["role"], phone: string | null = null, by: string = ONLINE): Promise<string> {
   const n = (await one<{ n: number }>(q, "select nextval('online_user_no') n"))!.n, uid = `U-${String(n).padStart(5, "0")}`;
   await q.query("insert into online_user (id, customer, name, role, phone, made, made_by) values ($1,$2,$3,$4,$5,(select day from bank_day),$6)", [uid, customer, name, role, phone, by]);
@@ -301,6 +325,7 @@ export async function newUser(q: import("../../db.ts").Q, customer: string, name
 }
 export async function closeUser(q: import("../../db.ts").Q, user: string): Promise<void> {
   await q.query("update online_user set status = 'closed', login = null, password = null, totp = null, invite_hash = null where id = $1", [user]);
+  await dropCode(q, user);
   await q.query('delete from online_session where "user" = $1', [user]);
 }
 

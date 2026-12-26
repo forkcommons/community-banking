@@ -1,4 +1,5 @@
 // Online banking: the customer's own side (made for a phone first), and the two staff pages that belong to it.
+import { AskReason, because } from "../pages.tsx";
 import { useCallback, useEffect, useId, useState } from "react";
 import type { ReactNode } from "react";
 import { date, full, newKey, toCents, useData } from "../api.ts";
@@ -203,7 +204,7 @@ function Status({ bank }: { bank: string }): ReactNode {
 }
 
 // ---------- signed in ----------
-interface Account { id: string; number: string; name: string; type: string; owner: string; balance: number; free: number; holds: { until: string; amount: number }[]; notice: string | null; pay: boolean; approve: boolean; top: number | null }
+interface Account { id: string; number: string; name: string; type: string; owner: string; balance: number; free: number; holds: { until: string | null; amount: number }[]; notice: string | null; pay: boolean; approve: boolean; top: number | null }
 interface Loan { id: string; purpose: string; owed: number; next: { due: string; amount: number; paid: number } | null; late: boolean; started: boolean; pay: boolean }
 interface Home { day: string; name: string; role: "person" | "owner" | "member"; riskyAbove: number; dayLimit: number; spent: number; second: string; accounts: Account[]; loans: Loan[]; unread: number; requests: number; can: Record<string, boolean> }
 interface Screen { bank: string; home: Home; tick: number; done: () => void; info: Info }
@@ -220,7 +221,7 @@ function Start(s: Screen): ReactNode {
   return <>
     <h2>Accounts</h2>{!s.home.accounts.length && <p>No accounts to show. The owner of the business decides what you can see.</p>}
     <div className="mycards">{s.home.accounts.map((a) => <button key={a.id} className="mycard" onClick={() => setOpen(a.id)}><span>{short(a)}</span><strong>{full(a.balance)}</strong><span>{full(a.free)} free to use</span>
-      {a.holds.map((h) => <small key={h.until}>{full(h.amount)} waits until {date(h.until)}</small>)}{a.notice && <small className="warn">{a.notice}</small>}</button>)}</div>
+      {a.holds.map((h, i) => <small key={i}>{full(h.amount)} waits until {h.until ? date(h.until) : "the bank has looked at it"}</small>)}{a.notice && <small className="warn">{a.notice}</small>}</button>)}</div>
     {s.home.loans.length > 0 && <><h2>Loans</h2><div className="mycards">{s.home.loans.map((l) => <button key={l.id} className="mycard" onClick={() => setOpen(l.id)}><span>Loan: {l.purpose}</span><strong>{full(l.owed)}</strong>
       <span>{l.next ? `Next: ${full(l.next.amount - l.next.paid)} on ${date(l.next.due)}` : l.started ? "Nothing is due now." : "Not paid out yet."}</span>{l.late && <small className="warn">A payment is late.</small>}</button>)}</div></>}
   </>;
@@ -401,15 +402,15 @@ function OnlinePage({ id }: { id: string }): ReactNode {
 }
 interface Application { id: number; kind: string; customer: string | null; name: string; born: string | null; address: string | null; phone: string | null; tax_last4: string | null; product: string | null; amount: number; months: number | null; purpose: string | null; from_account: string | null; sign_name: string; sign_day: string; sign_text: string; sign_sha: string; state: string; loan: string | null; deposit: string | null; papers: { id: number; name: string }[] }
 function ApplicationPage({ id }: { id: string }): ReactNode {
-  const app = useApp(), d = useBank<Application>(`online/apply/${encodeURIComponent(id)}`);
-  if (!d.data) return <Load error={d.error} />;
+  const app = useApp(), [why, setWhy] = useState(""), d = useBank<Application>(`online/apply/${encodeURIComponent(id)}${because(why)}`);
+  if (!d.data) return <AskReason error={d.error} set={setWhy} />;
   const a = d.data, fixed = { apply: a.id }, open = !["approved", "declined", "loan"].includes(a.state);
   return <><button className="back" onClick={() => app.go("online")}>All applications</button>
     <h2>{a.kind === "loan" ? "A loan" : "An account"} for {a.name}: {STATE[a.state] ?? a.state}</h2>
     <dl><div><dt>Amount</dt><dd>{full(a.amount)}</dd></div>{a.kind === "loan" ? <div><dt>For, over</dt><dd>{a.purpose}, {a.months} months</dd></div> : <div><dt>Kind, money from</dt><dd>{a.product}, {a.from_account ?? "brought to the bank"}</dd></div>}
       <div><dt>Born, telephone</dt><dd>{date(a.born)} {a.phone}</dd></div><div><dt>Address</dt><dd>{a.address}</dd></div><div><dt>Tax number ends in</dt><dd>{a.tax_last4 ?? "On the customer record"}</dd></div><div><dt>Customer</dt><dd>{a.customer ?? "New person"}</dd></div></dl>
     <h3>What was signed</h3><p>{a.sign_text}</p><p className="note">Signed by typing “{a.sign_name}” on {date(a.sign_day)}. Fingerprint of the words: {a.sign_sha.slice(0, 16)}…</p>
-    {a.papers.map((p) => <a key={p.id} href={`/api/${app.me.bank.id}/online/apply-paper/${p.id}`} target="_blank" rel="noreferrer"><img className="apaper" src={`/api/${app.me.bank.id}/online/apply-paper/${p.id}`} alt={p.name} /></a>)}
+    {a.papers.map((p) => <a key={p.id} href={`/api/${app.me.bank.id}/online/apply-paper/${p.id}${because(why)}`} target="_blank" rel="noreferrer"><img className="apaper" src={`/api/${app.me.bank.id}/online/apply-paper/${p.id}${because(why)}`} alt={p.name} /></a>)}
     {open && <><Act type="apply.take" title="Take it up (makes the customer record if new)" fields={[]} fixed={fixed} button="Take up" />
       {a.customer && <p className="note">Check who this person is on the page <button className="link" onClick={() => app.go("identity")}>New customers to check</button> before you say yes.</p>}
       <Act type="apply.more" title="Ask for something more" fields={[{ name: "note", label: "The applicant reads this" }]} fixed={fixed} />
@@ -427,8 +428,8 @@ function Threads({ open }: { open: (user: string) => void }): ReactNode {
   return <Table heads={["Person", "Customer", "Last message", "Day", ">Waiting"]} rows={d.data.rows.map((r) => [<button className="link" onClick={() => open(r.user)}>{r.name}</button>, r.customer_name, r.subject, date(r.day), r.waiting || ""])} />;
 }
 function Thread({ id }: { id: string }): ReactNode {
-  const app = useApp(), d = useBank<{ id: string; name: string; customer: string; rows: { id: number; from_bank: boolean; subject: string; text: string; day: string; staff: string | null }[] }>(`messages/${encodeURIComponent(id)}`);
-  if (!d.data) return <Load error={d.error} />;
+  const app = useApp(), [why, setWhy] = useState(""), d = useBank<{ id: string; name: string; customer: string; rows: { id: number; from_bank: boolean; subject: string; text: string; day: string; staff: string | null }[] }>(`messages/${encodeURIComponent(id)}${because(why)}`);
+  if (!d.data) return <AskReason error={d.error} set={setWhy} />;
   return <><button className="back" onClick={() => app.go("messages")}>All messages</button><h2>{d.data.name} ({d.data.customer})</h2>
     <Act type="message.answer" title="Answer" fields={[{ name: "subject", label: "About" }, { name: "text", label: "Your answer (the customer reads this)" }]} fixed={{ user: d.data.id }} button="Send" />
     <Act type="message.done" title="Needs no answer" fields={[]} fixed={{ user: d.data.id }} button="Mark as done" />

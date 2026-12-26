@@ -28,13 +28,18 @@ export const userRow = (q: Q, id: string): Promise<User | undefined> => one<User
 /** A piece of work of the program itself, such as a letter at sign-in. */
 export const system = <T>(b: Bank, work: (c: Ctx) => Promise<T>): Promise<T> => tx(b.pool, async (q) => work({ q, bank: b, day: await today(q), staff: "system", command: null }));
 
-/** Why this account can take no orders online, or null. Said in plain words, with no staff facts. */
-async function noPay(q: Q, deposit: DepositRow): Promise<string | null> {
+/**
+ * Why this person can give no order about this account online, or null. The same cases as at the window need the window:
+ * owners who must sign together, signers, and a guardian, conservator or representative payee of anyone concerned.
+ * `takesMoney` is false for money that only comes in.
+ */
+async function noPay(q: Q, deposit: DepositRow, person: User, takesMoney: boolean): Promise<string | null> {
   if (deposit.status !== "open") return "This account is closed.";
   if (deposit.type === "certificate") return "Money in a certificate must stay until it ends.";
-  const together = await one(q, "select 1 from cust_account where deposit = $1 and together", [deposit.id]);
-  if (together) return "The owners of this account must act together. Please come in.";
-  const acting = await one(q, "select 1 from cust_actor where customer = $1 and role in ('guardian','conservator') and ended is null and from_day <= (select day from bank_day) and (until is null or until >= (select day from bank_day))", [deposit.customer]);
+  if (!takesMoney) return null;
+  if (await one(q, "select 1 from cust_account where deposit = $1 and together union all select 1 from signer where deposit = $1 and active", [deposit.id])) return "The owners of this account must act together. Please come to us with all owners.";
+  const acting = await one(q, `select 1 from cust_actor a, bank_day d where a.role in ('guardian','conservator','payee') and a.ended is null and a.from_day <= d.day and (a.until is null or a.until >= d.day)
+    and a.customer in (select $2 union select $3 union select customer from deposit_owner where deposit = $1 and role = 'joint')`, [deposit.id, deposit.customer, person.customer]);
   const trust = await one(q, "select 1 from product_info where product = $1 and (trust or ira is not null or payout is not null)", [deposit.product]);
   return acting || trust ? "This account cannot send money online. Please call us." : null;
 }
@@ -47,7 +52,7 @@ export interface Mine { id: string; deposit: DepositRow | null; loan: LoanRow | 
  * The one test of rights. Gives the account or loan only if it belongs to this person and the person may do this.
  * An account of someone else looks the same as one that does not exist.
  */
-export async function mine(q: Q, person: User, account: string, need: Right): Promise<Mine> {
+export async function mine(q: Q, person: User, account: string, need: Right, takesMoney = true): Promise<Mine> {
   const none = new BadRequest("There is no such account.", 404);
   if (person.status !== "active" || person.locked) throw none;
   let out: Mine;
@@ -69,10 +74,29 @@ export async function mine(q: Q, person: User, account: string, need: Right): Pr
     out.top = r.top;
   }
   if (need !== "see" && out.deposit) {
-    const why = await noPay(q, out.deposit);
+    const why = await noPay(q, out.deposit, person, takesMoney);
     if (why) throw new BadRequest(why, 403);
   }
   return out;
+}
+/**
+ * At the bank's yes: is what was asked still allowed? Rights can be taken away while a request waits.
+ * Returns why not, or null.
+ */
+export async function stillMay(q: Q, key: string, type: string, input: Record<string, unknown>, user: string): Promise<string | null> {
+  const no = "The person who asked, or who said yes for the business, may not do this now.";
+  const u = await userRow(q, user);
+  if (!u || u.status !== "active" || u.locked || await one(q, "select 1 from cust_death where customer = $1", [u.customer])) return "The customer's online banking is closed or locked now.";
+  const r = await one<{ user: string; second: string; account: string; amount: Cents }>(q, 'select "user", second, account, amount from online_request where command = $1 or id = $2', [key, type === "my.batch" ? Number(input["request"]) : null]);
+  const account = r?.account ?? input["from"] ?? input["deposit"];
+  if (typeof account !== "string") return null;
+  try {
+    const m = await mine(q, u, account, "pay", type !== "my.check");
+    const amount = r?.amount ?? Number(input["amount"] ?? 0);
+    if (m.top !== null && amount > m.top) return no;
+    if (r) { const second = await userRow(q, r.second); if (!second) return no; await mine(q, second, account, "approve"); }
+  } catch (e) { if (e instanceof BadRequest) return no; throw e; }
+  return null;
 }
 /** The accounts and loans that this person may see. */
 export async function seen(q: Q, u: User): Promise<{ deposits: DepositRow[]; loans: LoanRow[] }> {

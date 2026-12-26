@@ -59,9 +59,9 @@ export async function start(k: PracticeKit): Promise<void> {
   const p = (await userOf(k, "demo-person"))!, o = (await userRow(k.b.pool, owner))!, c = (await userRow(k.b.pool, clerk))!;
   // Sign-in with the password and the pretend text message.
   for (const u of [p, o, c]) {
-    const password = sha256(`${k.b.id}-${u.login}-practice`), step = await login(k.b, { user: u.login!, password });
+    const password = sha256(`${k.b.id}-${u.login}-practice`), step = await login(k.b, { user: u.login!, password }, { device: undefined, address: "practice" });
     const code = "phone" in step ? /\d{6}/.exec(step.phone ?? "")?.[0] : undefined;
-    if (code) await login(k.b, { user: u.login!, password, code });
+    if (code) await login(k.b, { user: u.login!, password, code }, { device: undefined, address: "practice" });
   }
   await does(k, p, "alerts.set", { low: 50_000, large: 100_000, signin: true, card: true, late: true });
   await does(k, o, "alerts.set", { low: null, large: 200_000, signin: true, card: false, late: true });

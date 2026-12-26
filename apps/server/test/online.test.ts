@@ -22,6 +22,9 @@ type Res = { statusCode: number; body: string; json: () => any; headers: Record<
 let from = 1;
 const call = (method: "GET" | "POST", url: string, payload?: object, cookie = "", bankId = "online"): Promise<Res> =>
   app.inject({ method, url: `/api/${bankId}/${url}`, ...(payload ? { payload } : {}), headers: { ...HOST, cookie }, remoteAddress: `10.0.${Math.floor(from / 250)}.${from++ % 250}` }) as never;
+const at = (address: string, url: string, payload: object, cookie = ""): Promise<Res> => app.inject({ method: "POST", url: `/api/online/${url}`, payload, headers: { ...HOST, cookie }, remoteAddress: address }) as never;
+/** As if the next bank day came for a raised limit. */
+const nextBankDayForLimits = (user: string): Promise<unknown> => b.pool.query("update online_user set limit_from = (select day from bank_day) where id = $1", [user]);
 /** A session made directly, for tests of other things than sign-in. */
 const session = async (user: string): Promise<string> => { const t = randomUUID(); await b.pool.query(`insert into online_session (token_hash, "user", expires) values ($1, $2, now() + interval '5 minutes')`, [sha256(t), user]); return `cbmy_online=${t}`; };
 const staffSession = async (staff: string): Promise<string> => { const t = randomUUID(); await b.pool.query("insert into session (token_hash, staff, expires) values ($1, $2, now() + interval '5 minutes')", [sha256(t), staff]); return `cb_online=${t}`; };
@@ -110,9 +113,8 @@ test("the text message code, the warning for a new device, and the end after ten
 });
 
 test("five mistakes lock the name, the staff can lock it, and a changed password ends other sessions", async () => {
-  for (let i = 0; i < 5; i++) assert.equal((await call("POST", "my/login", { user: "bobby", password: "wrong" })).statusCode, 401);
-  assert.equal((await call("POST", "my/login", { user: "bobby", password: "a long password" })).statusCode, 401, "locked for a while, even with the right one");
-  await b.pool.query("update online_user set locked_until = null, failed = 0 where id = $1", [U.bob]);
+  for (let i = 0; i < 5; i++) assert.equal((await at("10.7.7.7", "my/login", { user: "bobby", password: "wrong" })).statusCode, 401);
+  assert.equal((await at("10.7.7.7", "my/login", { user: "bobby", password: "a long password" })).statusCode, 401, "locked for a while at that place, even with the right one");
   const one_ = await session(U.bob), two = await session(U.bob);
   assert.equal((await call("POST", "my/password", { old: "a long password", password: "another long one" }, one_)).statusCode, 403, "asks for the second step");
   const ask = await call("POST", "my/code", {}, one_);
@@ -221,6 +223,8 @@ test("money moves with the bank's own commands, one time per key, inside the lim
   assert.equal((await call("POST", "my/do/limit.set", { key: randomUUID(), input: { limit: 900_000 } }, a)).statusCode, 403);
   assert.equal((await does(a, "limit.set", { limit: 2_000_000 })).statusCode, 400);
   await done(a, "limit.set", { limit: 1_000_000 });
+  await no(a, "transfer.bank", { from: annAcct, name: "Far Person", routing: FAR, account: "778899", type: "checking", amount: 99_000 }, 400, /daily limit/);
+  await nextBankDayForLimits(U.ann);
   // Above the teller limit a second person of the staff must say yes: the same as at the window.
   const w = await done(a, "transfer.bank", { from: annAcct, name: "Far Person", routing: FAR, account: "778899", type: "checking", amount: 600_000 });
   assert.equal(w.status, "waiting");
@@ -347,7 +351,7 @@ test("a company list: one person of the business makes it, another says yes, the
   assert.equal(await batches(), 0, "nothing is made before the bank looks");
   const key = (await one<{ key: string }>(b.pool, "select key from command where type = 'my.batch' and status = 'waiting'"))!.key;
   const waiting = (await call("GET", "approvals", undefined, await staffSession("boss"))).json().waiting.find((w: any) => w.key === key);
-  assert.match(waiting.detail, /Pay list of 1 for Gadget Works, \$400\.00/);
+  assert.match(waiting.detail, /Pay list of 1 for Gadget Works, \$400\.00 in all: Ann Vale, account ending 0001, \$400\.00\. Lee Lister made it and Gadget Works of the business said yes\./);
   assert.doesNotMatch(JSON.stringify(waiting.input), /550010001/);
   assert.equal((await answer(b, "boss", key)).status, "done");
   assert.equal((await one<{ status: string }>(b.pool, "select status from ach_batch where company = $1", [company]))!.status, "approved");
@@ -483,14 +487,27 @@ test("asking for an account or a loan online: staff decide, nothing opens by its
   await clean(b);
 });
 
-test("a demo has three made-up people to enter as; a bank that is no demo has none", async () => {
+test("the three demo entries sign in the made-up person behind each; a bank that is no demo has none", async () => {
   assert.equal((await call("POST", "my/demo", { who: "person" })).statusCode, 404);
-  b.cfg.demo = false;
+  const people = [["person", "demo-person", U.ann], ["owner", "demo-owner", U.owner], ["clerk", "demo-clerk", U.cy]] as const;
+  const had = await many<{ id: string; login: string }>(b.pool, "select id, login from online_user where id = any($1)", [people.map((p) => p[2])]);
+  for (const [, login, id] of people) await b.pool.query("update online_user set login = $2 where id = $1", [id, login]);
   try {
+    for (const [who, , id] of people) {
+      const r = await call("POST", "my/demo", { who });
+      assert.equal(r.statusCode, 200, r.body);
+      const cookie = (r.headers["set-cookie"] as string[])[0]!.split(";")[0]!, me = await get(cookie, "home");
+      assert.equal(me.name, (await one<{ name: string }>(b.pool, "select name from online_user where id = $1", [id]))!.name, who);
+    }
+    b.cfg.demo = false;
     assert.equal((await call("POST", "my/demo", { who: "person" })).statusCode, 403);
-    const step = await call("POST", "my/login", { user: "anna", password: "a long password" });
-    assert.deepEqual(step.json(), { step: "code" }, "no pretend phone outside a demo");
-  } finally { b.cfg.demo = true; }
+  } finally {
+    b.cfg.demo = true;
+    for (const h of had) await b.pool.query("update online_user set login = $2 where id = $1", [h.id, h.login]);
+  }
+  b.cfg.demo = false;
+  try { assert.deepEqual((await call("POST", "my/login", { user: "anna", password: "a long password" })).json(), { step: "code" }, "no pretend phone outside a demo"); }
+  finally { b.cfg.demo = true; }
 });
 
 test("the full copy holds online banking, without passwords, codes or sessions", async () => {
@@ -502,4 +519,229 @@ test("the full copy holds online banking, without passwords, codes or sessions",
   assert.ok(!text.includes("totp") && !text.includes("tax_secret"));
   const copy = await createDatabase("test_online_copy", true);
   try { assert.ok((await importAll(copy, Readable.from(text)))["online_user"]! >= 5); } finally { await copy.end(); }
+});
+
+// ----- the findings of the review -----
+let made = 0;
+/** A new person with an account and online banking. */
+async function fresh(cents = 1_000_000): Promise<{ c: string; acct: string; user: string; login: string; cookie: string }> {
+  const n = ++made, c = await customer(b, `Person Fresh${n}`, "person", { born: "1970-01-01", address: "1 Fresh Street" });
+  await check(c);
+  const acct = await open(b, c, "checking", cents), user = await invite(c), login = `fresh${n}`;
+  await activate(user, login);
+  return { c, acct, user, login, cookie: await session(user) };
+}
+/** A business with an owner, one more person who may pay and say yes, and a company agreement. */
+async function firm(): Promise<{ biz: string; acct: string; owner: string; clerk: string; company: number; o: string; k: string }> {
+  const n = ++made, c = await customer(b, `Firm Number${n}`, "business", { taxId: `90088${String(n).padStart(4, "0")}`, address: "2 Firm Road" });
+  const acct = await open(b, c, "checking", 2_000_000), owner = await invite(c);
+  await activate(owner, `own${n}`);
+  const o = await session(owner);
+  const clerk = (await done(o, "user.add", { name: `Clerk Number${n}` })).user;
+  await done(o, "user.rights", { user: clerk, account: acct, see: true, may_pay: true, approve: true, top: 500_000 });
+  const company = (await ok<{ company: number }>(b, "office", "company.add", { customer: c, deposit: acct, name: `Firm ${n}`, pays: true, collects: true, fileLimit: 500_000, dayLimit: 900_000, agreement: "Signed company agreement" })).company;
+  await activate(clerk, `clerk${n}`);
+  return { biz: c, acct, owner, clerk, company, o, k: await session(clerk) };
+}
+const list = (company: number, dollars: string): object => ({ company, way: "pay", secc: "PPD", csv: `Ann Vale,${DRAWN},550010001,checking,${dollars}` });
+const waitingLists = async (): Promise<{ key: string; detail: string }[]> => (await call("GET", "approvals", undefined, await staffSession("boss"))).json().waiting.filter((w: any) => w.type === "my.batch");
+const paperId = async (customerId: string): Promise<number> => (await ok<{ paper: number }>(b, "teller", "paper.add", { customer: customerId, name: "paper.txt", type: "text/plain", data: Buffer.from("a paper").toString("base64") })).paper;
+
+test("finding 1: each waiting list shows its own lines and amount; a list that changed is not sent", async () => {
+  const f = await firm();
+  await done(f.k, "company.file", list(f.company, "900.00"));
+  await done(f.k, "company.file", list(f.company, "5.00"));
+  for (const r of (await get(f.o, "requests")).rows.filter((x: any) => x.canYes)) await done(f.o, "request.approve", { request: r.id });
+  const two = (await waitingLists()).filter((w) => w.detail.includes(`Firm ${made}`));
+  assert.deepEqual(two.map((w) => /\$([\d.,]+) in all/.exec(w.detail)![1]).sort(), ["5.00", "900.00"]);
+  const big = two.find((w) => w.detail.includes("$900.00 in all"))!;
+  assert.match(big.detail, /Ann Vale, account ending 0001, \$900\.00/);
+  await b.pool.query(`update online_request set input = jsonb_set(input, '{csv}', to_jsonb(replace(input->>'csv', '900.00', '950.00'))) where customer = $1 and amount = 90000`, [f.biz]);
+  assert.notEqual((await answer(b, "boss", big.key)).status, "done");
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from ach_batch where company = $1", [f.company]))!.n, 0);
+  for (const w of await waitingLists()) await answer(b, "boss", w.key, false);
+});
+
+test("finding 2: the same check is the same check, however its numbers are typed", async () => {
+  const p = await fresh(), x = { account: p.acct, amount: 1_111, routing: DRAWN, checkAccount: "7700123", number: "31", front: picture(90), back: picture(91) };
+  await done(p.cookie, "deposit.picture", x);
+  for (const [account, number] of [["07700123", "31"], ["7700-123", "31"], ["7700 123", "031"]] as const) await no(p.cookie, "deposit.picture", { ...x, checkAccount: account, number }, 400, /deposited before/);
+  await refused(b, "teller", "check.in", { deposit: p.acct, amount: 1_111, routing: DRAWN, account: "007700123", number: "31" }, /deposited before/);
+  await no(p.cookie, "deposit.picture", { ...x, number: "32", routing: FAR }, 400, /printed on the check/);
+  await no(p.cookie, "deposit.picture", { ...x, number: "33", checkAccount: "0000" }, 400, /printed on the check/);
+});
+
+test("finding 3: a stranger cannot keep a person out, and the right password at the last try works", async () => {
+  const p = await fresh(), right = { user: p.login, password: "a long password" }, wrong = { user: p.login, password: "wrong" };
+  const step = await at("10.6.0.1", "my/login", right), inn = await at("10.6.0.1", "my/login", { ...right, code: /\d{6}/.exec(step.json().phone)![0] });
+  const device = (inn.headers["set-cookie"] as string[]).find((x) => x.startsWith("cbdev_"))!.split(";")[0]!;
+  // Four mistakes, then the right password and the code.
+  for (let i = 0; i < 4; i++) await at("10.6.0.2", "my/login", wrong);
+  const last = await at("10.6.0.2", "my/login", right);
+  assert.equal(last.statusCode, 200, last.body);
+  assert.equal((await at("10.6.0.2", "my/login", { ...right, code: /\d{6}/.exec(last.json().phone)![0] })).statusCode, 200);
+  // A stranger tries from one address, and then from many.
+  for (let i = 0; i < 6; i++) await at("10.6.0.3", "my/login", wrong);
+  assert.equal((await at("10.6.0.3", "my/login", right)).statusCode, 401);
+  for (let i = 0; i < 40; i++) await at(`10.6.1.${i}`, "my/login", wrong);
+  assert.equal((await at("10.6.0.3", "my/login", right, device)).statusCode, 200, "a known device still signs in");
+  // The signed-in person's own codes are counted apart.
+  const ask = await call("POST", "my/do/limit.set", { key: randomUUID(), input: { limit: 260_000 } }, p.cookie);
+  assert.equal((await call("POST", "my/do/limit.set", { key: randomUUID(), input: { limit: 260_000 }, code: /\d{6}/.exec(ask.json().phone)![0] }, p.cookie)).statusCode, 200);
+});
+
+test("finding 4: only the card's own holder unlocks, and a lock of the bank wins", async () => {
+  const main = await fresh(), joint = await fresh();
+  await ok(b, "teller", "deposit.owner", { deposit: main.acct, customer: joint.c, role: "joint" });
+  const card = (await ok<{ card: string }>(b, "teller", "card.issue", { deposit: main.acct })).card;
+  await ok(b, "teller", "card.activate", { card });
+  await done(main.cookie, "card.lock", { card });
+  assert.equal((await get(joint.cookie, "cards")).rows.find((x: any) => x.id === card).mine, false);
+  await no(joint.cookie, "card.unlock", { card }, 403, /main owner/);
+  await ok(b, "teller", "card.lock", { card, why: "The bank keeps it locked" });
+  await no(main.cookie, "card.unlock", { card }, 403, /call us/);
+});
+
+test("finding 5: owners who sign together, a representative payee or a conservator of a joint owner stop online payments; a slip is never used", async () => {
+  const main = await fresh(), joint = await fresh(), helper = await fresh();
+  await ok(b, "teller", "deposit.owner", { deposit: main.acct, customer: joint.c, role: "joint" });
+  const bank_ = { from: main.acct, name: "X", routing: FAR, account: "123456", type: "checking", amount: 100 };
+  for (const [who, role] of [[joint.c, "conservator"], [main.c, "payee"], [joint.c, "guardian"]] as const) {
+    const actor = (await ok<{ actor: number }>(b, "teller", "actor.add", { customer: who, agent: helper.c, role, may: "money", paper: await paperId(who) })).actor;
+    await no(main.cookie, "transfer.bank", bank_, 403, /cannot send money online/);
+    await ok(b, "teller", "actor.end", { actor, why: "Ended for the test" });
+  }
+  await done(main.cookie, "transfer.bank", bank_);
+  const f = await firm();
+  await ok(b, "teller", "signer.add", { deposit: f.acct, name: "Dana", limit: 500_000 });
+  await ok(b, "teller", "slip.sign", { deposit: f.acct, amount: 100, signer: (await one<{ id: number }>(b.pool, "select id from signer where deposit = $1", [f.acct]))!.id });
+  await no(f.o, "transfer.bank", { ...bank_, from: f.acct }, 403, /come to us with all owners/);
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from slip where deposit = $1 and used is null", [f.acct]))!.n, 1);
+});
+
+test("finding 6: of a yes and a no at the same moment only one wins", async () => {
+  const f = await firm();
+  await done(f.o, "biz.two", { above: 1_000 });
+  for (let i = 0; i < 5; i++) {
+    await done(f.k, "transfer.bank", { from: f.acct, name: "Parts", routing: FAR, account: "112233", type: "checking", amount: 2_000 + i });
+    const r = (await get(f.o, "requests")).rows.find((x: any) => x.canYes);
+    // The codes are asked for first, so that the two answers start together.
+    const yes = does(f.o, "request.approve", { request: r.id }), nay = does(await session(f.clerk), "request.decline", { request: r.id });
+    const [a, n] = await Promise.all([yes, nay]);
+    assert.equal([a, n].filter((x) => x.statusCode === 200).length, 1, `${a.body} ${n.body}`);
+    const state = (await one<{ state: string; command: string | null }>(b.pool, "select state, command from online_request where id = $1", [r.id]))!;
+    assert.equal(state.state === "sent", a.statusCode === 200);
+    assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from online_spent where id = (select spent from online_request where id = $1)", [r.id]))!.n, state.state === "sent" ? 1 : 0);
+  }
+  await clean(b);
+});
+
+test("finding 7: the public form checks its pictures, cannot undo an answer, and is limited for one address", async () => {
+  const form = { kind: "loan" as const, amount: 100_000, months: 12, purpose: "A stove", signName: "Pat Public" };
+  const words = (await call("POST", "my/apply/text", form)).json();
+  const full = { ...form, name: "Pat Public", born: "1990-04-04", address: "3 Fir Road", phone: "303-555-0133", taxId: "900-55-7777", signSha: words.sha };
+  const sent = (await at("10.5.0.1", "my/apply", full)).json();
+  const more = async (): Promise<void> => { await ok(b, "lender", "apply.more", { apply: sent.application, note: "A picture please." }); };
+  await more();
+  const bad = await call("POST", "my/apply/status", { ticket: sent.ticket, papers: [{ name: "x", type: "image/png", data: Buffer.from("this is not a picture").toString("base64") }] });
+  assert.equal(bad.statusCode, 400, bad.body);
+  // An upload at the same moment as the loan officer's step: what staff did stays.
+  await ok(b, "lender", "apply.take", { apply: sent.application });
+  await more();
+  const customerId = (await one<{ customer: string }>(b.pool, "select customer from online_apply where id = $1", [sent.application]))!.customer;
+  await check(customerId);
+  const [up, made_] = await Promise.all([call("POST", "my/apply/status", { ticket: sent.ticket, papers: [{ name: "x", ...picture(1) }] }), ok(b, "lender", "apply.loan", { apply: sent.application, rate: "7", count: 12, dueDay: 5 })]);
+  assert.ok(up.statusCode === 200 || up.statusCode === 400, up.body);
+  assert.ok(made_);
+  assert.equal((await one<{ state: string }>(b.pool, "select state from online_apply where id = $1", [sent.application]))!.state, "loan");
+  const codes: number[] = [];
+  for (let i = 0; i < 5; i++) codes.push((await at("10.5.0.2", "my/apply", full)).statusCode);
+  assert.deepEqual(codes, [200, 200, 200, 429, 429]);
+});
+
+test("finding 8: a colleague's messages and application need a reason, and lists are written down", async () => {
+  const p = await fresh();
+  await done(p.cookie, "message.send", { subject: "Hi", text: "A question." });
+  const acc = { kind: "account" as const, product: "savings", amount: 5_000, signName: "Person" }, w = (await call("POST", "my/apply/text", acc)).json();
+  const applied = await done(p.cookie, "apply", { ...acc, signSha: w.sha, papers: [{ name: "x", ...picture(2) }] });
+  const paper = (await one<{ id: number }>(b.pool, "select id from online_apply_paper where apply = $1", [applied.application]))!.id;
+  await b.pool.query("update staff set customer = $1 where id = 'lender'", [p.c]);
+  const teller = await staffSession("teller");
+  for (const url of [`messages/${p.user}`, `online/apply/${applied.application}`, `online/apply-paper/${paper}`]) {
+    assert.equal((await call("GET", url, undefined, teller)).statusCode, 403, url);
+    assert.equal((await call("GET", `${url}?reason=The+customer+asked+me`, undefined, teller)).statusCode, 200, url);
+  }
+  const lists = async (): Promise<number> => (await one<{ n: number }>(b.pool, "select count(*) n from log where staff = 'teller' and what = 'looked at a list' and about like '%online%'"))!.n, before_ = await lists();
+  await call("GET", "online", undefined, teller); await call("GET", "messages", undefined, teller);
+  assert.equal(await lists(), before_ + 2);
+  await b.pool.query("update staff set customer = null where id = 'lender'");
+});
+
+test("finding 9: a full copy holds no sign-up code, and a used code is gone from its letter", async () => {
+  const c = await customer(b, "Code Holder", "person", { born: "1970-01-01" });
+  await check(c);
+  const user = await invite(c), word = await letterCode(user);
+  assert.ok(!(await Array.fromAsync(exportAll(b.pool))).join("").includes(word), "an unused code is not in the copy");
+  await activate(user, "codeholder");
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*) n from letter where body like '%' || $1 || '%'", [word]))!.n, 0);
+});
+
+test("finding 11: rights are looked at again at the bank's yes; a higher limit waits a day; one person is not two; the online name is in no rights export", async () => {
+  const f = await firm();
+  await done(f.k, "company.file", list(f.company, "10.00"));
+  await done(f.o, "request.approve", { request: (await get(f.o, "requests")).rows[0].id });
+  const w = (await waitingLists()).at(-1)!;
+  await done(f.o, "user.rights", { user: f.clerk, account: f.acct, see: true, may_pay: false, approve: false, top: 0 });
+  assert.equal((await answer(b, "boss", w.key)).status, "declined");
+  const p = await fresh(), far = { from: p.acct, name: "Far", routing: FAR, account: "778899", type: "checking", amount: 300_000 };
+  await done(p.cookie, "limit.set", { limit: 400_000 });
+  await no(p.cookie, "transfer.bank", far, 400, /daily limit/);
+  await nextBankDayForLimits(p.user);
+  await done(p.cookie, "transfer.bank", far);
+  // The owner adds a second sign-in and uses it on the same browser.
+  const g = await firm();
+  await no(g.o, "user.add", { name: ` firm number${made} ` }, 400, /has a sign-in already/);
+  const signIn = async (user: string, login: string, cookie = ""): Promise<string> => {
+    const step = await at("10.4.0.1", "my/login", { user: login, password: "a long password" });
+    const r = await at("10.4.0.1", "my/login", { user: login, password: "a long password", code: /\d{6}/.exec(step.json().phone)![0] }, cookie);
+    assert.equal(r.statusCode, 200, `${user}: ${r.body}`);
+    return (r.headers["set-cookie"] as string[]).find((x) => x.startsWith("cbdev_"))!.split(";")[0]!;
+  };
+  const loginOf = async (user: string): Promise<string> => (await one<{ login: string }>(b.pool, "select login from online_user where id = $1", [user]))!.login;
+  const device = await signIn(g.owner, await loginOf(g.owner));
+  await signIn(g.clerk, await loginOf(g.clerk), device);
+  const o = await session(g.owner);
+  await done(await session(g.clerk), "company.file", list(g.company, "20.00"));
+  await no(o, "request.approve", { request: (await get(o, "requests")).rows[0].id }, 403, /one person/);
+  const rights = await ok<{ audit: number }>(b, "auditor", "audit.make", { purpose: "Test", from: "2027-01-01", to: await dayOf(b), seed: 7 });
+  const file = (await call("GET", `audit/${rights.audit}/rights`, undefined, await staffSession("auditor"))).body;
+  assert.doesNotMatch(file, /Online banking/);
+  for (const x of await waitingLists()) await answer(b, "boss", x.key, false);
+});
+
+test("a person who died and an account closed after sign-in", async () => {
+  const p = await fresh(5_000), q = await fresh();
+  await ok(b, "teller", "cash.out", { deposit: p.acct, amount: 5_000 });
+  await ok(b, "teller", "deposit.close", { deposit: p.acct });
+  await no(p.cookie, "transfer.own", { from: p.acct, to: p.acct, amount: 1 }, 403, /closed/);
+  assert.ok(!(await get(p.cookie, "home")).accounts.some((x: any) => x.id === p.acct));
+  await ok(b, "teller", "death.report", { customer: q.c, died: await dayOf(b) });
+  assert.equal((await call("GET", "my/home", undefined, q.cookie)).statusCode, 401);
+});
+
+test("finding 10: the picture hold does not end by itself, and an old one makes a task", async () => {
+  const p = await fresh();
+  await done(p.cookie, "deposit.picture", { account: p.acct, amount: 2_222, routing: DRAWN, checkAccount: "880011", number: "77", front: picture(3), back: picture(4) });
+  const id = (await one<{ id: number }>(b.pool, "select id from check_item where deposit = $1", [p.acct]))!.id;
+  assert.equal((await one<{ until: string }>(b.pool, "select until from hold where id = (select hold from online_deposit where check_item = $1)", [id]))!.until, "2999-12-31");
+  const before_ = (await get(await session(p.user), "home")).accounts[0];
+  assert.equal(before_.holds[0].until, null);
+  const day = new Date(`${await dayOf(b)}T00:00:00Z`);
+  day.setUTCDate(day.getUTCDate() + 90);
+  await until(b, day.toISOString().slice(0, 10));
+  assert.ok(await one(b.pool, "select 1 from task where area = 'online' and about = $1 and done is null", [`picture-${id}`]));
+  assert.equal((await get(await session(p.user), "home")).accounts[0].free, before_.free);
+  await ok(b, "teller", "check.review", { check: id });
+  assert.equal(await one(b.pool, "select 1 from task where area = 'online' and about = $1 and done is null", [`picture-${id}`]), undefined);
+  await clean(b);
 });

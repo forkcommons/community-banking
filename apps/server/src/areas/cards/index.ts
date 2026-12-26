@@ -19,6 +19,8 @@ const CARD_WORK: Role[] = ["teller", "operations", "manager"];
 const CARD_SELL: Role[] = ["teller", "lender", "manager", "operations"];
 const MERCHANTS = ["Alder Bakery", "Main Street Grocery", "Blue Spruce Cafe", "Foothill Hardware", "Sagebrush Books", "River Auto Repair", "Cedar Dental", "Prairie Print Shop"];
 
+/** The reason of a lock that the customer set online. Only such a lock can be undone online. A lock of the bank takes its place. */
+export const CUSTOMER_LOCK = "Locked in online banking";
 interface CardRow { id: string; number_secret: string; last4: string; deposit: string; status: "ordered" | "active" | "locked" | "replaced" | "closed" | "ended"; ordered: Day; activated: Day | null; ends: Day; replaces: string | null; replace_why: string | null; locked: Day | null; lock_why: string | null; closed: Day | null; limit_atm: Cents; limit_shop: Cents; limit_online: Cents }
 interface AuthRow { id: number; card: string; deposit: string; day: Day; posted: Day | null; kind: "shop" | "online" | "atm"; place: "own" | "other" | null; merchant: string; amount: Cents; final: Cents | null; fee: Cents; status: string; forced: boolean; entry: number | null; settle_on: Day | null; settled: Day | null }
 interface TopRow { atm: Cents; shop: Cents; online: Cents }
@@ -135,7 +137,11 @@ export default area({
       title: "Lock a card", who: TELLERS, input: z.strictObject({ card: id, why: text.optional() }),
       run: async (c, x) => {
         const k = await getCard(c, x.card);
-        if (k.status === "locked") throw new RuleError("This card is locked already.");
+        if (k.status === "locked") {
+          if (k.lock_why !== CUSTOMER_LOCK || x.why === CUSTOMER_LOCK) throw new RuleError("This card is locked already.");
+          await c.q.query("update card set lock_why = $2 where id = $1", [k.id, x.why ?? "Locked by the customer"]);
+          return { card: k.id };
+        }
         if (k.status !== "active") throw new RuleError("Only a card that is on can be locked.");
         await c.q.query("update card set status = 'locked', locked = $2, lock_why = $3 where id = $1", [k.id, c.day, x.why ?? "Locked by the customer"]);
         return { card: k.id };
@@ -286,7 +292,7 @@ export default area({
           const small = Number(ruleOn(rules, "card-lost-50", kd, c.day)?.value ?? 5000), late = Number(ruleOn(rules, "card-lost-500", kd, c.day)?.value ?? 50000), days = Number(ruleOn(rules, "card-lost-days", kd, c.day)?.value ?? 2);
           maxLiable = Math.min(amount, businessDaysBetween(x.learned, c.day) <= days ? small : late);
         }
-        if (k.status === "active") await c.q.query("update card set status = 'locked', locked = $2, lock_why = $3 where id = $1", [k.id, c.day, "Reported by the customer: I did not buy this"]);
+        if (k.status === "active" || (k.status === "locked" && k.lock_why === CUSTOMER_LOCK)) await c.q.query("update card set status = 'locked', locked = $2, lock_why = $3 where id = $1", [k.id, c.day, "Reported by the customer: I did not buy this"]);
         let newCard: string | null = null;
         if (["active", "locked"].includes(k.status) && !(await one(c.q, "select 1 from card where replaces = $1 and status <> 'closed'", [k.id]))) {
           newCard = (await orderCard(c, { deposit: d, limits: { atm: k.limit_atm, shop: k.limit_shop, online: k.limit_online }, replaces: k.id, replaceWhy: "lost" })).id;
