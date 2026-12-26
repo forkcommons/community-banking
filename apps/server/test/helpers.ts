@@ -23,7 +23,7 @@ export async function bank(id: string, kind: Kind, day: string, partners: { id: 
   for (const [who, role] of Object.entries(STAFF)) await b.pool.query("insert into staff (id, name, role) values ($1, $1, $2)", [who, role]);
   return b;
 }
-export const STAFF = { teller: "teller", lender: "lender", boss: "manager", boss2: "manager", admin: "admin", admin2: "admin", auditor: "auditor" } as const satisfies Record<string, Role>;
+export const STAFF = { teller: "teller", lender: "lender", boss: "manager", boss2: "manager", office: "operations", watch: "compliance", board: "board", admin: "admin", admin2: "admin", auditor: "auditor" } as const satisfies Record<string, Role>;
 export type Name = keyof typeof STAFF;
 export const act = (b: Bank, who: Name, type: string, input: object, key: string = randomUUID()): Promise<Outcome> => run(b, { id: who, role: STAFF[who] }, key, type, input);
 export const answer = (b: Bank, who: Name, key: string, yes = true): Promise<Outcome> => decide(b, { id: who, role: STAFF[who] }, key, yes);

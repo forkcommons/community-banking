@@ -6,26 +6,34 @@ import { interestDue } from "./loan.ts";
 import type { LoanState } from "./loan.ts";
 
 export type Group = "asset" | "debt" | "equity" | "income" | "cost";
-export interface GlAccount { code: string; name: string; group: Group }
+export interface GlAccount { code: string; name: string; group: Group; detail: boolean; byHand: boolean }
 export const GL = {
-  cash: "1000", fromPartners: "1010", safeBonds: "1100", localBonds: "1110", bondInterest: "1120",
-  loans: "1200", partsSold: "1205", partsBought: "1210", loanInterest: "1220", loanFees: "1230", reserve: "1290",
+  cash: "1000", fed: "1005", checksOut: "1006", otherBanks: "1008", fromPartners: "1010", safeBonds: "1100", localBonds: "1110", bondInterest: "1120",
+  loans: "1200", partsSold: "1205", partsBought: "1210", loanInterest: "1220", loanFees: "1230", lines: "1240", lineInterest: "1245", reserve: "1290",
+  takenBack: "1300", buildings: "1310", wear: "1315", paidAhead: "1320", owedToUs: "1330", unclearOut: "1400",
   deposits: "2000", depositInterest: "2100", toPartners: "2200", partnerInterest: "2210", transfersOut: "2300",
-  capital: "3000", kept: "3100",
-  inLoans: "4000", inSafe: "4010", inLocal: "4020", inFees: "4100",
-  coDeposits: "5000", coStaff: "5100", coTech: "5110", coOther: "5120", coLoss: "5200",
+  bankChecks: "2310", cardsToSettle: "2320", escrow: "2330", taxHeld: "2340", bills: "2350", incomeTaxDue: "2360", toState: "2370", unclearIn: "2380", dividendsDue: "2390", borrowed: "2400", borrowedInterest: "2410",
+  capital: "3000", kept: "3100", dividends: "3200",
+  inLoans: "4000", inSafe: "4010", inLocal: "4020", inFees: "4100", inAccountFees: "4110", inCards: "4120", inRent: "4130", inGains: "4200", inOther: "4210",
+  coDeposits: "5000", coBorrowed: "5010", coStaff: "5100", coTech: "5110", coOther: "5120", coBuildings: "5130", coCash: "5140", coFraud: "5150", coLoss: "5200", coLosses: "5210", coTax: "5300",
 } as const;
+/** `detail` means that single accounts, such as one loan or one drawer, stand below this line. `byHand` means that a manager may write in it by hand. */
+const a = (code: string, name: string, group: Group, more: { detail?: true; byHand?: true } = {}): GlAccount => ({ code, name, group, detail: more.detail ?? false, byHand: more.byHand ?? false });
 export const CHART: readonly GlAccount[] = [
-  { code: "1000", name: "Cash", group: "asset" }, { code: "1010", name: "Owed to us by partner lenders", group: "asset" },
-  { code: "1100", name: "US government bonds", group: "asset" }, { code: "1110", name: "Local government bonds", group: "asset" }, { code: "1120", name: "Bond interest earned, not yet received", group: "asset" },
-  { code: "1200", name: "Loans", group: "asset" }, { code: "1205", name: "Parts of our loans that partners own", group: "asset" }, { code: "1210", name: "Our parts of partners' loans", group: "asset" },
-  { code: "1220", name: "Loan interest earned, not yet paid", group: "asset" }, { code: "1230", name: "Late fees not yet paid", group: "asset" }, { code: "1290", name: "Set aside for bad loans", group: "asset" },
-  { code: "2000", name: "Deposits", group: "debt" }, { code: "2100", name: "Deposit interest owed, not yet paid", group: "debt" }, { code: "2200", name: "Collected for partner lenders", group: "debt" },
-  { code: "2210", name: "Partners' part of loan interest not yet paid", group: "debt" }, { code: "2300", name: "Transfers on the way out", group: "debt" },
-  { code: "3000", name: "Owners' money put in", group: "equity" }, { code: "3100", name: "Results of earlier years", group: "equity" },
-  { code: "4000", name: "Interest from loans", group: "income" }, { code: "4010", name: "Interest from US bonds", group: "income" }, { code: "4020", name: "Interest from local bonds", group: "income" }, { code: "4100", name: "Fees", group: "income" },
-  { code: "5000", name: "Interest paid on deposits", group: "cost" }, { code: "5100", name: "Staff", group: "cost" }, { code: "5110", name: "Computer systems", group: "cost" }, { code: "5120", name: "Other running costs", group: "cost" }, { code: "5200", name: "Cost of bad loans", group: "cost" },
+  a("1000", "Cash in the vault and the drawers", "asset", { detail: true }), a("1005", "Our account at the Federal Reserve", "asset", { byHand: true }), a("1006", "Checks on their way to other banks", "asset"), a("1008", "Our money at other banks", "asset", { detail: true, byHand: true }), a("1010", "Owed to us by partner lenders", "asset"),
+  a("1100", "US government bonds", "asset"), a("1110", "Local government bonds", "asset"), a("1120", "Bond interest earned, not yet received", "asset"),
+  a("1200", "Loans", "asset", { detail: true }), a("1205", "Parts of our loans that partners own", "asset"), a("1210", "Our parts of partners' loans", "asset"),
+  a("1220", "Loan interest earned, not yet paid", "asset"), a("1230", "Late fees not yet paid", "asset"), a("1240", "Credit lines, the part in use", "asset", { detail: true }), a("1245", "Credit line interest earned, not yet paid", "asset"), a("1290", "Set aside for bad loans", "asset", { byHand: true }),
+  a("1300", "Property that we took back", "asset", { detail: true }), a("1310", "Buildings and equipment", "asset"), a("1315", "Wear of buildings and equipment", "asset"), a("1320", "Costs paid ahead", "asset", { byHand: true }), a("1330", "Other money owed to us", "asset", { byHand: true }), a("1400", "Unclear items, money out", "asset", { detail: true }),
+  a("2000", "Deposits", "debt", { detail: true }), a("2100", "Deposit interest earned, not yet paid out", "debt"), a("2200", "Collected for partner lenders", "debt"), a("2210", "Partners' part of loan interest not yet paid", "debt"), a("2300", "Transfers on the way out", "debt"),
+  a("2310", "Bank checks not cashed yet", "debt"), a("2320", "Card payments not settled yet", "debt"), a("2330", "Money held for borrowers' taxes and insurance", "debt", { detail: true }), a("2340", "Tax held back for the IRS", "debt"), a("2350", "Bills to pay", "debt"), a("2360", "Income tax to pay", "debt"), a("2370", "Money to send to the state", "debt"), a("2380", "Unclear items, money in", "debt", { detail: true }), a("2390", "Dividends to pay", "debt"),
+  a("2400", "Money that we borrowed", "debt", { detail: true }), a("2410", "Interest that we owe on borrowed money", "debt"),
+  a("3000", "Owners' money put in", "equity", { byHand: true }), a("3100", "Results of earlier years", "equity"), a("3200", "Dividends of this year", "equity"),
+  a("4000", "Interest from loans", "income"), a("4010", "Interest from US bonds", "income"), a("4020", "Interest from local bonds", "income"), a("4100", "Fees", "income", { byHand: true }), a("4110", "Account fees", "income"), a("4120", "Card income", "income"), a("4130", "Rent of safe boxes", "income"), a("4200", "Gains on bonds and property", "income"), a("4210", "Other income", "income", { byHand: true }),
+  a("5000", "Interest paid on deposits", "cost"), a("5010", "Interest on borrowed money", "cost"), a("5100", "Staff", "cost", { byHand: true }), a("5110", "Computer systems", "cost", { byHand: true }), a("5120", "Other running costs", "cost", { byHand: true }), a("5130", "Buildings and wear", "cost", { byHand: true }), a("5140", "Cash short or over", "cost"), a("5150", "Losses from fraud and mistakes", "cost", { byHand: true }), a("5200", "Cost of bad loans", "cost", { byHand: true }), a("5210", "Losses on bonds and property", "cost"), a("5300", "Income tax", "cost"),
 ];
+/** The first digit of a code says what kind of line it is. The database checks this too. */
+export const groupOf = (code: string): Group => (({ 1: "asset", 2: "debt", 3: "equity", 4: "income", 5: "cost" }) as Record<string, Group>)[code[0]!]!;
 /** Debts, owners' money and income normally have a credit balance. We show them as plus. */
 export const sign = (g: Group): 1 | -1 => (g === "asset" || g === "cost" ? 1 : -1);
 
@@ -76,7 +84,7 @@ export function partPosting(before: Part | null, after: Part, bought: Cents): Po
   const book = (x: Part, k: 1 | -1): void => {
     put(p, GL.partsBought, k * x.principal); put(p, GL.loanInterest, k * (x.income - x.interestPaid));
     put(p, GL.fromPartners, k * x.collected); put(p, GL.inLoans, -k * x.income); put(p, GL.reserve, k * x.lost);
-    put(p, GL.cash, -k * bought);
+    put(p, GL.fed, -k * bought);
   };
   book(after, 1);
   if (before) book(before, -1);

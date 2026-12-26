@@ -1,12 +1,18 @@
-import { add, CHART, RuleError } from "@cb/engine";
+import { add, GL, RuleError } from "@cb/engine";
 import type { Cents, Day, Posting } from "@cb/engine";
 import type pg from "pg";
 import { many, one } from "./db.ts";
 import type { Bank, Q } from "./db.ts";
+import { AREAS, guard } from "./registry.ts";
 
 /** What a piece of work can see: one open transaction, the bank, its day and who asked. */
 export interface Ctx { q: pg.PoolClient; bank: Bank; day: Day; staff: string; command: string | null }
-export interface Note { kind: string; memo: string; customer?: string | null; undoes?: number }
+/** `forced` is for money that must move even from a blocked account, such as a court order. */
+export interface Note { kind: string; memo: string; customer?: string | null; undoes?: number; forced?: boolean }
+
+/** The ledger account for paper money that this person uses now: the person's own drawer, or the vault. */
+export async function cashOf(c: Ctx): Promise<string> { for (const a of AREAS) { const x = await a.cash?.(c); if (x) return x; } return GL.cash; }
+const QUIET = new Set(["interest", "deposit-interest", "interest-fix", "start", "undo"]);
 
 /** Writes one entry. The database checks again that it adds up to zero. */
 export async function post(c: Ctx, note: Note, lines: Posting | [string, Cents][]): Promise<number> {
@@ -14,11 +20,14 @@ export async function post(c: Ctx, note: Note, lines: Posting | [string, Cents][
   if (!list.length) throw new Error(`${note.memo}: there is nothing to write`);
   if (add(list.map(([, v]) => v)) !== 0) throw new Error(`${note.memo}: the lines do not add up to zero`);
   if (new Set(list.map(([a]) => a)).size !== list.length) throw new Error(`${note.memo}: an account is there twice`);
+  if (!note.forced && !QUIET.has(note.kind)) for (const [a, v] of list) if (a.startsWith("A-")) { const d = await getDeposit(c, a); await guard(c, { what: v > 0 ? "out" : "in", deposit: d, amount: Math.abs(v), kind: note.kind }); }
   // Lock accounts in one fixed order, so two pieces of work cannot wait for each other.
   await c.q.query("select 1 from acct where id = any($1) order by id for update", [list.map(([a]) => a)]);
   const { rows } = await c.q.query<{ id: number }>("insert into entry (day, kind, memo, customer, command, undoes) values ($1,$2,$3,$4,$5,$6) returning id", [c.day, note.kind, note.memo, note.customer ?? null, c.command, note.undoes ?? null]);
   const id = rows[0]!.id;
   await c.q.query("insert into line (entry, acct, amount) select $1, a, v from unnest($2::text[], $3::bigint[]) as x(a, v)", [id, list.map(([a]) => a), list.map(([, v]) => v)]);
+  // Paper money is real. A drawer or a vault cannot hold less than nothing.
+  if (list.some(([a, v]) => v < 0 && (a === GL.cash || a.startsWith("T-"))) && (await one(c.q, "select 1 from acct where gl = '1000' and balance < 0 and id = any($1)", [list.map(([a]) => a)]))) throw new RuleError("There is not that much cash here. Get cash from the vault first.");
   return id;
 }
 export const sumPostings = (ps: Iterable<Posting>): Posting => {
@@ -30,15 +39,14 @@ export const balance = async (q: Q, acct: string): Promise<Cents> => (await one<
 
 /** The total of each ledger code. Deposits and loans add up their own accounts. */
 export async function trial(q: Q): Promise<Map<string, Cents>> {
-  const rows = await many<{ gl: string; total: number }>(q, "select gl, sum(balance)::bigint total from acct group by gl");
-  const got = new Map(rows.map((r) => [r.gl, r.total]));
-  return new Map(CHART.map((a) => [a.code, got.get(a.code) ?? 0]));
+  const rows = await many<{ code: string; total: number }>(q, "select g.code, coalesce(sum(a.balance), 0)::bigint total from gl g left join acct a on a.gl = g.code group by g.code order by g.code");
+  return new Map(rows.map((r) => [r.code, r.total]));
 }
 export interface Totals { assets: Cents; deposits: Cents; loans: Cents; reserve: Cents; ownersMoney: Cents; income: Cents; costs: Cents; result: Cents }
 export function totals(t: Map<string, Cents>): Totals {
-  const of = (g: string): Cents => add(CHART.filter((a) => a.group === g).map((a) => t.get(a.code) ?? 0));
-  const income = -of("income"), costs = of("cost"), v = (c: string): Cents => t.get(c) ?? 0;
-  return { assets: of("asset"), deposits: -v("2000"), loans: v("1200") + v("1205") + v("1210"), reserve: v("1290"), ownersMoney: -of("equity") + income - costs, income, costs, result: income - costs };
+  const of = (digit: string): Cents => add([...t].filter(([code]) => code.startsWith(digit)).map(([, v]) => v));
+  const income = -of("4"), costs = of("5"), v = (c: string): Cents => t.get(c) ?? 0;
+  return { assets: of("1"), deposits: -v("2000"), loans: v("1200") + v("1205") + v("1210") + v("1240"), reserve: v("1290"), ownersMoney: -of("3") + income - costs, income, costs, result: income - costs };
 }
 
 export interface DepositRow { id: string; number: string; customer: string; holder: string; product: string; product_name: string; type: "checking" | "savings" | "certificate"; status: string; opened: Day; matures: Day | null; rate: string | null; accrued: string; paid_year: Cents; balance: Cents; min_balance: Cents; penalty_days: number; months: number | null; held: Cents; owner_kind: string }

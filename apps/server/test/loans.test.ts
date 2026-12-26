@@ -46,10 +46,10 @@ test("a shared loan: partners say yes, pay their part, and the borrower gets all
   await deliver(banks); await refused(lead, "lender", "loan.fund", { loan: L, to: acct }, /Not every partner/);
   P = (await one<{ id: string }>(union.pool, "select id from bought"))!.id; Q = (await one<{ id: string }>(third.pool, "select id from bought"))!.id;
   await ok(union, "boss", "part.answer", { part: P, yes: true }); await ok(third, "boss", "part.answer", { part: Q, yes: true }); await deliver(banks);
-  const cash = await bal(lead, "1000"), theirs = await bal(union, "1000");
+  const cash = await bal(lead, "1005"), theirs = await bal(union, "1005");
   await ok(lead, "lender", "loan.fund", { loan: L, to: acct }); await deliver(banks);
-  assert.equal(await bal(lead, acct), -31_000_000); assert.equal(await bal(lead, "1000"), cash + 30_000_000 - 14_999_999);
-  assert.equal(await bal(union, "1000"), theirs - 10_000_000); assert.equal(await bal(union, "1210"), 10_000_000);
+  assert.equal(await bal(lead, acct), -31_000_000); assert.equal(await bal(lead, "1005"), cash + 30_000_000 - 14_999_999);
+  assert.equal(await bal(union, "1005"), theirs - 10_000_000); assert.equal(await bal(union, "1210"), 10_000_000);
   await ok(lead, "lender", "loan.autopay", { loan: L, deposit: acct });
 });
 /** What the lead says about each part must be what each partner has in its own books. */
@@ -65,11 +65,11 @@ test("each night, the books of all three lenders agree", async () => {
   assert.ok((await state(lead, L)).principalPaid > 0); assert.equal((await many(lead.pool, "select 1 from loan_event where loan = $1", [L])).length, 2);
 });
 test("the same notice twice, or an old one late, changes nothing", async () => {
-  const before = [await bal(union, "1210"), await bal(union, "1000")];
+  const before = [await bal(union, "1210"), await bal(union, "1005")];
   await lead.pool.query("update notice_out set sent = null"); await deliver(banks);
   const first = await one<{ seq: number; body: Notice }>(lead.pool, "select seq, body from notice_out where partner = 'union' and body->>'type' = 'state' order by seq limit 1");
   await tx(union.pool, (q) => receive({ q, bank: union, day: "2026-12-10", staff: "system", command: null }, "lead", first!.seq, first!.body));
-  assert.deepEqual([await bal(union, "1210"), await bal(union, "1000")], before);
+  assert.deepEqual([await bal(union, "1210"), await bal(union, "1005")], before);
 });
 test("undo a payment: the loan is as if it never came, and the partners follow", async () => {
   const twin = await customer(lead, "Twin"), a = await loan(lead, twin), z = await loan(lead, twin);

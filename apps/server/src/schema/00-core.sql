@@ -3,7 +3,7 @@ create table setting (key text primary key, value jsonb not null);
 
 -- People who work here.
 create table staff (
-  id text primary key, name text not null, role text not null check (role in ('teller','lender','manager','auditor','admin','system')),
+  id text primary key, name text not null, role text not null check (role in ('teller','lender','manager','operations','compliance','auditor','board','admin','system')),
   password text, totp text, totp_step bigint not null default 0, active boolean not null default true, failed int not null default 0, locked_until timestamptz
 );
 create table session (token_hash text primary key, staff text not null references staff, made timestamptz not null default now(), expires timestamptz not null);
@@ -21,7 +21,10 @@ create table bank_day (one boolean primary key default true check (one), day dat
 create table close_log (day date primary key, took_ms int not null, facts jsonb not null, at timestamptz not null default now());
 
 -- The ledger. A deposit account and a loan are ledger accounts too, so their totals can never drift from the books.
-create table gl (code text primary key, name text not null, grp text not null check (grp in ('asset','debt','equity','income','cost')));
+create table gl (
+  code text primary key check (code ~ '^[1-5][0-9]{3}$'), name text not null, grp text not null check (grp = (array['asset','debt','equity','income','cost'])[left(code, 1)::int]),
+  detail boolean not null default false, by_hand boolean not null default false, active boolean not null default true
+);
 create table acct (id text primary key, gl text not null references gl, balance bigint not null default 0);
 create index on acct (gl);
 create table entry (

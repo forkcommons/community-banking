@@ -61,7 +61,7 @@ test("an empty account can be closed, and an entry of zero is refused", async ()
   const c = await customer(b, "Eve"), a = await open(b, c, "checking", 10_000);
   await ok(b, "teller", "cash.out", { deposit: a, amount: 10_000 }); await ok(b, "teller", "deposit.close", { deposit: a });
   assert.equal((await one<{ status: string }>(b.pool, "select status from deposit where id = $1", [a]))!.status, "closed");
-  await refused(b, "boss", "books.journal", { memo: "Nothing", lines: [{ account: "5120", amount: 0 }, { account: "1000", amount: 0 }] }, /zero/);
+  await refused(b, "boss", "books.journal", { memo: "Nothing", lines: [{ account: "5120", amount: 0 }, { account: "1005", amount: 0 }] }, /zero/);
 });
 test("one admin cannot make up a second person", async () => {
   await ok(b, "admin", "staff.add", { id: "ghost", name: "Ghost", role: "manager", password: "correct horse battery" });

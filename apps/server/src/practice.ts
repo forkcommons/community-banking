@@ -1,15 +1,19 @@
 // The four made-up institutions, and what their staff do on a made-up day. Same start, same numbers, every time.
 import { addDays, addMonths, isBusinessDay, isMonthEnd, routing, split, writeAch } from "@cb/engine";
 import type { AchEntry, Cents, Day, Kind } from "@cb/engine";
-import { decide, openDeposit, run } from "./commands.ts";
+import { COMMANDS, decide, run } from "./commands.ts";
+import { yesFrom } from "./define.ts";
 import type { Outcome, Role } from "./commands.ts";
 import { many, one, tx } from "./db.ts";
 import type { Bank, Config } from "./db.ts";
 import { post } from "./ledger.ts";
+import { AREAS } from "./registry.ts";
+import type { PracticeKit } from "./registry.ts";
 import type { Ctx } from "./ledger.ts";
 import { bringLoan, buyBond, newBank } from "./setup.ts";
 import type { Product } from "./setup.ts";
 import { hide } from "./secrets.ts";
+import { openDeposit } from "./work.ts";
 
 export const START: Day = "2026-09-26";
 export const CITY = "Vista Verde";
@@ -24,7 +28,7 @@ const PLANS: Record<Kind, Plan> = {
 const ORDER: Kind[] = ["bank", "cu", "npo", "city"];
 /** Numbers that start with 99 belong to no real bank. */
 const ROUTE: Record<Kind, string> = { bank: routing("99000011"), cu: routing("99000012"), npo: routing("99000013"), city: routing("99000014") }, FAR = routing("99000099");
-export const STAFF: [string, string, Role][] = [["demo-teller", "Tess Marchetti", "teller"], ["demo-lender", "Leo Kowalke", "lender"], ["demo-manager", "Mina Okonjo", "manager"], ["demo-admin", "Noel Yarrow", "admin"], ["demo-auditor", "Opal Iverley", "auditor"]];
+export const STAFF: [string, string, Role][] = [["demo-teller", "Tess Marchetti", "teller"], ["demo-lender", "Leo Kowalke", "lender"], ["demo-manager", "Mina Okonjo", "manager"], ["demo-manager2", "Marta Greenlee", "manager"], ["demo-operations", "Omar Pellworth", "operations"], ["demo-compliance", "Cora Lindqvist", "compliance"], ["demo-admin", "Noel Yarrow", "admin"], ["demo-board", "Bea Hathorne", "board"], ["demo-auditor", "Opal Iverley", "auditor"]];
 const FIRST = ["Ada", "Ben", "Carla", "Dev", "Elena", "Farid", "Grace", "Hugo", "Imani", "Jonas", "Kira", "Leo", "Mina", "Noel", "Opal", "Pablo", "Quinn", "Rosa", "Sam", "Tess", "Uma", "Victor", "Wren", "Yusuf", "Zoe"];
 const LAST = ["Abernethy", "Bolanos", "Castellan", "Dunmore", "Eastwick", "Farrow", "Greenlee", "Hathorne", "Iverley", "Jessup", "Kowalke", "Lindqvist", "Marchetti", "Norcross", "Okonjo", "Pellworth", "Quintero", "Rademaker", "Silvanus", "Tremblay", "Underhay", "Vasquell", "Wetherly", "Yarrow", "Zelinka"];
 const BIZ1 = ["Alder", "Bluestem", "Cottonwood", "Dry Creek", "Elk Run", "Foothill", "Granite", "High Mesa", "Juniper", "Larkspur", "Magpie", "North Fork", "Prairie", "Red Clay", "Sagebrush", "Tumbleweed"];
@@ -71,7 +75,7 @@ export async function makeBank(kind: Kind): Promise<Bank> {
     if (p.local) for (const [i, amount] of split(usd(p.local), ISSUERS.map((x) => x[2])).entries()) await buyBond(c, { issuer: ISSUERS[i]![0], what: ISSUERS[i]![1], safe: false, amount, rate: p.localRate, matures: `20${31 + i}-12-01` }, i + 2);
     if (kind === "city") {
       const root = await add(`City of ${CITY}: ${FUNDS[0]![0]}`, "government");
-      for (const [i, [f]] of FUNDS.entries()) await openDeposit(c, { customer: i ? await add(`City of ${CITY}: ${f}`, "government", { root }) : root, product: "city", amount: spread[i]!, from: "cash" });
+      for (const [i, [f]] of FUNDS.entries()) await openDeposit(c, { customer: i ? await add(`City of ${CITY}: ${f}`, "government", { root }) : root, product: "city", amount: spread[i]!, from: "fed" });
     } else {
       if (p.owner) await add(p.owner, "nonprofit", { owner: true });
       for (let i = 0; i < spread.length;) {
@@ -79,7 +83,7 @@ export async function makeBank(kind: Kind): Promise<Bank> {
         let first: string | null = null;
         for (let k = 0, many = d.int(1, 3); k < many && i < spread.length; k++, i++) {
           const product = kind === "cu" ? (k === 0 ? "share" : d.pick(["draft", "cert"])) : k === 0 ? "checking" : d.pick(["savings", "cd12"]), big = spread[i]! >= 50_000 || !["cert", "cd12"].includes(product);
-          const id = await openDeposit(c, { customer: who, product: big ? product : p.products[0]!.id, amount: spread[i]!, from: "cash" });
+          const id = await openDeposit(c, { customer: who, product: big ? product : p.products[0]!.id, amount: spread[i]!, from: "fed" });
           first ??= id;
         }
         holders.push({ id: who, biz, acct: first });
@@ -107,10 +111,17 @@ export class Practice {
   /** Someone asks, and if it needs a second person, the manager or the admin says yes. */
   async act(b: Bank, who: string, type: string, input: object, must = true): Promise<Record<string, never> | null> {
     let o = await this.ask(b, who, type, input);
-    if (o.status === "waiting") { const boss = who === "demo-manager" ? "demo-admin" : "demo-manager"; o = await decide(b, { id: boss, role: ROLE.get(boss)! }, o.key, true); }
+    if (o.status === "waiting") { const type_ = COMMANDS[type]!, first = yesFrom(type_).includes("manager") ? "demo-manager" : STAFF.find(([, , r]) => yesFrom(type_).includes(r))![0], boss = who === first ? "demo-manager2" : first; o = await decide(b, { id: boss, role: ROLE.get(boss)! }, o.key, true); }
     if (o.status !== "done") { this.refused++; if (must) throw new Error(`${b.id} ${type}: ${o.error}`); return null; }
     return o.result as Record<string, never>;
   }
+
+  /** What each area gets to make its own practice data. */
+  private kit(b: Bank, day: Day): PracticeKit {
+    return { b, day, dice: this.dice.get(b.id)!, act: (who, type, input, must = true) => this.act(b, who, type, input, must), ask: async (who, type, input) => { await this.ask(b, who, type, input); } };
+  }
+  /** Runs one kind of practice work in all areas. */
+  async areas(b: Bank, day: Day, when: "start" | "day" | "end"): Promise<void> { for (const a of AREAS) await a.practice?.[when]?.(this.kit(b, day)); }
 
   /** One day at one institution, before the day closes. */
   async day(b: Bank, day: Day): Promise<void> {
@@ -141,8 +152,8 @@ export class Practice {
     }
     if (isMonthEnd(day)) {
       const month = (year: number): Cents => Math.round((year * 100) / 12), cost = month(p.cost), staff = Math.round(cost * 0.55), tech = Math.round(cost * 0.12);
-      await this.act(b, "demo-manager", "books.journal", { memo: "Running costs for the month", lines: [{ account: "5100", amount: staff }, { account: "5110", amount: tech }, { account: "5120", amount: cost - staff - tech }, { account: "1000", amount: -cost }] });
-      if (p.fees) await this.act(b, "demo-manager", "books.journal", { memo: "Account fees for the month", lines: [{ account: "1000", amount: month(p.fees) }, { account: "4100", amount: -month(p.fees) }] });
+      await this.act(b, "demo-manager", "books.journal", { memo: "Running costs for the month", lines: [{ account: "5100", amount: staff }, { account: "5110", amount: tech }, { account: "5120", amount: cost - staff - tech }, { account: "1005", amount: -cost }] });
+      if (p.fees) await this.act(b, "demo-manager", "books.journal", { memo: "Account fees for the month", lines: [{ account: "1005", amount: month(p.fees) }, { account: "4100", amount: -month(p.fees) }] });
     }
     if (day === "2026-12-15" && kind !== "city") {
       const l = await one<{ id: string }>(q, "select id from loan l where status = 'active' and jsonb_array_length(weights) = 1 and (owed->0->>'paid')::bigint = 0 and (owed->0->>'due') < '2026-10-28' order by (state->>'principal')::bigint limit 1");

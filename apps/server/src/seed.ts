@@ -25,10 +25,11 @@ async function partnersAgree(): Promise<void> {
   if (sold! + bought! !== 0 || owe! + owed! !== 0) throw new Error(`Partners do not agree: ${sold} ${bought} ${owe} ${owed}`);
 }
 const practice = new Practice(banks);
+for (const b of all) await practice.areas(b, START, "start");
 await practice.share(send);
 let checked = 0;
 for (let i = 0, day = START; i < days; i++, day = addDays(day, 1)) {
-  await Promise.all(all.map((b) => practice.day(b, day))); await send();
+  await Promise.all(all.map(async (b) => { await practice.day(b, day); await practice.areas(b, day, "day"); })); await send();
   await Promise.all(all.map((b) => practice.close(b, day))); await send(); // a day cannot close if its books do not match
   await partnersAgree();
   if (isMonthEnd(day) || i === days - 1) for (const b of all) { const bad = await proof(b.pool, true); if (bad.length) throw new Error(`${b.id} ${day}: ${bad.join(" ")}`); }
@@ -36,6 +37,7 @@ for (let i = 0, day = START; i < days; i++, day = addDays(day, 1)) {
   if (i % 15 === 14) console.log(`${day} closed, ${since()}`);
 }
 await practice.leaveWork(send);
+for (const b of all) { await practice.areas(b, addDays(START, days), "end"); } await send();
 for (const b of all) {
   const n = await one<{ entries: number; lines: number; closed: number }>(b.pool, "select (select count(*) from entry) entries, (select count(*) from line) lines, (select count(*) from close_log) closed"), bad = await proof(b.pool, true);
   console.log(`${b.cfg.name}: ${n!.closed} days closed, ${n!.entries} entries, ${n!.lines} lines. ${bad.length ? bad.join(" ") : "The books match."}`);

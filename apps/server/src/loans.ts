@@ -1,9 +1,10 @@
 // Moves a loan in the database: the engine works out the new state, and the ledger gets the difference.
 import { add, addDays, addMonths, advance, checkLoan, daysLate, loanPosting, parts, partPosting, replay, RuleError, split, GL } from "@cb/engine";
 import type { Cents, Day, Finding, LoanEvent, LoanState, LoanTerms, Part } from "@cb/engine";
-import { balance, getDeposit, post, totals, trial } from "./ledger.ts";
+import { balance, cashOf, getDeposit, post, totals, trial } from "./ledger.ts";
 import type { Ctx } from "./ledger.ts";
 import { loadRules, many, one } from "./db.ts";
+import { AREAS } from "./registry.ts";
 
 export interface LoanRow { id: string; customer: string; purpose: string; status: string; terms: LoanTerms; state: LoanState | null; apr: string; fee: Cents; autopay: string | null; asked_by: string | null; asked: Day; own_part: Cents; weights: number[]; checks: Finding[]; borrower: string }
 // The bills are a separate column, because they are long and seldom change.
@@ -40,7 +41,8 @@ export async function testLoan(c: Ctx, l: { customer: string; ownPart: Cents; ra
   const who = await one<{ is_owner: boolean }>(c.q, "select c.is_owner or coalesce(r.is_owner, false) is_owner from customer c left join customer r on r.id = c.linked_to where c.id = $1", [l.customer]);
   if (!who) throw new RuleError(`There is no customer ${l.customer}.`);
   const t = totals(await trial(c.q));
-  return checkLoan(await loadRules(c.q, c.bank.cfg.kind), c.bank.cfg.kind, c.day, t.ownersMoney, { ownPart: l.ownPart, rate: l.rate, owesNow: await owes(c, l.customer, l.id), isShared: false, toOwner: who.is_owner });
+  const more = await Promise.all(AREAS.map((a) => a.loanChecks?.(c, l) ?? []));
+  return checkLoan(await loadRules(c.q, c.bank.cfg.kind), c.bank.cfg.kind, c.day, t.ownersMoney, { ownPart: l.ownPart, rate: l.rate, owesNow: await owes(c, l.customer, l.id), isShared: false, toOwner: who.is_owner }).concat(more.flat());
 }
 export function mustPass(checks: Finding[]): void {
   const bad = checks.filter((f) => f.status === "fail");
@@ -79,7 +81,7 @@ export async function undoEvent(c: Ctx, loan: string, n: number): Promise<number
     if (x instanceof RuleError) throw new RuleError(`Undo the later payments first. Without this one, a later one does not fit. ${x.message}`);
     throw x;
   }
-  const entry = await moveLoan(c, l, next, e.cash ?? GL.cash, { kind: "loan-undo", memo: `Undo of ${e.type === "pay" ? "the payment" : "the change"} on ${e.day}, loan ${loan}` });
+  const entry = await moveLoan(c, l, next, e.cash && !/^(1000|T-)/.test(e.cash) ? e.cash : await cashOf(c), { kind: "loan-undo", memo: `Undo of ${e.type === "pay" ? "the payment" : "the change"} on ${e.day}, loan ${loan}` });
   await addEvent(c, loan, { type: "undo", day: c.day }, e.cash, entry, n);
   return entry;
 }
@@ -117,7 +119,7 @@ export async function payPartners(c: Ctx): Promise<Cents> {
     }
     await tellPartners(c, l, l.state!);
   }
-  if (total !== 0) await post(c, { kind: "partners", memo: "Loan money paid to partner lenders" }, [[GL.toPartners, total], [GL.cash, -total]]);
+  if (total !== 0) await post(c, { kind: "partners", memo: "Loan money paid to partner lenders" }, [[GL.toPartners, total], [GL.fed, -total]]);
   return total;
 }
 
@@ -141,7 +143,7 @@ export async function receive(c: Ctx, partner: string, seq: number, n: Notice): 
   if (n.type === "cancel") { if (b && ["offered", "accepted"].includes(b.status)) await c.q.query("update bought set status = 'declined' where id = $1", [b.id]); return; }
   if (!b || !["accepted", "active", "paid", "lost"].includes(b.status) || seq <= b.seq) return;
   const p = partPosting(b.part, n.part, b.amount), over = n.paidOver - b.paid_over;
-  if (over !== 0) for (const [a, v] of [[GL.cash, over], [GL.fromPartners, -over]] as const) { const x = (p.get(a) ?? 0) + v; if (x === 0) p.delete(a); else p.set(a, x); }
+  if (over !== 0) for (const [a, v] of [[GL.fed, over], [GL.fromPartners, -over]] as const) { const x = (p.get(a) ?? 0) + v; if (x === 0) p.delete(a); else p.set(a, x); }
   if (p.size) await post(c, { kind: "part", memo: `${b.part ? "News" : "We paid for our part"} from ${c.bank.cfg.partners.find((x) => x.id === partner)?.name ?? partner}: ${b.borrower}` }, p);
   await c.q.query("update bought set part = $2, seq = $3, paid_over = $4, status = $5, days_late = $6 where id = $1", [b.id, n.part, seq, n.paidOver, n.status, n.daysLate]);
 }

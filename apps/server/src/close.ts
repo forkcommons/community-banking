@@ -1,5 +1,5 @@
 // The end of the bank's day. All of it happens, or none of it.
-import { add, addBusinessDays, addDays, addMonths, advance, BILL_DAYS, CHART, dec, GL, interestDue, isBusinessDay, isMonthEnd, loanPosting, nightInterest, parts, pay, payoff, RuleError, sign, toCents, writeAch, yearOf } from "@cb/engine";
+import { add, addBusinessDays, addDays, addMonths, advance, BILL_DAYS, dec, GL, interestDue, isBusinessDay, isMonthEnd, loanPosting, nightInterest, parts, pay, payoff, RuleError, sign, toCents, writeAch, yearOf } from "@cb/engine";
 import type { AchEntry, Cents, Day, Posting } from "@cb/engine";
 import { many, one } from "./db.ts";
 import type { Q } from "./db.ts";
@@ -7,6 +7,7 @@ import { DEPOSIT, available, post, sumPostings, totals, trial } from "./ledger.t
 import type { Ctx, DepositRow } from "./ledger.ts";
 import { addEvent, LOAN, moveLoan, payPartners, saveLoan } from "./loans.ts";
 import type { LoanRow } from "./loans.ts";
+import { AREAS } from "./registry.ts";
 import { sha256 } from "./secrets.ts";
 
 export async function notePaid(c: Ctx, deposits: string[], amounts: Cents[]): Promise<void> {
@@ -16,19 +17,22 @@ export async function notePaid(c: Ctx, deposits: string[], amounts: Cents[]): Pr
 export async function closeDay(c: Ctx): Promise<object> {
   const began = Date.now(), D = c.day, next = addDays(D, 1), monthEnd = isMonthEnd(D);
   const waiting = await one<{ n: number }>(c.q, "select count(*) n from command where status = 'waiting'");
-  const sent = isBusinessDay(D) ? await sendTransfers(c) : 0;
+  const n = { next, monthEnd, yearEnd: D.endsWith("-12-31"), businessDay: isBusinessDay(D) }, more: Record<string, number> = {};
+  for (const a of AREAS) await a.early?.(c, n);
+  const sent = n.businessDay ? await sendTransfers(c) : 0;
   await settleTransfers(c);
   const autopay = await payLoans(c), late = await nightOnLoans(c, next);
   await nightOnDeposits(c, monthEnd);
   await nightOnBonds(c, monthEnd, next);
   const renewed = await renewCertificates(c, next);
   if (monthEnd) { await payPartners(c); await setReserve(c); }
+  for (const a of AREAS) Object.assign(more, (await a.night?.(c, n)) ?? {});
   const before = await trial(c.q), t = totals(before);
-  if (D.endsWith("-12-31")) await endYear(c, before);
+  if (n.yearEnd) await endYear(c, before);
   const wrong = await proof(c.q);
   if (wrong.length) throw new Error(`The books do not match. The day stays open. ${wrong.join(" ")}`);
   await c.q.query("insert into day_balance select $1, gl, sum(balance)::bigint from acct group by gl", [D]);
-  const facts = { ...t, autopay, late, transfersSent: sent, renewed, waiting: waiting!.n };
+  const facts = { ...t, ...more, autopay, late, transfersSent: sent, renewed, waiting: waiting!.n };
   await c.q.query("insert into close_log (day, took_ms, facts) values ($1, $2, $3)", [D, Date.now() - began, facts]);
   await c.q.query("update bank_day set day = $1", [next]);
   return { closed: D, next, ...facts };
@@ -56,7 +60,7 @@ async function nightOnLoans(c: Ctx, next: Day): Promise<number> {
   let late = 0;
   for (const l of loans) {
     const s = advance(l.terms, l.state!, next);
-    all.push(loanPosting(l.state, s, l.weights, GL.cash));
+    all.push(loanPosting(l.state, s, l.weights, GL.fed));
     if (s.owed.some((o) => o.due < next && o.paid < o.amount) && s.status === "active") late++;
     await saveLoan(c, l, s);
   }
@@ -90,8 +94,8 @@ async function nightOnBonds(c: Ctx, monthEnd: boolean, next: Day): Promise<void>
     const old = dec(b.accrued), now = old.plus(nightInterest(b.amount, b.rate)), more = toCents(now) - toCents(old), ends = b.matures <= next;
     move(GL.bondInterest, more); move(b.gl === GL.safeBonds ? GL.inSafe : GL.inLocal, -more);
     let left = now.toString();
-    if (monthEnd || ends) { const got = toCents(now); move(GL.cash, got); move(GL.bondInterest, -got); left = "0"; }
-    if (ends) { move(GL.cash, b.amount); move(b.gl, -b.amount); }
+    if (monthEnd || ends) { const got = toCents(now); move(GL.fed, got); move(GL.bondInterest, -got); left = "0"; }
+    if (ends) { move(GL.fed, b.amount); move(b.gl, -b.amount); }
     await c.q.query("update bond set accrued = $2, amount = $3 where id = $1", [b.id, left, ends ? 0 : b.amount]);
   }
   if ([...p.values()].some((v) => v !== 0)) await post(c, { kind: "bonds", memo: "Bond interest and bonds that ended" }, [...p]);
@@ -112,7 +116,8 @@ async function setReserve(c: Ctx): Promise<void> {
   if (change !== 0) await post(c, { kind: "reserve", memo: "Money set aside for bad loans" }, [[GL.coLoss, change], [GL.reserve, -change]]);
 }
 async function endYear(c: Ctx, t: Map<string, Cents>): Promise<void> {
-  const lines = CHART.filter((a) => a.group === "income" || a.group === "cost").map((a): [string, Cents] => [a.code, -(t.get(a.code) ?? 0)]);
+  // Income, costs and this year's dividends all move to the results of earlier years.
+  const lines = [...t].filter(([code]) => /^[45]/.test(code) || code === GL.dividends).map(([code, v]): [string, Cents] => [code, -v]);
   const result = add(lines.map(([, v]) => v));
   if (lines.some(([, v]) => v !== 0)) await post(c, { kind: "year-end", memo: `Result of ${yearOf(c.day)}` }, [...lines, [GL.kept, -result]]);
 }
@@ -140,7 +145,7 @@ const check = (eight: string): string => String((10 - (add([...eight].map((d, i)
 /** Our cash goes down on the day that the other bank gets the money. */
 async function settleTransfers(c: Ctx): Promise<void> {
   const rows = await many<{ amount: Cents }>(c.q, "update transfer set status = 'settled' where status = 'sent' and effective <= $1 returning amount", [c.day]), total = add(rows.map((r) => r.amount));
-  if (total > 0) await post(c, { kind: "transfer-settle", memo: `${rows.length} transfers reached other banks` }, [[GL.transfersOut, total], [GL.cash, -total]]);
+  if (total > 0) await post(c, { kind: "transfer-settle", memo: `${rows.length} transfers reached other banks` }, [[GL.transfersOut, total], [GL.fed, -total]]);
 }
 
 /** Checks that every account and loan agrees with the books. An empty list means that all is well. `deep` also adds up every line again. */
@@ -148,7 +153,7 @@ export async function proof(q: Q, deep = false): Promise<string[]> {
   const bad: string[] = [], t = await trial(q), at = (code: string): Cents => t.get(code) ?? 0;
   const same = (what: string, books: Cents, detail: Cents): void => { if (books !== detail) bad.push(`${what}: the books say ${books}, but the accounts say ${detail}.`); };
   same("All accounts together", add([...t.values()]), 0);
-  const other = await one<{ n: number }>(q, "select count(*) n from acct where id <> gl and gl not in ('1200','2000')");
+  const other = await one<{ n: number }>(q, "select count(*) n from acct where id <> gl and gl not in (select code from gl where detail)");
   same("Accounts with their own number", other!.n, 0);
   const loans = await many<LoanRow & { booked: Cents }>(q, "select l.id, l.status, l.weights, l.state - 'day' state, a.balance booked from loan l join acct a on a.id = l.id where l.state is not null");
   let interest = 0, fees = 0, sold = 0, toPartners = 0, partnerInterest = 0;
@@ -169,6 +174,7 @@ export async function proof(q: Q, deep = false): Promise<string[]> {
   for (const gl of [GL.safeBonds, GL.localBonds]) same("Bonds", at(gl), add(bonds.filter((x) => x.gl === gl).map((x) => x.amount)));
   same("Bond interest", at(GL.bondInterest), add(bonds.map((x) => toCents(dec(x.accrued)))));
   same("Transfers on the way", at(GL.transfersOut), -(await one<{ n: Cents }>(q, "select coalesce(sum(amount), 0)::bigint n from transfer where status in ('waiting','sent')"))!.n);
+  for (const a of AREAS) bad.push(...((await a.proof?.(q)) ?? []));
   if (deep) {
     for (const r of await many<{ id: string }>(q, "select a.id from acct a left join line l on l.acct = a.id group by a.id having a.balance <> coalesce(sum(l.amount), 0)")) bad.push(`Account ${r.id} does not agree with its lines.`);
     for (const r of await many<{ entry: number }>(q, "select entry from line group by entry having sum(amount) <> 0")) bad.push(`Entry ${r.entry} does not add up to zero.`);

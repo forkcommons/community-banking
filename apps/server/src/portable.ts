@@ -5,6 +5,8 @@ import type pg from "pg";
 import { many, one, tx } from "./db.ts";
 import type { Q } from "./db.ts";
 import { proof } from "./close.ts";
+import "./areas/index.ts";
+import { AREAS } from "./registry.ts";
 import { hide, show } from "./secrets.ts";
 
 export const FORMAT = "forkcommons-bank-copy/1";
@@ -13,8 +15,19 @@ const TABLES: [string, string][] = [
   ["setting", "key"], ["staff", "id"], ["command", "made_at, key"], ["log", "id"], ["bank_day", "day"], ["close_log", "day"], ["gl", "code"], ["acct", "id"], ["entry", "id"], ["line", "entry, acct"], ["day_balance", "day, gl"],
   ["customer", "linked_to nulls first, id"], ["product", "id"], ["product_rate", "product, from_day"], ["deposit", "id"], ["deposit_term", "deposit, from_day"], ["interest_paid", "deposit, year"], ["deposit_owner", "deposit, customer"], ["hold", "id"], ["loan", "id"], ["loan_event", "loan, n"], ["loan_part", "loan, n"],
   ["bought", "id"], ["notice_out", "seq"], ["notice_in", "at, id"], ["bond", "id"], ["ach_file", "id"], ["ach_item", "file, n"], ["transfer", "id"], ["rule", "id, from_day"],
+  ...AREAS.flatMap((a) => a.tables ?? []),
 ];
-const SEQUENCES = ["customer_no", "deposit_no", "loan_no", "bought_no", "entry_id_seq", "log_id_seq", "hold_id_seq", "transfer_id_seq", "ach_file_id_seq", "notice_out_seq_seq"];
+/** Secret columns, and the names that they have as open text in a copy. */
+const SECRETS: Record<string, Record<string, string>> = Object.assign({ customer: { tax_secret: "tax_number" } }, ...AREAS.map((a) => a.secrets ?? {})) as Record<string, Record<string, string>>;
+const FIXED = ["entry", "line", "loan_event", ...AREAS.flatMap((a) => a.fixed ?? [])];
+/** Renames each secret column and opens or hides its value. */
+const turn = (table: string, row: string, out: boolean): string => {
+  const s = SECRETS[table]; if (!s) return row;
+  const x = JSON.parse(row) as Record<string, string | null>;
+  for (const [secret, open] of Object.entries(s)) { const [from, to] = out ? [secret, open] : [open, secret], v = x[from] ?? null; delete x[from]; x[to] = v === null ? null : out ? show(v) : hide(v); }
+  return JSON.stringify(x);
+};
+const SEQUENCES = ["customer_no", "deposit_no", "loan_no", "bought_no", "entry_id_seq", "log_id_seq", "hold_id_seq", "transfer_id_seq", "ach_file_id_seq", "notice_out_seq_seq", ...AREAS.flatMap((a) => a.sequences ?? [])];
 /** `tx` belongs to one database only. Passwords do not leave. */
 const columns = async (q: Q, table: string): Promise<string[]> => (await many<{ c: string }>(q, "select column_name c from information_schema.columns where table_schema = 'public' and table_name = $1 and not (table_name = 'entry' and column_name = 'tx') and not (table_name = 'staff' and column_name in ('password','totp','totp_step','failed','locked_until')) order by ordinal_position", [table])).map((r) => r.c);
 
@@ -35,9 +48,7 @@ export async function* exportAll(pool: pg.Pool): AsyncGenerator<string> {
         counts[table] += rows.length;
         let chunk = "";
         for (const { r } of rows) {
-          let row = r;
-          if (table === "customer") { const { tax_secret, ...rest } = JSON.parse(r) as { tax_secret: string | null }; row = JSON.stringify({ ...rest, tax_number: tax_secret ? show(tax_secret) : null }); }
-          chunk += out(`{"table":"${table}","row":${row}}`);
+          chunk += out(`{"table":"${table}","row":${turn(table, r, true)}}`);
         }
         yield chunk;
       }
@@ -61,7 +72,7 @@ type End = { end?: true; counts: Record<string, number>; next: Record<string, nu
 export async function importAll(pool: pg.Pool, copy: AsyncIterable<string | Uint8Array>): Promise<Record<string, number>> {
   return tx(pool, async (q) => {
     if ((await one<{ n: number }>(q, "select (select count(*) from gl) + (select count(*) from setting) n"))!.n > 0) throw new Error("This database is not empty.");
-    for (const t of ["entry", "line", "loan_event"]) await q.query(`alter table ${t} disable trigger user`);
+    for (const t of FIXED) await q.query(`alter table ${t} disable trigger user`);
     const hash = createHash("sha256"), counts: Record<string, number> = {}, cols = new Map<string, string>();
     let last = "", table = "", batch: string[] = [], end: End | null = null;
     const flush = async (): Promise<void> => {
@@ -79,7 +90,7 @@ export async function importAll(pool: pg.Pool, copy: AsyncIterable<string | Uint
       hash.update(line + "\n");
       const name = m[1]!; let row = m[2]!;
       if (name !== table) { await flush(); table = name; if (!TABLES.some(([t]) => t === name)) throw new Error(`There is no table ${name}.`); if (!cols.has(name)) cols.set(name, (await columns(q, name)).map((c) => `"${c}"`).join(",")); }
-      if (name === "customer") { const { tax_number, ...rest } = JSON.parse(row) as { tax_number: string | null }; row = JSON.stringify({ ...rest, tax_secret: tax_number ? hide(tax_number) : null }); }
+      row = turn(name, row, false);
       counts[name] = (counts[name] ?? 0) + 1;
       if (batch.push(row) === 1000) await flush();
     }
@@ -88,7 +99,7 @@ export async function importAll(pool: pg.Pool, copy: AsyncIterable<string | Uint
     if (hash.digest("hex") !== end.sha256) throw new Error("The copy was changed or damaged.");
     for (const [t, n] of Object.entries(end.counts)) if ((counts[t] ?? 0) !== n) throw new Error(`${t}: ${counts[t] ?? 0} rows came in, but the copy says ${n}.`);
     for (const s of SEQUENCES) { const n = end.next[s] ?? 0; if (n > 0) await q.query("select setval($1::regclass, $2)", [s, n]); }
-    for (const t of ["entry", "line", "loan_event"]) await q.query(`alter table ${t} enable trigger user`);
+    for (const t of FIXED) await q.query(`alter table ${t} enable trigger user`);
     const wrong = await proof(q, true);
     if (wrong.length) throw new Error(`The books in the copy do not match. ${wrong.join(" ")}`);
     return counts;

@@ -4,12 +4,16 @@ import { call, date, full, newKey, pct, short, useData } from "./api.ts";
 import type { Outcome } from "./api.ts";
 import { Act, Bars, Decide, Find, ICON, Link, Load, More, Table, Tile, useApp, useBank } from "./parts.tsx";
 import type { Field } from "./parts.tsx";
-import { ACTION } from "./words.ts";
+import { AREAS } from "./areas/index.ts";
+import { ACTION as CORE } from "./words.ts";
 import type { Page } from "./words.ts";
 
+/** The plain names of all actions, with those of the areas. */
+const ACTION: Record<string, string> = Object.assign({}, CORE, ...AREAS.map((a) => a.actions ?? {})) as Record<string, string>;
+const Extra = ({ on, id }: { on: "customer" | "account" | "loan"; id: string }): ReactNode => AREAS.map((a) => { const V = a[on]; return V && <V key={a.id} id={id} />; });
 interface Finding { id: string; name: string; plain: string; now: string; limit: string; status: "pass" | "watch" | "fail"; cite: string; url: string }
 interface Totals { assets: number; deposits: number; loans: number; reserve: number; ownersMoney: number; income: number; costs: number; result: number }
-interface TodayData { day: string; totals: Totals; months: { month: string; result: number }[]; findings: Finding[]; late: number; loans: number; proof: string[]; deposits: number; customers: number; waiting: number; asked: number; offered: number }
+interface TodayData { day: string; totals: Totals; months: { month: string; result: number }[]; findings: Finding[]; late: number; loans: number; proof: string[]; deposits: number; customers: number; waiting: number; asked: number; offered: number; todo: { text: string; page: string; id?: string; bad?: boolean }[] }
 const monthName = (m: string): string => new Date(`${m}-15T12:00:00Z`).toLocaleDateString("en-US", { month: "short", timeZone: "UTC" });
 const signed = (c: number): string => (c >= 0 ? "+" : "") + short(c);
 
@@ -24,6 +28,7 @@ export function Today(): ReactNode {
       <li><b className={open ? "watch" : "pass"}>{open ? ICON.watch : ICON.pass}</b><div>{open ? `${open} ${open === 1 ? "thing waits" : "things wait"} for a second person.` : "Nothing waits for a second person."}<Link page="approvals">See what waits</Link></div></li>
       {notOk.map((f) => <li key={f.id}><b className={f.status}>{ICON[f.status]}</b><div>{f.name}: {f.now}<Link page="rules">See the rule</Link></div></li>)}
       <li><b className={d.late ? "watch" : "pass"}>{d.late ? ICON.watch : ICON.pass}</b><div>{d.late ? `${d.late} ${d.late === 1 ? "loan has" : "loans have"} a late payment.` : "No loan has a late payment."}{d.late > 0 && <Link page="loans" id="late">See the loans</Link>}</div></li>
+      {d.todo.map((x) => <li key={x.text}><b className={x.bad ? "fail" : "watch"}>{x.bad ? ICON.fail : ICON.watch}</b><div>{x.text}<Link page={x.page} {...(x.id ? { id: x.id } : {})}>Open it</Link></div></li>)}
     </ul></section>
     <section><h2>Earned or lost each month</h2><Bars values={d.months.map((m) => m.result)} names={d.months.map((m) => monthName(m.month))} tips={d.months.map((m) => m.month)} label="Result for each month" />
       <p className="note">The pretend days begin on September 26, 2026. The first and last months are not full months.</p>
@@ -64,6 +69,7 @@ function Customer({ id }: { id: string }): ReactNode {
     <h2>Loans</h2><Table heads={["Loan", "For", "State", ">Still owed"]} rows={c.loans.map((l) => [<Link page="loans" id={l.id}>{l.id}</Link>, l.purpose, loanState(l), full(l.owed)])} />
     <Act type="loan.ask" title="Write a loan application" button="Send it" fixed={{ customer: id }} fields={askFields()} />
     <Act type="loan.ask" title="Write an application for a shared loan" button="Send it" fixed={{ customer: id }} fields={[...askFields("15"), { name: "lender", label: "Partner", kind: "choice", options: partners.map((p) => [p.id, p.name]) }, { name: "part", label: "The partner's part", kind: "money" }]} shape={({ lender, part, ...x }) => ({ ...x, parts: [{ lender, amount: part }] })} />
+    <Extra on="customer" id={id} />
   </>;
 }
 interface Line { entry: number; day: string; memo: string; kind: string; amount: number; balance: number }
@@ -80,6 +86,7 @@ function Account({ id }: { id: string }): ReactNode {
     <h2>Statement from {date(d.statement.from)}</h2><p>It began with {full(d.statement.opening)}. {!from && <button className="link" onClick={() => setFrom(first)}>Show the whole year</button>}</p>
     <Table heads={["Day", "What happened", ">In or out", ">Balance", ""]} rows={[...d.statement.lines].reverse().map((l) => [date(l.day), l.memo, full(l.amount), full(l.balance), <Link page="books" id={`entry-${l.entry}`}>Entry {l.entry}</Link>])} />
     {d.holds.length > 0 && <><h2>On hold</h2><Table heads={["Free on", ">Amount"]} rows={d.holds.map((h) => [date(h.until), full(h.amount)])} /></>}
+    <Extra on="account" id={id} />
   </>;
 }
 
@@ -113,6 +120,7 @@ function OneLoan({ id }: { id: string }): ReactNode {
     <h2>What happened</h2><Table heads={["Number", "Day", "What", ">Amount", ""]} rows={l.events.map((e) => [e.n, date(e.day), <span className={e.undone ? "gone" : ""}>{EVENT[e.type]}{e.data.rate ? ` ${e.data.rate}%` : ""}{e.undone ? " (undone)" : ""}</span>, e.data.amount ? full(e.data.amount) : "", e.entry ? <Link page="books" id={`entry-${e.entry}`}>Entry {e.entry}</Link> : ""])} />
     <Act type="loan.undo" title="Undo something above" fixed={fixed} fields={[{ name: "n", label: "Number in the list", kind: "number" }, { name: "why", label: "Why" }]} />
     {l.plan.length > 0 && <details open><summary>What the rest looks like</summary><Table heads={["Due", ">Payment", ">Left after it"]} rows={l.plan.slice(0, 24).map((p) => [date(p.due), full(p.amount), full(p.left)])} /><p className="note">{l.plan.length > 24 ? `These are the next 24 of ${l.plan.length} payments. ` : ""}Each payment must come on time for this to be true.</p></details>}
+    <Extra on="loan" id={id} />
   </>;
 }
 
@@ -146,7 +154,7 @@ export function Approvals(): ReactNode {
   const post = (path: string, body: object): Promise<Outcome> => call<Outcome>(app.url(path), body), cmd = (type: string, input: object): Promise<Outcome> => post("commands", { key: newKey(), type, input }), boss = app.me.role === "manager";
   const none = !d.waiting.length && !d.staff.length && !d.loans.length && !d.offers.length, ST: Record<string, string> = { done: "Done", waiting: "Waits", refused: "Refused by a rule", declined: "A person said no" };
   return <>{none && <section><p>Nothing waits. Good.</p></section>}
-    {!app.me.decides && !none && <p className="say wait">Enter as a manager to answer.</p>}
+    {!app.me.decides.length && !none && <p className="say wait">Enter as a manager to answer.</p>}
     <div className="stack">{d.staff.map((s) => <section key={s.id}><h2>New staff member</h2><p>{s.name} ({s.id}) wants to start as {s.role}. {s.made_by} added this person.</p>{app.me.decides && <Link page="staff">Open the staff page</Link>}</section>)}{d.waiting.map((w) => <section key={w.key}><h2>{ACTION[w.type] ?? w.type}</h2><p>{sayInput(w.input)}</p><p className="note">{w.name} asked for this. {w.why}</p>{app.me.decides && (w.made_by === app.me.id ? <p className="note">You asked for this, so another person must answer.</p> : <Decide yes={() => post(`commands/${w.key}/decide`, { yes: true })} no={() => post(`commands/${w.key}/decide`, { yes: false })} />)}</section>)}
       {d.loans.map((l) => <section key={l.id}><h2>Loan for {l.borrower}</h2><p>{l.purpose}, {full(l.amount)} at {Number(l.rate).toFixed(2)}%{l.shared ? `. Our part is ${full(l.ownPart)}` : ""}. <Link page="loans" id={l.id}>Open {l.id}</Link></p><Checks checks={l.checks} />{boss && <Decide yes={() => cmd("loan.decide", { loan: l.id, yes: true })} no={() => cmd("loan.decide", { loan: l.id, yes: false, why: "The manager said no" })} />}</section>)}
       {d.offers.map((o) => <section key={o.id}><h2>{o.leadName} offers us a part of a loan</h2><p>{o.borrower}, {o.purpose}. The whole loan is {full(o.whole)}. Our part would be {full(o.amount)}, at {Number(o.rate).toFixed(2)}%.</p><Checks checks={o.checks} />{boss && <Decide yes={() => cmd("part.answer", { part: o.id, yes: true })} no={() => cmd("part.answer", { part: o.id, yes: false })} />}</section>)}</div>
@@ -213,6 +221,6 @@ export function Staff(): ReactNode {
   return <>{d ? <Table heads={["Sign-in name", "Name", "Job", ""]} rows={d.map((s) => [s.id, s.name, s.role, s.fresh ? <button className="link" onClick={() => see(s.id)}>Show the phone code</button> : s.waits ? "Waits for a second person" : ""])} /> : <Load error={error} />}
     {code && <p className="say" role="status">Type this code into the phone app. It is shown only until the first sign-in. {code}</p>}
     {d?.some((s) => s.waits) && <Act type="staff.start" title="Let a new staff member start" fields={[{ name: "staff", label: "New person", kind: "choice", options: d.filter((s) => s.waits).map((s) => [s.id, s.name]) }]} />}
-    <Act type="staff.add" title="Add a staff member" fields={[{ name: "id", label: "Sign-in name, small letters" }, { name: "name", label: "Name" }, { name: "role", label: "Job", kind: "choice", options: [["teller", "Teller"], ["lender", "Lender"], ["manager", "Manager"], ["auditor", "Auditor"], ["admin", "Admin"]] }, { name: "password", label: "First password, at least 12 letters", kind: "password" }]} /></>;
+    <Act type="staff.add" title="Add a staff member" fields={[{ name: "id", label: "Sign-in name, small letters" }, { name: "name", label: "Name" }, { name: "role", label: "Job", kind: "choice", options: [["teller", "Teller"], ["lender", "Lender"], ["manager", "Manager"], ["operations", "Back office"], ["compliance", "Rules officer"], ["board", "Board member"], ["auditor", "Auditor"], ["admin", "Admin"]] }, { name: "password", label: "First password, at least 12 letters", kind: "password" }]} /></>;
 }
 export { useData };

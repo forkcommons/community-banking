@@ -1,0 +1,71 @@
+// An area is one part of the work of a bank, such as cards or crime checks. Each area has its own files.
+// The core does not know what the areas do. It only calls them at fixed moments.
+import type { Cents, Day, Finding } from "@cb/engine";
+import type { FastifyInstance, FastifyReply } from "fastify";
+import type { Bank, Q } from "./db.ts";
+import type { Commands, Role } from "./define.ts";
+import type { Ctx, DepositRow } from "./ledger.ts";
+import type { Report } from "./reports.ts";
+
+export interface Who { id: string; name: string; role: Role }
+/** Before something happens, each area may look at it. An area stops it with a RuleError. */
+export type Look =
+  | { what: "customer"; name: string; customer: string }          // a new customer, or a new name
+  | { what: "open"; customer: string; product: string }            // a new account
+  | { what: "in" | "out"; deposit: DepositRow; amount: Cents; kind: string } // money comes into, or leaves, a customer's account
+  | { what: "payee"; name: string; amount: Cents; kind: string; customer: string | null }; // someone outside gets or sends money
+export interface Night { next: Day; monthEnd: boolean; yearEnd: boolean; businessDay: boolean }
+export interface LoanLook { customer: string; ownPart: Cents; rate: string; id?: string }
+export interface Ask { params: Record<string, string>; query: Record<string, string | undefined> }
+/** What a read handler can use. `log` writes in the record of looks: every page that shows customers must use it. */
+export interface Tools {
+  read: (path: string, who: Role[] | "all", work: (b: Bank, w: Who, r: Ask, reply: FastifyReply) => Promise<unknown>) => void;
+  log: (b: Bank, staff: string | null, what: string, about?: string | null) => Promise<unknown>;
+  today: (b: Bank) => Promise<Day>;
+  need: <T>(x: T | undefined, what: string) => T;
+  like: (s: string | undefined) => string;
+  skip: (s: string | undefined) => number;
+  dates: (b: Bank, x: Record<string, string | undefined>) => Promise<[Day, Day]>;
+  PAGE: number;
+}
+export interface PracticeKit {
+  b: Bank; day: Day;
+  dice: { next: () => number; pick: <T>(xs: readonly T[]) => T; int: (a: number, b: number) => number };
+  /** Someone asks. If it needs a second person, a manager says yes. With `must` false, a refusal gives null. */
+  act: (who: string, type: string, input: object, must?: boolean) => Promise<Record<string, unknown> | null>;
+  /** The same, but nobody answers, so that it waits. */
+  ask: (who: string, type: string, input: object) => Promise<void>;
+}
+export interface Area {
+  id: string;
+  commands?: Commands;
+  /** Tables for the full copy, parents before children, with the order of their rows. Tables are in schema/NN-<id>.sql. */
+  tables?: [table: string, order: string][];
+  sequences?: string[];
+  /** Columns that hold a secret made with hide(). In a copy they are open text with the new name. */
+  secrets?: Record<string, Record<string, string>>;
+  /** Tables with triggers that must rest while a copy comes in. */
+  fixed?: string[];
+  reads?: (t: Tools) => void;
+  /** Web addresses that are not simple reads, such as sign-in for customers. */
+  routes?: (app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools) => void;
+  reports?: Record<string, { title: string; who?: Role[]; run: (q: Q, bank: Bank, from: Day, to: Day) => Promise<Report> }>;
+  look?: (c: Ctx, x: Look) => Promise<void>;
+  /** More tests of a loan before anyone can approve it. */
+  loanChecks?: (c: Ctx, x: LoanLook) => Promise<Finding[]>;
+  /** The ledger account for paper money that this staff member uses now, if the area knows it. */
+  cash?: (c: Ctx) => Promise<string | null>;
+  /** Runs when the day closes: `early` before interest is counted, `night` after it. What `night` gives back goes into the facts of the day. */
+  early?: (c: Ctx, n: Night) => Promise<void>;
+  night?: (c: Ctx, n: Night) => Promise<Record<string, number> | void>;
+  /** Tests that the area's own lists agree with the books. An empty list means that all is well. */
+  proof?: (q: Q) => Promise<string[]>;
+  /** Things that wait for a person, for the first page. `page` is the page to open. */
+  todo?: (q: Q, day: Day) => Promise<{ text: string; page: string; id?: string; bad?: boolean; who?: Role[] }[]>;
+  /** What happens in this area at a practice institution. */
+  practice?: { start?: (k: PracticeKit) => Promise<void>; day?: (k: PracticeKit) => Promise<void>; end?: (k: PracticeKit) => Promise<void> };
+}
+export const area = (a: Area): Area => a;
+export const AREAS: Area[] = [];
+export function register(...xs: Area[]): void { for (const x of xs) { if (AREAS.some((a) => a.id === x.id)) throw new Error(`area ${x.id} is there twice`); AREAS.push(x); } }
+export async function guard(c: Ctx, x: Look): Promise<void> { for (const a of AREAS) await a.look?.(c, x); }

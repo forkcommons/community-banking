@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import pg from "pg";
 import type { Kind, Rule } from "@cb/engine";
 
@@ -7,10 +7,12 @@ pg.types.setTypeParser(1082, (v) => v);
 pg.types.setTypeParser(20, (v) => { const n = Number(v); if (!Number.isSafeInteger(n)) throw new RangeError(`number too large: ${v}`); return n; });
 
 export type Q = pg.PoolClient | pg.Pool;
-export interface Config { id: string; kind: Kind; name: string; what: string; owner?: string; people: { one: string; many: string }; tellerLimit: number; reservePercent: string; demo: boolean; routing: string; partners: { id: string; name: string }[] }
+export interface Config { id: string; kind: Kind; name: string; what: string; owner?: string; people: { one: string; many: string }; tellerLimit: number; reservePercent: string; demo: boolean; drawers?: boolean; routing: string; partners: { id: string; name: string }[] }
 export interface Bank { id: string; pool: pg.Pool; cfg: Config }
 
-const url = (id: string): string => (process.env["CB_DATABASE_URL"] ?? "postgresql:///cb_{id}?host=/var/run/postgresql").replace("{id}", id);
+/** Every database name starts with this. Test runs beside each other use their own start. */
+const PREFIX = process.env["CB_PREFIX"] ?? "cb_";
+const url = (id: string): string => (process.env["CB_DATABASE_URL"] ?? "postgresql:///{db}?host=/var/run/postgresql").replace("{db}", PREFIX + id).replace("{id}", id);
 export function openPool(id: string): pg.Pool {
   const pool = new pg.Pool({ connectionString: url(id), max: 8 });
   // A restart of the database breaks idle connections. The pool makes new ones. Without this line the whole program would stop.
@@ -46,15 +48,16 @@ async function attempt<T>(pool: pg.Pool, work: (q: pg.PoolClient) => Promise<T>)
 }
 /** Makes the database new and empty. It stops if the database is there already, unless `replace` is given. */
 export async function createDatabase(id: string, replace = false): Promise<pg.Pool> {
-  if (!/^[a-z0-9_]+$/.test(id)) throw new Error("bad database name");
+  if (!/^[a-z0-9_]+$/.test(PREFIX + id)) throw new Error("bad database name");
   const admin = new pg.Client({ connectionString: process.env["CB_ADMIN_URL"] ?? "postgresql:///postgres?host=/var/run/postgresql" });
   await admin.connect();
   try {
-    if (replace) await admin.query(`drop database if exists cb_${id} with (force)`);
-    await admin.query(`create database cb_${id}`);
+    if (replace) await admin.query(`drop database if exists ${PREFIX}${id} with (force)`);
+    await admin.query(`create database ${PREFIX}${id}`);
   } finally { await admin.end(); }
   const pool = openPool(id);
-  await pool.query(await readFile(new URL("./schema.sql", import.meta.url), "utf8"));
+  const folder = new URL("./schema/", import.meta.url);
+  for (const f of (await readdir(folder)).filter((x) => x.endsWith(".sql")).sort()) await pool.query(await readFile(new URL(f, folder), "utf8"));
   return pool;
 }
 export async function loadRules(q: Q, kind: Kind): Promise<Rule[]> {

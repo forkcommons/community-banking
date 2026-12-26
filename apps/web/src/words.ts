@@ -1,30 +1,35 @@
 // The words that explain each page to a person who has never seen it.
 export type Kind = "bank" | "cu" | "npo" | "city";
-export type Page = "today" | "people" | "loans" | "shared" | "transfers" | "books" | "rules" | "approvals" | "close" | "whatif" | "ten" | "reports" | "leave" | "staff";
+/** A page of an area has its own name, so any text can be a page. */
+export type Page = CorePage | (string & {});
+export type CorePage = "today" | "people" | "loans" | "shared" | "transfers" | "books" | "rules" | "approvals" | "close" | "whatif" | "ten" | "reports" | "leave" | "staff";
 export const KIND_LABEL: Record<Kind, string> = { bank: "Community bank", cu: "Credit union", npo: "Nonprofit-owned bank", city: "Extra: city bank" };
-export const PAGES: { id: Page; name: string; asks: string }[] = [
-  { id: "today", name: "Today", asks: "Is everything OK this morning?" },
-  { id: "people", name: "Accounts", asks: "Whose money is here?" },
-  { id: "loans", name: "Loans", asks: "Who borrowed money, and do they pay it back?" },
-  { id: "shared", name: "Shared loans", asks: "Which loans do we share with other lenders?" },
-  { id: "transfers", name: "Transfers", asks: "What money goes to other banks, or comes from them?" },
-  { id: "approvals", name: "Second person", asks: "What needs a second person to say yes?" },
-  { id: "close", name: "Close the day", asks: "Do the books match tonight?" },
-  { id: "books", name: "The books", asks: "Where does each dollar come from, and where does it go?" },
-  { id: "rules", name: "Rule checks", asks: "Does it stay inside the law?" },
-  { id: "whatif", name: "What if", asks: "What if costs go up, or loans go bad?" },
-  { id: "ten", name: "Ten years", asks: "Can it last?" },
-  { id: "reports", name: "Reports", asks: "What must it tell the government?" },
-  { id: "leave", name: "Take your data", asks: "What if it wants to leave this software?" },
-  { id: "staff", name: "Staff", asks: "Who can do what?" },
+/** The parts of the list at the left, in order. */
+export const GROUPS = ["Every day", "Customers", "Lending", "Money that moves", "Books", "Safety and rules", "Reports and board", "House"] as const;
+export type Group = (typeof GROUPS)[number];
+export const PAGES: { id: CorePage; group: Group; name: string; asks: string }[] = [
+  { id: "today", group: "Every day", name: "Today", asks: "Is everything OK this morning?" },
+  { id: "people", group: "Customers", name: "Accounts", asks: "Whose money is here?" },
+  { id: "loans", group: "Lending", name: "Loans", asks: "Who borrowed money, and do they pay it back?" },
+  { id: "shared", group: "Lending", name: "Shared loans", asks: "Which loans do we share with other lenders?" },
+  { id: "transfers", group: "Money that moves", name: "Transfers", asks: "What money goes to other banks, or comes from them?" },
+  { id: "approvals", group: "Every day", name: "Second person", asks: "What needs a second person to say yes?" },
+  { id: "close", group: "Every day", name: "Close the day", asks: "Do the books match tonight?" },
+  { id: "books", group: "Books", name: "The books", asks: "Where does each dollar come from, and where does it go?" },
+  { id: "rules", group: "Safety and rules", name: "Rule checks", asks: "Does it stay inside the law?" },
+  { id: "whatif", group: "Reports and board", name: "What if", asks: "What if costs go up, or loans go bad?" },
+  { id: "ten", group: "Reports and board", name: "Ten years", asks: "Can it last?" },
+  { id: "reports", group: "Reports and board", name: "Reports", asks: "What must it tell the government?" },
+  { id: "leave", group: "House", name: "Take your data", asks: "What if it wants to leave this software?" },
+  { id: "staff", group: "House", name: "Staff", asks: "Who can do what?" },
 ];
 export interface Explainer { what: string; why: string; go: string; words: [string, string][] }
 const OWNERS: [string, string] = ["Owners' money", "What is left after it pays everything it owes. It takes the first loss when loans go bad. Bankers call it capital."];
 const RESULT: [string, string] = ["Result", "Money earned less money spent. A plus is a profit. A minus is a loss."];
 const DEPOSIT: [string, string] = ["Deposit", "Money that people put in. It is still their money, so the lender owes it back."];
-export function explain(page: Page, kind: Kind): Explainer {
+export function explain(page: CorePage, kind: Kind): Explainer {
   const cu = kind === "cu", it = cu ? "credit union" : "bank";
-  const all: Record<Page, Explainer> = {
+  const all: Record<CorePage, Explainer> = {
     today: { what: `The first screen that the person who runs the ${it} sees each morning.`, why: "A small team cannot check everything by hand. The software checks, then shows what is fine (✓) and what needs a person (!).", go: "Look at the list “Needs a person”. Choose a link in it to see the facts.", words: [DEPOSIT, ["Loan", "Money that it lends out. The borrower pays it back with interest."], RESULT] },
     people: { what: "Every account, and the people who own them.", why: "This list must always be right. Each account is a promise to pay that money back.", go: "Enter as a teller. Open an account and put cash in. The balance changes at once.", words: [DEPOSIT, ["On hold", "Money from a check that the customer cannot use yet. The law sets the longest wait."], [cu ? "Share certificate" : "Certificate", "Money that stays in for a set time, at a set rate."]] },
     loans: { what: `The money that the ${it} lent out, who owes it, and who is late.`, why: "The program works out each loan again every night. A payment that was a mistake can be undone. The loan is then the same as if the payment never came.", go: "Open a loan. Look at “What the rest looks like”.", words: [["Rate", "The interest that the borrower pays for one year."], ["APR", "The rate with the loan's fees counted in. The law says that a borrower must see it."], ["Late", "The borrower missed a payment. After 90 days, the interest no longer counts as income."]] },
@@ -42,10 +47,15 @@ export function explain(page: Page, kind: Kind): Explainer {
   };
   return all[page];
 }
-export const ROLES: { role: string; name: string; does: string }[] = [
+/** The jobs. In the demo, `id` picks one person when two people have the same job. */
+export const ROLES: { role: string; id?: string; name: string; does: string }[] = [
   { role: "teller", name: "Teller", does: "Takes cash and checks, opens accounts, sends transfers." },
   { role: "lender", name: "Lender", does: "Writes loan applications and pays out loans." },
   { role: "manager", name: "Manager", does: "Says yes or no, and closes the day." },
+  { role: "manager", id: "demo-manager2", name: "Second manager", does: "Says yes or no to what the first manager asks for." },
+  { role: "operations", name: "Back office", does: "Watches money that moves between banks, returned items and the daily match with the Fed." },
+  { role: "compliance", name: "Rules officer", does: "Checks alerts about crime, and that the bank follows the law." },
+  { role: "board", name: "Board member", does: "Reads the board papers and votes. Sees no customer names." },
   { role: "admin", name: "Admin", does: "Adds staff, changes limits, takes a full copy." },
   { role: "auditor", name: "Auditor", does: "Sees everything and can change nothing." },
 ];
