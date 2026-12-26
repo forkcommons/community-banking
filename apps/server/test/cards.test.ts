@@ -3,13 +3,14 @@ import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { after, before, test } from "node:test";
 import type { FastifyInstance } from "fastify";
-import { addBusinessDays, cardOk, GL } from "@cb/engine";
+import { addBusinessDays, addDays, cardOk, GL } from "@cb/engine";
 import type { Bank } from "../src/db.ts";
 import { createDatabase, many, one } from "../src/db.ts";
+import { proof } from "../src/close.ts";
 import { exportAll, importAll } from "../src/portable.ts";
 import { sha256, show } from "../src/secrets.ts";
 import { buildServer } from "../src/server.ts";
-import { act, answer, bal, bank, clean, customer, ok, open, refused, until } from "./helpers.ts";
+import { act, answer, bal, bank, clean, customer, dayOf, ok, open, refused, until } from "./helpers.ts";
 
 let b: Bank;
 let holdAuth = 0, holdCard = "", holdAcct = "", autoOld = "";
@@ -185,7 +186,7 @@ test("card error cases: lock at once, clocks of 12 CFR 1005.11, money back for n
   // Case 1: reported 2 business days after learning (Sep 29 to Oct 1). Point of sale debit, so 90 days with money back.
   const open1 = await ok<{ dispute: string; due: string; longDue: string; amount: number; card: string }>(b, "teller", "card.dispute.open", { auths: [auth1], why: "I did not buy this", learned: "2026-09-29" });
   const case1 = open1.dispute;
-  assert.equal(open1.amount, 40_000); assert.equal(open1.due, addBusinessDays("2026-10-01", 10)); assert.equal(open1.longDue, addBusinessDays("2026-10-01", 90));
+  assert.equal(open1.amount, 40_000); assert.equal(open1.due, addBusinessDays("2026-10-01", 10)); assert.equal(open1.longDue, addDays("2026-10-01", 90));
   assert.equal((await one<{ status: string; lock_why: string }>(b.pool, "select status, lock_why from card where id = $1", [card]))!.status, "locked");
   let d = (await one<{ state: string; max_liable: number; due: string; long_due: string; letters_case: string | null; chargeback: string }>(b.pool, "select * from card_dispute where id = $1", [case1]))!;
   assert.equal(d.state, "open"); assert.equal(d.max_liable, 5_000, "within 2 business days the limit is $50"); assert.equal(d.letters_case, null);
@@ -208,9 +209,9 @@ test("card error cases: lock at once, clocks of 12 CFR 1005.11, money back for n
   await ok(b, "office", "card.chargeback.answer", { case: case1, won: false });
   assert.equal(await bal(b, GL.coFraud), 35_000); assert.equal(await bal(b, GL.owedToUs), 0);
   await refused(b, "office", "card.chargeback.answer", { case: case1, won: false }, /not waiting/);
-  // Decided for the customer: the withheld $50 is credited too.
+  // Decided for the customer: the withheld $50 is credited too, and the bank books the unpaid $50 as a loss.
   await ok(b, "office", "card.dispute.decide", { case: case1, right: true, why: "The customer was right" });
-  assert.equal(await bal(b, acct), -150_000); assert.equal(await bal(b, GL.owedToUs), 5_000);
+  assert.equal(await bal(b, acct), -150_000); assert.equal(await bal(b, GL.owedToUs), 0); assert.equal(await bal(b, GL.coFraud), 40_000);
   const closed = (await one<{ state: string; result: string; credited: number }>(b.pool, "select state, result, credited from card_dispute where id = $1", [case1]))!;
   assert.equal(closed.state, "closed"); assert.equal(closed.result, "right"); assert.equal(closed.credited, 40_000);
   assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from task where area = 'cards' and about = $1 and done is null", [case1]))!.n, 0);
@@ -221,9 +222,9 @@ test("card error cases: lock at once, clocks of 12 CFR 1005.11, money back for n
   const case2 = open2.dispute;
   assert.equal((await one<{ max_liable: number }>(b.pool, "select max_liable from card_dispute where id = $1", [case2]))!.max_liable, 50_000);
   await ok(b, "office", "card.dispute.credit", { case: case2 });
-  assert.equal(await bal(b, acct), -200_000); assert.equal(await bal(b, GL.owedToUs), 55_000);
+  assert.equal(await bal(b, acct), -200_000); assert.equal(await bal(b, GL.owedToUs), 50_000);
   await ok(b, "office", "card.dispute.decide", { case: case2, right: false, why: "The customer made this payment" });
-  assert.equal(await bal(b, acct), -150_000); assert.equal(await bal(b, GL.owedToUs), 5_000);
+  assert.equal(await bal(b, acct), -150_000); assert.equal(await bal(b, GL.owedToUs), 0);
   assert.equal((await one<{ state: string; result: string; credited: number }>(b.pool, "select state, result, credited from card_dispute where id = $1", [case2]))!.result, "wrong");
   await refused(b, "office", "card.chargeback.send", { case: case2 }, /no error/);
 
@@ -231,13 +232,13 @@ test("card error cases: lock at once, clocks of 12 CFR 1005.11, money back for n
   const cNew = await customer(b, "New Nina"), aNew = await open(b, cNew, "checking", 100_000), kNew = await cardFor(b, aNew);
   const pNew = await pretend(b, kNew, 10_000, "shop", "Alder Bakery");
   const openNew = await ok<{ dispute: string; due: string; longDue: string }>(b, "teller", "card.dispute.open", { auths: [pNew.auth!], why: "Not mine" });
-  assert.equal(openNew.due, addBusinessDays("2026-10-01", 20)); assert.equal(openNew.longDue, addBusinessDays("2026-10-01", 90));
+  assert.equal(openNew.due, addBusinessDays("2026-10-01", 20)); assert.equal(openNew.longDue, addDays("2026-10-01", 90));
   // An older account and a cash machine payment: 10 days, and 45 days with money back.
   const cAtm = await customer(b, "Atm Amy"), aAtm = await open(b, cAtm, "checking", 100_000);
   await b.pool.query("update deposit set opened = '2026-08-01' where id = $1", [aAtm]);
   const kAtm = await cardFor(b, aAtm), pAtm = await pretend(b, kAtm, 10_000, "atm", "Our cash machine", { place: "own" });
   const openAtm = await ok<{ dispute: string; due: string; longDue: string }>(b, "teller", "card.dispute.open", { auths: [pAtm.auth!], why: "Not mine" });
-  assert.equal(openAtm.due, addBusinessDays("2026-10-01", 10)); assert.equal(openAtm.longDue, addBusinessDays("2026-10-01", 45));
+  assert.equal(openAtm.due, addBusinessDays("2026-10-01", 10)); assert.equal(openAtm.longDue, addDays("2026-10-01", 45));
 
   // A chargeback that the network wins brings the money back to the bank's Fed account.
   const cWin = await customer(b, "Win Wes"), aWin = await open(b, cWin, "checking", 100_000);
@@ -245,11 +246,11 @@ test("card error cases: lock at once, clocks of 12 CFR 1005.11, money back for n
   const kWin = await cardFor(b, aWin), pWin = await pretend(b, kWin, 20_000, "shop", "Alder Bakery");
   const openWin = await ok<{ dispute: string }>(b, "teller", "card.dispute.open", { auths: [pWin.auth!], why: "Not mine" });
   await ok(b, "office", "card.dispute.credit", { case: openWin.dispute });
-  assert.equal(await bal(b, GL.owedToUs), 25_000);
+  assert.equal(await bal(b, GL.owedToUs), 20_000);
   await ok(b, "office", "card.chargeback.send", { case: openWin.dispute });
   const fedBefore = await bal(b, GL.fed);
   await ok(b, "office", "card.chargeback.answer", { case: openWin.dispute, won: true });
-  assert.equal(await bal(b, GL.fed), fedBefore + 20_000); assert.equal(await bal(b, GL.owedToUs), 5_000);
+  assert.equal(await bal(b, GL.fed), fedBefore + 20_000); assert.equal(await bal(b, GL.owedToUs), 0);
   await refused(b, "office", "card.dispute.decide", { case: openWin.dispute, right: false, why: "No" }, /network/);
   await ok(b, "office", "card.dispute.decide", { case: openWin.dispute, right: true, why: "Customer was right" });
 
@@ -296,9 +297,16 @@ test("settlement on the next business day, card income, daily match, hold expiry
   const m2 = (await one<{ diffs: number; ours: number; net: number }>(b.pool, "select * from card_match where day = '2026-10-02'"))!;
   assert.equal(m2.diffs, 0); assert.equal(m2.ours, m2.net);
   assert.ok((await one<{ n: number }>(b.pool, "select count(*)::int n from card_auth where status = 'posted' and settled is null and settle_on <= '2026-10-02'"))!.n === 0);
+  // Answering the difference finishes the task.
+  const ans = await ok<{ resolved: string }>(b, "office", "card.match.answer", { day: "2026-10-01", why: "The network file had a ghost item that is not ours." });
+  assert.ok(ans.resolved >= "2026-10-01");
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from task where area = 'cards' and about = 'match-2026-10-01' and done is null"))!.n, 0);
   await until(b, "2026-10-05"); // closes Sat and Sun: the Friday payment waits for Monday
   assert.equal(await bal(b, GL.cardsToSettle), -10_000);
   assert.equal((await one<{ settled: string | null }>(b.pool, "select settled from card_auth where id = $1", [pFri.auth!]))!.settled, null);
+  // On Oct 5 the hold is still on: only $350 of the $450 is free, so $400 is refused.
+  const stillHeld = await pretend(b, holdCard, 40_000, "shop", "Too Soon Shop");
+  assert.equal(stillHeld.yes, false); assert.match(stillHeld.reason ?? "", /Not enough money/);
   await until(b, "2026-10-06"); // closes Monday Oct 5
   assert.equal(await bal(b, GL.cardsToSettle), 0);
   assert.equal(await bal(b, GL.fed), fedBefore - (due.out - due.inter) - (10_000 - 50));
@@ -310,7 +318,10 @@ test("settlement on the next business day, card income, daily match, hold expiry
   assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from hold where auth is not null"))!.n, 0);
   // A payment still on hold could now be finalized; nothing is blocked by the expired hold.
   assert.equal(await bal(b, holdAcct), -45_000);
-  assert.ok(holdCard.length > 0);
+  // Before the hold ends its money cannot be used; after it ends the money is free again.
+  const tooSoon = await pretend(b, holdCard, 40_000, "shop", "Too Soon Shop");
+  assert.equal(tooSoon.yes, true, "the hold expired, so the money is free again");
+  assert.equal(await bal(b, holdAcct), -5_000);
   void csBefore2;
 });
 
@@ -326,6 +337,10 @@ test("credit cards are the partner's: application, state, monthly balance and ou
   await refused(b, "office", "card.credit.answer", { app: app.app, yes: true, limit: 1_000 }, /already/);
   const rep = await ok<{ share: number }>(b, "office", "card.credit.report", { app: app.app, month: "2026-10-01", balance: 123_456, income: 4_000 });
   assert.equal(rep.share, 1_000, "our share is 25% of the partner's income");
+  // Any day in the month lands on the first of that month, so it is one report, not two months.
+  await ok(b, "office", "card.credit.report", { app: app.app, month: "2026-10-05", balance: 124_000, income: 4_000 });
+  const months = await many<{ month: string; balance: number }>(b.pool, "select month, balance from card_credit_month where app = $1", [app.app]);
+  assert.equal(months.length, 1); assert.equal(months[0]!.month, "2026-10-01"); assert.equal(months[0]!.balance, 124_000);
   await refused(b, "office", "card.credit.report", { app: app.app, month: "2026-10-07", balance: 1, income: 1 }, /after today/);
   const cust2 = await customer(b, "Credit Cal"), app2 = (await ok<{ app: string }>(b, "teller", "card.credit.apply", { customer: cust2 })).app;
   await refused(b, "office", "card.credit.answer", { app: app2, yes: false }, /why/);
@@ -367,5 +382,283 @@ test("the full copy keeps the card tables, the locked number and the books", asy
   assert.ok((await one<{ n: number }>(pool, "select count(*)::int n from card_auth"))!.n > 0);
   const row = (await one<{ number_secret: string }>(pool, "select number_secret from card order by id limit 1"))!;
   assert.ok(cardOk(show(row.number_secret)));
+  assert.deepEqual(await many(pool, "select id, balance from acct order by id"), await many(b.pool, "select id, balance from acct order by id"), "the copy has the same books");
+  assert.deepEqual(await proof(pool, true), []);
   await pool.end();
+});
+
+test("one payment cannot be paid back twice by returns and cases; a return cannot use case money", async () => {
+  // Full return first: a case on the same payment is refused.
+  const c1 = await customer(b, "Return Rita"), a1 = await open(b, c1, "checking", 100_000), k1 = await cardFor(b, a1);
+  const p1 = await pretend(b, k1, 40_000, "shop", "Alder Bakery");
+  await ok(b, "office", "card.return", { auth: p1.auth!, amount: 40_000, why: "Brought it back" });
+  await refused(b, "teller", "card.dispute.open", { auths: [p1.auth!], why: "Not mine" }, /already came back|nothing left/);
+  // Case first: a return on the same payment is refused.
+  const p2 = await pretend(b, k1, 50_000, "shop", "Main Street Grocery");
+  const open2 = await ok<{ dispute: string; amount: number }>(b, "teller", "card.dispute.open", { auths: [p2.auth!], why: "I did not buy this" });
+  assert.equal(open2.amount, 50_000);
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from card where replaces = $1 and status = 'ordered'", [k1]))!.n, 1, "a disputed card gets a new card on the way");
+  await refused(b, "office", "card.return", { auth: p2.auth!, amount: 10_000, why: "Damaged" }, /cannot be more/);
+  await ok(b, "office", "card.dispute.decide", { case: open2.dispute, right: false, why: "The customer made this payment" });
+  // A closed case for the customer cannot be opened again.
+  const c3 = await customer(b, "Repeat Rob"), a3 = await open(b, c3, "checking", 100_000), k3 = await cardFor(b, a3);
+  const p3 = await pretend(b, k3, 30_000, "shop", "Alder Bakery");
+  const open3 = await ok<{ dispute: string }>(b, "teller", "card.dispute.open", { auths: [p3.auth!], why: "Not mine" });
+  await ok(b, "office", "card.dispute.decide", { case: open3.dispute, right: true, why: "Right" });
+  await refused(b, "teller", "card.dispute.open", { auths: [p3.auth!], why: "Again" }, /already came back|nothing left/);
+  // A partial return leaves only the rest to dispute.
+  const c4 = await customer(b, "Part Pat"), a4 = await open(b, c4, "checking", 100_000), k4 = await cardFor(b, a4);
+  const p4 = await pretend(b, k4, 20_000, "shop", "Alder Bakery");
+  await ok(b, "office", "card.return", { auth: p4.auth!, amount: 5_000, why: "Part of it" });
+  const open4 = await ok<{ dispute: string; amount: number }>(b, "teller", "card.dispute.open", { auths: [p4.auth!], why: "I did not buy this" });
+  assert.equal(open4.amount, 15_000);
+  await ok(b, "office", "card.dispute.credit", { case: open4.dispute });
+  assert.equal(await bal(b, a4), -100_000);
+  await ok(b, "office", "card.dispute.decide", { case: open4.dispute, right: true, why: "Right" });
+  // An other-bank cash machine fee is part of the disputed money.
+  const c5 = await customer(b, "Fee Fay"), a5 = await open(b, c5, "checking", 100_000), k5 = await cardFor(b, a5);
+  const p5 = await pretend(b, k5, 10_000, "atm", "Other bank cash machine", { place: "other" });
+  assert.equal(await bal(b, a5), -89_750);
+  const open5 = await ok<{ dispute: string; amount: number }>(b, "teller", "card.dispute.open", { auths: [p5.auth!], why: "Atm was not mine" });
+  assert.equal(open5.amount, 10_250);
+  await ok(b, "office", "card.dispute.credit", { case: open5.dispute });
+  assert.equal(await bal(b, a5), -100_000);
+  await ok(b, "office", "card.dispute.decide", { case: open5.dispute, right: false, why: "The customer took the cash" });
+  assert.equal(await bal(b, a5), -89_750);
+});
+
+test("a second person is needed to move card money, and the opener of a case does not decide it", async () => {
+  const c1 = await customer(b, "Present Pete"), a1 = await open(b, c1, "checking", 100_000), k1 = await cardFor(b, a1);
+  const w1 = await act(b, "office", "card.present", { card: k1, kind: "shop", merchant: "Late Shop", amount: 1_000 });
+  assert.equal(w1.status, "waiting"); assert.match(w1.why ?? "", /second person/);
+  assert.equal((await answer(b, "boss2", w1.key)).status, "done");
+  // Return of goods always waits for a second person.
+  const p1 = await pretend(b, k1, 5_000, "shop", "Alder Bakery");
+  const w2 = await act(b, "office", "card.return", { auth: p1.auth!, amount: 1_000, why: "Broken" });
+  assert.equal(w2.status, "waiting"); assert.match(w2.why ?? "", /second person/);
+  assert.equal((await answer(b, "boss2", w2.key)).status, "done");
+  // A final amount above the hold waits; a final amount inside the hold does not.
+  const h1 = await pretend(b, k1, 10_000, "shop", "Gas and Go", { hold: true });
+  const w3 = await act(b, "office", "card.final", { auth: h1.auth!, final: 12_000 });
+  assert.equal(w3.status, "waiting"); assert.match(w3.why ?? "", /second person/);
+  assert.equal((await answer(b, "boss2", w3.key)).status, "done");
+  const h2 = await pretend(b, k1, 10_000, "shop", "Gas and Go", { hold: true });
+  assert.equal((await act(b, "office", "card.final", { auth: h2.auth!, final: 8_000 })).status, "done");
+  // Money back for now above the teller limit waits; so does a decision that pays that much.
+  const low: Bank = { ...b, cfg: { ...b.cfg, tellerLimit: 10_000 } };
+  const c2 = await customer(b, "High Hana"), a2 = await open(b, c2, "checking", 100_000), k2 = await cardFor(b, a2);
+  const p2 = await pretend(b, k2, 20_000, "shop", "Alder Bakery");
+  const case2 = (await ok<{ dispute: string }>(b, "teller", "card.dispute.open", { auths: [p2.auth!], why: "Not mine" })).dispute;
+  const w4 = await act(low, "office", "card.dispute.credit", { case: case2 });
+  assert.equal(w4.status, "waiting"); assert.match(w4.why ?? "", /teller limit/);
+  assert.equal((await answer(low, "boss2", w4.key)).status, "done");
+  await ok(b, "boss", "card.dispute.decide", { case: case2, right: true, why: "Right" });
+  const c3 = await customer(b, "High Hugo"), a3 = await open(b, c3, "checking", 100_000), k3 = await cardFor(b, a3);
+  const p3 = await pretend(b, k3, 20_000, "shop", "Alder Bakery");
+  const case3 = (await ok<{ dispute: string }>(b, "teller", "card.dispute.open", { auths: [p3.auth!], why: "Not mine" })).dispute;
+  const w5 = await act(low, "office", "card.dispute.decide", { case: case3, right: true, why: "Right" });
+  assert.equal(w5.status, "waiting"); assert.match(w5.why ?? "", /teller limit/);
+  assert.equal((await answer(low, "boss2", w5.key)).status, "done");
+  // The person who opened a case cannot decide it.
+  const c4 = await customer(b, "Owner Olga"), a4 = await open(b, c4, "checking", 100_000), k4 = await cardFor(b, a4);
+  const p4 = await pretend(b, k4, 10_000, "shop", "Alder Bakery");
+  const case4 = (await ok<{ dispute: string }>(b, "office", "card.dispute.open", { auths: [p4.auth!], why: "Not mine" })).dispute;
+  await refused(b, "office", "card.dispute.decide", { case: case4, right: false, why: "No error" }, /opened this case/);
+  await ok(b, "boss", "card.dispute.decide", { case: case4, right: false, why: "No error" });
+});
+
+test("owedToUs follows every path of a card case and is zero when the case closes", async () => {
+  const base = await bal(b, GL.owedToUs), coBase = await bal(b, GL.coFraud);
+  const pay = async (who: string, amount: number): Promise<{ acct: string; card: string; auth: number }> => {
+    const c = await customer(b, who), acct = await open(b, c, "checking", 100_000), card = await cardFor(b, acct);
+    const p = await pretend(b, card, amount, "shop", "Alder Bakery");
+    return { acct, card, auth: p.auth! };
+  };
+  // 1. Chargeback answered won before any money back.
+  {
+    const { acct, auth } = await pay("Won First", 20_000);
+    const d = (await ok<{ dispute: string }>(b, "teller", "card.dispute.open", { auths: [auth], why: "Not mine" })).dispute;
+    await ok(b, "office", "card.chargeback.send", { case: d });
+    const fed = await bal(b, GL.fed);
+    await ok(b, "office", "card.chargeback.answer", { case: d, won: true });
+    assert.equal(await bal(b, GL.fed), fed + 20_000);
+    assert.equal(await bal(b, GL.owedToUs), base - 20_000);
+    await ok(b, "office", "card.dispute.decide", { case: d, right: true, why: "Right" });
+    assert.equal(await bal(b, acct), -100_000); assert.equal(await bal(b, GL.owedToUs), base);
+    const row = (await one<{ state: string; written_off: number; credited: number }>(b.pool, "select state, written_off, credited from card_dispute where id = $1", [d]))!;
+    assert.equal(row.state, "closed"); assert.equal(row.written_off, 0); assert.equal(row.credited, 20_000);
+  }
+  // 2. Withheld $50, chargeback won, then decided right.
+  {
+    const { acct, auth } = await pay("Won Withheld", 30_000);
+    const d = (await ok<{ dispute: string }>(b, "teller", "card.dispute.open", { auths: [auth], why: "Not mine" })).dispute;
+    await ok(b, "office", "card.dispute.credit", { case: d, withhold: 5_000 });
+    assert.equal(await bal(b, GL.owedToUs), base + 25_000);
+    await ok(b, "office", "card.chargeback.send", { case: d });
+    const fed = await bal(b, GL.fed);
+    await ok(b, "office", "card.chargeback.answer", { case: d, won: true });
+    assert.equal(await bal(b, GL.fed), fed + 30_000); assert.equal(await bal(b, GL.owedToUs), base - 5_000);
+    await ok(b, "office", "card.dispute.decide", { case: d, right: true, why: "Right" });
+    assert.equal(await bal(b, acct), -100_000); assert.equal(await bal(b, GL.owedToUs), base);
+    assert.equal(await bal(b, GL.coFraud), coBase);
+  }
+  // 3. Withheld $50, chargeback lost, then decided right: the bank pays the rest and books it all as a loss.
+  {
+    const { acct, auth } = await pay("Lost Withheld", 30_000);
+    const d = (await ok<{ dispute: string }>(b, "teller", "card.dispute.open", { auths: [auth], why: "Not mine" })).dispute;
+    await ok(b, "office", "card.dispute.credit", { case: d, withhold: 5_000 });
+    await ok(b, "office", "card.chargeback.send", { case: d });
+    await ok(b, "office", "card.chargeback.answer", { case: d, won: false });
+    assert.equal(await bal(b, GL.coFraud), coBase + 25_000); assert.equal(await bal(b, GL.owedToUs), base);
+    await ok(b, "office", "card.dispute.decide", { case: d, right: true, why: "Right" });
+    assert.equal(await bal(b, acct), -100_000); assert.equal(await bal(b, GL.owedToUs), base);
+    assert.equal(await bal(b, GL.coFraud), coBase + 30_000);
+  }
+  // 4. No chargeback sent, decided right: the whole amount is the bank's loss, not money owed to us.
+  {
+    const { acct, auth } = await pay("No Chargeback", 20_000);
+    const d = (await ok<{ dispute: string }>(b, "teller", "card.dispute.open", { auths: [auth], why: "Not mine" })).dispute;
+    await ok(b, "office", "card.dispute.decide", { case: d, right: true, why: "Right" });
+    assert.equal(await bal(b, acct), -100_000); assert.equal(await bal(b, GL.owedToUs), base);
+    const row = (await one<{ written_off: number }>(b.pool, "select written_off from card_dispute where id = $1", [d]))!;
+    assert.equal(row.written_off, 20_000);
+  }
+  // 5. Money back for now, then no error: the customer pays it back and owed to us ends at zero.
+  {
+    const { acct, auth } = await pay("Wrong After Credit", 20_000);
+    const d = (await ok<{ dispute: string }>(b, "teller", "card.dispute.open", { auths: [auth], why: "Not mine" })).dispute;
+    await ok(b, "office", "card.dispute.credit", { case: d });
+    assert.equal(await bal(b, GL.owedToUs), base + 20_000);
+    await ok(b, "office", "card.dispute.decide", { case: d, right: false, why: "The customer did this" });
+    assert.equal(await bal(b, acct), -80_000); assert.equal(await bal(b, GL.owedToUs), base);
+  }
+  // 6. Chargeback lost before any money back, then decided right: the bank pays and books the loss.
+  {
+    const { acct, auth } = await pay("Lost First", 20_000);
+    const d = (await ok<{ dispute: string }>(b, "teller", "card.dispute.open", { auths: [auth], why: "Not mine" })).dispute;
+    await ok(b, "office", "card.chargeback.send", { case: d });
+    await ok(b, "office", "card.chargeback.answer", { case: d, won: false });
+    assert.equal(await bal(b, GL.owedToUs), base);
+    await ok(b, "office", "card.dispute.decide", { case: d, right: true, why: "Right" });
+    assert.equal(await bal(b, acct), -100_000); assert.equal(await bal(b, GL.owedToUs), base);
+    const row = (await one<{ written_off: number }>(b.pool, "select written_off from card_dispute where id = $1", [d]))!;
+    assert.equal(row.written_off, 20_000);
+  }
+});
+
+test("ends soon replacement: a lost card still stops at once, and turning on the new card stops the old one", async () => {
+  const c1 = await customer(b, "Ends Eve"), a1 = await open(b, c1, "checking", 100_000), k1 = await cardFor(b, a1);
+  await b.pool.query("update card set ends = $2 where id = $1", [k1, addDays(await dayOf(b), 14)]);
+  const e1 = await ok<{ card: string; replaces: string }>(b, "teller", "card.replace", { card: k1, why: "endsSoon" });
+  assert.equal(e1.replaces, k1);
+  const lost = await ok<{ card: string; replaces: string }>(b, "teller", "card.replace", { card: k1, why: "lost" });
+  assert.equal(lost.replaces, k1); assert.equal(lost.card, e1.card);
+  assert.equal((await one<{ status: string }>(b.pool, "select status from card where id = $1", [k1]))!.status, "replaced");
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from card where replaces = $1 and status <> 'closed'", [k1]))!.n, 1);
+  let r = await pretend(b, k1, 500); assert.equal(r.yes, false); assert.match(r.reason ?? "", /replaced/);
+  // Turning on the replacement stops the old card that was left on.
+  const c2 = await customer(b, "Double Dee"), a2 = await open(b, c2, "checking", 100_000), k2 = await cardFor(b, a2);
+  await b.pool.query("update card set ends = $2 where id = $1", [k2, addDays(await dayOf(b), 14)]);
+  const e2 = await ok<{ card: string }>(b, "teller", "card.replace", { card: k2, why: "endsSoon" });
+  assert.equal((await one<{ status: string }>(b.pool, "select status from card where id = $1", [k2]))!.status, "active");
+  await ok(b, "teller", "card.activate", { card: e2.card });
+  assert.equal((await one<{ status: string }>(b.pool, "select status from card where id = $1", [k2]))!.status, "replaced");
+  r = await pretend(b, k2, 500); assert.equal(r.yes, false); assert.match(r.reason ?? "", /replaced/);
+  // A locked card near its end gets a new card at night, then ends.
+  const c3 = await customer(b, "Locked Lou"), a3 = await open(b, c3, "checking", 100_000), k3 = await cardFor(b, a3);
+  await ok(b, "teller", "card.lock", { card: k3 });
+  await b.pool.query("update card set ends = $2 where id = $1", [k3, await dayOf(b)]);
+  await until(b, addDays(await dayOf(b), 1));
+  assert.equal((await one<{ status: string }>(b.pool, "select status from card where id = $1", [k3]))!.status, "ended");
+  const repl = await one<{ id: string; status: string }>(b.pool, "select id, status from card where replaces = $1 and status <> 'closed'", [k3]);
+  assert.ok(repl && repl.status === "ordered");
+});
+
+test("an account with an open case cannot be closed; a blocked take-back waits with a task; the no-error letter says only what we do", async () => {
+  const c1 = await customer(b, "Close Cara"), a1 = await open(b, c1, "checking", 100_000), k1 = await cardFor(b, a1);
+  const p1 = await pretend(b, k1, 20_000, "shop", "Alder Bakery");
+  const case1 = (await ok<{ dispute: string }>(b, "teller", "card.dispute.open", { auths: [p1.auth!], why: "Not mine" })).dispute;
+  await refused(b, "teller", "deposit.close", { deposit: a1 }, /card case/);
+  await ok(b, "office", "card.dispute.decide", { case: case1, right: false, why: "No error" });
+  // A take-back on a blocked account waits with a task.
+  const c2 = await customer(b, "Blocked Bea"), a2 = await open(b, c2, "checking", 100_000), k2 = await cardFor(b, a2);
+  const p2 = await pretend(b, k2, 20_000, "shop", "Alder Bakery");
+  const case2 = (await ok<{ dispute: string }>(b, "teller", "card.dispute.open", { auths: [p2.auth!], why: "Not mine" })).dispute;
+  await ok(b, "office", "card.dispute.credit", { case: case2 });
+  const blockId = (await one<{ id: number }>(b.pool, "insert into block (deposit, way, kind, why, from_day) values ($1,'out','test','A court order',(select day from bank_day)) returning id", [a2]))!.id;
+  const w = await ok<{ result: string }>(b, "office", "card.dispute.decide", { case: case2, right: false, why: "No error" });
+  assert.equal(w.result, "waiting");
+  let row: { state: string; result: string | null; credited: number } = (await one<{ state: string; result: string | null; credited: number }>(b.pool, "select state, result, credited from card_dispute where id = $1", [case2]))!;
+  assert.equal(row.state, "provisional"); assert.equal(row.credited, 20_000);
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from task where area = 'cards' and about = $1 and done is null and text ilike '%take back%'", [case2]))!.n, 1);
+  assert.equal(await bal(b, a2), -100_000, "the money stays with the customer while the block is on");
+  await b.pool.query("update block set lifted = (select day from bank_day) where id = $1", [blockId]);
+  await ok(b, "office", "card.dispute.decide", { case: case2, right: false, why: "No error" });
+  row = (await one<{ state: string; result: string; credited: number }>(b.pool, "select state, result, credited from card_dispute where id = $1", [case2]))!;
+  assert.equal(row.state, "closed"); assert.equal(row.result, "wrong"); assert.equal(row.credited, 0);
+  assert.equal(await bal(b, a2), -80_000, "the money is taken back after the block is lifted");
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from task where area = 'cards' and about = $1 and done is null", [case2]))!.n, 0);
+  const letter = (await one<{ body: string }>(b.pool, "select body from letter where about = $1 order by id desc limit 1", [case2]))!;
+  assert.match(letter.body, /took back/); assert.doesNotMatch(letter.body, /5 business days/);
+});
+
+test("the city bank has no debit cards", async () => {
+  const cb = await bank("cards_city", "city", "2026-10-01");
+  try {
+    const cust = await customer(cb, "City Hall", "government"), acct = await open(cb, cust, "checking", 100_000);
+    await refused(cb, "teller", "card.issue", { deposit: acct }, /city/);
+  } finally { await clean(cb); await cb.pool.end(); }
+});
+
+test("a case with money back for now is not late until its long stop date", async () => {
+  const cb = await bank("cards_overdue", "bank", "2026-10-01");
+  let app: FastifyInstance | null = null;
+  try {
+    const cust = await customer(cb, "Late Lena"), acct = await open(cb, cust, "checking", 100_000);
+    await cb.pool.query("update deposit set opened = '2026-08-01' where id = $1", [acct]);
+    const card = await cardFor(cb, acct);
+    const p = await pretend(cb, card, 10_000, "shop", "Alder Bakery");
+    const d = (await ok<{ dispute: string }>(cb, "teller", "card.dispute.open", { auths: [p.auth!], why: "Not mine" })).dispute;
+    await ok(cb, "office", "card.dispute.credit", { case: d });
+    const c2 = await customer(cb, "Open Otto"), a2 = await open(cb, c2, "checking", 100_000);
+    await cb.pool.query("update deposit set opened = '2026-08-01' where id = $1", [a2]);
+    const k2 = await cardFor(cb, a2), p2 = await pretend(cb, k2, 10_000, "shop", "Alder Bakery");
+    const openCase = (await ok<{ dispute: string }>(cb, "teller", "card.dispute.open", { auths: [p2.auth!], why: "Not mine" })).dispute;
+    await cb.pool.query("update bank_day set day = '2026-10-20'");
+    app = buildServer(new Map([["cards_overdue", cb]]), { web: "/nowhere" });
+    const t = randomUUID();
+    await cb.pool.query("insert into session (token_hash, staff, expires) values ($1,'auditor', now() + interval '5 minutes')", [sha256(t)]);
+    const res = await app.inject({ url: "/api/cards_overdue/card-disputes", headers: { cookie: `cb_cards_overdue=${t}` } });
+    assert.equal(res.statusCode, 200);
+    const rows = (res.json() as { rows: { id: string; overdue: boolean }[] }).rows;
+    assert.equal(rows.find((r) => r.id === d)?.overdue, false, "money back for now: the long stop date is later");
+    assert.equal(rows.find((r) => r.id === openCase)?.overdue, true, "open case: the 10 business day date has passed");
+  } finally { if (app) await app.close(); await clean(cb); await cb.pool.end(); }
+});
+
+test("a card payment cannot overdraw an account without the products area's yes", async () => {
+  const cust = await customer(b, "Over Ollie"), acct = await open(b, cust, "checking", 5_000), card = await cardFor(b, acct);
+  const r = await pretend(b, card, 6_000, "shop", "Alder Bakery");
+  assert.equal(r.yes, false); assert.match(r.reason ?? "", /Not enough money/);
+  const h = await pretend(b, card, 4_000, "shop", "Gas and Go", { hold: true });
+  assert.equal(h.yes, true);
+  await refused(b, "office", "card.final", { auth: h.auth!, final: 6_000 }, /Not enough money/);
+});
+
+test("a pretend difference in the network file makes a task, and answering it finishes the task", async () => {
+  const day = await dayOf(b);
+  const noDemo: Bank = { ...b, cfg: { ...b.cfg, demo: false } };
+  const o = await act(noDemo, "teller", "card.pretend.diff", {});
+  assert.equal(o.status, "refused"); assert.match(o.error ?? "", /demo/);
+  const made = await ok<{ day: string; ref: string }>(b, "teller", "card.pretend.diff", {});
+  assert.equal(made.day, day);
+  await until(b, addDays(day, 1));
+  const m = (await one<{ diffs: number; note: string; resolved: string | null }>(b.pool, "select diffs, note, resolved from card_match where day = $1", [day]))!;
+  assert.ok(m.diffs >= 1); assert.match(m.note, /ghost/);
+  assert.equal(m.resolved, null);
+  const task = await one<{ text: string }>(b.pool, "select text from task where area = 'cards' and about = $1 and done is null", [`match-${day}`]);
+  assert.ok(task); assert.match(task.text, /difference/);
+  await ok(b, "office", "card.match.answer", { day, why: "It is not our payment." });
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from task where area = 'cards' and about = $1 and done is null", [`match-${day}`]))!.n, 0);
+  await refused(b, "office", "card.match.answer", { day, why: "Again" }, /answered already/);
 });

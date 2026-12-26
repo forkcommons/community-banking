@@ -9,11 +9,11 @@ import { webArea } from "../registry.ts";
 import type { Explainer, Kind } from "../words.ts";
 
 interface CardLine { id: string; last4: string; deposit: string; account_no: string; customer: string; holder: string; status: string; ordered: string; activated: string | null; ends: string; replaces: string | null; replace_why: string | null; locked: string | null; lock_why: string | null; closed: string | null; limitAtm: number; limitShop: number; limitOnline: number }
-interface AuthLine { id: number; card: string; last4: string; deposit: string; day: string; posted: string | null; kind: string; place: string | null; merchant: string; amount: number; final: number | null; fee: number; status: string; reason: string | null; forced: boolean; until: string | null; entry: number | null; settled: string | null; disputed: boolean }
+interface AuthLine { id: number; card: string; last4: string; deposit: string; day: string; posted: string | null; kind: string; place: string | null; merchant: string; amount: number; final: number | null; fee: number; status: string; reason: string | null; forced: boolean; until: string | null; entry: number | null; settled: string | null; left: number; disputed: boolean }
 interface ReturnLine { id: number; card: string; auth: number; deposit: string; day: string; amount: number; why: string; entry: number | null; settled: string | null }
 interface CreditLine { id: string; customer: string; name: string; partner: string; status: string; asked: string; decided: string | null; why: string | null; limit: number | null; sharePercent: string; month: string | null; balance: number | null; income: number | null; share: number | null }
-interface CardsData { cards: CardLine[]; auths: AuthLine[]; returns: ReturnLine[]; top: { atm: number; shop: number; online: number }; matches: { day: string; items: number; ours: number; net: number; diffs: number; note: string }[]; net: { id: number; day: string; ref: string; kind: string; amount: number; merchant: string }[]; credit: CreditLine[]; pretend: boolean; network: string }
-interface DisputeItem { dispute: string; auth: number; day: string; merchant: string; kind: string; amount: number; final: number | null }
+interface CardsData { cards: CardLine[]; auths: AuthLine[]; returns: ReturnLine[]; top: { atm: number; shop: number; online: number }; matches: { day: string; items: number; ours: number; net: number; diffs: number; note: string; resolved: string | null; resolution: string | null }[]; net: { id: number; day: string; ref: string; kind: string; amount: number; merchant: string }[]; credit: CreditLine[]; pretend: boolean; network: string }
+interface DisputeItem { dispute: string; auth: number; day: string; merchant: string; kind: string; amount: number; final: number | null; fee: number; claim: number }
 interface DisputeLine { id: string; card: string; last4: string; deposit: string; customer: string; holder: string; day: string; why: string; kind: string; amount: number; state: string; result: string | null; due: string; long_due: string; credited: number; withheld: number; entry: number | null; closed: string | null; chargeback: string; written_off: number; cb_entry: number | null; letters_case: string | null; max_liable: number | null; items: DisputeItem[]; overdue: boolean }
 interface DisputesData { day: string; rows: DisputeLine[] }
 
@@ -96,6 +96,11 @@ function Cards({ id }: { id: string }): ReactNode {
       full(k.limitAtm), full(k.limitShop), full(k.limitOnline), date(k.ends),
     ])} />
     <h2>Card payments</h2>
+    {opts.length > 0 && <>
+      <Act type="card.final" title="Post the final amount of a card payment" fields={[{ name: "auth", label: "Payment number, like 12", kind: "number" }, { name: "final", label: "Final amount", kind: "money" }]} />
+      <Act type="card.return" title="Take a return of goods" fields={[{ name: "auth", label: "Payment number, like 12", kind: "number" }, { name: "amount", label: "Amount", kind: "money" }, { name: "why", label: "Why" }]} />
+      <Act type="card.present" title="Post a card payment that came without a yes" fields={[cardField, { name: "kind", label: "Kind", kind: "choice", options: [["shop", "Shop"], ["online", "Online"], ["atm", "Cash machine"]] }, { name: "merchant", label: "Shop or machine, made up", value: "Late Shop" }, { name: "amount", label: "Amount", kind: "money" }, { name: "place", label: "Cash machine only", kind: "choice", options: [["other", "Another bank's machine (fee $2.50)"], ["own", "Our machine (no fee)"]] }]} />
+    </>}
     <Table heads={["Payment", "Card", "Day", "Where", "Kind", "State", ">Amount", ">Final amount"]} rows={d.auths.slice(0, 60).map((a) => [
       `#${a.id}`, `…${a.last4}`, date(a.posted ?? a.day), a.merchant, (KIND_WORD[a.kind] ?? a.kind) + (a.place === "other" ? ", other bank" : a.place === "own" ? ", our machine" : ""),
       paymentState(a), full(a.amount + a.fee), a.final !== null ? full(a.final) : "",
@@ -103,8 +108,14 @@ function Cards({ id }: { id: string }): ReactNode {
     {aRowNote(d)}
     {d.returns.length > 0 && <><h2>Returns of goods</h2><Table heads={["Return", "Payment", "Day", "Why", ">Amount", "Settled"]} rows={d.returns.map((r) => [r.id, `#${r.auth}`, date(r.day), r.why, full(r.amount), r.settled ? date(r.settled) : "Not yet"])} /></>}
     <h2>Daily match with the network</h2>
-    <p>On each close of the day, the program compares our posted card payments with the network file. A difference makes a task for the back office.</p>
-    <Table heads={["Day", ">Items", ">Our total", ">Network total", ">Differences", "Note"]} rows={d.matches.map((m) => [date(m.day), m.items, full(m.ours), full(m.net), m.diffs ? <span className="tag watch">{m.diffs}</span> : 0, m.note])} />
+    <p>On each close of the day, the program compares our posted card payments with the network file. A difference makes a task for the back office. Answer it when you have looked into it.</p>
+    <Table heads={["Day", ">Items", ">Our total", ">Network total", ">Differences", "Note", "Answer"]} rows={d.matches.map((m) => [date(m.day), m.items, full(m.ours), full(m.net), m.diffs ? <span className="tag watch">{m.diffs}</span> : 0, m.note, m.resolved ? `${date(m.resolved)}: ${m.resolution ?? ""}` : ""])} />
+    {d.matches.some((m) => m.diffs > 0 && !m.resolved) && <Act type="card.match.answer" title="Answer a difference in the daily match" fields={[
+      { name: "day", label: "Day", kind: "choice", options: d.matches.filter((m) => m.diffs > 0 && !m.resolved).map((m) => [m.day, `${date(m.day)} (${m.diffs} ${m.diffs === 1 ? "difference" : "differences"})`]) },
+      { name: "why", label: "What we found" },
+    ]} />}
+    {d.pretend && <><p className="note">In the demo you can add a made-up item to tonight's network file. Close the day, then answer the difference above.</p>
+      <Act type="card.pretend.diff" title="Make a pretend difference" fields={[]} button="Make a pretend difference" /></>}
     <details><summary>See the network file (last 60 items)</summary><Table heads={["Day", "Ref", "Kind", "Merchant", ">Amount"]} rows={d.net.map((n) => [date(n.day), n.ref, n.kind, n.merchant, full(n.amount)])} /></details>
 
     <h2>Credit cards from our partner</h2>
@@ -135,7 +146,7 @@ function aRowNote(d: CardsData): ReactNode {
 }
 
 function DisputePicker({ auths }: { auths: AuthLine[] }): ReactNode {
-  const app = useApp(), eligible = auths.filter((a) => a.status === "posted" && !a.disputed);
+  const app = useApp(), eligible = auths.filter((a) => a.status === "posted" && a.left > 0);
   const [picked, setPicked] = useState<number[]>([]), [why, setWhy] = useState(""), [say, setSay] = useState<{ cls: string; text: string } | null>(null), [busy, setBusy] = useState(false);
   if (!eligible.length || !app.me.can.includes("card.dispute.open")) return null;
   const toggle = (id: number): void => setPicked(picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id]);
@@ -156,7 +167,7 @@ function DisputePicker({ auths }: { auths: AuthLine[] }): ReactNode {
   };
   return <details className="act" open><summary>I did not buy these payments</summary>
     <p className="note">Choose one or more posted payments. This locks the card at once and opens a case.</p>
-    <div className="stack">{eligible.slice(0, 12).map((a) => <label key={a.id} className="check"><input type="checkbox" checked={picked.includes(a.id)} onChange={() => toggle(a.id)} /><span>#{a.id} {date(a.posted ?? a.day)} {a.merchant} {full(a.final ?? a.amount)}</span></label>)}</div>
+    <div className="stack">{eligible.map((a) => <label key={a.id} className="check"><input type="checkbox" checked={picked.includes(a.id)} onChange={() => toggle(a.id)} /><span>#{a.id} {date(a.posted ?? a.day)} {a.merchant} {full(a.left)}</span></label>)}</div>
     <label className="find">Why<input value={why} onChange={(e) => setWhy(e.target.value)} autoComplete="off" /></label>
     <div className="yes"><button className="go" disabled={busy} onClick={() => void send()}>{busy ? "Working…" : "Open a case and lock the card"}</button></div>
     {say && <p className={`say ${say.cls}`} role={say.cls === "fail" ? "alert" : "status"}>{say.text}</p>}
@@ -165,6 +176,7 @@ function DisputePicker({ auths }: { auths: AuthLine[] }): ReactNode {
 
 function AccountCards({ id }: { id: string }): ReactNode {
   const { me } = useApp(), { data: d, error } = useBank<CardsData>(`cards?deposit=${encodeURIComponent(id)}`);
+  if (me.bank.kind === "city") return null;
   if (!d) return <Load error={error} />;
   const opts = cardOptions(d.cards), activeOpts = cardOptions(d.cards.filter((k) => k.status === "active"));
   const cardField: Field = { name: "card", label: "Card", kind: "choice", options: opts };
@@ -204,7 +216,8 @@ function AccountCards({ id }: { id: string }): ReactNode {
 }
 
 function CustomerCredit({ id }: { id: string }): ReactNode {
-  const { data: d, error } = useBank<CardsData>(`cards?customer=${encodeURIComponent(id)}`);
+  const { me } = useApp(), { data: d, error } = useBank<CardsData>(`cards?customer=${encodeURIComponent(id)}`);
+  if (me.bank.kind === "city") return null;
   if (!d) return <Load error={error} />;
   return <section>
     <h2>Credit cards from a partner</h2>
@@ -223,13 +236,13 @@ function CardDisputes({ id }: { id: string }): ReactNode {
   const only = id && d.rows.some((r) => r.id === id) ? d.rows.filter((r) => r.id === id) : d.rows, opts = d.rows.filter((r) => r.state !== "closed").map((r) => [r.id, `${r.id} ${r.holder} ${full(r.amount)} (${DISPUTE_STATE[r.state]})`] as [string, string]);
   const sentOpts = d.rows.filter((r) => r.chargeback === "sent").map((r) => [r.id, `${r.id} ${r.holder} ${full(r.amount)}`] as [string, string]);
   return <>
-    <p className="note">The law gives us 10 business days to decide a card error (20 for a new account). If we need more time we can take 45 days (90 for a shop debit payment or a new account), but we must put the money back for now within 10 business days (12 CFR 1005.11). A lost card limits what the customer pays to $50 if they tell us within 2 business days, or $500 if later (12 CFR 1005.6).</p>
+    <p className="note">The law gives us 10 business days to decide a card error (20 for a new account). If we need more time we can take up to 45 calendar days (90 for a shop debit payment or a new account), but we must put the money back for now within 10 business days (12 CFR 1005.11). A lost card limits what the customer pays to $50 if they tell us within 2 business days, or $500 if later (12 CFR 1005.6).</p>
     {id && only.length === 1 && <button className="back" onClick={() => go("card-disputes")}>Show all cases</button>}
     <Table heads={["Case", "Customer", "Card", "Reported", "Payments", ">Amount", "State", "Decide by", "Long stop", "Chargeback"]} rows={only.map((r) => [
       r.id, <Link page="people" id={r.customer}>{r.holder}</Link>, `…${r.last4}`, date(r.day),
-      r.items.map((i) => <div key={i.auth}>#{i.auth} {i.merchant} {full(i.final ?? i.amount)}</div>),
+      r.items.map((i) => <div key={i.auth}>#{i.auth} {i.merchant} {full(i.claim)}</div>),
       full(r.amount), <>{DISPUTE_STATE[r.state] ?? r.state}{r.result ? `: ${r.result === "right" ? "customer was right" : "no error"}` : ""}{r.credited ? `, ${full(r.credited)} put back` : ""}</>,
-      <>{date(r.due)}{r.overdue ? <span className="tag watch"> late</span> : null}</>, date(r.long_due),
+      <>{date(r.due)}{r.overdue && r.state !== "provisional" ? <span className="tag watch"> late</span> : null}</>, <>{date(r.long_due)}{r.overdue && r.state === "provisional" ? <span className="tag watch"> late</span> : null}</>,
       r.chargeback === "none" ? "" : r.chargeback,
     ])} />
     {only.filter((r) => r.max_liable !== null).map((r) => <p key={r.id} className="note">Case {r.id}: under 12 CFR 1005.6 the customer can owe at most {full(r.max_liable ?? 0)} for these payments.</p>)}
@@ -261,6 +274,7 @@ export default webArea({
     "card.limits": "Change card limits", "card.top": "Change the bank-wide card limit top", "card.pretend": "Pretend a purchase", "card.final": "Post the final card amount",
     "card.present": "Post a card payment without a yes", "card.return": "Take a return of goods", "card.dispute.open": "Open a card error case", "card.dispute.credit": "Put disputed money back for now",
     "card.dispute.decide": "Decide a card error case", "card.chargeback.send": "Send a chargeback", "card.chargeback.answer": "Record the chargeback answer",
+    "card.match.answer": "Answer a daily match difference", "card.pretend.diff": "Make a pretend difference in the network file",
     "card.credit.apply": "Send a credit card application", "card.credit.answer": "Record the partner's credit card answer", "card.credit.report": "Record the partner's monthly report",
   },
   account: ({ id }) => <AccountCards id={id} />,

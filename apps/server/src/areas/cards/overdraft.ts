@@ -3,18 +3,16 @@
 import type { Cents } from "@cb/engine";
 import type { Ctx, DepositRow } from "../../ledger.ts";
 
-const NAMES = ["overdraftOk", "overdraftAllowed", "cardOverdraft", "allowOverdraft", "overdraftForCard", "checkOverdraft"];
-type Fn = (...args: unknown[]) => unknown;
-let looked = false, found: Fn | null = null;
+type OverdraftOk = (c: Ctx, deposit: string, amount: Cents, way: "card" | "atm") => Promise<boolean>;
+let looked = false, found: OverdraftOk | null = null;
 
-async function find(): Promise<Fn | null> {
+async function find(): Promise<OverdraftOk | null> {
   if (looked) return found;
   looked = true;
   for (const path of ["../products.ts", "../products/index.ts"]) {
     try {
       const mod = await import(path) as Record<string, unknown>;
-      for (const name of NAMES) if (typeof mod[name] === "function") { found = mod[name] as Fn; break; }
-      if (found) break;
+      if (typeof mod["overdraftOk"] === "function") { found = mod["overdraftOk"] as OverdraftOk; break; }
     } catch { /* the products area is not in this build */ }
   }
   return found;
@@ -24,19 +22,15 @@ async function find(): Promise<Fn | null> {
 export async function overdraftAllowed(c: Ctx, d: DepositRow, amount: Cents, kind: string): Promise<boolean> {
   const f = await find();
   if (!f) return false;
-  // A wrong shape in another area must not stop the card payment. The savepoint keeps the transaction clean.
-  for (const args of [[c, d.id, amount, kind], [c, d, amount, kind], [c, d.id, kind]] as unknown[][]) {
-    await c.q.query("savepoint overdraft_check");
-    try {
-      const out = await f(...args);
-      await c.q.query("release savepoint overdraft_check");
-      if (typeof out === "boolean") return out;
-      if (out && typeof out === "object") {
-        const x = out as { ok?: unknown; allowed?: unknown; yes?: unknown };
-        return !!(x.ok ?? x.allowed ?? x.yes ?? true);
-      }
-      return !!out;
-    } catch { await c.q.query("rollback to savepoint overdraft_check"); }
+  const way: "card" | "atm" = kind === "atm" ? "atm" : "card";
+  // A wrong answer or error in another area must not stop the card payment, and must not say yes.
+  await c.q.query("savepoint overdraft_check");
+  try {
+    const out = await f(c, d.id, amount, way);
+    await c.q.query("release savepoint overdraft_check");
+    return out === true;
+  } catch {
+    await c.q.query("rollback to savepoint overdraft_check");
+    return false;
   }
-  return false;
 }

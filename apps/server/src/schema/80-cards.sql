@@ -42,7 +42,7 @@ create table card_net_txn (
   amount bigint not null, merchant text not null
 );
 create index on card_net_txn (day);
-create table card_match (day date primary key, items int not null, ours bigint not null, net bigint not null, diffs int not null, note text not null);
+create table card_match (day date primary key, items int not null, ours bigint not null, net bigint not null, diffs int not null, note text not null, resolved date, resolution text);
 
 -- A card error case. Clocks follow 12 CFR 1005.11.
 create sequence card_dispute_no;
@@ -53,9 +53,10 @@ create table card_dispute (
   result text check (result in ('right','wrong')), due date not null, long_due date not null,
   credited bigint not null default 0, withheld bigint not null default 0, entry bigint references entry, closed date,
   chargeback text not null default 'none' check (chargeback in ('none','sent','won','lost')),
-  written_off bigint not null default 0, cb_entry bigint references entry, letters_case text, max_liable bigint
+  written_off bigint not null default 0, cb_entry bigint references entry, letters_case text, max_liable bigint,
+  opened_by text references staff
 );
-create table card_dispute_item (dispute text not null references card_dispute, auth bigint not null references card_auth, primary key (dispute, auth));
+create table card_dispute_item (dispute text not null references card_dispute, auth bigint not null references card_auth, amount bigint not null check (amount > 0), primary key (dispute, auth));
 
 -- Credit cards come from a partner. We keep only the application, state, monthly balance and our share. Not on our books.
 create sequence card_credit_no;

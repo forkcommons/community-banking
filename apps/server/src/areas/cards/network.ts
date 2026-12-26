@@ -33,6 +33,13 @@ interface CardRow { id: string; last4: string; deposit: string; status: string; 
 interface AuthRow { id: number; card: string; deposit: string; kind: CardKind; merchant: string; amount: Cents; final: Cents | null; status: string; fee: Cents }
 const LABEL: Record<CardKind, string> = { shop: "shopping", online: "online", atm: "cash machine" };
 
+/** What is left of a posted payment: what it took with its fee, minus returns and cases that took or hold it. The caller locks the card_auth row. */
+export async function leftOnAuth(c: Ctx, a: { id: number; final: Cents | null; fee: Cents }): Promise<Cents> {
+  const ret = (await one<{ n: Cents }>(c.q, "select coalesce(sum(amount), 0)::bigint n from card_return where auth = $1", [a.id]))!.n;
+  const used = (await one<{ n: Cents }>(c.q, "select coalesce(sum(i.amount), 0)::bigint n from card_dispute_item i join card_dispute d on d.id = i.dispute where i.auth = $1 and (d.state in ('open','provisional') or d.result = 'right')", [a.id]))!.n;
+  return Math.max(0, (a.final ?? 0) + a.fee - ret - used);
+}
+
 async function decline(c: Ctx, card: CardRow, r: AuthRequest, reason: string): Promise<AuthAnswer> {
   await c.q.query("insert into card_auth (card, deposit, day, kind, place, merchant, amount, status, reason) values ($1,$2,$3,$4,$5,$6,$7,'declined',$8)", [card.id, card.deposit, c.day, r.kind, r.kind === "atm" ? r.place ?? "other" : null, r.merchant, r.amount, reason]);
   return { yes: false, reason, auth: null };
@@ -110,8 +117,9 @@ async function returnGoods(c: Ctx, auth: number, amount: Cents, why: string): Pr
   const a = await one<AuthRow>(c.q, "select * from card_auth where id = $1 for update", [auth]);
   if (!a) throw new RuleError(`There is no card payment ${auth}.`);
   if (a.status !== "posted" || a.final === null) throw new RuleError("That payment is not finished yet.");
-  const before = (await one<{ n: Cents }>(c.q, "select coalesce(sum(amount), 0)::bigint n from card_return where auth = $1", [auth]))!.n;
-  if (before + amount > a.final) throw new RuleError(`A return cannot be more than the payment (${usd(a.final)}).`);
+  if (a.kind === "atm") throw new RuleError("A cash machine withdrawal is not a return of goods. Open a case if the customer says the payment is wrong.");
+  const left = await leftOnAuth(c, a);
+  if (amount > left) throw new RuleError(`A return cannot be more than the payment still open (${usd(left)}).`);
   const d = await getDeposit(c, a.deposit);
   const entry = await post(c, { kind: "card-return", memo: `Return at ${a.merchant}: ${why}`, customer: d.customer }, [[d.id, -amount], [GL.cardsToSettle, amount]]);
   const row = await one<{ id: number }>(c.q, "insert into card_return (card, deposit, auth, day, amount, why, entry, settle_on) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id", [a.card, a.deposit, auth, c.day, amount, why, entry, addBusinessDays(c.day, 1)]);

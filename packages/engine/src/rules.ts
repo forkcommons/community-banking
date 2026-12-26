@@ -9,7 +9,7 @@ export type Kind = "bank" | "cu" | "npo" | "city";
 export const KINDS: readonly Kind[] = ["bank", "cu", "npo", "city"];
 export const KIND_NAME: Record<Kind, string> = { bank: "Community bank", cu: "Credit union", npo: "Nonprofit-owned bank", city: "City bank (extra)" };
 
-export interface Rule { id: string; kinds: Kind[]; name: string; plain: string; unit: "percent" | "cents" | "days" | "years" | "count" | "yes"; value: string; from: Day; to: Day | null; cite: string; url: string }
+export interface Rule { id: string; kinds: Kind[]; name: string; plain: string; unit: "percent" | "cents" | "days" | "calendar-days" | "months" | "years" | "count" | "number" | "yes"; value: string; from: Day; to: Day | null; cite: string; url: string }
 const cfr = (s: string): string => `https://www.ecfr.gov/current/title-12/section-${s}`;
 const START = "2026-01-01", BANKS: Kind[] = ["bank", "npo", "city"], ALL: Kind[] = [...KINDS];
 /** Cards are at the three kinds that serve people: not the city bank. */
@@ -37,13 +37,13 @@ export const RULES: readonly Rule[] = [
   r("card-lost-50", CARD, "Small loss limit for a card", "If the customer tells us within 2 business days after learning of a lost or stolen card, the customer pays no more than this or the amount taken, whichever is less.", "cents", "5000", "12 CFR 1005.6(b)(1)", cfr("1005.6")),
   r("card-lost-500", CARD, "Larger loss limit for a card", "If the customer tells us later, the customer pays no more than this or the amounts in the rule.", "cents", "50000", "12 CFR 1005.6(b)(2)", cfr("1005.6")),
   r("card-lost-days", CARD, "Days to tell us of a lost card", "Tell us within this many business days after learning of the loss to get the smaller loss limit.", "days", "2", "12 CFR 1005.6(b)(1)", cfr("1005.6")),
-  r("card-statement-days", CARD, "Days to report a card error on a statement", "A customer must report an unauthorized card payment within this many days after we send the statement, or the customer can lose more.", "days", "60", "12 CFR 1005.6(b)(3)", cfr("1005.6")),
+  r("card-statement-days", CARD, "Days to report a card error on a statement", "A customer must report an unauthorized card payment within this many days after we send the statement, or the customer can lose more.", "calendar-days", "60", "12 CFR 1005.6(b)(3)", cfr("1005.6")),
   r("card-error-days", CARD, "Days to decide a card error", "We must decide a card error within this many business days after the customer tells us.", "days", "10", "12 CFR 1005.11(c)(1)", cfr("1005.11")),
   r("card-error-report-days", CARD, "Days to tell the customer the result", "We must tell the customer the result within this many business days after we finish.", "days", "3", "12 CFR 1005.11(c)(1)", cfr("1005.11")),
   r("card-error-fix-days", CARD, "Days to fix a card error", "We must fix the error within this many business days after we decide that it happened.", "days", "1", "12 CFR 1005.11(c)(1)", cfr("1005.11")),
-  r("card-error-long-days", CARD, "Days with money back for now", "If we cannot decide in 10 business days, we may take this many days in all, but we must put the money back for now within 10 business days.", "days", "45", "12 CFR 1005.11(c)(2)", cfr("1005.11")),
+  r("card-error-long-days", CARD, "Days with money back for now", "If we cannot decide in 10 business days, we may take this many calendar days in all, but we must put the money back for now within 10 business days.", "calendar-days", "45", "12 CFR 1005.11(c)(2)", cfr("1005.11")),
   r("card-error-new-days", CARD, "Days to decide for a new account", "For an account opened in the last 30 days, the 10 business days become this many.", "days", "20", "12 CFR 1005.11(c)(3)(i)", cfr("1005.11")),
-  r("card-error-pos-days", CARD, "Days for a card payment at a shop", "For a debit card payment at a shop, a new account, or a payment from another country, the 45 days become this many.", "days", "90", "12 CFR 1005.11(c)(3)(ii)", cfr("1005.11")),
+  r("card-error-pos-days", CARD, "Days for a card payment at a shop", "For a debit card payment at a shop, a new account, or a payment from another country, the 45 days become this many calendar days.", "calendar-days", "90", "12 CFR 1005.11(c)(3)(ii)", cfr("1005.11")),
   r("card-error-credit-days", CARD, "Days to put money back for now", "We must put the disputed money back in the account for now within this many business days after the customer tells us.", "days", "10", "12 CFR 1005.11(c)(2)(i)", cfr("1005.11")),
   r("card-error-notice-days", CARD, "Days to tell the customer of the money back", "We must tell the customer the amount and day of the money back within this many business days after we put it back.", "days", "2", "12 CFR 1005.11(c)(2)(ii)", cfr("1005.11")),
   r("card-error-withhold", CARD, "Most we may hold back from the money back", "When we put money back for now, we may hold back no more than this if we believe the card was used by someone else and the rules are met.", "cents", "5000", "12 CFR 1005.11(c)(2)(i)", cfr("1005.11")),
