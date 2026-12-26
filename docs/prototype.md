@@ -27,7 +27,7 @@ pnpm start                                       # http://127.0.0.1:4170/
 
 ## The copy that runs now
 
-It runs on the test computer `the test computer`, as the user service `community-banking`, from the folder `~/community-banking/app`. Only computers on our private network can open it. On the main PC, run `scripts/open-prototype.ps1`. It opens http://localhost:4170/ in Chrome. An extension in that Chrome blocks http://the test computer:4170/. The key is in `~/community-banking/key`. Node, pnpm and uv are in `~/community-banking/tools`.
+It runs on the test computer `the test computer`, as the user service `community-banking`, from the folder `~/community-banking/app`. Only computers on our private network can open it. On the main PC, run `scripts/open-prototype.ps1`. It opens http://localhost:4170/ in Chrome. Something in that Chrome, most likely an extension, blocks http://the test computer:4170/. The key is in `~/community-banking/key`. Node, pnpm and uv are in `~/community-banking/tools`.
 
 To make the practice data fresh: stop the service, run `node src/seed.ts --replace 90` in `apps/server` with the key set, then start the service.
 
