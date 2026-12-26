@@ -7,9 +7,22 @@ import { aprOf, change, isMember, nextNo, no, payLoan } from "../work.ts";
 import { cashOf, getDeposit, post } from "../ledger.ts";
 import { activeLoan, firstDueFor, getLoan, moveLoan, mustPass, send, testLoan, testPart, undoEvent } from "../loans.ts";
 import type { BoughtRow } from "../loans.ts";
+import type { Ctx } from "../ledger.ts";
 import { loadRules, many, one } from "../db.ts";
 import { area } from "../registry.ts";
+import { boardSaidYes, limitOf, needsBoard, noteChange, otherOwner } from "../limits.ts";
+import { usd } from "../work.ts";
 
+/** A large loan needs a committee of managers, and a very large one or an insider's loan needs the board. */
+async function mayApprove(c: Ctx, l: { id: string; customer: string; own_part: Cents; asked_by: string | null }): Promise<void> {
+  const top = await limitOf(c, "loan");
+  if (l.own_part > top) {
+    const votes = (await one<{ n: number }>(c.q, "select count(*) n from loan_vote v join staff s on s.id = v.\"by\" where v.loan = $1 and s.active and s.role = 'manager' and s.id <> $2 and s.id is distinct from $3", [l.id, c.staff, l.asked_by]))!.n;
+    if (votes < 2) throw new RuleError(`This is above your limit of ${usd(top)}. A loan committee must say yes first: two other managers. ${votes} did so far.`);
+  }
+  const why = await needsBoard(c, l);
+  if (why && !(await boardSaidYes(c, l.id))) throw new RuleError(`${why} The board did not say yes yet.`);
+}
 export default area({ id: "lending", commands: {
   "loan.ask": def({
     title: "Loan application", who: LENDERS,
@@ -39,6 +52,7 @@ export default area({ id: "lending", commands: {
       if (!x.yes) { if (!x.why) throw new RuleError("Write down why. The borrower has a right to know."); await c.q.query("update loan set status = 'declined' where id = $1", [l.id]); return { loan: l.id, status: "declined" }; }
       const checks = await testLoan(c, { customer: l.customer, ownPart: l.own_part, rate: l.terms.rate, id: l.id });
       mustPass(checks);
+      await mayApprove(c, l);
       await c.q.query("update loan set status = 'approved', checks = $2 where id = $1", [l.id, JSON.stringify(checks)]);
       for (const p of await many<{ lender: string; amount: Cents }>(c.q, "select lender, amount from loan_part where loan = $1", [l.id])) await send(c, p.lender, { type: "offer", loan: l.id, borrower: l.borrower, purpose: l.purpose, rate: l.terms.rate, matures: maturity(l.terms), whole: l.terms.principal, amount: p.amount });
       return { loan: l.id, status: "approved" };
@@ -74,6 +88,7 @@ export default area({ id: "lending", commands: {
   }),
   "loan.pay": def({
     title: "Loan payment", who: TELLERS, input: z.strictObject({ loan: id, amount: money, from, principalOnly: z.boolean().default(false) }),
+    second: async (c, x) => otherOwner(c, x.from, (await one<{ customer: string }>(c.q, "select customer from loan where id = $1", [x.loan]))?.customer, x.amount),
     run: async (c, x) => ({ loan: x.loan, entry: await payLoan(c, x.loan, x.amount, x.from, x.principalOnly) }),
   }),
   "loan.undo": def({
@@ -86,10 +101,11 @@ export default area({ id: "lending", commands: {
       if ((await getLoan(c, x.loan)).weights.length > 1) throw new RuleError("Partner lenders own parts of this loan at the old rate. Its rate cannot change here.");
       const rules = await loadRules(c.q, c.bank.cfg.kind), top = ruleOn(rules, "top-rate", c.bank.cfg.kind, c.day);
       if (top && Number(x.rate) > Number(top.value)) throw new RuleError(`The law does not allow this. The highest rate is ${top.value}%.`);
+      await noteChange(c, "loan rate", x.loan, "rate", (await getLoan(c, x.loan)).state?.rate, x.rate);
       return change(c, x.loan, { type: "rate", day: c.day, rate: x.rate }, `New rate ${x.rate}%`);
     },
   }),
-  "loan.waive": def({ title: "Take off a late fee", who: LENDERS, input: z.strictObject({ loan: id, amount: money }), run: (c, x) => change(c, x.loan, { type: "waive", day: c.day, amount: x.amount }, "Late fee taken off") }),
+  "loan.waive": def({ title: "Take off a late fee", who: LENDERS, input: z.strictObject({ loan: id, amount: money }), second: async (c, x) => { const top = await limitOf(c, "waive"); return x.amount > top ? `Taking off more than ${usd(top)} needs a second person.` : null; }, run: (c, x) => change(c, x.loan, { type: "waive", day: c.day, amount: x.amount }, "Late fee taken off") }),
   "loan.resume": def({ title: "Count interest again", who: LENDERS, input: z.strictObject({ loan: id }), second: () => "This needs a second person.", run: (c, x) => change(c, x.loan, { type: "resume", day: c.day }, "Interest counts as income again") }),
   "loan.lose": def({ title: "Write off a loan", who: LENDERS, input: z.strictObject({ loan: id, why: text }), second: () => "A write-off needs a second person.", run: (c, x) => change(c, x.loan, { type: "lose", day: c.day }, "Loan written off") }),
   "loan.autopay": def({

@@ -10,6 +10,7 @@ import type { Ctx } from "../ledger.ts";
 import { area, guard } from "../registry.ts";
 import type { PracticeKit } from "../registry.ts";
 import { sha256 } from "../secrets.ts";
+import { limitOf } from "../limits.ts";
 import { addDocument, finishTask } from "../shared.ts";
 import { makeTransfer, rule, runDay } from "./transfers/common.ts";
 import { dueDate, early, night, sendOut } from "./transfers/night.ts";
@@ -22,7 +23,7 @@ const nine = z.string().refine(routingOk, "That is not a good routing number."),
 const amount = money.max(ACH_MAX, "One transfer can hold at most $99,999,999.99."), ref = z.number().int().positive();
 const far = { name: text, routing: nine, account: number, type };
 const pay = (t: "checking" | "savings"): number => (t === "checking" ? 22 : 32), take = (t: "checking" | "savings"): number => (t === "checking" ? 27 : 37);
-const tooBig = (c: Ctx, x: Cents): string | null => (x > c.bank.cfg.tellerLimit ? `A transfer above ${usd(c.bank.cfg.tellerLimit)} needs a second person.` : null);
+const tooBig = async (c: Ctx, x: Cents): Promise<string | null> => { const top = await limitOf(c, "transfer"); return x > top ? `A transfer above ${usd(top)} needs a second person.` : null; };
 
 interface Repeat { id: number; deposit: string; name: string; every: Every; first_day: Day; end_day: Day | null; done: number; status: string }
 /** Stops one date, or all payments. The person must say it at least three business days before (12 CFR 1005.10(c)). */
