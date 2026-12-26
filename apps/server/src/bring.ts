@@ -1,8 +1,9 @@
 // Command line load of an old system's CSV files into a new, empty database.
 // Usage: node src/bring.ts <targetId> <folder> [--replace] [--day YYYY-MM-DD] [--map-from <bankId>] [--map <file.json>] [--compare <daily.csv>] [--report-to <bankId>]
+// --replace works only on a database that this loader made itself (marked in moving_run).
 import { readFile } from "node:fs/promises";
 import { routing } from "@cb/engine";
-import { openBank, many } from "./db.ts";
+import { databaseExists, madeByLoader, openBank, many } from "./db.ts";
 import type { Bank } from "./db.ts";
 import { newBank } from "./setup.ts";
 import { compareOld, FILES, loadOld, mapKey, readMapJson } from "./areas/returns/moving.ts";
@@ -23,7 +24,13 @@ for (let i = 0; i < args.length; i++) {
 }
 const [target, folder] = pos;
 if (!target || !folder || !/^[a-z0-9_]+$/.test(target)) { console.error("Usage: node src/bring.ts <targetId> <folder> [--replace] [--day YYYY-MM-DD] [--map-from <bankId>] [--map <file.json>] [--compare <daily.csv>] [--report-to <bankId>]"); process.exit(2); }
-const day = flags.get("day") ?? "2026-10-01", by = flags.get("by") ?? "system";
+const exists = await databaseExists(target), replace = flags.has("replace");
+if (!exists && ["bank", "cu", "npo", "city"].includes(target)) { console.error(`“${target}” is the name of a live institution. Choose a new empty database name.`); process.exit(2); }
+if (exists) {
+  if (!(await madeByLoader(target))) { console.error(`Database “${target}” already exists and was not made by this loader. Choose a new empty database name.`); process.exit(2); }
+  if (!replace) { console.error(`Database “${target}” was made by this loader. Choose a new name, or add --replace to load it again.`); process.exit(2); }
+}
+const day = flags.get("day") ?? "2026-10-01", by = flags.get("by") ?? `command line (${target})`;
 
 async function readMap(): Promise<ColMap | undefined> {
   const from = flags.get("map-from"), file = flags.get("map");
@@ -38,7 +45,7 @@ async function readMap(): Promise<ColMap | undefined> {
 }
 async function writeReport(bankId: string, what: "load" | "compare", day: string, ok: boolean, report: object): Promise<void> {
   const b = await openBank(bankId);
-  try { await b.pool.query("insert into moving_run (day, what, ok, made_by, report) values ($1,$2,$3,$4,$5)", [day, what, ok, `command line (${target})`, JSON.stringify(report)]); } finally { await b.pool.end(); }
+  try { await b.pool.query("insert into moving_run (day, what, ok, made_by, report) values ($1,$2,$3,$4,$5)", [day, what, ok, `report from command line (${target})`, JSON.stringify(report)]); } finally { await b.pool.end(); }
 }
 function sayLoad(r: LoadReport): void {
   console.log(`Load into ${target}, move day ${r.day}: ${r.ok ? "OK" : "NOT OK"}`);
@@ -54,7 +61,8 @@ function sayCompare(r: CompareReport): void {
   if (r.proof.length) console.log(`  Books: ${r.proof.join(" ")}`);
 }
 
-const bank: Bank = await newBank(target, { id: target, kind: "bank", name: "Old System Bank (made-up)", what: "A made-up bank loaded from an old system's files.", people: { one: "Customer", many: "customers" }, tellerLimit: 500_000, reservePercent: "1.25", demo: false, routing: routing("99000077"), partners: [] }, day, PRODUCTS, { capital: 1_000_000_000, kept: 0 }, flags.has("replace"));
+const bank: Bank = await newBank(target, { id: target, kind: "bank", name: "Old System Bank (made-up)", what: "A made-up bank loaded from an old system's files.", people: { one: "Customer", many: "customers" }, tellerLimit: 500_000, reservePercent: "1.25", demo: false, routing: routing("99000077"), partners: [] }, day, PRODUCTS, { capital: 1_000_000_000, kept: 0 }, replace);
+await bank.pool.query("insert into moving_run (day, what, ok, made_by, report) values ($1,'load',false,$2,$3)", [day, 'command line (created this database)', JSON.stringify({ day, ok: false, files: [], totals: {}, failures: [], proof: [] })]);
 const files: Record<string, string> = {};
 for (const f of FILES) {
   try { files[f.file] = await readFile(`${folder}/${f.file}.csv`, "utf8"); } catch { if (f.required) console.error(`The required file ${folder}/${f.file}.csv is missing or cannot be read.`); }

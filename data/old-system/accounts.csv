@@ -1,6 +1,6 @@
-account_id,customer_id,product,opened
-A-90001,C-90001,checking,2020-03-04
-A-90002,C-90002,savings,2021-05-06
-A-90002,C-90002,savings,2021-05-06
-A-90003,C-90999,checking,2022-01-02
-A-90004,C-90004,savings,2023-07-08
+account_id,customer_id,product,opened,matures,rate
+A-90001,C-90001,checking,2020-03-04,,
+A-90002,C-90002,savings,2021-05-06,,
+A-90002,C-90002,savings,2021-05-06,,
+A-90003,C-90999,checking,2022-01-02,,
+A-90004,C-90004,savings,2023-07-08,,

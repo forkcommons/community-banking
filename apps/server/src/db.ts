@@ -60,6 +60,17 @@ export async function createDatabase(id: string, replace = false): Promise<pg.Po
   for (const f of (await readdir(folder)).filter((x) => x.endsWith(".sql")).sort()) await pool.query(await readFile(new URL(f, folder), "utf8"));
   return pool;
 }
+/** True when a database with this id is already there. */
+export async function databaseExists(id: string): Promise<boolean> {
+  const admin = new pg.Client({ connectionString: process.env["CB_ADMIN_URL"] ?? "postgresql:///postgres?host=/var/run/postgresql" });
+  await admin.connect();
+  try { return !!(await admin.query("select 1 from pg_database where datname = $1", [PREFIX + id])).rowCount; } finally { await admin.end(); }
+}
+/** True when the database was made by the command line loader, so it is safe to replace. */
+export async function madeByLoader(id: string): Promise<boolean> {
+  const pool = openPool(id);
+  try { return !!(await pool.query("select 1 from moving_run where made_by = 'command line (created this database)' limit 1")).rowCount; } catch { return false; } finally { await pool.end(); }
+}
 export async function loadRules(q: Q, kind: Kind): Promise<Rule[]> {
   const { rows } = await q.query("select id, from_day, to_day, value, name, plain, unit, cite, url from rule");
   return rows.map((r) => ({ id: r.id, kinds: [kind], name: r.name, plain: r.plain, unit: r.unit, value: r.value, from: r.from_day, to: r.to_day, cite: r.cite, url: r.url }));
