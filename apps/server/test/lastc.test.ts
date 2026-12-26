@@ -51,14 +51,21 @@ function callsOf(src: string, name: RegExp): { at: number; text: string; args: s
   return out;
 }
 
-/** The parts of a string or template literal: the code inside `${...}` and the plain text. */
+/** The parts of a string or template literal: the code inside `${...}` (braces may nest) and the plain text. */
 function parts(lit: string): { code: string[]; text: string } {
+  if (!lit.startsWith("`")) return { code: [], text: lit.slice(1, -1) };
   const code: string[] = [];
-  if (lit.startsWith("`")) {
-    const text = lit.replace(/\$\{([^}]*)\}/g, (_, c: string) => { code.push(c.trim()); return " "; });
-    return { code, text };
+  let text = "";
+  for (let i = 1; i < lit.length - 1; i++) {
+    if (lit[i] === "$" && lit[i + 1] === "{") {
+      let depth = 1, j = i + 2;
+      for (; j < lit.length - 1 && depth > 0; j++) { if (lit[j] === "{") depth++; else if (lit[j] === "}") depth--; }
+      code.push(lit.slice(i + 2, j - 1).trim());
+      text += " ";
+      i = j - 1;
+    } else text += lit[i];
   }
-  return { code, text: lit.slice(1, -1) };
+  return { code, text };
 }
 const numbersOf = (s: string): string[] => (s.match(/\d+(?:[.,]\d+)*/g) ?? []).sort();
 
@@ -73,7 +80,7 @@ test("every customer letter is written with the customer's language", () => {
     const src = readFileSync(f, "utf8");
     for (const c of callsOf(src, /write|writeBy/)) {
       if (!/^write(By)?\(c,/.test(c.text)) continue;
-      const ok = /,\s*lang\)$/.test(c.text.replace(/\s+/g, " ")) || /, lang\)$/.test(c.text);
+      const ok = /,\s*(lang|es \? "es" : "en")\)$/.test(c.text.replace(/\s+/g, " "));
       inventory.push(`${r} ${c.text.slice(0, 40).replace(/\s+/g, " ")}`);
       if (!ok && !EXEMPT_ENGLISH.has(r)) bad.push(`${r}: ${c.text.slice(0, 60).replace(/\s+/g, " ")}`);
     }
@@ -107,7 +114,8 @@ test("every online banking word is in both English and Spanish, and none is empt
   const missing: string[] = [];
   for (const [key, pair] of Object.entries(ONLINE_WORDS)) {
     if (!pair.en || !pair.es) missing.push(key);
-    if (pair.en === pair.es && key !== "spanish" && key !== "english" && !/^[\d$.,%\s/-]*$/.test(pair.en)) missing.push(`${key} (same in both)`);
+    const letters = pair.en.replace(/\{[^}]*\}/g, "").replace(/[^A-Za-z]/g, "");
+    if (pair.en === pair.es && key !== "spanish" && key !== "english" && letters !== "") missing.push(`${key} (same in both)`);
   }
   assert.ok(Object.keys(ONLINE_WORDS).length > 60, "the word file is too short");
   assert.deepEqual(missing, []);
