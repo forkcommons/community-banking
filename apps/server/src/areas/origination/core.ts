@@ -13,6 +13,7 @@ import { aprOf, change, usd } from "../../work.ts";
 import { BREACH, BUREAU, factorsFor, floodZone, isHome, militaryOf, needed, PAPERS, POLICY, REASONS, scoreOf, specificDays } from "./math.ts";
 import type { Breach } from "./math.ts";
 import { costPapers, estimate, noLetter } from "./papers.ts";
+import { otherHouseDebt } from "./hmda.ts";
 
 export const AREA = "origination";
 export interface Refund { day: Day; from: Day; rate: string; amount: Cents }
@@ -183,7 +184,7 @@ export async function beforeYes(c: Ctx, l: LoanRow): Promise<void> {
     const sent = await one(c.q, "select 1 from letter where about = $1 and kind = 'counteroffer' and sent is not null limit 1", [l.id]);
     if (!sent) throw new RuleError("Give the counteroffer letter first. The yes is for the other terms.");
   }
-  await c.q.query("update app_file set outcome = 'yes', decided = $2 where loan = $1", [l.id, c.day]);
+  await c.q.query("update app_file set outcome = 'yes', decided = $2, cltv_debt = $3 where loan = $1", [l.id, c.day, await otherHouseDebt(c.q, l.id)]);
   for (const about of [l.id, `file-${l.id}`, `counter-${l.id}`, `wait-${l.id}`, `send-${l.id}`, `til-${l.id}`]) await finishTask(c, AREA, about);
   await costPapers(c, l, f, b);
 }
@@ -199,7 +200,8 @@ export async function atNo(c: Ctx, l: LoanRow, why: string | undefined, chosen: 
   if (unknown !== undefined) throw new RuleError(`${unknown} is not one of the reasons on the form.`);
   if (codes.includes("other") && !why) throw new RuleError("Say what the other reason is.");
   await c.q.query("insert into app_file (loan, asked) values ($1, $2) on conflict do nothing", [l.id, l.asked]);
-  await c.q.query("update app_file set outcome = 'no', decided = $2, reasons = $3 where loan = $1", [l.id, c.day, JSON.stringify(codes)]);
+  // A file that waited for papers and got none is "closed for incompleteness", not a denial (comment 4(a)(8)(i)).
+  await c.q.query("update app_file set closed_incomplete = coalesce(outcome = 'incomplete', false) and $4, outcome = 'no', decided = $2, reasons = $3, cltv_debt = $5 where loan = $1", [l.id, c.day, JSON.stringify(codes), codes.length === 1 && codes[0] === "incomplete", await otherHouseDebt(c.q, l.id)]);
   const text = codes.map((x) => (x === "other" ? `Other: ${why}` : REASONS[x]!)), f = (await fileOf(c.q, l.id))!;
   const body = noLetter(c, l, b, f, text);
   await addLetter(c, { customer: l.customer, about: l.id, kind: "no-letter", title: "Our answer to your loan application", body });
@@ -221,7 +223,7 @@ export async function releaseDeposits(c: Ctx, loanId: string): Promise<void> {
 /** A person withdrew the application: keep who said it and whether it was signed. */
 export async function atWithdraw(c: Ctx, l: LoanRow, why: string | undefined, signed: boolean): Promise<void> {
   await c.q.query("insert into app_file (loan, asked) values ($1, $2) on conflict do nothing", [l.id, l.asked]);
-  await c.q.query("update app_file set cancel_by = 'customer', cancel_signed = $2, cancel_note = $3 where loan = $1", [l.id, signed, why ?? null]);
+  await c.q.query("update app_file set cancel_by = 'customer', cancel_signed = $2, cancel_note = $3, canceled = $4, cltv_debt = coalesce(cltv_debt, $5) where loan = $1", [l.id, signed, why ?? null, c.day, await otherHouseDebt(c.q, l.id)]);
   for (const about of [l.id, `file-${l.id}`, `counter-${l.id}`, `wait-${l.id}`, `le-${l.id}`, `cd-${l.id}`, `send-${l.id}`]) await finishTask(c, AREA, about);
   await releaseDeposits(c, l.id);
 }

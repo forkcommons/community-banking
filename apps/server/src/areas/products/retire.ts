@@ -30,8 +30,8 @@ async function checkLimit(c: Ctx, customer: string, birth: Day, taxYear: number,
   const limit = await limitFor(c.q, c.bank.cfg.kind, birth, taxYear), had = await putBefore(c.q, customer, taxYear);
   if (had + amount > limit) throw new RuleError(`The limit for ${taxYear} is ${usd(limit)} for all retirement accounts together. ${usd(had)} is in already.`);
 }
-const record = async (c: Ctx, deposit: string, way: "in" | "out", taxYear: number, amount: Cents, entry: number, code: string | null = null, withheld: Cents = 0): Promise<void> =>
-  void (await c.q.query("insert into ira_move (deposit, day, way, tax_year, amount, code, withheld, entry) values ($1,$2,$3,$4,$5,$6,$7,$8)", [deposit, c.day, way, taxYear, amount, code, withheld, entry]));
+const record = async (c: Ctx, deposit: string, way: "in" | "out", taxYear: number, amount: Cents, entry: number, code: string | null = null, withheld: Cents = 0, payee: string | null = null): Promise<void> =>
+  void (await c.q.query("insert into ira_move (deposit, day, way, tax_year, amount, code, withheld, entry, payee) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)", [deposit, c.day, way, taxYear, amount, code, withheld, entry, payee]));
 
 /** What must still be paid out, from this year and from any year that is still open, and by which day. */
 const dueFor = (x: IraRow, year: number): { must: Cents; due: Day } | null => {
@@ -82,13 +82,13 @@ export function payoutCode(x: { kind: string; born: Day; opened: Day }, reason: 
   return reason === "death" ? "4" : reason === "disability" ? "3" : old ? "7" : reason === "exception" ? "2" : "1";
 }
 /** Takes money out, holds back tax, and writes down the reason code. */
-async function payout(c: Ctx, x: IraRow, amount: Cents, code: string, to: string, pct: number, memo: string): Promise<{ entry: number; tax: Cents; paid: Cents }> {
+async function payout(c: Ctx, x: IraRow, amount: Cents, code: string, to: string, pct: number, memo: string, payee: string | null = null): Promise<{ entry: number; tax: Cents; paid: Cents }> {
   const d: DepositRow = await getDeposit(c, x.deposit);
   mustHave(d, amount);
   const tax = toCents(dec(amount).times(pct).div(100)), net = amount - tax;
-  if (to !== "cash") await payoutTarget(c, d.customer, to);
+  if (to !== "cash") await payoutTarget(c, payee ?? d.customer, to);
   const entry = await post(c, { kind: "ira-out", memo, customer: d.customer }, [[d.id, amount], [GL.taxHeld, -tax], [to === "cash" ? await cashOf(c) : to, -net]]);
-  await record(c, d.id, "out", yearOf(c.day), amount, entry, code, tax);
+  await record(c, d.id, "out", yearOf(c.day), amount, entry, code, tax, payee);
   if (tax > 0) await noteTaxDue(c);
   await applyDue(c, x, amount);
   const f = await forced(c.q, x, yearOf(c.day));
@@ -133,12 +133,18 @@ export const commands = {
     },
   }),
   "ira.take": def({
-    title: "Take money out of a retirement account", who: TELLERS, input: z.strictObject({ deposit: id, amount: money, reason: z.enum(["normal", "early", "exception", "disability", "death"]), to: from.default("cash"), withhold: pct.optional() }),
+    title: "Take money out of a retirement account", who: TELLERS, input: z.strictObject({ deposit: id, amount: money, reason: z.enum(["normal", "early", "exception", "disability", "death"]), to: from.default("cash"), withhold: pct.optional(), beneficiary: id.optional() }),
     second: (c, x) => (x.to === "cash" && x.amount > c.bank.cfg.tellerLimit ? `More than ${usd(c.bank.cfg.tellerLimit)} in cash needs a second person.` : null),
     run: async (c, x) => {
       await refuseIraMove(c, x.to);
       const r = await iraOf(c, x.deposit), code = payoutCode({ kind: r.kind, born: born(r.born), opened: r.opened }, x.reason, c.day);
-      return payout(c, r, x.amount, code, x.to, x.withhold ?? r.withhold, `Retirement payout, code ${code}`);
+      // After a death the money and Form 1099-R are the beneficiary's, under their own name and number.
+      if (x.reason === "death") {
+        if (!x.beneficiary) throw new RuleError("Say who gets the money: the customer number of the beneficiary.");
+        if (x.beneficiary === r.customer) throw new RuleError("The beneficiary is another customer than the owner who died.");
+        if (!(await one(c.q, "select 1 from customer where id = $1 and tax_secret is not null", [x.beneficiary]))) throw new RuleError("We need the beneficiary as a customer with a tax number.");
+      } else if (x.beneficiary) throw new RuleError("A beneficiary is named only after the owner died.");
+      return payout(c, r, x.amount, code, x.to, x.withhold ?? r.withhold, `Retirement payout, code ${code}`, x.beneficiary ?? null);
     },
   }),
   "ira.setup": def({

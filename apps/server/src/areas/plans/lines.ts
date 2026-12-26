@@ -1,4 +1,5 @@
 // Credit lines: borrow, pay back, borrow again, with a bill each month.
+import { langOf, write } from "../letters/core.ts";
 import { add, addDays, addMonths, advanceLine, applyLine, dayOfMonth, GL, lineDaysLate, lineFree, lineInterest, linePayoff, linePosting, movedRate, openLine, replayLine, RuleError, ruleOn, usd as money } from "@cb/engine";
 import type { Cents, Day, LineEvent, LineState, LineTerms, Posting } from "@cb/engine";
 import { z } from "zod";
@@ -119,14 +120,23 @@ export async function statementOf(q: Q, l: LineRow, month: string): Promise<Stat
 async function statementLetter(c: Ctx, l: LineRow, month: string): Promise<void> {
   const x = await statementOf(c.q, l, month);
   if (x.balance === 0 && !x.items.length) return;
-  await addLetter(c, { customer: l.customer, kind: "statement", about: l.id, title: `Statement of credit line ${l.id} for ${month}`, body: [
+  const lang = await langOf(c.q, l.customer), es = lang === "es";
+  const WHAT_ES: Record<string, string> = { "Money taken": "Dinero tomado", Payment: "Pago", "Fee taken off": "Cargo quitado" };
+  await write(c, { customer: l.customer, kind: "statement", about: l.id, title: es ? `Estado de la línea de crédito ${l.id} de ${month}` : `Statement of credit line ${l.id} for ${month}`, body: es ? [
+    `Del ${x.from} a la fecha de cierre ${x.closed}. Saldo anterior: ${money(x.previous)}.`,
+    x.items.length ? x.items.map((i) => `${i.day}: ${WHAT_ES[i.what] ?? i.what} ${money(Math.abs(i.amount))}`).join("\n") : "No se tomó ni se pagó dinero.",
+    `Cargo por interés: ${money(x.interest)}. Cargos: ${money(x.fees)}. Saldo nuevo: ${money(x.balance)}.`,
+    `Tasa de Porcentaje Anual (APR): ${x.rates.join("%, luego ")}%. La tasa de un día es la tasa anual dividida entre 365. ${l.idx ? "La tasa puede cambiar." : ""} Saldo sujeto a la tasa de interés: ${money(x.average)}, el promedio del dinero en uso al final de cada día. El interés se cuenta sobre el saldo de cada día.`,
+    x.due ? `Pago mínimo: ${money(x.minimum)}. Vence el ${x.due}. Un pago con más de ${l.terms.graceDays} días de atraso cuesta ${money(x.lateFee)}. No hay un período sin interés: el interés corre desde el día en que se toma el dinero.` : "No debe nada.",
+    "Si algo está mal en este estado, escríbanos al banco dentro de 60 días.",
+  ] : [
     `From ${x.from} to the closing date ${x.closed}. Balance before: ${money(x.previous)}.`,
     x.items.length ? x.items.map((i) => `${i.day}: ${i.what} ${money(Math.abs(i.amount))}`).join("\n") : "No money was taken or paid.",
     `Interest charge: ${money(x.interest)}. Fees: ${money(x.fees)}. New balance: ${money(x.balance)}.`,
     `Annual Percentage Rate: ${x.rates.join("%, then ")}%. A day's rate is the yearly rate divided by 365. ${l.idx ? "The rate can change." : ""} Balance Subject to Interest Rate: ${money(x.average)}, the average of the money in use at the end of each day. Interest is counted on each day's balance.`,
     x.due ? `Smallest payment: ${money(x.minimum)}. Due ${x.due}. A payment that is more than ${l.terms.graceDays} days late costs ${money(x.lateFee)}. There is no time without interest: interest runs from the day that money is taken.` : "Nothing is due.",
     "If something is wrong on this statement, write to us at the bank within 60 days.",
-  ] });
+  ] }, lang);
 }
 
 /** Runs each night: interest, late fees, the monthly bill, the statement and a new rate. */
@@ -211,7 +221,7 @@ export const lineCommands: Commands = {
       const l = await getLine(c, x.line);
       if (l.status !== "asked") throw new RuleError("This line was decided before.");
       if (l.asked_by === c.staff) throw new RuleError("A second person must decide. You wrote this application.");
-      if (!x.yes) { if (!x.why) throw new RuleError("Write down why. The borrower has a right to know."); await c.q.query("update credit_line set status = 'declined' where id = $1", [l.id]); return { line: l.id, status: "declined" }; }
+      if (!x.yes) { if (!x.why) throw new RuleError("Write down why. The borrower has a right to know."); await c.q.query("update credit_line set status = 'declined', decided = $2 where id = $1", [l.id, c.day]); return { line: l.id, status: "declined" }; }
       const terms: LineTerms = { ...l.terms, start: c.day };
       const checks = await testLoan(c, { customer: l.customer, ownPart: terms.limit, rate: terms.rate, id: l.id });
       mustPass(checks);
@@ -245,7 +255,10 @@ export const lineCommands: Commands = {
       const l = await getLine(c, x.line), s = state(l), reason = x.on ? why(l, x.reason) : "";
       if (!x.on) mustPass(await testLoan(c, { customer: l.customer, ownPart: s.limit, rate: s.rate, id: l.id }));
       await move(c, l, { type: "freeze", day: s.day, on: x.on }, GL.fed, { kind: "loan-change", memo: `Line ${l.id}` });
-      await addLetter(c, { customer: l.customer, kind: "line", about: l.id, title: x.on ? `No new borrowing on line ${l.id}` : `You can borrow again on line ${l.id}`, body: [x.on ? `From ${c.day} you cannot take more money from the line. The reason: ${reason} You still pay back what you owe.` : `From ${c.day} you can take money from the line again, up to its limit.`] });
+      const lang = await langOf(c.q, l.customer), es = lang === "es";
+      const title = x.on ? (es ? `No se puede tomar más dinero de la línea ${l.id}` : `No new borrowing on line ${l.id}`) : es ? `Puede volver a tomar dinero de la línea ${l.id}` : `You can borrow again on line ${l.id}`;
+      const said = x.on ? (es ? `Desde el ${c.day} usted no puede tomar más dinero de la línea. La razón: ${reason} Usted sigue pagando lo que debe.` : `From ${c.day} you cannot take more money from the line. The reason: ${reason} You still pay back what you owe.`) : es ? `Desde el ${c.day} usted puede volver a tomar dinero de la línea, hasta su límite.` : `From ${c.day} you can take money from the line again, up to its limit.`;
+      await write(c, { customer: l.customer, kind: "line", about: l.id, title, body: [said] }, lang);
       return { line: l.id };
     },
   }),
@@ -256,7 +269,8 @@ export const lineCommands: Commands = {
       if (x.limit > s.limit) mustPass(await testLoan(c, { customer: l.customer, ownPart: x.limit, rate: s.rate, id: l.id }));
       const reason = x.limit < s.limit ? why(l, x.reason) : "";
       await move(c, l, { type: "limit", day: s.day, limit: x.limit }, GL.fed, { kind: "loan-change", memo: `Line ${l.id}` });
-      await addLetter(c, { customer: l.customer, kind: "line", about: l.id, title: `New limit for line ${l.id}`, body: [`From ${c.day} the limit is ${money(x.limit)}. ${reason}`] });
+      const lang = await langOf(c.q, l.customer), es = lang === "es";
+      await write(c, { customer: l.customer, kind: "line", about: l.id, title: es ? `Nuevo límite de la línea ${l.id}` : `New limit for line ${l.id}`, body: [es ? `Desde el ${c.day} el límite es ${money(x.limit)}. ${reason}` : `From ${c.day} the limit is ${money(x.limit)}. ${reason}`] }, lang);
       return { line: l.id };
     },
   }),

@@ -699,9 +699,7 @@
           "code": "911",
           "line": "D-2 3",
           "name": "Money market shares, total amount",
-          "how": null,
-          "report": "zero",
-          "why": "we do not do this",
+          "how": "fn:cuMoneyMarketShares",
           "unit": "cents"
         },
         {
@@ -715,9 +713,7 @@
           "code": "630",
           "line": "D-2 6",
           "name": "All other shares, total amount",
-          "how": null,
-          "report": "zero",
-          "why": "we do not do this",
+          "how": "fn:cuOtherShares",
           "unit": "cents"
         },
         {

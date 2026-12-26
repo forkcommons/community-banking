@@ -43,8 +43,10 @@ test("opening papers are made from the settings of the account, in the customer'
   assert.match((await letterOf(ann, "paper-rates")).body, /Interest rate: 3\.65%\. Annual percentage yield \(APY\): 3\.7\d%/);
   assert.match((await letterOf(ann, "paper-funds")).body, /first \$275\.00/);
   assert.match((await letterOf(ann, "paper-electronic")).body, /at most \$50\.00.*up to \$500\.00/s);
-  assert.match((await letterOf(ann, "paper-electronic")).body, /does not make payments that happen again and again/);
-  assert.doesNotMatch((await letterOf(ann, "paper-electronic")).body, /three business days before/);
+  assert.match((await letterOf(ann, "paper-electronic")).body, /payments that go again and again by themselves/);
+  assert.match((await letterOf(ann, "paper-electronic")).body, /three business days before/);
+  assert.match((await letterOf(ann, "paper-electronic")).body, /confirm in writing within 14 days/);
+  assert.match((await letterOf(es, "paper-electronic")).body, /tres días hábiles antes/);
   assert.match((await letterOf(ann, "paper-funds")).body, /more than \$6,725\.00/);
   assert.match((await letterOf(ann, "paper-privacy")).body, /\| For our everyday business purposes[^|]*\| Yes \| No \|/);
   const paper = await letterOf(es, "paper-funds"), p = (await page(b.pool, b, paper.id))!;

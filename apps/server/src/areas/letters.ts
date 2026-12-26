@@ -31,10 +31,10 @@ async function beforeSend(c: Ctx, id: number): Promise<void> {
   const d = await one<{ id: string; status: string; amount: number; max_loss: number; credited: number; take_on: string | null; takeback_entry: number | null }>(c.q, "select id, status, amount, max_loss, credited, take_on, takeback_entry from dispute where id = $1 for update", [l.about]);
   if (!d || (d.status !== "wrong" && d.status !== "right") || d.takeback_entry !== null || d.credited <= 0) return;
   const back = d.status === "wrong" ? d.credited : Math.max(0, d.credited - (d.amount - d.max_loss));
-  const phrase = "five business days after we send this letter";
-  if (back <= 0 || !l.body.includes(phrase)) return;
+  const phrase = "five business days after we send this letter", esPhrase = "cinco días hábiles después de que enviemos esta carta";
+  if (back <= 0 || !(l.body.includes(phrase) || l.body.includes(esPhrase))) return;
   const takeOn = d.take_on ?? addBusinessDays(c.day, await num(c, "error-honor"));
-  await c.q.query("update letter set body = $2 where id = $1", [id, l.body.replace(phrase, `on ${takeOn}`)]);
+  await c.q.query("update letter set body = $2 where id = $1", [id, l.body.includes(phrase) ? l.body.replace(phrase, `on ${takeOn}`) : l.body.replace(esPhrase, `el ${takeOn}`)]);
   if (!d.take_on) await c.q.query("update dispute set take_on = $2 where id = $1", [d.id, takeOn]);
 }
 export async function send(c: Ctx, letter: number, how: z.infer<typeof way>): Promise<void> {
@@ -197,7 +197,7 @@ export default area({
       const key = fileKey.safeParse(params["key"]), x = key.success ? await one<{ input: { year: number; type: Type; corrected?: boolean } }>(b.pool, "select input from command where key = $1 and type = 'tax.file' and status = 'done' and made_by = $2", [key.data, w.id]) : undefined;
       const { year, type, corrected } = t.need(x, "file for you").input;
       await t.log(b, w.id, "took a tax file with full tax numbers", `${type} ${year}`);
-      return reply.type("text/csv").header("content-disposition", `attachment; filename="${type}-${year}${corrected ? "-corrected" : ""}-draft.csv"`).send(await irisFile(b.pool, b, year, type, !!corrected));
+      return reply.type("text/csv").header("content-disposition", `attachment; filename="${type}-${year}${corrected ? "-corrected" : ""}-draft.csv"`).send(await irisFile(b.pool, b, year, type, !!corrected, key.data));
     });
   },
   practice: { start: practiceStart, day: practiceDay, end: practiceEnd },

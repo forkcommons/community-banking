@@ -10,7 +10,7 @@ import type { Tools } from "../registry.ts";
 import { draftCsv, formFor } from "./returns/form.ts";
 import { draftOf, makeDraft, quarterRead, signReport } from "./returns/quarter.ts";
 import { communityRead, INCOME_OPTIONS, isPlace, REVENUE_OPTIONS } from "./returns/community.ts";
-import { EVENT_KINDS, eventLabel, parentRead } from "./returns/parent.ts";
+import { EVENT_KINDS, eventLabel, parentFill, parentRead, PARENT_FIELDS } from "./returns/parent.ts";
 import { columnsOf, movingRead, parseCsv } from "./returns/moving.ts";
 
 const incomeValues = INCOME_OPTIONS.map(([k]) => k) as [string, ...string[]], revenueValues = REVENUE_OPTIONS.map(([k]) => k) as [string, ...string[]];
@@ -23,7 +23,7 @@ export default area({
   id: "returns",
   tables: [
     ["quarter_report", "id"], ["community_service", "id"], ["community_comment", "id"], ["community_income", "customer"],
-    ["parent_event", "id"], ["moving_map", "file, theirs"], ["moving_run", "id"], ["moving_history", "run, account, day, memo"], ["moving_id", "kind, old"]
+    ["parent_event", "id"], ["parent_form", "form, period"], ["moving_map", "file, theirs"], ["moving_run", "id"], ["moving_history", "run, account, day, memo"], ["moving_id", "kind, old"]
   ],
   sequences: ["quarter_report_id_seq", "community_service_id_seq", "community_comment_id_seq", "parent_event_id_seq", "moving_run_id_seq"],
   commands: {
@@ -93,6 +93,15 @@ export default area({
         if (!r.rowCount) throw new RuleError("There is no such event, or it was marked as sent already.");
         await finishTask(c, "returns", `parent-event-${x.event}`);
         return { event: x.event, filed: true };
+      },
+    }),
+    "parent.fill": def({
+      title: "Fill the owner company form", who: ["operations", "manager", "compliance"],
+      input: z.strictObject({ form: z.enum(["Y-6", "Y-9SP", "Y-10"]), period: text, values: z.record(z.string(), z.string().trim().max(5000)) }),
+      run: async (c, x) => {
+        const known = PARENT_FIELDS[x.form].map((f) => f.name), bad = Object.keys(x.values).find((k) => !known.includes(k));
+        if (bad) throw new RuleError(`${bad} is not a field of form ${x.form}.`);
+        return parentFill(c, x.form, x.period, x.values);
       },
     }),
     "moving.map": def({

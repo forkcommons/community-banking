@@ -17,6 +17,7 @@ import type { Collateral } from "./origination/core.ts";
 import { BREACH, isHome, PAPERS, REASONS, specificDays, USES } from "./origination/math.ts";
 import { counterLetter, disclosure, truthPaper } from "./origination/papers.ts";
 import { fairReads, hmdaReport } from "./origination/views.ts";
+import { hmdaFileSetup, saveHmdaData } from "./origination/hmda.ts";
 import { practice } from "./origination/practice.ts";
 
 const cents = z.number().int().min(0).max(100_000_000_000), reasons = z.array(z.string().max(40)).min(1).max(4);
@@ -40,7 +41,7 @@ async function floodNotice(c: Ctx, idNo: number, customer: string, what: string)
 
 export default area({
   id: "origination",
-  tables: [["app_file", "loan"], ["app_party", "loan, customer"], ["app_fair", "loan"], ["collateral", "id"], ["pledge", "collateral, loan"]],
+  tables: [["app_file", "loan"], ["app_party", "loan, customer"], ["app_fair", "loan"], ["collateral", "id"], ["pledge", "collateral, loan"], ["hmda_data", "loan"]],
   sequences: ["collateral_id_seq"],
   loanAsked: asked,
   loanDecided: async (c, loanId, d) => {
@@ -150,7 +151,7 @@ export default area({
         await c.q.query("update loan set terms = $2, apr = $3, own_part = $4 where id = $1", [l.id, terms, aprOf(terms, l.fee), x.amount]);
         l.terms = terms;
         await c.q.query("insert into app_file (loan, asked) values ($1, $2) on conflict do nothing", [l.id, l.asked]);
-        await c.q.query("update app_file set outcome = 'counter', decided = $2, reasons = $3 where loan = $1", [l.id, c.day, JSON.stringify(x.reasons)]);
+        await c.q.query("update app_file set outcome = 'counter', decided = $2, reasons = $3, asked_amount = coalesce(asked_amount, $4) where loan = $1", [l.id, c.day, JSON.stringify(x.reasons), original.terms.principal]);
         const b = await borrower(c, l.customer), f = (await fileOf(c.q, l.id))!, body = counterLetter(c, original, b, f, x, x.reasons.map((r) => (r === "other" ? `Other: ${x.why}` : REASONS[r]!)));
         await addLetter(c, { customer: l.customer, about: l.id, kind: "counteroffer", title: "Other terms that we can offer", body });
         await keepCopy(c, l, b, "Counteroffer", body);
@@ -313,15 +314,25 @@ export default area({
     }),
     "fair.answers": def({
       title: "Write the fair-treatment answers", who: ["lender", "operations"], hide: (x) => ({ loan: x.loan, answers: "(kept apart)" }),
-      input: z.strictObject({ loan: id, ethnicity: z.enum(["hispanic", "not-hispanic", "not-given"]), race: z.enum(["native", "asian", "black", "pacific", "white", "more", "not-given"]), sex: z.enum(["female", "male", "not-given"]), marital: z.enum(["married", "unmarried", "separated", "not-given"]) }),
+      input: z.strictObject({ loan: id, ethnicity: z.enum(["hispanic", "not-hispanic", "not-given"]), race: z.enum(["native", "asian", "black", "pacific", "white", "more", "not-given"]), sex: z.enum(["female", "male", "not-given"]), marital: z.enum(["married", "unmarried", "separated", "not-given"]), races: z.array(z.enum(["native", "asian", "black", "pacific", "white"])).min(1).max(5).optional() }),
       run: async (c, x) => {
         const l = await getLoan(c, x.loan), f = await fileOf(c.q, x.loan);
         if (f?.use !== "buy-home" && f?.use !== "refinance-home") throw new RuleError("These questions are only for a loan to buy or refinance the home that the borrower lives in.");
         const born = (await one<{ born: Day | null }>(c.q, "select born from customer where id = $1", [l.customer]))?.born;
-        await c.q.query("insert into app_fair values ($1,$2,$3,$4,$5,$6,$7) on conflict (loan) do update set ethnicity = $2, race = $3, sex = $4, marital = $5, age = $6, day = $7",
-          [l.id, x.ethnicity, x.race, x.sex, x.marital, born ? Math.floor(daysBetween(born, f.asked) / 365.25) : null, c.day]);
+        await c.q.query("insert into app_fair (loan, ethnicity, race, sex, marital, age, day, races) values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (loan) do update set ethnicity = $2, race = $3, sex = $4, marital = $5, age = $6, day = $7, races = $8",
+          [l.id, x.ethnicity, x.race, x.sex, x.marital, born ? Math.floor(daysBetween(born, f.asked) / 365.25) : null, c.day, x.race === "more" && x.races ? x.races.join(",") : null]);
         return { loan: l.id };
       },
+    }),
+    "hmda.setup": def({
+      title: "Set the bank's details for the home loan data file", who: ["operations", "manager", "compliance"],
+      input: z.strictObject({ lei: z.string().regex(/^[A-Za-z0-9]{20}$/, "An LEI has 20 letters and numbers.").optional(), contact: text.optional(), phone: z.string().regex(/^\d{3}-\d{3}-\d{4}$/, "Write the telephone like 303-555-0100.").optional(), email: text.optional(), street: text.optional(), city: text.optional(), state: z.string().regex(/^[A-Z]{2}$/, "Write the state as two capital letters.").optional(), zip: z.string().regex(/^\d{5}$/, "Write the ZIP code as five digits.").optional(), agency: z.enum(["1", "2", "3", "5", "7", "9"]).optional() }),
+      run: (c, x) => hmdaFileSetup(c, x),
+    }),
+    "hmda.set": def({
+      title: "Write home loan data for the official file", who: [...LENDERS, "operations"],
+      input: z.strictObject({ loan: id, propertyStreet: text.optional(), propertyCity: text.optional(), propertyState: z.string().regex(/^[A-Z]{2}$/, "Write the state as two capital letters.").optional(), propertyZip: z.string().regex(/^\d{5}$/, "Write the ZIP code as five digits.").optional(), county: z.string().regex(/^\d{5}$/, "A county code has five digits.").optional(), censusTract: z.string().regex(/^\d{11}$/, "A census tract has 11 digits.").optional(), rateSpread: z.string().regex(/^-?\d+(\.\d{1,15})?$/, "Write the rate spread as a number, such as 0.428 or -0.126.").optional(), totalCosts: cents.optional(), originationCharges: cents.optional(), discountPoints: cents.optional(), lenderCredits: cents.optional(), propertyValue: cents.optional(), loanType: z.enum(["1", "2", "3", "4"]).optional(), purpose: z.enum(["1", "2", "31", "32", "4", "5"]).optional(), preapproval: z.enum(["1", "2"]).optional(), construction: z.enum(["1", "2"]).optional(), occupancy: z.enum(["1", "2", "3"]).optional(), lien: z.enum(["1", "2"]).optional(), creditModel: z.string().regex(/^\d{1,2}$/, "Use the number of the scoring model on the form.").optional(), creditModelText: text.optional(), purchaser: z.enum(["0", "1", "2", "3", "4", "5", "6", "71", "72", "8", "9"]).optional(), hoepa: z.enum(["1", "2", "3"]).optional(), term: z.number().int().min(1).max(600).optional(), introMonths: z.number().int().min(0).max(600).optional(), prepaymentTerm: z.number().int().min(0).max(600).optional(), units: z.number().int().min(1).max(1000).optional(), submission: z.enum(["1", "2", "3"]).optional(), payable: z.enum(["1", "2", "3"]).optional(), nmlsr: z.string().regex(/^\d{4,12}$/, "The originator number has 4 to 12 digits.").optional(), aus: z.enum(["1", "2", "3", "4", "5", "6", "7"]).optional(), ausResult: z.string().regex(/^\d{1,2}$/, "Use the result number on the form.").optional(), balloon: z.boolean().optional(), interestOnly: z.boolean().optional(), negativeAmort: z.boolean().optional(), otherNonAmort: z.boolean().optional(), reverse: z.boolean().optional(), openEnd: z.boolean().optional(), business: z.boolean().optional() }),
+      run: async (c, x) => { const { loan, ...values } = x; await saveHmdaData(c, loan, values); return { loan }; },
     }),
   },
   reads: fairReads,

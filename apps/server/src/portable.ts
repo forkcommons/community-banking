@@ -14,7 +14,7 @@ export const FORMAT = "forkcommons-bank-copy/1";
 const TABLES: [string, string][] = [
   ["setting", "key"], ["staff", "id"], ["command", "made_at, key"], ["log", "id"], ["bank_day", "day"], ["close_log", "day"], ["gl", "code"], ["acct", "id"], ["entry", "id"], ["line", "entry, acct"], ["day_balance", "day, gl"],
   ["customer", "linked_to nulls first, id"], ["product", "id"], ["product_rate", "product, from_day"], ["deposit", "id"], ["deposit_term", "deposit, from_day"], ["interest_paid", "deposit, year"], ["deposit_owner", "deposit, customer"], ["hold", "id"], ["loan", "id"], ["loan_event", "loan, n"], ["loan_part", "loan, n"],
-  ["bought", "id"], ["notice_out", "seq"], ["notice_in", "at, id"], ["bond", "id"], ["ach_file", "id"], ["ach_item", "file, n"], ["transfer", "id"], ["rule", "id, from_day"],
+  ["bought", "id"], ["bought_history", "id"], ["notice_out", "seq"], ["notice_in", "at, id"], ["bond", "id"], ["ach_file", "id"], ["ach_item", "file, n"], ["transfer", "id"], ["rule", "id, from_day"],
   ...AREAS.flatMap((a) => a.tables ?? []),
 ];
 /** Secret columns, and the names that they have as open text in a copy. */
@@ -28,7 +28,7 @@ const turn = (table: string, row: string, out: boolean): string => {
   for (const [secret, open] of Object.entries(s)) { const [from, to] = out ? [secret, open] : [open, secret], v = x[from] ?? null; delete x[from]; x[to] = v === null ? null : out ? show(v) : hide(v); }
   return JSON.stringify(x);
 };
-const SEQUENCES = ["customer_no", "deposit_no", "loan_no", "bought_no", "entry_id_seq", "log_id_seq", "hold_id_seq", "transfer_id_seq", "ach_file_id_seq", "notice_out_seq_seq", ...AREAS.flatMap((a) => a.sequences ?? [])];
+const SEQUENCES = ["customer_no", "deposit_no", "loan_no", "bought_no", "bought_history_id_seq", "entry_id_seq", "log_id_seq", "hold_id_seq", "transfer_id_seq", "ach_file_id_seq", "notice_out_seq_seq", ...AREAS.flatMap((a) => a.sequences ?? [])];
 /** `tx` belongs to one database only. Passwords do not leave. */
 const columns = async (q: Q, table: string): Promise<string[]> => (await many<{ c: string }>(q, "select column_name c from information_schema.columns where table_schema = 'public' and table_name = $1 and not (table_name = 'entry' and column_name = 'tx') and not (table_name = 'staff' and column_name in ('password','totp','totp_step','failed','locked_until')) and not (table_name = 'online_user' and column_name in ('password','totp','totp_step','invite_hash','invite_until','code_hash','code_until')) order by ordinal_position", [table])).map((r) => r.c);
 
