@@ -168,7 +168,7 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
   read("closed", "all", async (b) => many(b.pool, "select day, took_ms, facts from close_log order by day desc limit 400"));
   read("reports", "all", async (_b, w) => Object.entries(reports).filter(([, r]) => !r.who || r.who.includes(w.role)).map(([id, r]) => ({ id, title: r.title })));
   read("reports/:id", "all", async (b, w, { params, query }, reply) => {
-    const r = Object.hasOwn(reports, params["id"]!) ? reports[params["id"]!] : undefined, [from, to] = await dates(b, query), out = await need(r, "report").run(b.pool, b, from, to);
+    const r = Object.hasOwn(reports, params["id"]!) ? reports[params["id"]!] : undefined, now = await today(b), [from, to] = query["from"] === undefined && query["to"] === undefined ? [`${now.slice(0, 4)}-01-01` as typeof now, now] as [typeof now, typeof now] : await dates(b, query), out = await need(r, "report").run(b.pool, b, from, to);
     if (r?.who && !r.who.includes(w.role)) throw new BadRequest("Your job does not include this report.", 403);
     if (query["csv"] === undefined) return out;
     await log(b, w.id, "took a report", params["id"]!);

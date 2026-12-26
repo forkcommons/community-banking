@@ -238,8 +238,9 @@ export async function escrowRefundNight(c: Ctx): Promise<number> {
   for (const e of rows) {
     const place = await refundPlace(c, e.autopay);
     if (place.kind === "blocked") continue; // the money waits
-    const entry = await post(c, { kind: "escrow-refund", memo: `Escrow surplus refund for loan ${e.loan}`, customer: e.customer }, [[e.id, e.amount], [place.dest, -e.amount]]);
-    await c.q.query("insert into escrow_move (escrow, day, kind, amount, entry, memo) values ($1,$2,'refund',$3,$4,$5)", [e.id, c.day, e.amount, entry, place.kind === "account" ? `Refund to ${place.dest}` : "Refund by check"]);
+    if (place.kind === "check") await guard(c, { what: "payee", name: e.borrower, amount: e.amount, kind: "escrow-refund", customer: e.customer });
+    const entry = await post(c, { kind: "escrow-refund", memo: `Escrow surplus refund for loan ${e.loan} to ${e.borrower}`, customer: e.customer }, [[e.id, e.amount], [place.dest, -e.amount]]);
+    await c.q.query("insert into escrow_move (escrow, day, kind, amount, entry, memo) values ($1,$2,'refund',$3,$4,$5)", [e.id, c.day, e.amount, entry, place.kind === "account" ? `Refund to ${place.dest}` : `Refund by check to ${e.borrower}`]);
     await c.q.query("update escrow_check set refund = refund + $3, refund_pending = 0 where escrow = $1 and year = $2", [e.id, e.year, e.amount]);
     await finishTask(c, "escrow", `refund:${e.id}`);
     await addLetter(c, { customer: e.customer, about: e.loan, kind: "escrow-surplus", title: `Escrow surplus refund for loan ${e.loan}`, body: [`${c.bank.cfg.name}`, `Your escrow account ${e.id} had a surplus of ${usd(e.amount)}. We sent it back on ${c.day}, within 30 days of the yearly check (12 CFR 1024.17(f)(2)).`, place.kind === "account" ? `We put it in your account ${place.dest}.` : "We are sending it to you by check."] });
@@ -274,8 +275,9 @@ export async function escrowCheckNight(c: Ctx, next: Day): Promise<number> {
         refundTo = `Account ${e.autopay} is blocked, so the refund waits in the escrow account. We will send it within ${refundDays} days after the block is lifted.`;
         await addTask(c, { area: "escrow", text: `Refund escrow surplus of ${usd(refund)} for loan ${e.loan}: account ${e.autopay} is blocked`, due: addDays(c.day, refundDays), who: "lender", page: "loans", about: `refund:${e.id}` });
       } else {
-        const entry = await post(c, { kind: "escrow-refund", memo: `Escrow surplus refund for loan ${e.loan}`, customer: e.customer }, [[e.id, refund], [place.dest, -refund]]);
-        await c.q.query("insert into escrow_move (escrow, day, kind, amount, entry, memo) values ($1,$2,'refund',$3,$4,$5)", [e.id, c.day, refund, entry, place.kind === "account" ? `Refund to ${place.dest}` : "Refund by check"]);
+        if (place.kind === "check") await guard(c, { what: "payee", name: e.borrower, amount: refund, kind: "escrow-refund", customer: e.customer });
+        const entry = await post(c, { kind: "escrow-refund", memo: `Escrow surplus refund for loan ${e.loan}${place.kind === "check" ? ` to ${e.borrower}` : ""}`, customer: e.customer }, [[e.id, refund], [place.dest, -refund]]);
+        await c.q.query("insert into escrow_move (escrow, day, kind, amount, entry, memo) values ($1,$2,'refund',$3,$4,$5)", [e.id, c.day, refund, entry, place.kind === "account" ? `Refund to ${place.dest}` : `Refund by check to ${e.borrower}`]);
         refundDone = refund;
         refundTo = place.kind === "account" ? `We put it in your account ${place.dest}.` : "We are sending it to you by check.";
       }
@@ -324,7 +326,8 @@ export async function escrowEndNight(c: Ctx): Promise<number> {
     if (funds > 0) {
       const place = await refundPlace(c, e.autopay);
       const dest = place.kind === "account" ? place.dest : GL.fed;
-      const entry = await post(c, { kind: "escrow-close", memo: `Escrow account ${e.id} closed, ${usd(funds)} returned, loan ${e.loan}`, customer: e.customer }, [[e.id, funds], [dest, -funds]]);
+      if (place.kind === "check") await guard(c, { what: "payee", name: e.borrower, amount: funds, kind: "escrow-close", customer: e.customer });
+      const entry = await post(c, { kind: "escrow-close", memo: `Escrow account ${e.id} closed, ${usd(funds)} returned${place.kind === "check" ? ` to ${e.borrower}` : ""}, loan ${e.loan}`, customer: e.customer }, [[e.id, funds], [dest, -funds]]);
       await c.q.query("insert into escrow_move (escrow, day, kind, amount, entry, memo) values ($1,$2,'close',$3,$4,$5)", [e.id, c.day, funds, entry, place.kind === "account" ? `Closed, refund to ${dest}` : "Closed, refund by check"]);
       sent = place.kind === "account" ? `We put ${usd(funds)} in your account ${dest}.` : `We are sending ${usd(funds)} to you by check.`;
     }

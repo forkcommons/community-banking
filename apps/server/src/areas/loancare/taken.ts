@@ -146,8 +146,9 @@ export const takenCommands = {
       if (!t) throw new RuleError("There is no such property.");
       const amount = t.surplus - t.surplus_paid;
       if (amount <= 0) throw new RuleError("There is no surplus to pay on this property.");
-      await guard(c, { what: "payee", name: "the borrower of loan " + t.loan, amount, kind: "taken-surplus-paid", customer: t.customer });
-      const entry = await post(c, { kind: "taken-surplus-paid", memo: `Paid the surplus of ${usd(amount)} from property ${t.id} to the borrower`, customer: t.customer }, [[GL.owedToBorrower, amount], [GL.fed, -amount]]);
+      const borrower = (await one<{ name: string }>(c.q, "select name from customer where id = $1", [t.customer]))?.name ?? t.customer;
+      await guard(c, { what: "payee", name: borrower, amount, kind: "taken-surplus-paid", customer: t.customer });
+      const entry = await post(c, { kind: "taken-surplus-paid", memo: `Paid the surplus of ${usd(amount)} from property ${t.id} to ${borrower}`, customer: t.customer }, [[GL.owedToBorrower, amount], [GL.fed, -amount]]);
       await c.q.query("update taken set surplus_paid = surplus_paid + $2 where id = $1", [t.id, amount]);
       await c.q.query("insert into taken_move (property, day, kind, acct, amount, entry, memo) values ($1,$2,'surplus-paid',0,$3,$4,$5)", [t.id, c.day, amount, entry, "Surplus paid to the borrower"]);
       await finishTask(c, "taken", `surplus:${t.id}`);

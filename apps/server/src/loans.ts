@@ -73,6 +73,8 @@ export async function events(c: Ctx, loan: string, without = 0): Promise<LoanEve
 }
 /** Plays the loan again without one event. */
 export async function undoEvent(c: Ctx, loan: string, n: number): Promise<number | null> {
+  if (await one(c.q, "select 1 from loan_event e where e.loan = $1 and e.type = 'new-terms' and not exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n)", [loan]))
+    throw new RuleError("New terms cannot be undone by half. The new loan pays off this one; make a new change on the new loan instead.");
   const l = await getLoan(c, loan), e = await one<{ type: string; cash: string | null; day: Day }>(c.q, "select type, cash, day from loan_event e where loan = $1 and n = $2 and type <> 'undo' and not exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n)", [loan, n]);
   if (!e || !l.state) throw new RuleError("There is nothing to undo there, or it was undone before.");
   if (e.type === "new-terms") throw new RuleError("New terms cannot be undone by half. The new loan pays off this one; make a new change on the new loan instead.");

@@ -308,9 +308,11 @@ export const collectCommands = {
       const r = await one<{ id: number; surplus: Cents; surplus_paid: Cents; proceeds: Cents }>(c.q, "select id, surplus, surplus_paid, proceeds from repo_step where loan = $1 and step = 'sale' and surplus > surplus_paid order by id desc limit 1 for update", [x.loan]);
       if (!r) throw new RuleError("There is no extra money from a collateral sale to pay on this loan.");
       const amount = r.surplus - r.surplus_paid;
-      const entry = await post(c, { kind: "repo-surplus-paid", memo: `Paid the surplus of ${usd(amount)} from the collateral sale for loan ${x.loan}` }, [[GL.owedToBorrower, amount], [GL.fed, -amount]]);
+      const who = (await one<{ customer: string; borrower: string }>(c.q, "select l.customer, c.name borrower from loan l join customer c on c.id = l.customer where l.id = $1", [x.loan]))!;
+      await guard(c, { what: "payee", name: who.borrower, amount, kind: "repo-surplus-paid", customer: who.customer });
+      const entry = await post(c, { kind: "repo-surplus-paid", memo: `Paid the surplus of ${usd(amount)} from the collateral sale for loan ${x.loan} to ${who.borrower}` }, [[GL.owedToBorrower, amount], [GL.fed, -amount]]);
       await c.q.query("update repo_step set surplus_paid = surplus_paid + $2 where id = $1", [r.id, amount]);
-      await addLetter(c, { customer: (await one<{ customer: string }>(c.q, "select customer from loan where id = $1", [x.loan]))!.customer, about: x.loan, kind: "repo-surplus", title: `Extra money from the sale of collateral for loan ${x.loan}`, body: [`${c.bank.cfg.name}`, `We paid you ${usd(amount)}, the extra money from the sale of the collateral for loan ${x.loan}.`, "Questions? Call " + PHONE + "."] });
+      await addLetter(c, { customer: who.customer, about: x.loan, kind: "repo-surplus", title: `Extra money from the sale of collateral for loan ${x.loan}`, body: [`${c.bank.cfg.name}`, `We paid you ${usd(amount)}, the extra money from the sale of the collateral for loan ${x.loan}.`, "Questions? Call " + PHONE + "."] });
       await finishTask(c, "collect", `repo-surplus:${x.loan}`);
       return { loan: x.loan, paid: amount, entry };
     },
