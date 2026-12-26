@@ -817,7 +817,9 @@ test("round 3, 3: staff cannot say yes to their own application or review their 
   await b.pool.query("update staff set customer = $1 where id = 'teller'", [p.c]);
   try {
     await refused(b, "teller", "check.review", { check: check_ }, /your own money/);
-    await ok(b, "teller", "apply.take", { apply: applied.application });
+    // The application is the teller's own too: a colleague takes it up.
+    await refused(b, "teller", "apply.take", { apply: applied.application }, /your own money/);
+    await ok(b, "boss", "apply.take", { apply: applied.application });
     await refused(b, "teller", "apply.account", { apply: applied.application }, /your own money/);
   } finally { await b.pool.query("update staff set customer = null where id = 'teller'"); }
 });
