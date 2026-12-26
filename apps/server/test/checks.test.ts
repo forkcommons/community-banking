@@ -184,7 +184,7 @@ test("E3: the daily file pays, holds for a decision, returns for stop/block/stal
   assert.equal(cb.fee, 1_500);
   await ok(b, "teller", "match.file", { deposit: ken.id, items: [{ number: "1700", amount: 100_000, payee: "Alder Bakery" }] });
   const seller = await makeAcct("Bank Check Seller", 100_000);
-  const bankNo = hasCash ? (await ok<{ check: string }>(b, "teller", "bankcheck.sell", { amount: 25_000, from: seller.id, payee: "Cashier check", buyerName: "Bank Check Buyer" })).check : "900";
+  const bankNo = hasCash ? (await ok<{ check: string }>(b, "teller", "bankcheck.sell", { amount: 25_000, from: seller.id, payee: "Cashier check", buyer: seller.c })).check : "900";
   const lines = [
     `101|${grace.no}|100000|Alder Bakery|${day}`,
     `150|${grace.no}|15000|Alder Bakery|${day}`,
@@ -633,7 +633,7 @@ test("Fix 15: a returned check on a closed account leaves a debt that can be pai
 test("Fix 16/17: a bank check from the file is paid once; a repeated line goes back as the same check twice", async () => {
   const day = await dayOf(b);
   const seller = await makeAcct("Bank Check Seller 2", 200_000);
-  const bankNo = hasCash ? (await ok<{ check: string }>(b, "teller", "bankcheck.sell", { amount: 25_000, from: seller.id, payee: "Cashier check", buyerName: "Bank Check Buyer" })).check : "777001";
+  const bankNo = hasCash ? (await ok<{ check: string }>(b, "teller", "bankcheck.sell", { amount: 25_000, from: seller.id, payee: "Cashier check", buyer: seller.c })).check : "777001";
   const beforeFed = await bal(b, GL.fed), beforeBankChecks = await bal(b, GL.bankChecks);
   await ok(b, "office", "check.file", { content: `CHECKFILE 1 ${day}\n${bankNo}|BANK|25000|Cashier check|${day}|bank\n${bankNo}|BANK|25000|Cashier check|${day}|bank\n` });
   const rows = await many<{ state: string; reason: string | null }>(b.pool, "select state, reason from on_us where check_no = $1 order by id", [bankNo]);

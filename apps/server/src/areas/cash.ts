@@ -63,16 +63,16 @@ const bankCheckInput = z.strictObject({
 });
 const visitStep = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("cash.in"), deposit: id, amount: money }),
-  z.strictObject({ type: z.literal("check.in"), deposit: id, amount: money }),
+  z.strictObject({ type: z.literal("check.in"), deposit: id, amount: money, number: z.string().trim().regex(/^\d{1,15}$/, "A check number has only digits.").optional() }),
   z.strictObject({ type: z.literal("cash.out"), deposit: id, amount: money }),
   z.strictObject({ type: z.literal("loan.pay"), loan: id, amount: money, from }),
-  z.strictObject({ type: z.literal("cashback"), deposit: id, amount: money, back: money }),
+  z.strictObject({ type: z.literal("cashback"), deposit: id, amount: money, back: money, number: z.string().trim().regex(/^\d{1,15}$/, "A check number has only digits.").optional() }),
   z.strictObject({ type: z.literal("bankcheck.sell"), ...bankCheckInput.shape }),
 ]);
 type VisitStep = z.infer<typeof visitStep>;
 type Call = { type: string; input: object };
 function stepCalls(s: VisitStep): Call[] {
-  if (s.type === "cashback") return [{ type: "check.in", input: { deposit: s.deposit, amount: s.amount } }, { type: "cash.out", input: { deposit: s.deposit, amount: s.back } }];
+  if (s.type === "cashback") return [{ type: "check.in", input: { deposit: s.deposit, amount: s.amount, ...(s.number ? { number: s.number } : {}) } }, { type: "cash.out", input: { deposit: s.deposit, amount: s.back } }];
   const { type, ...rest } = s;
   return [{ type, input: rest }];
 }

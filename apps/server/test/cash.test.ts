@@ -612,7 +612,7 @@ test("a visit receipt nets cash in and cash out; an unpaid box is late; proof fi
   await openT1();
   const v = await ok<{ amount: number; lines: { what: string }[] }>(b, "teller", "visit.do", { customer: ann, steps: [{ type: "cash.in", deposit: annAcct, amount: 10_000 }, { type: "cash.out", deposit: annAcct, amount: 10_000 }] });
   assert.equal(v.amount, 0); assert.deepEqual(v.lines.map((l) => l.what), ["Cash in", "Cash out"]);
-  const cb = await ok<{ amount: number }>(b, "teller", "visit.do", { customer: ann, steps: [{ type: "cashback", deposit: annAcct, amount: 50_000, back: 5_000 }] });
+  const cb = await ok<{ amount: number }>(b, "teller", "visit.do", { customer: ann, steps: [{ type: "cashback", deposit: annAcct, amount: 50_000, back: 5_000, number: "8812" }] });
   assert.equal(cb.amount, 45_000);
   await closeT1();
 

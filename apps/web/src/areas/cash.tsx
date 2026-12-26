@@ -187,8 +187,8 @@ function ReceiptView({ id }: { id: string }): ReactNode {
 }
 const visitFields: Field[] = [
   { name: "customer", label: "Customer number, like C-00012" }, { name: "account", label: "Account number, like A-00012" },
-  { name: "cashIn", label: "Cash in", kind: "money", optional: true }, { name: "checkIn", label: "Check in", kind: "money", optional: true },
-  { name: "withdraw", label: "Cash out", kind: "money", optional: true }, { name: "cashbackCheck", label: "Check for cash back", kind: "money", optional: true },
+  { name: "cashIn", label: "Cash in", kind: "money", optional: true }, { name: "checkIn", label: "Check in", kind: "money", optional: true }, { name: "checkNo", label: "Number on that check", optional: true },
+  { name: "withdraw", label: "Cash out", kind: "money", optional: true }, { name: "cashbackCheck", label: "Check for cash back", kind: "money", optional: true }, { name: "cashbackNo", label: "Number on that check", optional: true },
   { name: "cashBack", label: "Cash back from that check", kind: "money", optional: true }, { name: "loan", label: "Loan number, like L-0001", optional: true },
   { name: "loanPay", label: "Loan payment from the account", kind: "money", optional: true }, { name: "buyAmount", label: "Buy a bank check or money order for", kind: "money", optional: true },
   { name: "buyKind", label: "Kind to buy", kind: "choice", options: [["bank_check", "Bank check"], ["money_order", "Money order"]] },
@@ -207,9 +207,9 @@ const visitShape = (x: Record<string, unknown>): object => {
   const payee = String(s["payee"] ?? "").trim();
   if (s["buyAmount"] && !payee) throw new Error("Write who the check is paid to.");
   if (s["cashIn"]) steps.push({ type: "cash.in", deposit: account, amount: s["cashIn"] });
-  if (s["checkIn"]) steps.push({ type: "check.in", deposit: account, amount: s["checkIn"] });
+  if (s["checkIn"]) steps.push({ type: "check.in", deposit: account, amount: s["checkIn"], ...(s["checkNo"] ? { number: s["checkNo"] } : {}) });
   if (s["withdraw"]) steps.push({ type: "cash.out", deposit: account, amount: s["withdraw"] });
-  if (s["cashbackCheck"] && s["cashBack"]) steps.push({ type: "cashback", deposit: account, amount: s["cashbackCheck"], back: s["cashBack"] });
+  if (s["cashbackCheck"] && s["cashBack"]) steps.push({ type: "cashback", deposit: account, amount: s["cashbackCheck"], back: s["cashBack"], ...(s["cashbackNo"] ? { number: s["cashbackNo"] } : {}) });
   if (s["loan"] && s["loanPay"]) steps.push({ type: "loan.pay", loan: s["loan"], amount: s["loanPay"], from: account });
   if (s["buyAmount"]) steps.push({ type: "bankcheck.sell", kind: s["buyKind"] ?? "bank_check", amount: s["buyAmount"], from: s["buyFrom"] === "cash" ? "cash" : account, payee, buyer: customer, ...(s["buyerName"] ? { buyerName: s["buyerName"] } : {}), ...(s["buyerAddress"] ? { buyerAddress: s["buyerAddress"] } : {}), ...(s["buyerBorn"] ? { buyerBorn: s["buyerBorn"] } : {}), ...(s["idKind"] ? { idKind: s["idKind"] } : {}), ...(s["idNumber"] ? { idNumber: s["idNumber"] } : {}) });
   return { customer, steps };
