@@ -124,7 +124,7 @@ export const wireReceiveInput = z.strictObject({ account: text, receiver: text, 
 export async function receiveWire(c: Ctx, x: z.infer<typeof wireReceiveInput>): Promise<{ wire: string; to: string; entry: number; record: boolean; keepUntil: Day | null; unclear: string | null }> {
   const hit = sanctionsMatch(x.sender, x.receiver, x.bank);
   if (hit) throw new RuleError(`That name is on the pretend blocked list (${hit}). Do not accept this wire. Tell the compliance officer.`);
-  const found = await one<{ id: string; status: string; type: string }>(c.q, "select id, status, type from deposit where number = $1 or id = $1", [x.account]);
+  const found = await one<{ id: string; status: string; type: string }>(c.q, "select d.id, d.status, p.type from deposit d join product p on p.id = d.product where d.number = $1 or d.id = $1", [x.account]);
   const d = found && found.status === "open" && found.type !== "certificate" ? await getDeposit(c, found.id) : null;
   await guard(c, { what: "payee", name: x.sender, amount: x.amount, kind: "wire-in", customer: d?.customer ?? null });
   const { at, years } = await wireRules(c);
@@ -313,13 +313,21 @@ export async function payBillFor(c: Ctx, customer: string, x: z.infer<typeof pay
 
 export const paymentStopInput = z.strictObject({ payment: id, why: text });
 
-export async function stopPayment(c: Ctx, x: z.infer<typeof paymentStopInput>): Promise<{ payment: string; status: string }> {
+export async function stopPaymentFor(c: Ctx, customer: string, x: z.infer<typeof paymentStopInput>): Promise<{ payment: string; status: string }> {
   const p = await one<PaymentRow>(c.q, "select * from pay_payment where id = $1 for update", [x.payment]);
   if (!p) throw new RuleError(`There is no bill payment ${x.payment}.`);
+  if (p.customer !== customer) throw new RuleError("That payment is not this customer's.");
   if (p.status === "stopped") throw new RuleError("This payment was stopped already.");
   if (p.status !== "scheduled") throw new RuleError("This payment went already. A payment can be stopped only before it goes.");
   await c.q.query("update pay_payment set status = 'stopped', why = $2 where id = $1", [p.id, x.why]);
   return { payment: p.id, status: "stopped" };
+}
+
+/** Staff may stop a customer's payment. A customer's own screen calls stopPaymentFor with the customer's id. */
+export async function stopPayment(c: Ctx, x: z.infer<typeof paymentStopInput>): Promise<{ payment: string; status: string }> {
+  const p = await one<{ customer: string }>(c.q, "select customer from pay_payment where id = $1", [x.payment]);
+  if (!p) throw new RuleError(`There is no bill payment ${x.payment}.`);
+  return stopPaymentFor(c, p.customer, x);
 }
 
 /** What a repeat payment needs. The command parses its date with define.ts, and a customer screen calls this function. */
@@ -344,13 +352,20 @@ export async function addPlanFor(c: Ctx, customer: string, x: PlanAdd): Promise<
 
 export const planStopInput = z.strictObject({ plan: id });
 
-export async function stopPlan(c: Ctx, x: z.infer<typeof planStopInput>): Promise<{ plan: string; status: string }> {
+export async function stopPlanFor(c: Ctx, customer: string, x: z.infer<typeof planStopInput>): Promise<{ plan: string; status: string }> {
   const p = await one<PlanRow>(c.q, "select * from pay_plan where id = $1 for update", [x.plan]);
   if (!p) throw new RuleError(`There is no repeat payment ${x.plan}.`);
+  if (p.customer !== customer) throw new RuleError("That repeat payment is not this customer's.");
   if (p.status !== "active") throw new RuleError("This repeat payment is stopped already.");
   await c.q.query("update pay_plan set status = 'stopped' where id = $1", [p.id]);
   await finishTask(c, "payments", p.id);
   return { plan: p.id, status: "stopped" };
+}
+
+export async function stopPlan(c: Ctx, x: z.infer<typeof planStopInput>): Promise<{ plan: string; status: string }> {
+  const p = await one<{ customer: string }>(c.q, "select customer from pay_plan where id = $1", [x.plan]);
+  if (!p) throw new RuleError(`There is no repeat payment ${x.plan}.`);
+  return stopPlanFor(c, p.customer, x);
 }
 
 /* ---------- Work at the start of the day: scheduled payments and monthly repeats ---------- */

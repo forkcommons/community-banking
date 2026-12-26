@@ -7,7 +7,7 @@ import { many, one, tx } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import { buildServer } from "../src/server.ts";
 import { sha256 } from "../src/secrets.ts";
-import { addPayeeFor, newWireFor, payBillFor, sendInstantFor } from "../src/areas/payments/actions.ts";
+import { addPayeeFor, newWireFor, payBillFor, sendInstantFor, stopPaymentFor, stopPlanFor } from "../src/areas/payments/actions.ts";
 import { act, answer, bal, bank, clean, customer, dayOf, ok, open, refused, until } from "./helpers.ts";
 
 const FAR = routing("99000099");
@@ -199,35 +199,39 @@ test("bill pay: payees with a pretend name check, then transfer, instant payment
   await ok(b, "teller", "payment.send", { deposit: bobAcct, payee: bobPayee.payee, amount: 1_000_000, way: "check" });
   await ok(b, "teller", "payment.send", { deposit: bobAcct, payee: bobPayee.payee, amount: 500_000, way: "check" });
   await refused(b, "teller", "payment.send", { deposit: bobAcct, payee: bobPayee.payee, amount: 1, way: "transfer" }, /daily limit/);
-  // The transfer goes out at night. Sunday 2026-10-11 is followed by the Columbus Day holiday, so it is sent for Tuesday.
-  await until(b, "2026-10-12");
-  assert.equal(await bal(b, "2300"), beforeOut - 12_000 - 1_000_000, "the waiting bill transfer is still on its way");
-  const tr = await one<{ status: string; effective: string }>(b.pool, "select status, effective from transfer where id = $1", [t.transfer]);
-  assert.equal(tr!.status, "sent"); assert.equal(tr!.effective, "2026-10-13", "the holiday was skipped");
+  // The transfer goes out at night. Sunday 2026-10-11 and the Columbus Day holiday (10-12) are not business days.
   await until(b, "2026-10-13");
-  assert.equal((await one<{ status: string }>(b.pool, "select status from transfer where id = $1", [t.transfer]))!.status, "sent", "it arrives on Tuesday");
+  assert.equal(await bal(b, "2300"), beforeOut - 12_000 - 1_000_000, "the waiting bill transfer is still on its way");
+  assert.equal((await one<{ status: string }>(b.pool, "select status from transfer where id = $1", [t.transfer]))!.status, "waiting", "no file goes on Sunday or the holiday");
+  await until(b, "2026-10-14");
+  const tr = await one<{ status: string; effective: string }>(b.pool, "select status, effective from transfer where id = $1", [t.transfer]);
+  assert.equal(tr!.status, "sent"); assert.equal(tr!.effective, "2026-10-14", "the holiday was skipped");
+  await until(b, "2026-10-15");
+  assert.equal((await one<{ status: string }>(b.pool, "select status from transfer where id = $1", [t.transfer]))!.status, "settled");
+  assert.equal(await bal(b, "2300"), beforeOut, "nothing is on its way now");
 });
 
 test("bill pay cut-off: after the cut-off it waits, can be stopped, or goes on the next business day", async () => {
   const payees = await many<{ id: string }>(b.pool, "select id from pay_payee where customer = $1", [ann]);
   const payee = payees[0]!.id;
-  // Today is 2026-10-13, Tuesday.
+  // Today is 2026-10-15, Thursday.
+  assert.equal(await dayOf(b), "2026-10-15");
   const beforeBal = await bal(b, acct);
   const sched = await ok<{ payment: string; status: string; goDay: string }>(b, "teller", "payment.send", { deposit: acct, payee, amount: 4_000, way: "transfer", afterCutoff: true });
-  assert.equal(sched.status, "scheduled"); assert.equal(sched.goDay, "2026-10-14");
+  assert.equal(sched.status, "scheduled"); assert.equal(sched.goDay, "2026-10-16");
   assert.equal(await bal(b, acct), beforeBal, "no money moves before the day it goes");
   await ok(b, "teller", "payment.stop", { payment: sched.payment, why: "Wrong bill" });
   assert.equal((await payOf(sched.payment))!.status, "stopped");
   await refused(b, "teller", "payment.stop", { payment: sched.payment, why: "Again" }, /stopped already/);
   // A second one goes on the next business day.
   const goes = await ok<{ payment: string; goDay: string }>(b, "teller", "payment.send", { deposit: acct, payee, amount: 6_000, way: "check", afterCutoff: true });
-  assert.equal(goes.goDay, "2026-10-14");
-  await ok(b, "boss", "day.close", { day: "2026-10-13" });
+  assert.equal(goes.goDay, "2026-10-16");
+  await ok(b, "boss", "day.close", { day: "2026-10-15" });
   assert.equal((await payOf(goes.payment))!.status, "scheduled", "it waits for its day");
-  await ok(b, "boss", "day.close", { day: "2026-10-14" });
+  await ok(b, "boss", "day.close", { day: "2026-10-16" });
   const sent = await payOf(goes.payment);
-  assert.equal(sent!.status, "sent"); assert.equal(sent!.done_day, "2026-10-14"); assert.ok(sent!.check_no);
-  assert.equal((await one<{ day: string }>(b.pool, "select day from entry where id = $1", [sent!.entry]))!.day, "2026-10-14");
+  assert.equal(sent!.status, "sent"); assert.equal(sent!.done_day, "2026-10-16"); assert.ok(sent!.check_no);
+  assert.equal((await one<{ day: string }>(b.pool, "select day from entry where id = $1", [sent!.entry]))!.day, "2026-10-16");
   await refused(b, "teller", "payment.stop", { payment: goes.payment, why: "Too late" }, /went already/);
 });
 
@@ -242,12 +246,11 @@ test("a monthly repeat payment goes each month, a failed one does not stop the c
   await refused(b, "teller", "plan.stop", { plan: stop.plan }, /stopped already/);
   // A plan whose account has too little money fails, and the day still closes.
   const poor = await open(b, ann, "savings", 1_000);
-  const fail = await ok<{ plan: string }>(b, "teller", "plan.add", { deposit: poor, payee, amount: 9_000, way: "transfer", first: "2026-10-30" });
+  const fail = await ok<{ plan: string }>(b, "teller", "plan.add", { deposit: poor, payee, amount: 9_000, way: "transfer", first: "2026-10-27" });
   await until(b, "2026-10-29");
   const first = await many<{ id: string; status: string; plan: string; go_day: string; done_day: string | null }>(b.pool, "select id, status, plan, go_day, done_day from pay_payment where plan = $1 order by id", [plan.plan]);
   assert.equal(first.length, 1); assert.equal(first[0]!.status, "sent"); assert.equal(first[0]!.go_day, "2026-10-28"); assert.equal(first[0]!.done_day, "2026-10-28");
   assert.equal((await one<{ next_due: string }>(b.pool, "select next_due from pay_plan where id = $1", [plan.plan]))!.next_due, "2026-11-28");
-  await until(b, "2026-10-31");
   const failed = await many<{ id: string; status: string; why: string | null }>(b.pool, "select id, status, why from pay_payment where plan = $1", [fail.plan]);
   assert.equal(failed.length, 1); assert.equal(failed[0]!.status, "failed"); assert.match(failed[0]!.why ?? "", /Not enough money/);
   assert.equal(await openTasks(failed[0]!.id), 1);
@@ -270,6 +273,13 @@ test("exported functions take a customer id, so a customer screen can call the s
   assert.equal(inst.status, "sent");
   const wire = await tx(b.pool, async (q) => newWireFor(ctx(q), ann, { deposit: acct, sender: "Ann Farrow", receiver: "Cy Farrow", bank: "Other Bank", routing: FAR, account: "5550001", amount: 100_000, reason: "Test", abroad: false, afterCutoff: false }));
   assert.equal((await wireOf(wire.wire))!.status, "callback");
+  // A customer can stop only their own payment and repeat payment.
+  const sched = await ok<{ payment: string }>(b, "teller", "payment.send", { deposit: acct, payee, amount: 3_000, way: "check", afterCutoff: true });
+  const plan = await ok<{ plan: string }>(b, "teller", "plan.add", { deposit: acct, payee, amount: 3_000, way: "check", first: "2026-12-20" });
+  await assert.rejects(tx(b.pool, async (q) => stopPaymentFor(ctx(q), bob, { payment: sched.payment, why: "No" })), /not this customer's/);
+  await assert.rejects(tx(b.pool, async (q) => stopPlanFor(ctx(q), bob, { plan: plan.plan })), /not this customer's/);
+  assert.equal((await tx(b.pool, async (q) => stopPaymentFor(ctx(q), ann, { payment: sched.payment, why: "No" }))).status, "stopped");
+  assert.equal((await tx(b.pool, async (q) => stopPlanFor(ctx(q), ann, { plan: plan.plan }))).status, "stopped");
 });
 
 test("the back office sees all three in one list, with states, problems and tasks; the board and admin do not", async () => {
@@ -287,8 +297,8 @@ test("the back office sees all three in one list, with states, problems and task
   assert.ok(list.rows.some((r) => r.problem && /call-back/.test(r.problem)), "a wire waits for its call-back");
   assert.ok(list.tasks.some((x) => /Call back|Unclear|did not go/.test(x.text)));
   assert.ok(list.problems > 0);
-  const report = await get("reports/wire-records", watch); assert.equal(report.statusCode, 200);
-  assert.match(report.body, /W-0002/); assert.equal((await get("reports/wire-records", teller)).statusCode, 403);
+  const report = await get("reports/wire-records?from=2026-10-01&to=2026-10-31", watch); assert.equal(report.statusCode, 200);
+  assert.match(report.body, /W-0002/); assert.equal((await get("reports/wire-records?from=2026-10-01&to=2026-10-31", teller)).statusCode, 403);
   // The wires page gives the limits and says the Fedwire is pretend.
   const wires = (await get("wires", ops)).json() as { cutoff: string; fee: number; recordAt: number; keepYears: number; pacs?: unknown };
   assert.equal(wires.cutoff, "16:00"); assert.equal(wires.fee, 2500); assert.equal(wires.recordAt, 300000); assert.equal(wires.keepYears, 5);
