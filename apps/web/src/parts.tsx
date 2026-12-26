@@ -4,7 +4,7 @@ import { ApiError, call, full, newKey, short, toCents, useData } from "./api.ts"
 import type { Outcome } from "./api.ts";
 import type { Kind, Page } from "./words.ts";
 
-export interface Me { id: string; name: string; role: string; day: string; can: string[]; decides: string[]; bank: { id: string; kind: Kind; name: string; what: string; tellerLimit: number; partners: { id: string; name: string }[] } }
+export interface Me { mustChange: boolean; id: string; name: string; role: string; day: string; can: string[]; decides: string[]; bank: { id: string; kind: Kind; name: string; what: string; tellerLimit: number; partners: { id: string; name: string }[] } }
 export interface App { me: Me; tick: number; changed: () => void; go: (page: Page, id?: string) => void; url: (path: string) => string }
 export const Ctx = createContext<App>(null as never);
 export const useApp = (): App => useContext(Ctx);

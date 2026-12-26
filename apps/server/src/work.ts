@@ -42,7 +42,7 @@ export async function openDeposit(c: Ctx, x: { customer: string; product: string
   const n = await nextNo(c, "deposit_no"), acct = no(n, "A", 5), src = await source(c, x.from, x.amount);
   const r = p.type === "certificate" ? (await one<{ rate: string }>(c.q, "select rate from product_rate where product = $1 and from_day <= $2 order by from_day desc limit 1", [p.id, c.day]))?.rate ?? "0" : null;
   await c.q.query("insert into acct (id, gl) values ($1, $2)", [acct, GL.deposits]);
-  await c.q.query("insert into deposit (id, number, customer, product, opened, matures, rate) values ($1,$2,$3,$4,$5,$6,$7)", [acct, `7${String(n).padStart(9, "0")}`, x.customer, x.product, c.day, p.months ? addMonths(c.day, p.months) : null, r]);
+  await c.q.query("insert into deposit (id, number, customer, product, opened, matures, rate, term_start) values ($1,$2,$3,$4,$5,$6,$7,$5)", [acct, `7${String(n).padStart(9, "0")}`, x.customer, x.product, c.day, p.months ? addMonths(c.day, p.months) : null, r]);
   if (r !== null) await c.q.query("insert into deposit_term values ($1, $2, $3)", [acct, c.day, r]);
   await post(c, { kind: x.from === "cash" ? "cash-in" : "move", memo: `First deposit, ${p.name}`, customer: x.customer }, [[src, x.amount], [acct, -x.amount]]);
   await publicMoneyOk(c, await getDeposit(c, acct));

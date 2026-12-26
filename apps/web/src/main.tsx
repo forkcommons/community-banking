@@ -7,6 +7,7 @@ import { Approvals, Books, Close, Leave, Loans, People, Reports, Rules, Shared, 
 import { Ctx, Load } from "./parts.tsx";
 import type { App, Me } from "./parts.tsx";
 import { AREAS } from "./areas/index.ts";
+import { Password } from "./areas/access.tsx";
 import type { AreaPage } from "./registry.ts";
 import { explain, GROUPS, KIND_LABEL, PAGES, ROLES } from "./words.ts";
 import type { CorePage, Kind, Page } from "./words.ts";
@@ -41,13 +42,31 @@ function Inside({ info, at }: { info: BankInfo; at: Place }): ReactNode {
   const pages = ALL.filter((p) => !p.kinds || p.kinds.includes(info.kind)), page = pages.find((p) => p.id === at.page) ?? pages[0]!, stop = pages.indexOf(page), next = pages[stop + 1];
   useEffect(() => { document.title = `${page.name} - ${info.name}`; if (first.current) { first.current = false; return; } scrollTo(0, 0); main.current?.focus({ preventScroll: true }); }, [at.page, at.id, page.name, info.name]);
   if (!app) return <main>{me.error?.status === 401 ? <SignIn info={info} done={changed} /> : <Load error={me.error} />}</main>;
+  if (app.me.mustChange) return <Ctx.Provider value={app}><main><h1>Choose your own password</h1><p className="lead">The first password was made by someone else. Change it before you do anything else.</p><Password /></main></Ctx.Provider>;
   const e = page.explain(info.kind), View = page.view, closed = page.who && !page.who.includes(app.me.role), role = ROLES.find((r) => r.role === app.me.role);
-  return <Ctx.Provider value={app}><div className="shell"><nav aria-label="Pages">{GROUPS.map((g) => ({ g, list: pages.filter((p) => p.group === g && (info.demo || !p.who || p.who.includes(app.me.role))) })).filter((x) => x.list.length).map(({ g, list }) => <div key={g} role="group" aria-label={g}><h2>{g}</h2>{list.map((p) => <button key={p.id} aria-current={p.id === page.id ? "page" : undefined} onClick={() => go(p.id)}>{p.name}</button>)}</div>)}</nav>
+  return <Ctx.Provider value={app}><Cover info={info} done={changed} /><div className="shell"><nav aria-label="Pages">{GROUPS.map((g) => ({ g, list: pages.filter((p) => p.group === g && (info.demo || !p.who || p.who.includes(app.me.role))) })).filter((x) => x.list.length).map(({ g, list }) => <div key={g} role="group" aria-label={g}><h2>{g}</h2>{list.map((p) => <button key={p.id} aria-current={p.id === page.id ? "page" : undefined} onClick={() => go(p.id)}>{p.name}</button>)}</div>)}</nav>
     <main ref={main} tabIndex={-1}><div className="act"><div className="yes" style={{ marginTop: 0, alignItems: "center" }}><span>You are {app.me.name}, <b>{role?.name.toLowerCase() ?? app.me.role}</b>. The bank day is <b>{date(app.me.day)}</b>.</span>{info.demo && <Roles id={info.id} now={ROLES.find((r) => r.id === app.me.id)?.id ?? app.me.role} done={changed} />}</div></div>
       <h1>{page.name}</h1><p className="lead">{at.page === "today" ? `${info.name}. ${info.what}` : page.asks}</p>
       {!at.id && <aside className="explain" aria-label="About this page"><p className="step">Stop {stop + 1} of {pages.length}: {page.asks}</p><div><h2>What you see</h2><p>{e.what}</p></div><div><h2>Why it matters</h2><p>{e.why}</p></div><div><h2>Try this</h2><p>{e.go}</p></div><details><summary>Words on this page</summary><dl>{e.words.map(([w, m]) => <div key={w}><dt>{w}</dt><dd>{m}</dd></div>)}</dl></details></aside>}
       {closed ? <p className="say wait">{role?.name ?? "Your job"}: this job does not include this page. {info.demo ? "At the top, change to" : "These jobs can open it:"} {page.who!.map((w) => ROLES.find((x) => x.role === w)?.name.toLowerCase() ?? w).join(" or ")}.</p> : <View key={`${at.page}/${at.id}`} id={at.id} />}
       {!at.id && <p className="next">{next ? <><button className="go" onClick={() => go(next.id)}>Next: {next.name}</button><span>{next.asks}</span></> : <><button className="go" onClick={() => { location.hash = "/"; }}>Back to the start</button><span>That is the end of the tour.</span></>}</p>}</main></div></Ctx.Provider>;
+}
+/** After some minutes without use the page is covered, so that a passer-by cannot read it. */
+const COVER_AFTER = 5 * 60_000;
+function Cover({ info, done }: { info: BankInfo; done: () => void }): ReactNode {
+  const [covered, setCovered] = useState(false), button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (covered) return;
+    let t = 0;
+    const wait = (): void => { clearTimeout(t); t = window.setTimeout(() => setCovered(true), COVER_AFTER); }, seen = ["pointerdown", "pointermove", "keydown", "scroll"];
+    for (const e of seen) addEventListener(e, wait, true);
+    wait();
+    return () => { clearTimeout(t); for (const e of seen) removeEventListener(e, wait, true); };
+  }, [covered]);
+  const back = useCallback((): void => { setCovered(false); if (!info.demo) void call(`${info.id}/logout`, {}).then(done, done); }, [info, done]);
+  useEffect(() => { if (!covered) return; button.current?.focus(); if (!info.demo) return; addEventListener("keydown", back); return () => removeEventListener("keydown", back); }, [covered, info.demo, back]);
+  if (!covered) return null;
+  return <div className="cover" role="dialog" aria-modal="true" aria-label="The page is covered"><p>{info.demo ? "No one used this page for five minutes. Press any key to go on." : "No one used this page for five minutes. Sign in again to go on."}</p><button ref={button} className="go" onClick={back}>{info.demo ? "Continue" : "Sign in again"}</button></div>;
 }
 function Roles({ id, now, done }: { id: string; now: string; done: () => void }): ReactNode {
   const [error, setError] = useState("");

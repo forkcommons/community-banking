@@ -25,6 +25,8 @@ import { exportAll } from "./portable.ts";
 import { months, REPORTS, statement, toCsv } from "./reports.ts";
 import { hashPassword, passwordOk, sha256, show, totpStep } from "./secrets.ts";
 import { standing } from "./standing.ts";
+import { staffAccounts } from "./limits.ts";
+import { writeLog } from "./logfile.ts";
 
 /** The jobs that may see customers and their money. The board and the admin work without names. */
 const SEE: Role[] = ["teller", "lender", "manager", "operations", "compliance", "auditor"];
@@ -34,19 +36,27 @@ const PAGE = 50, IDLE = "30 minutes", LONGEST = "10 hours";
 /** The reports of the core and of each area. */
 const reports: typeof REPORTS = Object.assign({}, REPORTS, ...AREAS.map((a) => a.reports ?? {})) as never;
 const dummy = hashPassword("no one has this password");
+/** Every read and the jobs that may use it. The list of who can do what is made from this. */
+export const READS = new Map<string, Role[] | "all">();
+/** These jobs see "Staff account" in place of the name of a colleague, and must give a reason to open one. */
+const HIDDEN_FROM: Role[] = ["teller", "lender"], STAFF_NAME = "Staff account";
+const maskNames = (x: unknown, names: ReadonlySet<string>): unknown => typeof x === "string" ? (names.has(x) ? STAFF_NAME : x) : Array.isArray(x) ? x.map((v) => maskNames(v, names)) : x && Object.getPrototypeOf(x) === Object.prototype ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, maskNames(v, names)])) : x;
+/** A person who may still use the program today. */
+const AT_WORK = (t: string): string => `${t}.active and not coalesce((select day from bank_day) between ${t}.lock_from and ${t}.lock_to, false)`;
 
-export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureCookies?: boolean; web?: string } = {}): FastifyInstance {
-  const app = Fastify({ logger: { level: "warn" }, bodyLimit: 6_000_000 });
+export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureCookies?: boolean; web?: string; tls?: { cert: Buffer; key: Buffer } } = {}): FastifyInstance {
+  const app = Fastify({ logger: { level: "warn" }, bodyLimit: 6_000_000, ...(options.tls ? { https: options.tls } : {}) }) as unknown as FastifyInstance;
   const bankOf = (r: FastifyRequest): Bank => { const b = banks.get((r.params as { bank: string }).bank); if (!b) throw new BadRequest("There is no such bank.", 404); return b; };
   const cookie = (b: Bank): string => `cb_${b.id}`;
   const tokenOf = (r: FastifyRequest, b: Bank): string | undefined => r.headers.cookie?.split(";").map((x) => x.trim().split("=")).find(([k]) => k === cookie(b))?.[1];
   const setCookie = (reply: FastifyReply, b: Bank, value: string, age: number): void => { reply.header("set-cookie", `${cookie(b)}=${value}; Path=/api/${b.id}; HttpOnly; SameSite=Strict; Max-Age=${age}${options.secureCookies ? "; Secure" : ""}`); };
-  const log = (b: Bank, staff: string | null, what: string, about: string | null = null): Promise<unknown> => b.pool.query("insert into log (staff, what, about) values ($1, $2, $3)", [staff, what, about]);
+  const log = async (b: Bank, staff: string | null, what: string, about: string | null = null): Promise<void> => { await b.pool.query("insert into log (staff, what, about) values ($1, $2, $3)", [staff, what, about]); writeLog(b.id, { kind: "look", staff, what, about }); };
 
-  async function who(r: FastifyRequest, b: Bank): Promise<Who> {
+  async function who(r: FastifyRequest, b: Bank, first = false): Promise<Who & { mustChange: boolean }> {
     const token = tokenOf(r, b);
-    const s = token && await one<Who>(b.pool, `update session s set expires = now() + interval '${IDLE}' from staff t where s.token_hash = $1 and s.expires > now() and s.made > now() - interval '${LONGEST}' and t.id = s.staff and t.active returning t.id, t.name, t.role`, [sha256(token)]);
+    const s = token && await one<Who & { mustChange: boolean }>(b.pool, `update session s set expires = now() + interval '${IDLE}' from staff t where s.token_hash = $1 and s.expires > now() and s.made > now() - interval '${LONGEST}' and t.id = s.staff and ${AT_WORK("t")} returning t.id, t.name, t.role, t.must_change "mustChange"`, [sha256(token)]);
     if (!s) throw new BadRequest("Please sign in.", 401);
+    if (s.mustChange && !first) throw new BadRequest("Change your first password before you do anything else.", 403);
     return s;
   }
   async function enter(b: Bank, reply: FastifyReply, w: Who): Promise<Who> {
@@ -64,6 +74,7 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
     return reply.code(500).send({ error: "Something went wrong here. Nothing was changed." });
   });
   app.addHook("onRequest", async (r, reply) => {
+    if (options.tls) reply.header("strict-transport-security", "max-age=31536000");
     reply.headers({ "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "content-security-policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" });
     if (r.url.startsWith("/api/")) reply.header("cache-control", "no-store");
     // Another website must not be able to use a signed-in browser.
@@ -76,7 +87,7 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
     const b = bankOf(r), x = z.object({ user: z.string().max(50), password: z.string().max(200), code: z.string().max(10) }).safeParse(r.body);
     if (!x.success) throw new BadRequest("Give a name, a password and a code.");
     // Each try counts as a mistake before we look at the password. So many tries at one moment cannot get past the lock.
-    const s = await one<Who & { password: string | null; totp: string | null }>(b.pool, "update staff set failed = case when failed >= 4 then 0 else failed + 1 end, locked_until = case when failed >= 4 then now() + interval '15 minutes' end where id = $1 and active and role <> 'system' and (locked_until is null or locked_until < now()) returning id, name, role, password, totp", [x.data.user]);
+    const s = await one<Who & { password: string | null; totp: string | null }>(b.pool, `update staff set failed = case when failed >= 4 then 0 else failed + 1 end, locked_until = case when failed >= 4 then now() + interval '15 minutes' end where id = $1 and ${AT_WORK("staff")} and role <> 'system' and (locked_until is null or locked_until < now()) returning id, name, role, password, totp`, [x.data.user]);
     const good = await passwordOk(x.data.password, s?.password ?? dummy), step = s?.totp ? totpStep(show(s.totp), x.data.code) : null;
     // Each code works one time. The answer is the same for every kind of mistake.
     const ok = s && good && s.password && step !== null && (await b.pool.query("update staff set failed = 0, locked_until = null, totp_step = $2 where id = $1 and totp_step < $2", [s.id, step])).rowCount === 1;
@@ -99,11 +110,27 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
 
   const read: Tools["read"] = (path, jobs, work) => {
     app.get(`/api/:bank/${path}`, async (r, reply) => {
-      const b = bankOf(r), w = await who(r, b);
+      const b = bankOf(r), w = await who(r, b, path === "me");
       if (jobs !== "all" && !jobs.includes(w.role)) throw new BadRequest("Your job does not include this page.", 403);
-      return work(b, w, { params: r.params as Record<string, string>, query: r.query as Record<string, string | undefined> }, reply);
+      const query = r.query as Record<string, string | undefined>, out = await work(b, w, { params: r.params as Record<string, string>, query }, reply);
+      // A person who gave a reason to open one staff account sees it as it is.
+      // The names of colleagues as colleagues stay: only their customer records are hidden.
+      if (!HIDDEN_FROM.includes(w.role) || path === "me" || path === "staff" || reply.sent || out === reply || query["reason"]?.trim()) return out;
+      const names = new Set((await staffAccounts(b.pool)).map((x) => x.name));
+      return names.size ? maskNames(out, names) : out;
     });
+    READS.set(path, jobs);
   };
+  /** The customer numbers that are hidden from this person, for searches and lists. */
+  const hidden = async (b: Bank, w: Who): Promise<string[]> => (HIDDEN_FROM.includes(w.role) ? (await staffAccounts(b.pool)).map((x) => x.id) : []);
+  /** Opening a staff account needs a reason, and the reason is kept. */
+  const reasonFor = async (b: Bank, w: Who, customers: string[], query: Record<string, string | undefined>, what: string): Promise<void> => {
+    if (!HIDDEN_FROM.includes(w.role) || !(await hidden(b, w)).some((x) => customers.includes(x))) return;
+    const why = (query["reason"] ?? "").trim().slice(0, 200);
+    if (why.length < 5) throw new BadRequest("Staff account. Give a reason to open it. The reason is kept.", 403);
+    await log(b, w.id, "opened a staff account", `${what}: ${why}`);
+  };
+  const listed = (b: Bank, w: Who, what: string): Promise<void> => log(b, w.id, "looked at a list", what);
   const today = async (b: Bank): Promise<Day> => (await one<{ day: Day }>(b.pool, "select day from bank_day"))!.day;
   const need = <T>(x: T | undefined, what: string): T => { if (x === undefined) throw new BadRequest(`There is no such ${what}.`, 404); return x; };
   const like = (s: string | undefined): string => `%${(s ?? "").trim().replace(/[\\%_]/g, "\\$&")}%`;
@@ -113,30 +140,34 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
   read("me", "all", async (b, w) => ({ ...w, bank: b.cfg, day: await today(b), can: Object.entries(COMMANDS).filter(([, d]) => (d.who as Role[]).includes(w.role)).map(([k]) => k), decides: Object.entries(COMMANDS).filter(([, d]) => yesFrom(d).includes(w.role)).map(([k]) => k) }));
   read("today", "all", async (b, w) => {
     const q = b.pool, d = await today(b), t = await trial(q), rules = await loadRules(q, b.cfg.kind);
-    const loans = await many<LoanRow>(q, `${LOAN} where l.status = 'active'`), n = await one<{ deposits: number; customers: number; waiting: number; asked: number; offered: number }>(q, "select (select count(*) from deposit where status = 'open') deposits, (select count(*) from customer) customers, (select count(*) from command where status = 'waiting') + (select count(*) from staff where not active and totp_step = 0 and password is not null) waiting, (select count(*) from loan where status = 'asked') asked, (select count(*) from bought where status = 'offered') offered");
+    const loans = await many<LoanRow>(q, `${LOAN} where l.status = 'active'`), n = await one<{ deposits: number; customers: number; waiting: number; asked: number; offered: number }>(q, "select (select count(*) from deposit where status = 'open') deposits, (select count(*) from customer) customers, (select count(*) from command where status = 'waiting') + (select count(*) from staff where not active and off is null and totp_step = 0 and password is not null) waiting, (select count(*) from loan where status = 'asked') asked, (select count(*) from bought where status = 'offered') offered");
     return { day: d, totals: totals(t), months: await months(q, d), findings: checkAll(rules, b.cfg.kind, d, await standingFor(q, w)), late: loans.filter((l) => daysLate(l.state!) > 0).length, loans: loans.length, proof: await proof(q), ...n, todo: (await Promise.all(AREAS.map((a) => a.todo?.(q, d) ?? []))).flat().filter((x) => !x.who || x.who.includes(w.role)) };
   });
-  read("customers", SEE, async (b, _w, { query }) => ({ rows: await many(b.pool, `select c.id, c.name, c.kind, c.since, (select count(*) from deposit d where d.customer = c.id and d.status = 'open') deposits, (select count(*) from loan l where l.customer = c.id and l.status = 'active') loans, count(*) over () total from customer c where c.name ilike $1 or c.id ilike $1 order by c.id limit ${PAGE} offset $2`, [like(query["find"]), skip(query["skip"])]) }));
-  read("customers/:id", SEE, async (b, w, { params }) => {
+  read("customers", SEE, async (b, w, { query }) => (await listed(b, w, "customers"), { rows: await many(b.pool, `select c.id, c.name, c.kind, c.since, (select count(*) from deposit d where d.customer = c.id and d.status = 'open') deposits, (select count(*) from loan l where l.customer = c.id and l.status = 'active') loans, count(*) over () total from customer c where (c.name ilike $1 and not c.id = any($3)) or c.id ilike $1 order by c.id limit ${PAGE} offset $2`, [like(query["find"]), skip(query["skip"]), await hidden(b, w)]) }));
+  read("customers/:id", SEE, async (b, w, { params, query }) => {
     const c = need(await one(b.pool, "select c.id, c.name, c.kind, c.tax_last4, c.born, c.address, c.phone, c.email, c.insider, c.is_owner, c.linked_to, c.since from customer c where c.id = $1", [params["id"]]), "customer");
+    await reasonFor(b, w, [params["id"]!], query, params["id"]!);
     await log(b, w.id, "looked at a customer", params["id"]!);
     return { ...c, deposits: await many(b.pool, `${DEPOSIT} where d.customer = $1 or d.id in (select deposit from deposit_owner where customer = $1) order by d.id`, [params["id"]]), loans: (await many<LoanRow>(b.pool, `${LOAN} where l.customer = $1 order by l.id`, [params["id"]])).map(loanLine) };
   });
   read("products", "all", async (b) => { const d = await today(b); return (await many<{ id: string; rate: string }>(b.pool, "select p.*, coalesce((select r.rate from product_rate r where r.product = p.id and r.from_day <= $1 order by r.from_day desc limit 1), 0) rate from product p order by p.id", [d])).map((p) => ({ ...p, yield: apyOfRate(p.rate) })); });
-  read("deposits", SEE, async (b, _w, { query }) => ({ rows: await many(b.pool, `select x.id, x.number, x.holder, x.product_name, x.balance, x.status, count(*) over () total from (${DEPOSIT}) x where x.holder ilike $1 or x.id ilike $1 or x.number like $1 order by x.id limit ${PAGE} offset $2`, [like(query["find"]), skip(query["skip"])]) }));
+  read("deposits", SEE, async (b, w, { query }) => (await listed(b, w, "accounts"), { rows: await many(b.pool, `select x.id, x.customer, x.number, x.holder, x.product_name, x.balance, x.status, count(*) over () total from (${DEPOSIT}) x where (x.holder ilike $1 and not x.customer = any($3)) or x.id ilike $1 or x.number like $1 order by x.id limit ${PAGE} offset $2`, [like(query["find"]), skip(query["skip"]), await hidden(b, w)]) }));
   read("deposits/:id", SEE, async (b, w, { params, query }) => {
     const d = need(await one<DepositRow>(b.pool, `${DEPOSIT} where d.id = $1`, [params["id"]]), "account"), [from, to] = await dates(b, query);
+    await reasonFor(b, w, [d.customer, ...(await many<{ customer: string }>(b.pool, "select customer from deposit_owner where deposit = $1", [d.id])).map((x) => x.customer)], query, d.id);
     await log(b, w.id, "looked at an account", d.id);
     return { ...d, available: d.type === "certificate" ? 0 : available(d), statement: await statement(b.pool, d.id, from, to), holds: await many(b.pool, "select amount, until, why from hold where deposit = $1 and until > (select day from bank_day) order by until", [d.id]), owners: await many(b.pool, "select c.id, c.name, o.role from deposit_owner o join customer c on c.id = o.customer where o.deposit = $1", [d.id]) };
   });
   const loanLine = (l: LoanRow): object => { const s = l.state; return { id: l.id, customer: l.customer, borrower: l.borrower, purpose: l.purpose, status: l.status, rate: s?.rate ?? l.terms.rate, amount: l.terms.principal, owed: s?.principal ?? 0, daysLate: s ? daysLate(s) : 0, shared: l.weights.length > 1, ownPart: l.own_part }; };
-  read("loans", SEE, async (b, _w, { query }) => {
-    const all = (await many<LoanRow>(b.pool, `${LOAN} where (c.name ilike $1 or l.id ilike $1 or l.purpose ilike $1) and ($2 = '' or l.status = $2) order by l.id`, [like(query["find"]), query["status"] ?? ""])).map(loanLine) as { daysLate: number }[];
+  read("loans", SEE, async (b, w, { query }) => {
+    await listed(b, w, "loans");
+    const all = (await many<LoanRow>(b.pool, `${LOAN} where ((c.name ilike $1 and not c.id = any($3)) or l.id ilike $1 or l.purpose ilike $1) and ($2 = '' or l.status = $2) order by l.id`, [like(query["find"]), query["status"] ?? "", await hidden(b, w)])).map(loanLine) as { daysLate: number }[];
     const rows = query["late"] ? all.filter((l) => l.daysLate > 0).sort((x, y) => y.daysLate - x.daysLate) : all, n = skip(query["skip"]);
     return { rows: rows.slice(n, n + PAGE), total: rows.length };
   });
-  read("loans/:id", SEE, async (b, w, { params }) => {
+  read("loans/:id", SEE, async (b, w, { params, query }) => {
     const l = need(await one<LoanRow>(b.pool, `${LOAN} where l.id = $1`, [params["id"]]), "loan"), s = l.state;
+    await reasonFor(b, w, [l.customer], query, l.id);
     await log(b, w.id, "looked at a loan", l.id);
     const events = await many(b.pool, "select e.n, e.day, e.type, e.data, e.undoes, e.cash, e.entry, exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n) undone from loan_event e where e.loan = $1 order by e.n desc", [l.id]);
     const partners = await many<{ n: number; lender: string; amount: Cents; status: string }>(b.pool, "select n, lender, amount, status from loan_part where loan = $1 order by n", [l.id]), cut = s ? parts(s, l.weights) : [];
@@ -144,33 +175,36 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
     return { ...loanLine(l), terms: l.terms, apr: l.apr, fee: l.fee, autopay: l.autopay, asked: l.asked, askedBy: l.asked_by, checks: l.checks, matures: maturity(l.terms), events, state: s && { ...s, owed: undefined }, interest: s ? interestDue(s) : 0, payoff: s && s.status === "active" ? payoff(s) : 0, next: s ? nextDue(s) ?? null : null, plan: s ? outlook(l.terms, s) : [],
       owners: l.weights.length > 1 ? [{ name: b.cfg.name, amount: l.own_part, now: cut[0]?.principal ?? 0, status: "lead" }, ...partners.map((p) => ({ name: name(p.lender), amount: p.amount, now: cut[p.n]?.principal ?? 0, status: p.status }))] : [] };
   });
-  read("shared", SEE, async (b) => {
+  read("shared", SEE, async (b, w) => {
+    await listed(b, w, "shared loans");
     const name = (id: string): string => b.cfg.partners.find((p) => p.id === id)?.name ?? id;
     const ours = await many<LoanRow>(b.pool, `${LOAN} where jsonb_array_length(l.weights) > 1 order by l.id`), bought = await many<{ lender: string }>(b.pool, "select * from bought order by id");
     const p = await many<{ loan: string; lender: string; amount: Cents; status: string; paid_over: Cents }>(b.pool, "select * from loan_part order by loan, n");
     return { ours: ours.map((l) => ({ ...loanLine(l), parts: [{ name: b.cfg.name, amount: l.own_part, status: "lead" }, ...p.filter((x) => x.loan === l.id).map((x) => ({ name: name(x.lender), amount: x.amount, status: x.status }))] })), bought: bought.map((x) => ({ ...x, leadName: name(x.lender) })) };
   });
   read("books", "all", async (b) => { const t = await trial(b.pool), gl = await many<{ code: string; name: string; group: Group }>(b.pool, 'select code, name, grp "group" from gl order by code'); return { rows: gl.map((a) => ({ ...a, amount: (t.get(a.code) ?? 0) * sign(a.group) })), totals: totals(t), proof: await proof(b.pool), sum: add([...t.values()]) }; });
-  read("entries", SEE, async (b, _w, { query }) => ({ rows: await many(b.pool, `select e.id, e.day, e.kind, e.memo, e.customer, e.undoes, x.made_by, x.decided_by, (select sum(l.amount)::bigint from line l where l.entry = e.id and l.amount > 0) amount, exists (select 1 from entry u where u.undoes = e.id) undone from entry e left join command x on x.key = e.command where ($1 = '' or exists (select 1 from line l join acct a on a.id = l.acct where l.entry = e.id and a.gl = $1)) order by e.id desc limit ${PAGE} offset $2`, [query["gl"] ?? "", skip(query["skip"])]) }));
+  read("entries", SEE, async (b, w, { query }) => (await listed(b, w, "entries"), { rows: await many(b.pool, `select e.id, e.day, e.kind, e.memo, e.customer, e.undoes, x.made_by, x.decided_by, (select sum(l.amount)::bigint from line l where l.entry = e.id and l.amount > 0) amount, exists (select 1 from entry u where u.undoes = e.id) undone from entry e left join command x on x.key = e.command where ($1 = '' or exists (select 1 from line l join acct a on a.id = l.acct where l.entry = e.id and a.gl = $1)) order by e.id desc limit ${PAGE} offset $2`, [query["gl"] ?? "", skip(query["skip"])]) }));
   read("entries/:id", SEE, async (b, _w, { params }) => { const id = Number(params["id"]); if (!Number.isSafeInteger(id)) throw new BadRequest("There is no such entry.", 404); return { ...need(await one(b.pool, "select e.id, e.day, e.kind, e.memo, e.undoes, e.at, x.made_by, x.decided_by from entry e left join command x on x.key = e.command where e.id = $1", [id]), "entry"), lines: await many(b.pool, "select l.acct, g.name, l.amount from line l join acct a on a.id = l.acct join gl g on g.code = a.gl where l.entry = $1 order by l.amount desc limit 200", [id]) }; });
-  read("staff", "all", async (b, w) => many(b.pool, "select id, name, role, active, not active and totp_step = 0 and password is not null waits, active and totp_step = 0 and exists (select 1 from command where type = 'staff.start' and status = 'done' and made_by = $1 and input->>'staff' = staff.id) fresh from staff where role <> 'system' order by id", [w.id]));
-  // Only the person who let them start can see the phone code, and only until the first sign-in.
+  read("staff", "all", async (b, w) => many(b.pool, "select id, name, role, active, off, lock_from, lock_to, not active and off is null and totp_step = 0 and password is not null waits, coalesce(active and totp_step = 0 and code_for = $1, false) fresh from staff where role <> 'system' order by id", [w.id]));
+  // Only the second person, who let them start or said yes to a new phone, can see the phone code, and only until the first sign-in with it.
   read("staff/:id/code", ["manager", "admin"], async (b, w, { params }) => {
-    const s = need(await one<{ totp: string }>(b.pool, "select totp from staff where id = $1 and active and totp is not null and totp_step = 0 and exists (select 1 from command where type = 'staff.start' and status = 'done' and made_by = $2 and input->>'staff' = $1)", [params["id"], w.id]), "new staff member for you");
+    const s = need(await one<{ totp: string }>(b.pool, "select totp from staff where id = $1 and active and totp is not null and totp_step = 0 and code_for = $2", [params["id"], w.id]), "new staff member for you");
     await log(b, w.id, "saw a new phone code", params["id"]!);
     return { code: show(s.totp) };
   });
   read("rules", "all", async (b, w) => { const d = await today(b), rules = await loadRules(b.pool, b.cfg.kind); return { findings: checkAll(rules, b.cfg.kind, d, await standingFor(b.pool, w)), rules: rules.map((x) => ({ ...x, now: ruleOn(rules, x.id, b.cfg.kind, d) === x })) }; });
-  read("approvals", "all", async (b, w) => ({ staff: await many(b.pool, "select s.id, s.name, s.role, (select made_by from command where type = 'staff.add' and status = 'done' and input->>'id' = s.id limit 1) made_by from staff s where not s.active and s.totp_step = 0 and s.password is not null order by s.id"), waiting: await many(b.pool, "select c.key, c.type, c.input, c.why, c.made_by, s.name, c.made_at from command c join staff s on s.id = c.made_by where c.status = 'waiting' and ($1 or c.type = any($2)) order by c.made_at", [SEE.includes(w.role), Object.entries(COMMANDS).filter(([, d]) => d.who.includes(w.role) || yesFrom(d).includes(w.role)).map(([k]) => k)]), loans: !SEE.includes(w.role) ? [] : (await many<LoanRow>(b.pool, `${LOAN} where l.status = 'asked' order by l.id`)).map((l) => ({ ...loanLine(l), askedBy: l.asked_by, checks: l.checks })), offers: !SEE.includes(w.role) ? [] : (await many<{ lender: string }>(b.pool, "select * from bought where status = 'offered' order by id")).map((x) => ({ ...x, leadName: b.cfg.partners.find((p) => p.id === x.lender)?.name ?? x.lender })) }));
+  read("approvals", "all", async (b, w) => (await listed(b, w, "things that wait"), { staff: await many(b.pool, "select s.id, s.name, s.role, (select made_by from command where type = 'staff.add' and status = 'done' and input->>'id' = s.id limit 1) made_by from staff s where not s.active and s.off is null and s.totp_step = 0 and s.password is not null order by s.id"), waiting: await many(b.pool, "select c.key, c.type, c.input, c.why, c.made_by, s.name, c.made_at from command c join staff s on s.id = c.made_by where c.status = 'waiting' and ($1 or c.type = any($2)) order by c.made_at", [SEE.includes(w.role), Object.entries(COMMANDS).filter(([, d]) => d.who.includes(w.role) || yesFrom(d).includes(w.role)).map(([k]) => k)]), loans: !SEE.includes(w.role) ? [] : (await many<LoanRow>(b.pool, `${LOAN} where l.status = 'asked' order by l.id`)).map((l) => ({ ...loanLine(l), askedBy: l.asked_by, checks: l.checks })), offers: !SEE.includes(w.role) ? [] : (await many<{ lender: string }>(b.pool, "select * from bought where status = 'offered' order by id")).map((x) => ({ ...x, leadName: b.cfg.partners.find((p) => p.id === x.lender)?.name ?? x.lender })) }));
   read("actions", ["manager", "compliance", "auditor", "admin"], async (b, w, { query }) => ({ rows: await many(b.pool, `select c.key, c.type, ${SEE.includes(w.role) ? "c.input" : "null::jsonb input"}, c.status, c.why, c.error, c.day, c.made_by, c.decided_by, c.made_at from command c order by c.made_at desc, c.key limit ${PAGE} offset $1`, [skip(query["skip"])]), views: await many(b.pool, "select at, staff, what, about from log order by id desc limit 50") }));
-  read("transfers", SEE, async (b) => ({ routing: b.cfg.routing, transfers: await many(b.pool, "select id, deposit, name, routing, right(account, 4) last4, amount, status, effective, why from transfer order by id desc limit 100"), files: await many(b.pool, "select id, way, day, items, debit, credit from ach_file order by id desc limit 60"), problems: await many(b.pool, "select i.file, i.n, i.name, i.amount, i.code, left(i.result, 3) result, f.day from ach_item i join ach_file f on f.id = i.file where i.entry is null order by i.file desc, i.n limit 50") }));
+  read("transfers", SEE, async (b, w) => (await listed(b, w, "transfers"), { routing: b.cfg.routing, transfers: await many(b.pool, "select id, deposit, name, routing, right(account, 4) last4, amount, status, effective, why from transfer order by id desc limit 100"), files: await many(b.pool, "select id, way, day, items, debit, credit from ach_file order by id desc limit 60"), problems: await many(b.pool, "select i.file, i.n, i.name, i.amount, i.code, left(i.result, 3) result, f.day from ach_item i join ach_file f on f.id = i.file where i.entry is null order by i.file desc, i.n limit 50") }));
   read("files/:id", ["manager", "operations", "auditor"], async (b, w, { params }, reply) => { const f = need(await one<{ content: string }>(b.pool, "select content from ach_file where id = $1", [skip(params["id"])]), "file"); await log(b, w.id, "took a transfer file", params["id"]!); return reply.type("text/plain").header("content-disposition", `attachment; filename="transfers-${skip(params["id"])}.ach"`).send(f.content); });
   read("closed", "all", async (b) => many(b.pool, "select day, took_ms, facts from close_log order by day desc limit 400"));
   read("reports", "all", async (_b, w) => Object.entries(reports).filter(([, r]) => !r.who || r.who.includes(w.role)).map(([id, r]) => ({ id, title: r.title })));
   read("reports/:id", "all", async (b, w, { params, query }, reply) => {
-    const r = Object.hasOwn(reports, params["id"]!) ? reports[params["id"]!] : undefined, [from, to] = await dates(b, query), out = await need(r, "report").run(b.pool, b, from, to);
-    if (r?.who && !r.who.includes(w.role)) throw new BadRequest("Your job does not include this report.", 403);
-    if (query["csv"] === undefined) return out;
+    const r = need(Object.hasOwn(reports, params["id"]!) ? reports[params["id"]!] : undefined, "report"), [from, to] = await dates(b, query);
+    if (r.who && !r.who.includes(w.role)) throw new BadRequest("Your job does not include this report.", 403);
+    const out = await r.run(b.pool, b, from, to);
+    if (query["csv"] === undefined) { await listed(b, w, `report ${params["id"]}`); return out; }
+    if (HIDDEN_FROM.includes(w.role)) { const names = new Set((await staffAccounts(b.pool)).map((x) => x.name)); out.rows = maskNames(out.rows, names) as typeof out.rows; }
     await log(b, w.id, "took a report", params["id"]!);
     return reply.type("text/csv").header("content-disposition", `attachment; filename="${params["id"]}.csv"`).send(toCsv(out));
   });
@@ -186,9 +220,13 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
 
   const after = async (o: Outcome): Promise<Outcome> => { if (o.status === "done") await deliver(banks, (e, from, to) => { app.log.error(e, `a notice from ${from} to ${to} waits`); }); return o; };
   app.post("/api/:bank/commands", async (r) => {
-    const b = bankOf(r), w = await who(r, b), x = z.object({ key: z.uuid(), type: z.string(), input: z.unknown() }).safeParse(r.body);
+    const b = bankOf(r), w = await who(r, b, true), x = z.object({ key: z.uuid(), type: z.string(), input: z.unknown() }).safeParse(r.body);
     if (!x.success) throw new BadRequest("That request is not right.");
-    return after(await run(b, w, x.data.key, x.data.type, x.data.input));
+    if (w.mustChange && x.data.type !== "staff.password") throw new BadRequest("Change your first password before you do anything else.", 403);
+    const o = await after(await run(b, w, x.data.key, x.data.type, x.data.input));
+    // A new password ends every other sign-in of this person.
+    if (x.data.type === "staff.password" && o.status === "done") await b.pool.query("delete from session where staff = $1 and token_hash <> $2", [w.id, sha256(tokenOf(r, b)!)]);
+    return o;
   });
   app.post("/api/:bank/commands/:key/decide", async (r) => {
     const b = bankOf(r), w = await who(r, b), key = z.uuid().safeParse((r.params as { key: string }).key), yes = (r.body as { yes?: unknown } | null)?.yes;

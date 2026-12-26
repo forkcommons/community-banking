@@ -1,6 +1,6 @@
 // Legal limits. Each number is a setting with dates, so a law can change without new code.
 // We read each source on December 25, 2026. `from` is the first day that this program uses the number,
-// not the day that the law began.
+// not the day that the law began. The insider and certificate rows were read on December 26, 2026.
 import { add } from "./money.ts";
 import type { Cents } from "./money.ts";
 import type { Day } from "./dates.ts";
@@ -30,6 +30,15 @@ export const RULES: readonly Rule[] = [
   r("check-first", ALL, "First part of a check", "The customer can use this much on the next business day.", "cents", "27500", "12 CFR 229.10(c)(1)(vii)", cfr("229.10")),
   r("check-days", ALL, "The rest of a check", "The customer can use the rest after this many business days.", "days", "2", "12 CFR 229.12(b)", cfr("229.12")),
   r("cash-report", ALL, "Large cash report", "Report a person who uses more than this much cash in one day.", "cents", "1000000", "31 CFR 1010.311", "https://www.ecfr.gov/current/title-31/section-1010.311"),
+  r("insider-one", BANKS, "Loans to one insider", "All loans to one director, officer or large owner, with their companies, when no special security backs them. This is a part of the owners' money.", "percent", "15", "12 CFR 215.2(i) and 215.4(c)", cfr("215.4")),
+  r("insider-all", BANKS, "Loans to all insiders together", "All loans to all insiders. This is a part of the owners' money.", "percent", "100", "12 CFR 215.4(d)(1)", cfr("215.4")),
+  r("insider-board-floor", BANKS, "Board yes for an insider: lowest line", "Below this, a loan to an insider never needs the board first.", "cents", "2500000", "12 CFR 215.4(b)(1)", cfr("215.4")),
+  r("insider-board-part", BANKS, "Board yes for an insider: part of owners' money", "Above this part of the owners' money, the whole board must say yes first.", "percent", "5", "12 CFR 215.4(b)(1)", cfr("215.4")),
+  r("insider-board-top", BANKS, "Board yes for an insider: always above", "Above this, the board must always say yes first.", "cents", "50000000", "12 CFR 215.4(b)(2)", cfr("215.4")),
+  r("insider-board", ["cu"], "Board yes for a loan to an official", "When an official's loans are above this, the board must say yes. Pledged savings would add to it; this program does not count them.", "cents", "2000000", "12 CFR 701.21(d)(4)", cfr("701.21")),
+  r("insider-terms", ALL, "Same terms for insiders", "An insider must not get a better rate than others get.", "yes", "1", "12 CFR 215.4(a) and 701.21(d)(5)", cfr("215.4")),
+  r("cd-notice", BANKS, "Letter before a certificate ends", "The owner gets a letter this many calendar days before the certificate ends.", "days", "30", "12 CFR 1030.5(b)", cfr("1030.5")),
+  r("cd-notice", ["cu"], "Letter before a certificate ends", "The member gets a letter this many calendar days before the certificate ends.", "days", "30", "12 CFR 707.5(b)", cfr("707.5")),
   r("tax-form", ALL, "Interest tax form", "Send a form 1099-INT for this much interest or more in a year.", "cents", "1000", "IRS instructions for Form 1099-INT", "https://www.irs.gov/instructions/i1099int"),
   r("wire-record", ALL, "Wire records", "Keep a record of each wire of this amount or more, with the sender, the receiver and the bank.", "cents", "300000", "31 CFR 1020.410(a)", "https://www.ecfr.gov/current/title-31/section-1020.410"),
   r("wire-keep", ALL, "How long to keep wire records", "Keep each wire record for this many years.", "years", "5", "31 CFR 1010.430(d)", "https://www.ecfr.gov/current/title-31/section-1010.430"),
