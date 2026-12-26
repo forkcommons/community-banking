@@ -29,6 +29,11 @@ export const RULES: readonly Rule[] = [
   r("no-public-money", ["cu"], "No city money", "Colorado cities must use banks or savings and loans.", "yes", "1", "Colorado law 24-75-603", "https://colorado.public.law/statutes/crs_24-75-603"),
   r("check-first", ALL, "First part of a check", "The customer can use this much on the next business day.", "cents", "27500", "12 CFR 229.10(c)(1)(vii)", cfr("229.10")),
   r("check-days", ALL, "The rest of a check", "The customer can use the rest after this many business days.", "days", "2", "12 CFR 229.12(b)", cfr("229.12")),
+  r("stop-days", ALL, "Stop a repeat payment", "A person can stop a repeat payment from their account if they tell the bank this many business days before.", "days", "3", "12 CFR 1005.10(c)", cfr("1005.10")),
+  r("unauthorized-days", ALL, "A debit that was not allowed", "A person's bank can send back a debit that the person did not allow for this many calendar days.", "days", "60", "Nacha, return reasons R10 and R11", "https://www.nacha.org/rules/differentiating-unauthorized-return-reasons"),
+  r("return-days", ALL, "Time to send an entry back", "A bank has this many banking days to send back most entries, such as one with not enough money.", "days", "2", "Nacha, public page on claims and returns", "https://www.nacha.org/rules/limitation-warranty-claims"),
+  r("same-day-limit", ALL, "Largest same-day transfer", "One same-day transfer can be at most this large.", "cents", "100000000", "Federal Reserve page on Same Day ACH", "https://www.frbservices.org/resources/resource-centers/same-day-ach", START, "2027-09-16"),
+  r("same-day-limit", ALL, "Largest same-day transfer", "One same-day transfer can be at most this large.", "cents", "1000000000", "Nacha, new rules", "https://www.nacha.org/rules", "2027-09-17"),
   r("cash-report", ALL, "Large cash report", "Report a person who uses more than this much cash in one day.", "cents", "1000000", "31 CFR 1010.311", "https://www.ecfr.gov/current/title-31/section-1010.311"),
   r("tax-form", ALL, "Interest tax form", "Send a form 1099-INT for this much interest or more in a year.", "cents", "1000", "IRS instructions for Form 1099-INT", "https://www.irs.gov/instructions/i1099int"),
 ];

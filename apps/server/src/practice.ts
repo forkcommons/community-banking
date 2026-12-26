@@ -126,7 +126,7 @@ export class Practice {
   /** One day at one institution, before the day closes. */
   async day(b: Bank, day: Day): Promise<void> {
     const kind = b.cfg.kind, d = this.dice.get(b.id)!, p = PLANS[kind], q = b.pool, open = isBusinessDay(day);
-    const accts = kind === "city" ? [] : await many<{ id: string; number: string; free: Cents }>(q, "select d.id, d.number, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type <> 'certificate' order by md5(d.id || $1) limit 60", [day]);
+    const accts = kind === "city" ? [] : await many<{ id: string; number: string; free: Cents; type: string }>(q, "select d.id, d.number, p.type, (-a.balance - p.min_balance)::bigint free from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type <> 'certificate' order by md5(d.id || $1) limit 60", [day]);
     const some = (): { id: string; number: string; free: Cents } => d.pick(accts), spend = (a: { free: Cents }): Cents => Math.max(100, Math.min(Math.floor(a.free * d.next() * 0.3), d.int(2_000, 300_000)));
     if (open && accts.length) {
       for (let i = 0; i < 12; i++) await this.act(b, "demo-teller", "cash.in", { deposit: some().id, amount: d.next() < 0.02 ? d.int(1_000_100, 1_400_000) : d.int(2_000, 300_000) }, false);
@@ -171,10 +171,12 @@ export class Practice {
     if (who.id !== "cash") await this.act(b, "demo-teller", "loan.autopay", { loan, deposit: who.id });
   }
   /** A file from other banks: pay for workers, bills, one wrong number, and now and then a transfer that came back. */
-  private async file(b: Bank, day: Day, accts: { number: string }[], d: Dice): Promise<string> {
-    const city = b.cfg.kind === "city", own = city ? await many<{ number: string }>(b.pool, "select number from deposit order by id") : accts, eight = FAR.slice(0, 8), stamp = Number(day.slice(5).replace("-", "")) * 1000;
+  private async file(b: Bank, day: Day, accts: { number: string; type?: string }[], d: Dice): Promise<string> {
+    const city = b.cfg.kind === "city", own: { number: string; type?: string }[] = city ? await many<{ number: string; type: string }>(b.pool, "select d.number, p.type from deposit d join product p on p.id = d.product order by d.id") : accts, eight = FAR.slice(0, 8), stamp = Number(day.slice(5).replace("-", "")) * 1000;
     const row = (i: number, code: number, account: string, amount: Cents): AchEntry => ({ code, routing: b.cfg.routing, account, amount, id: `N${i}`, name: person(d), trace: eight + String(stamp + i).padStart(7, "0") });
-    const entries = city ? [row(1, 22, d.pick(own).number, d.int(5_000_000, 40_000_000))] : [...Array.from({ length: 10 }, (_, i) => row(i, 22, d.pick(own).number, d.int(80_000, 420_000))), row(11, 27, d.pick(own).number, d.int(2_000, 40_000)), row(12, 27, d.pick(own).number, d.int(2_000, 40_000)), row(13, 22, "7999999999", d.int(10_000, 90_000))];
+    // The code says checking or savings, so it must fit the account that we picked.
+    const to = (i: number, last: 2 | 7, amount: Cents): AchEntry => { const a = d.pick(own); return row(i, (a.type === "savings" ? 30 : 20) + last, a.number, amount); };
+    const entries = city ? [to(1, 2, d.int(5_000_000, 40_000_000))] : [...Array.from({ length: 10 }, (_, i) => to(i, 2, d.int(80_000, 420_000))), to(11, 7, d.int(2_000, 40_000)), to(12, 7, d.int(2_000, 40_000)), row(13, 22, "7999999999", d.int(10_000, 90_000))];
     const back = d.next() < 0.1 ? await one<{ trace: string; amount: Cents; account: string }>(b.pool, "select trace, amount, account from transfer where status = 'settled' order by id desc limit 1") : undefined;
     if (back) entries.push({ ...row(14, 21, back.account, back.amount), returns: { reason: "R03", trace: back.trace } });
     return writeAch({ to: b.cfg.routing, from: FAR, toName: b.cfg.name, fromName: "Practice Bank", day, modifier: "A", batches: [{ company: city ? "County Treasurer" : "Local Employers", companyId: "990000001", kind: "PPD", what: city ? "TAXES" : "PAYROLL", effective: day, odfi: eight, entries }] });

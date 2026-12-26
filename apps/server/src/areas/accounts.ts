@@ -46,7 +46,7 @@ export default area({ id: "accounts", commands: {
       if (d.held > 0) throw new RuleError("Some money is still on hold.");
       if (d.balance < 0) throw new RuleError("This account is below zero.");
       if (await one(c.q, "select 1 from loan where autopay = $1 and status = 'active'", [deposit])) throw new RuleError("A loan is paid from this account. Change that first.");
-      if (await one(c.q, "select 1 from transfer where deposit = $1 and status in ('waiting','sent')", [deposit])) throw new RuleError("A transfer from this account is not finished.");
+      if (await one(c.q, "select 1 from (select deposit, status from transfer union all select deposit, status from ach_pull) t where deposit = $1 and status in ('waiting','sent')", [deposit])) throw new RuleError("A transfer from this account is not finished.");
       if (d.product === "share" && (await one(c.q, "select 1 from deposit where customer = $1 and id <> $2 and status = 'open' union all select 1 from loan where customer = $1 and status in ('approved','active')", [d.customer, deposit]))) throw new RuleError("This is the membership account. Close the member's other accounts and loans first.");
       const interest = toCents(dec(d.accrued)), pay = Math.max(0, interest);
       const kept = d.type === "certificate" && d.matures && d.rate ? Math.min(d.balance + pay, earlyPenalty(d.balance, d.rate, d.penalty_days, d.opened, c.day, d.matures)) : 0;
