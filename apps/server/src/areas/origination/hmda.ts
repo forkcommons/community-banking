@@ -118,15 +118,15 @@ export function hmdaLine(r: HmdaRow, setup: HmdaSetup): HmdaLine {
   const rateSpread = v("rateSpread");
   if (made && !business && !/^-?\d+(\.\d{1,15})?$/.test(rateSpread)) missing.push("rate spread");
   if (made && actionDate === null) missing.push("action date");
-  // A line has no application file of its own, so staff must write its numbers and the answers.
+  // Numbers that a decision did not use are not missing: they are NA.
   if (r.line && natural && action && !dropped) {
-    if (r.income === null) missing.push("income and debts");
-    if (r.value === null && moneyOf("propertyValue") === null) missing.push("property value");
     if (r.ethnicity === null) missing.push("the applicant's answers");
   }
   const races = (r.races ?? "").split(",").filter((x) => x in raceCode);
   if (natural && r.race === "more" && !races.length) missing.push("which races (the answer was more than one)");
   const propValue = moneyOf("propertyValue") ?? r.value;
+  // The ratios of a line are only the numbers its decision used: none written before the yes or no means NA.
+  const ratioValue = r.line ? r.value : propValue;
   // The amount is what was asked for, unless a loan was made or approved (comment 4(a)(7)).
   const amount = !made && r.asked_amount !== null ? r.asked_amount : r.principal;
   const costs = a === "1" && !openEnd && !business;
@@ -155,7 +155,7 @@ export function hmdaLine(r: HmdaRow, setup: HmdaSetup): HmdaLine {
   set(68, den[0]!); set(69, den[1]!); set(70, den[2]!); set(71, den[3]!); set(72, reasons.includes("9") ? pick("denialText", "Other reason given by the bank") : "");
   set(73, costs ? money(totalCosts) : "NA"); set(74, "NA"); set(75, costs ? money(origCharges) : "NA"); set(76, costs && discount > 0 ? money(discount) : costs ? "" : "NA"); set(77, costs && credits > 0 ? money(credits) : costs ? "" : "NA");
   const prepay = Number(pick("prepaymentTerm", "0")), debt = amount + (r.cltv_debt ?? 0);
-  set(78, made ? r.rate : "NA"); set(79, prepay > 0 && !business ? String(prepay) : "NA"); set(80, dropped || !natural ? "NA" : r.dti ?? "NA"); set(81, !dropped && propValue && propValue > 0 ? ((debt / propValue) * 100).toFixed(2) : "NA"); set(82, pick("term", String(r.count))); set(83, pick("introMonths", "NA"));
+  set(78, made ? r.rate : "NA"); set(79, prepay > 0 && !business ? String(prepay) : "NA"); set(80, dropped || !natural ? "NA" : r.dti ?? "NA"); set(81, !dropped && ratioValue && ratioValue > 0 ? ((debt / ratioValue) * 100).toFixed(2) : "NA"); set(82, pick("term", String(r.count))); set(83, pick("introMonths", "NA"));
   set(84, flag("balloon") ? "1" : "2"); set(85, flag("interestOnly") ? "1" : "2"); set(86, flag("negativeAmort") ? "1" : "2"); set(87, flag("otherNonAmort") ? "1" : "2");
   set(88, !dropped && propValue ? money(propValue) : "NA"); set(89, "3"); set(90, "5"); set(91, pick("units", "1")); set(92, "NA"); set(93, pick("submission", "1")); set(94, pick("payable", "1")); set(95, v("nmlsr") || "NA");
   const aus = pick("aus", "6");

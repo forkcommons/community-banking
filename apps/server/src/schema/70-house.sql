@@ -196,6 +196,26 @@ begin
   if not found or v_start is null then return null; end if;
   return (v_start + make_interval(years => coalesce(k.years, 0), months => coalesce(k.months, 0)))::date;
 end $$;
+-- When the words of a letter may go. A letter about a loan or a line waits while that runs (null), and then for its keep time.
+create function letter_due(p_about text, p_customer text, p_kind text, p_until date) returns date language plpgsql stable as $$
+declare v_id text; v_status text; v_closed date; v_due date := p_until;
+begin
+  for v_id in select split_part(p_about, ':', 1) where p_about ~ '^[LR]-' union all select loan from pledge where 'col-' || collateral = p_about loop
+    select status into v_status from loan where id = v_id;
+    if found then
+      if v_status in ('asked','approved','active') then return null; end if;
+      v_closed := coalesce((select max(day) from loan_event where loan = v_id),
+        (select max(day) from command where type in ('loan.decide','loan.cancel') and status = 'done' and input->>'loan' = v_id));
+    else
+      select status, coalesce((select max(day) from line_event where line = v_id), decided) into v_status, v_closed from credit_line where id = v_id;
+      if not found then continue; end if;
+      if v_status in ('asked','open') then return null; end if;
+    end if;
+    if v_closed is null then return null; end if;
+    v_due := greatest(v_due, keep_date(null, p_customer, p_kind, v_closed));
+  end loop;
+  return v_due;
+end $$;
 create function keep_paper() returns trigger language plpgsql as $$ begin
   if new.keep_until is null then new.keep_until := keep_date(new.about, new.customer, null, new.day); new.keep_auto := new.keep_until is not null; end if;
   return new;

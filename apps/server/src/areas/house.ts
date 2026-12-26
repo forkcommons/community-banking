@@ -453,7 +453,7 @@ export default area({
         // A letter that went out keeps its row, with its kind and dates, and loses its words. A letter that still waits stays.
         // Money is never in these rows: the books are not touched.
         const letters = await many<{ id: number; kind: string; customer: string | null; day: Day; sent: Day; keep_until: Day }>(c.q,
-          "select id, kind, customer, day, sent, keep_until from letter where sent is not null and keep_until < $1 and title <> 'deleted' order by id for update", [c.day]);
+          "select id, kind, customer, day, sent, keep_until from letter where sent is not null and keep_until < $1 and title <> 'deleted' and letter_due(about, customer, kind, keep_until) < $1 order by id for update", [c.day]);
         const purge = (await one<{ id: number }>(c.q, "insert into house_purge (day, papers, paper_from, paper_to, logs, log_from, log_to, made_by, letters) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id",
           [c.day, papers.length, paperDays[0] ?? null, paperDays.at(-1) ?? null, logs.n, logs.from_day, logs.to_day, c.staff, letters.length]))!.id;
         for (const l of letters) await c.q.query("insert into house_purge_letter (purge, letter, kind, customer, day, sent, keep_until) values ($1,$2,$3,$4,$5,$6,$7)", [purge, l.id, l.kind, l.customer, l.day, l.sent, l.keep_until]);
@@ -461,6 +461,8 @@ export default area({
         if (gone.length) {
           await c.q.query("update letter set title = 'deleted', body = 'deleted' where id = any($1::bigint[])", [gone]);
           await c.q.query("delete from letter_proof where letter = any($1::bigint[])", [gone]);
+          // The command that wrote a letter holds the same words. Who, when and which kind stay.
+          await c.q.query(`update command set input = input || '{"title": "deleted", "text": "deleted"}' where type = 'letter.write' and status = 'done' and (result->>'letter')::bigint = any($1::bigint[])`, [gone]);
         }
         return { papers: papers.length, letters: letters.length, logs: logs.n };
       },

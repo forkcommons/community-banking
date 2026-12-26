@@ -66,7 +66,7 @@ export async function run(bank: Bank, staff: { id: string; role: Role }, key: st
     if (o.status === "waiting" && d.hide) await q.query("update command set secret = $2 where key = $1", [key, hide(JSON.stringify(input))]);
     return o;
   });
-  if (fresh) outside(bank, staff.id, out, log);
+  if (fresh) outside(bank, staff.id, out, d.outside?.(input) ?? log);
   return out;
 }
 async function finish(c: Ctx, d: Def<object>, input: object, key: string, type: string, wait: string | null): Promise<Outcome> {

@@ -40,11 +40,17 @@ async function floodNotice(c: Ctx, idNo: number, customer: string, what: string)
   await addTask(c, { area: AREA, text: "Give the flood notice and see the flood insurance", who: "lender", page: "collateral", about: `flood-${idNo}` });
 }
 
-/** A home equity line that can still take these answers: before the yes or no, or when they were never written. */
+/** The month's payment on a line as if all of its limit were in use: a month's interest and the smallest part of the money, and never less than the smallest payment. */
+const linePayment = (limit: Cents, rate: string, t: { minPercent: string; minAmount: Cents }): Cents => Math.max(t.minAmount, Math.ceil((limit * (Number(rate) / 12 + Number(t.minPercent))) / 100));
+
+/** A home equity line. Its numbers are written before the yes or no and then stay; the answers may still be written once. */
 async function homeLine(c: Ctx, line: string, table: "line_file" | "line_fair"): Promise<LineRow> {
   const l = await getLine(c, line);
   if (l.kind !== "home") throw new RuleError("These questions are only for a home equity line.");
-  if (l.status !== "asked" && (await one(c.q, `select 1 from ${table} where line = $1`, [l.id]))) throw new RuleError("The line was decided, and these answers are written. They stay as they are.");
+  if (l.status !== "asked") {
+    if (table === "line_file") throw new RuleError("The line was decided. Numbers written now were not used for that decision.");
+    if (await one(c.q, "select 1 from line_fair where line = $1", [l.id])) throw new RuleError("The line was decided, and these answers are written. They stay as they are.");
+  }
   return l;
 }
 
@@ -338,14 +344,16 @@ export default area({
       input: z.strictObject({ line: id, income: cents, debts: cents, propertyValue: z.number().int().min(1).max(100_000_000_000), houseDebt: cents.default(0) }),
       run: async (c, x) => {
         const l = await homeLine(c, x.line, "line_file");
-        // The month's payment as if the whole limit were in use: interest for a month, the smallest part of the money, and at least the smallest payment.
-        const payment = Math.max(l.terms.minAmount, Math.ceil((l.terms.limit * (Number(l.terms.rate) / 12 + Number(l.terms.minPercent))) / 100));
-        const loans = await many<{ owed: { amount: Cents; paid: Cents }[] | null }>(c.q, "select owed from loan where customer = $1 and status = 'active'", [l.customer]);
-        const ours = loans.reduce((t, m) => { const u = (m.owed ?? []).find((o) => o.paid < o.amount); return t + (u ? u.amount - u.paid : 0); }, 0);
+        const payment = linePayment(l.terms.limit, l.terms.rate, l.terms);
+        // What the customer pays the bank already: loans running and loans that have a yes, and the other open credit lines.
+        const loans = await many<{ status: string; terms: LoanRow["terms"]; owed: { amount: Cents; paid: Cents }[] | null }>(c.q, "select status, terms, owed from loan where customer = $1 and status in ('approved','active')", [l.customer]);
+        let ours = loans.reduce((t, m) => { const u = (m.owed ?? []).find((o) => o.paid < o.amount); return t + (m.status === "active" ? (u ? u.amount - u.paid : 0) : paymentOf({ terms: m.terms } as LoanRow)); }, 0);
+        const lines = await many<{ terms: LineRow["terms"]; state: LineRow["state"] }>(c.q, "select terms, state from credit_line where customer = $1 and status = 'open' and id <> $2", [l.customer, l.id]);
+        for (const m of lines) ours += linePayment(m.state?.limit ?? m.terms.limit, m.state?.rate ?? m.terms.rate, m.terms);
         const dti = x.income > 0 ? Math.min(999, (100 * (x.debts + ours + payment)) / x.income).toFixed(2) : null;
-        await c.q.query("insert into line_file (line, income, debts, value, house_debt, dti, day, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (line) do update set income = $2, debts = $3, value = $4, house_debt = $5, dti = $6, day = $7, made_by = $8",
-          [l.id, x.income, x.debts, x.propertyValue, x.houseDebt, dti, c.day, c.staff === "system" ? null : c.staff]);
-        return { line: l.id, dti };
+        await c.q.query("insert into line_file (line, income, debts, value, house_debt, payment, ours, dti, day, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict (line) do update set income = $2, debts = $3, value = $4, house_debt = $5, payment = $6, ours = $7, dti = $8, day = $9, made_by = $10",
+          [l.id, x.income, x.debts, x.propertyValue, x.houseDebt, payment, ours, dti, c.day, c.staff === "system" ? null : c.staff]);
+        return { line: l.id, dti, payment, ours };
       },
     }),
     "line.answers": def({

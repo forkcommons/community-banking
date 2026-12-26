@@ -22,8 +22,8 @@ interface Watch {
 
 const row = async (c: Ctx, sql: string, ...p: unknown[]): Promise<Row | null> => (await one<{ r: Row | null }>(c.q, sql, p))?.r ?? null;
 /** Fields that are cents. */
-const MONEY = new Set(["atm", "shop", "online", "od_limit", "stop_fee", "return_fee", "checkbook_fee", "picture_limit_day", "picture_limit_item", "target", "two_above", "limit_atm", "limit_shop", "limit_online", "vault_limit", "over_short_sign", "drawer_limit", "new_payee_limit", "loan review limit", "limit", "amount", "minOpen", "minKeep", "file limit", "day limit", "signer limit"]);
-const SKIP = new Set(["id", "key", "one", "deposit", "product", "loan", "line", "customer", "day", "set_day", "made_by", "paper_by", "paper_day", "student_by", "student_day", "start_rate", "next_change", "told_first", "pending", "what", "card"]);
+const MONEY = new Set(["atm", "shop", "online", "od_limit", "stop_fee", "return_fee", "checkbook_fee", "picture_limit_day", "picture_limit_item", "target", "two_above", "limit_atm", "limit_shop", "limit_online", "vault_limit", "over_short_sign", "drawer_limit", "new_payee_limit", "loan review limit", "limit", "amount", "minOpen", "minKeep", "file limit", "day limit", "signer limit", "min_balance", "min_open", "value last year"]);
+const SKIP = new Set(["id", "key", "one", "deposit", "product", "loan", "line", "customer", "day", "set_day", "made_by", "paper_by", "paper_day", "student_by", "student_day", "start_rate", "next_change", "told_first", "pending", "card"]);
 const show = (field: string, v: unknown): string | null => {
   if (v === null || v === undefined || v === "") return null;
   if (MONEY.has(field) && !Number.isNaN(Number(v))) return usd(Number(v));
@@ -37,6 +37,9 @@ const settingValue = (key: string, label: string): Watch["read"] => (c) => row(c
 const assumption = (name: string): Watch => ({ what: "assumption", id: () => name, read: (c) => row(c, "select value r from risk_assumption where name = $1 order by id desc limit 1", name) });
 const lineState = (what: string): Watch => ({ what, id: (x) => String(x["line"]), read: (c, x) => row(c, "select jsonb_build_object('limit', state->'limit', 'rate', state->'rate', 'frozen', state->'frozen') r from credit_line where id = $1", x["line"]) });
 const loanRate = async (c: Ctx, loan: unknown): Promise<Row | null> => row(c, "select jsonb_build_object('rate', state->>'rate') r from loan where id = $1 union all select jsonb_build_object('rate', state->>'rate') from credit_line where id = $1", loan);
+
+const escrowBill: Watch = { what: "escrow bill", id: (x) => `bill ${String(x["item"])}`, read: (c, x) => row(c, "select jsonb_build_object('what', what, 'payee', payee, 'amount', amount, 'due', due, 'on', active) r from escrow_item where id = $1", x["item"]) };
+const exempt: Watch = { what: "excused from large cash reports", id: (x) => String(x["customer"]), read: (c, x) => row(c, "select jsonb_build_object('excused', active) r from exempt where customer = $1", x["customer"]) };
 
 export const WATCHED: Record<string, Watch> = {
   "alert.settings": { what: "alert rule", id: (x) => String(x["rule"]), read: (c, x) => row(c, "select coalesce(settings, '{}') || jsonb_build_object('on', on_off) r from alert_rule where id = $1", x["rule"]) },
@@ -97,6 +100,27 @@ export const WATCHED: Record<string, Watch> = {
   "moving.map": { what: "old system column", id: (x) => String(x["file"]), plan: async (c, x) => [[String(x["ours"]), (await one<{ theirs: string }>(c.q, "select theirs from moving_map where file = $1 and ours = $2", [x["file"], x["ours"]]))?.theirs, x["theirs"]]] },
   "letter.settings": { what: "letter setting", id: () => "bank", read: (c, x) => row(c, "select jsonb_object_agg(key, value) r from letter_setting where key = any($1)", Object.keys(x)) },
   "letter.template": { what: "letter lines", id: (x) => `${String(x["kind"])} (${String(x["lang"])})`, read: (c, x) => row(c, "select jsonb_build_object('opening', opening, 'closing', closing) r from letter_template where kind = $1 and lang = $2 order by version desc limit 1", x["kind"], x["lang"]) },
+  "app.require": { what: "rule of the house", id: () => "loans", read: settingValue("underwriting", "numbers before a yes") },
+  "escrow.item": { what: "escrow bill", id: (x) => String(x["escrow"]), plan: async (_c, x) => [["what", null, x["what"]], ["payee", null, x["payee"]], ["amount", null, show("amount", x["amount"])], ["due", null, x["due"]]] },
+  "escrow.item.edit": escrowBill, "escrow.item.end": escrowBill,
+  "branch.staff": { what: "branch of a staff member", id: (x) => String(x["staff"]), read: (c, x) => row(c, "select jsonb_build_object('branch', branch) r from staff_branch where staff = $1", x["staff"]) },
+  "branch.customer": { what: "home branch", id: (x) => String(x["customer"]), read: (c, x) => row(c, "select jsonb_build_object('branch', branch) r from customer_branch where customer = $1", x["customer"]) },
+  "branch.account": { what: "home branch", id: (x) => String(x["deposit"]), read: (c, x) => row(c, "select jsonb_build_object('branch', branch) r from deposit_branch where deposit = $1", x["deposit"]) },
+  "branch.loan": { what: "home branch", id: (x) => String(x["loan"]), read: (c, x) => row(c, "select jsonb_build_object('branch', branch) r from loan_branch where acct = $1", x["loan"]) },
+  "customer.link": { what: "customers counted together", id: (x) => String(x["customer"]), read: (c, x) => row(c, "select jsonb_build_object('counted with', linked_to) r from customer where id = $1", x["customer"]) },
+  "customer.unlink": { what: "customers counted together", id: (x) => String(x["customer"]), read: (c, x) => row(c, "select jsonb_build_object('counted with', linked_to) r from customer where id = $1", x["customer"]) },
+  "my.approver": { what: "may say yes online", id: (x) => String(x["user"]), read: (c, x) => row(c, "select jsonb_build_object('checked by the bank', checked) r from online_user where id = $1", x["user"]) },
+  "community.income": { what: "borrower income level", id: (x) => String(x["customer"]), read: (c, x) => row(c, "select jsonb_build_object('income level', income, 'yearly sales', revenue) r from community_income where customer = $1", x["customer"]) },
+  "exempt.add": exempt, "exempt.review": exempt,
+  // Staff pay is kept from the log, so the amount is not written here either.
+  "payroll.person.ok": {
+    what: "staff pay", id: (x) => `change ${String(x["request"])}`,
+    plan: async (c, x) => {
+      const r = await one<{ job: string; title: string; yearly: number; held: string; old_title: string | null; old_yearly: number | null; old_held: string | null }>(c.q, "select r.job, r.title, r.yearly, r.held_percent::text held, p.title old_title, p.yearly old_yearly, p.held_percent::text old_held from pay_request r left join payee_staff p on p.id = r.job where r.id = $1", [x["request"]]);
+      if (!r) return [];
+      return [[`${r.job} job`, r.old_title, r.title], [`${r.job} yearly pay`, r.old_yearly === null ? null : "(hidden)", r.old_yearly === r.yearly ? "(hidden)" : "new amount (hidden)"], [`${r.job} held percent`, r.old_held, r.held]];
+    },
+  },
   "letter.prefs": { what: "letter choice", id: (x) => String(x["customer"]), read: (c, x) => row(c, "select to_jsonb(p) r from letter_pref p where customer = $1", x["customer"]) },
 };
 
