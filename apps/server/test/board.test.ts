@@ -80,18 +80,18 @@ test("minutes are approved by a yes at a later meeting of the same board, and on
   const m1 = (await one<{ id: number }>(b.pool, "select min(id)::int id from meeting where body = 'board'"))!.id;
   await ok(b, "boss", "minutes.write", { meeting: m1, minutes: "The board met and accepted the budget." });
   await refused(b, "boss", "minutes.write", { meeting: m1, minutes: "Changed later" }, /written already/);
-  await refused(b, "boss", "board.yes", { about: `minutes:${m1}`, meeting: m1, yes: 3, no: 0 }, /next meeting/);
+  await refused(b, "boss", "meeting.yes", { about: `minutes:${m1}`, meeting: m1, yes: 3, no: 0 }, /next meeting/);
   await until(b, "2026-10-20");
   await ok(b, "boss", "meeting.add", { body: "board", day: "2026-10-20", came: ["m-bea", "m-ruth", "m-sam"] });
   const m2 = (await one<{ id: number }>(b.pool, "select max(id)::int id from meeting where body = 'board'"))!.id;
   await okBy(b, "boss", "body.add", { id: "fin", name: "Finance committee", kind: "committee", quorum: 1 });
   await okBy(b, "boss", "member.add", { id: "m-fin", body: "fin", name: "Fin", from: "2026-01-01" });
   const other = (await ok<{ meeting: number }>(b, "boss", "meeting.add", { body: "fin", day: "2026-10-20", came: ["m-fin"] })).meeting;
-  await refused(b, "boss", "board.yes", { about: `minutes:${m1}`, meeting: other, yes: 1, no: 0 }, /same board/);
-  await refused(b, "boss", "board.yes", { about: `minutes:${m1}`, meeting: m2, yes: 2, no: 0 }, /must add up/);
-  const yes = await okBy<{ approved: boolean }>(b, "boss", "board.yes", { about: `minutes:${m1}`, meeting: m2, yes: 2, no: 1 }, "board");
+  await refused(b, "boss", "meeting.yes", { about: `minutes:${m1}`, meeting: other, yes: 1, no: 0 }, /same board/);
+  await refused(b, "boss", "meeting.yes", { about: `minutes:${m1}`, meeting: m2, yes: 2, no: 0 }, /must add up/);
+  const yes = await okBy<{ approved: boolean }>(b, "boss", "meeting.yes", { about: `minutes:${m1}`, meeting: m2, yes: 2, no: 1 }, "board");
   assert.equal(yes.approved, true);
-  await refused(b, "boss", "board.yes", { about: `minutes:${m1}`, meeting: m2, yes: 3, no: 0 }, /counted at that meeting/);
+  await refused(b, "boss", "meeting.yes", { about: `minutes:${m1}`, meeting: m2, yes: 3, no: 0 }, /counted at that meeting/);
 });
 
 test("policies: a new version needs a second person, an old yes task is closed, and a yes has limits", async () => {
@@ -110,13 +110,13 @@ test("policies: a new version needs a second person, an old yes task is closed, 
   const task = await one<{ done: string | null }>(b.pool, "select done from task where area = 'board' and about = 'policy:conflicts:2'");
   assert.ok(task && task.done === null, "a task for the yearly yes exists");
   const m2 = (await one<{ id: number }>(b.pool, "select max(id)::int id from meeting where body = 'board' and day = '2026-10-20'"))!.id;
-  await refused(b, "boss", "board.yes", { about: "policy:conflicts:2", meeting: m2, yes: 3, no: 0 }, /before this policy/);
+  await refused(b, "boss", "meeting.yes", { about: "policy:conflicts:2", meeting: m2, yes: 3, no: 0 }, /before this policy/);
   const oldM = (await ok<{ meeting: number }>(b, "boss", "meeting.add", { body: "board", day: "2026-08-01", came: ["m-bea", "m-ruth", "m-sam"] })).meeting;
-  await refused(b, "boss", "board.yes", { about: "policy:conflicts:2", meeting: oldM, yes: 3, no: 0 }, /60 days/);
+  await refused(b, "boss", "meeting.yes", { about: "policy:conflicts:2", meeting: oldM, yes: 3, no: 0 }, /60 days/);
   const m3 = (await ok<{ meeting: number }>(b, "boss", "meeting.add", { body: "board", day: "2026-10-22", came: ["m-bea", "m-ruth", "m-sam"] })).meeting;
   const finMeet = (await ok<{ meeting: number }>(b, "boss", "meeting.add", { body: "fin", day: "2026-10-22", came: ["m-fin"] })).meeting;
-  await refused(b, "boss", "board.yes", { about: "policy:conflicts:2", meeting: finMeet, yes: 1, no: 0 }, /main board/);
-  const yesReq = await act(b, "boss", "board.yes", { about: "policy:conflicts:2", meeting: m3, yes: 3, no: 0 });
+  await refused(b, "boss", "meeting.yes", { about: "policy:conflicts:2", meeting: finMeet, yes: 1, no: 0 }, /main board/);
+  const yesReq = await act(b, "boss", "meeting.yes", { about: "policy:conflicts:2", meeting: m3, yes: 3, no: 0 });
   assert.equal(yesReq.status, "waiting", "a board yes needs a board member to say yes");
   assert.equal((await answer(b, "board", yesReq.key)).status, "done");
   const after1 = await one<{ done: string | null }>(b.pool, "select done from task where area = 'board' and about = 'policy:conflicts:2'");
@@ -215,12 +215,12 @@ test("a nonprofit: dealings need a market price, covered dealings stop at the li
   await okBy(np, "boss", "body.add", { id: "board", name: "Board", kind: "board", quorum: 1 });
   await okBy(np, "boss", "member.add", { id: "m-one", body: "board", name: "One", from: "2026-01-01" });
   const mt = (await ok<{ meeting: number }>(np, "boss", "meeting.add", { body: "board", day: "2026-10-01", came: ["m-one"] })).meeting;
-  const approved = await okBy<{ approved: boolean }>(np, "boss", "board.yes", { about: `dealing:${did}`, meeting: mt, yes: 1, no: 0 });
+  const approved = await okBy<{ approved: boolean }>(np, "boss", "meeting.yes", { about: `dealing:${did}`, meeting: mt, yes: 1, no: 0 });
   assert.equal(approved.approved, true);
   await okBy(np, "boss", "body.add", { id: "cmte", name: "Committee", kind: "committee", quorum: 1 });
   await okBy(np, "boss", "member.add", { id: "m-two", body: "cmte", name: "Two", from: "2026-01-01" });
   const cmt = (await ok<{ meeting: number }>(np, "boss", "meeting.add", { body: "cmte", day: "2026-10-01", came: ["m-two"] })).meeting;
-  await refused(np, "boss", "board.yes", { about: `dealing:${did}`, meeting: cmt, yes: 1, no: 0 }, /main board/);
+  await refused(np, "boss", "meeting.yes", { about: `dealing:${did}`, meeting: cmt, yes: 1, no: 0 }, /main board/);
   await clean(np); await np.pool.end();
   const np2 = await bank("boardtnpo2", "npo", "2026-10-01");
   const o1 = await customer(np2, "Owner One", "nonprofit"), o2 = await customer(np2, "Owner Two", "nonprofit"), o3 = await customer(np2, "Owner Three", "nonprofit");
@@ -479,7 +479,7 @@ test("proof 3: one manager alone cannot pass a board yes, or add a body", async 
   for (const [id, name] of [["ma", "A"], ["mb", "B"]] as const) await okBy(x, "boss", "member.add", { id, body: "board", name, from: "2026-01-01" });
   const meet = (await ok(x, "boss", "meeting.add", { body: "board", day: "2026-10-01", came: ["ma", "mb"] })).meeting;
   await ok(x, "boss", "minutes.write", { meeting: meet, minutes: "The board met." });
-  const o = await act(x, "boss", "board.yes", { about: `minutes:${meet}`, meeting: meet, yes: 50, no: 0 });
+  const o = await act(x, "boss", "meeting.yes", { about: `minutes:${meet}`, meeting: meet, yes: 50, no: 0 });
   assert.notEqual(o.status, "done", "50 yes is not two people, and a board yes needs a board member to say yes");
   const ba = await act(x, "boss", "body.add", { id: "c2", name: "C2", kind: "committee", quorum: 1 });
   assert.equal(ba.status, "waiting", "a new body needs a second person with job board");

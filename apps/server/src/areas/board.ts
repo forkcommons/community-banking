@@ -247,7 +247,7 @@ export default area({
         return { minutes: x.meeting };
       },
     }),
-    "board.yes": def({
+    "meeting.yes": def({
       title: "Count the board's yes and no", who: MANAGER,
       input: z.strictObject({ about: z.string().regex(/^(minutes:\d{1,12}|policy:[a-z][a-z0-9-]{1,40}:\d{1,6}|dealing:\d{1,12})$/, "Use minutes:<meeting number>, policy:<policy>:<version> or dealing:<number>."), meeting: pos, yes: z.number().int().min(0).max(10_000), no: z.number().int().min(0).max(10_000), away: z.number().int().min(0).max(10_000).default(0) }),
       second: () => "A board yes needs a board member to say yes.", yes: ["board"],

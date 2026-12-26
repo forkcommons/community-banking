@@ -96,6 +96,16 @@ export const RULES: readonly Rule[] = [
   r("lost-check-days", ALL, "Wait after a lost bank check", "A lost bank check claim is enforceable on this day after the date of the check, or later if claimed later.", "days", "90", "C.R.S. 4-3-312(b)(1)", "https://colorado.public.law/statutes/crs_4-3-312"),
   r("unclaimed-check-days", ALL, "Old bank check goes to the unclaimed list", "An unpaid bank check is presumed abandoned about three years after it was issued.", "days", "1096", "C.R.S. 38-13-201(1)(m)", "https://colorado.public.law/statutes/crs_38-13-201"),
   r("unclaimed-order-days", ALL, "Old money order goes to the unclaimed list", "An unpaid money order is presumed abandoned about seven years after it was issued.", "days", "2557", "C.R.S. 38-13-201(1)(b)", "https://colorado.public.law/statutes/crs_38-13-201"),
+// not the day that the law began. The insider and certificate rows were read on December 26, 2026.
+  r("insider-one", BANKS, "Loans to one insider", "All loans to one director, officer or large owner, with their companies, when no special security backs them. This is a part of the owners' money.", "percent", "15", "12 CFR 215.2(i) and 215.4(c)", cfr("215.4")),
+  r("insider-all", BANKS, "Loans to all insiders together", "All loans to all insiders. This is a part of the owners' money.", "percent", "100", "12 CFR 215.4(d)(1)", cfr("215.4")),
+  r("insider-board-floor", BANKS, "Board yes for an insider: lowest line", "Below this, a loan to an insider never needs the board first.", "cents", "2500000", "12 CFR 215.4(b)(1)", cfr("215.4")),
+  r("insider-board-part", BANKS, "Board yes for an insider: part of owners' money", "Above this part of the owners' money, the whole board must say yes first.", "percent", "5", "12 CFR 215.4(b)(1)", cfr("215.4")),
+  r("insider-board-top", BANKS, "Board yes for an insider: always above", "Above this, the board must always say yes first.", "cents", "50000000", "12 CFR 215.4(b)(2)", cfr("215.4")),
+  r("insider-board", ["cu"], "Board yes for a loan to an official", "When an official's loans are above this, the board must say yes. Pledged savings would add to it; this program does not count them.", "cents", "2000000", "12 CFR 701.21(d)(4)", cfr("701.21")),
+  r("insider-terms", ALL, "Same terms for insiders", "An insider must not get a lower rate than others: it is compared with loans to people who are not insiders, the same kind of borrower, with a number of months within one quarter.", "yes", "1", "12 CFR 215.4(a) and 701.21(d)(5)", cfr("215.4")),
+  r("cd-notice", BANKS, "Letter before a certificate ends", "The owner gets a letter this many calendar days before the certificate ends.", "days", "30", "12 CFR 1030.5(b)", cfr("1030.5")),
+  r("cd-notice", ["cu"], "Letter before a certificate ends", "The member gets a letter this many calendar days before the certificate ends.", "days", "30", "12 CFR 707.5(b)", cfr("707.5")),
 ];
 export const ruleOn = (rules: readonly Rule[], id: string, kind: Kind, day: Day): Rule | undefined =>
   rules.filter((x) => x.id === id && x.kinds.includes(kind) && x.from <= day && (x.to === null || day <= x.to)).sort((a, b) => (a.from < b.from ? 1 : -1))[0];

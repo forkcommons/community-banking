@@ -9,6 +9,7 @@ import type { Ctx } from "../ledger.ts";
 import { loadRules, many, one } from "../db.ts";
 import { addTask, finishTask } from "../shared.ts";
 import { area, guard } from "../registry.ts";
+import { unclear } from "../unclear.ts";
 import { canDeposit, publicMoneyOk, usd } from "../work.ts";
 import { fingerprint, hide, show } from "../secrets.ts";
 import { accountNumber, activeHolds, approver, branchOf, countOf, countsInput, last4Of, setting, totalOf, windowReceipt } from "./cash/helpers.ts";
@@ -447,7 +448,7 @@ export default area({
           const threshold = Number(ruleOn(rules, "cash-instrument-log", c.bank.cfg.kind, c.day)?.value ?? 300000);
           const prior = await many<{ number: string; kind: string; amount: Cents; buyer: string | null; buyer_name: string; id_key: string | null; log_id: number | null; id_secret: string | null }>(c.q, `select bc.number, bc.kind, bc.amount, bc.buyer, bc.buyer_name, bc.id_key, bc.log_id, l.id_secret
             from bank_check bc left join instrument_log l on l.id = bc.log_id
-            where bc.day = $1 and bc.from_account is null and bc.status <> 'void' order by bc.number`, [c.day]);
+            where bc.day = $1 and bc.from_account is null and bc.made_for is null and bc.status <> 'void' order by bc.number`, [c.day]);
           const sameName = name.trim().toLowerCase();
           const matched = prior.filter((r) => {
             if (buyerId && r.buyer && buyerId === r.buyer) return true;
@@ -507,7 +508,7 @@ export default area({
       title: "Void a bank check or money order", who: TELLERS, input: z.strictObject({ number: checkNumber, why: text }),
       second: () => "Voiding a bank check needs a second person.",
       run: async (c, x) => {
-        const b = await one<{ number: string; amount: Cents; status: string; from_account: string | null }>(c.q, "select number, amount, status, from_account from bank_check where number = $1 for update", [x.number]);
+        const b = await one<{ number: string; amount: Cents; status: string; from_account: string | null; made_for: string | null }>(c.q, "select number, amount, status, from_account, made_for from bank_check where number = $1 for update", [x.number]);
         if (!b) throw new RuleError(`There is no bank check ${x.number}.`);
         if (b.status === "lost") throw new RuleError("This check was reported lost. Follow the lost check steps instead.");
         if (b.status !== "issued" && b.status !== "unclaimed") throw new RuleError(`Bank check ${x.number} is ${b.status}. It cannot be voided.`);
@@ -516,6 +517,11 @@ export default area({
         if (from && b.from_account) {
           customer = from.customer;
           entry = await post(c, { kind: "bank-check-void", memo: `Bank check ${x.number} voided: ${x.why}`, customer }, [[GL.bankChecks, b.amount], [b.from_account, -b.amount]]);
+        } else if (b.made_for) {
+          // Nobody paid cash for this check, so nobody gets cash. The money waits for a person.
+          const memo = `Bank check ${x.number} voided: ${x.why}. It was written for ${b.made_for}.`, item = await unclear(c, "in", b.amount, memo, b.made_for);
+          entry = await post(c, { kind: "bank-check-void", memo }, [[GL.bankChecks, b.amount], [item, -b.amount]]);
+          await addTask(c, { area: "cash", text: `Find the right place for ${usd(b.amount)} of the voided bank check ${x.number}`, due: c.day, who: "operations", page: "unclear", about: item });
         } else {
           const cash = await cashOf(c);
           entry = await post(c, { kind: "bank-check-void", memo: `Bank check ${x.number} voided: ${x.why}` }, [[GL.bankChecks, b.amount], [cash, -b.amount]]);

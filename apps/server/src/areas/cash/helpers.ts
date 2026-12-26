@@ -89,3 +89,11 @@ export async function windowReceipt(c: Ctx, r: ReceiptInput): Promise<number | n
     [c.day, branch, c.staff, customer, last4, r.amount, JSON.stringify(holds.map((h) => ({ on: h.on, amount: h.amount }))), r.what, r.kind ?? null, r.lines ? JSON.stringify(r.lines) : null, c.command]);
   return id?.id ?? null;
 }
+
+/** Writes one bank check for another area. The caller has posted `amount` to GL.bankChecks in `entry`. Every check must come through here, or the proof of the bank checks fails. */
+export async function writeBankCheck(c: Ctx, x: { amount: Cents; payee: string; entry: number; about: string; customer?: string | null; payer?: string; from?: string | null }): Promise<string> {
+  const number = String((await one<{ n: number }>(c.q, "select nextval('bank_check_no') n"))!.n), name = x.payer ?? (x.customer ? (await one<{ name: string }>(c.q, "select name from customer where id = $1", [x.customer]))?.name : null) ?? c.bank.cfg.name;
+  await c.q.query("insert into bank_check (number, kind, day, branch, teller, amount, payee, buyer, buyer_name, from_account, sale_entry, made_for) values ($1,'bank_check',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+    [number, c.day, await branchOf(c, c.staff), c.staff, x.amount, x.payee, x.customer ?? null, name, x.from ?? null, x.entry, x.about]);
+  return number;
+}

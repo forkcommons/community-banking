@@ -13,10 +13,11 @@ export type Look =
   | { what: "customer"; name: string; customer: string }          // a new customer, or a new name
   | { what: "open"; customer: string; product: string }            // a new account
   | { what: "in" | "out"; deposit: DepositRow; amount: Cents; kind: string } // money comes into, or leaves, a customer's account
+  | { what: "loan"; loan: string }                                   // money moves on a loan
   | { what: "cash"; acct: string; amount: Cents; way: "in" | "out"; kind: string } // paper money moves into, or out of, a cash account
   | { what: "payee"; name: string; amount: Cents; kind: string; customer: string | null }; // someone outside gets or sends money
 export interface Night { next: Day; monthEnd: boolean; yearEnd: boolean; businessDay: boolean }
-export interface LoanLook { customer: string; ownPart: Cents; rate: string; id?: string }
+export interface LoanLook { customer: string; ownPart: Cents; rate: string; id?: string; count?: number }
 export interface Ask { params: Record<string, string>; query: Record<string, string | undefined> }
 /** What a read handler can use. `log` writes in the record of looks: every page that shows customers must use it. */
 export interface Tools {
@@ -28,6 +29,8 @@ export interface Tools {
   skip: (s: string | undefined) => number;
   dates: (b: Bank, x: Record<string, string | undefined>) => Promise<[Day, Day]>;
   PAGE: number;
+  /** Stops a teller or a lender who opens a record of a colleague without a reason. The reason is kept. */
+  staffGate: (b: Bank, w: Who, customers: string[], query: Record<string, string | undefined>, what: string) => Promise<void>;
 }
 export interface PracticeKit {
   b: Bank; day: Day;

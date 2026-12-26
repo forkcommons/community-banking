@@ -48,11 +48,13 @@ export function explain(page: CorePage, kind: Kind): Explainer {
   return all[page];
 }
 /** The jobs. In the demo, `id` picks one person when two people have the same job. */
-export const ROLES: { role: string; id?: string; name: string; does: string }[] = [
+export const ROLES: { role: string; id?: string; name: string; does: string; more?: boolean }[] = [
   { role: "teller", name: "Teller", does: "Takes cash and checks, opens accounts, sends transfers." },
   { role: "lender", name: "Lender", does: "Writes loan applications and pays out loans." },
   { role: "manager", name: "Manager", does: "Says yes or no, and closes the day." },
   { role: "manager", id: "demo-manager2", name: "Second manager", does: "Says yes or no to what the first manager asks for." },
+  // For the loan committee, which needs two managers besides the one who decides. Not on the first page.
+  { role: "manager", id: "demo-manager3", name: "Third manager", does: "Votes in the loan committee.", more: true },
   { role: "operations", name: "Back office", does: "Watches money that moves between banks, returned items and the daily match with the Fed." },
   { role: "compliance", name: "Rules officer", does: "Checks alerts about crime, and that the bank follows the law." },
   { role: "board", name: "Board member", does: "Reads the board papers and votes. Sees no customer names." },

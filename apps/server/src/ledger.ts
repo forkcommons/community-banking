@@ -21,7 +21,8 @@ export async function post(c: Ctx, note: Note, lines: Posting | [string, Cents][
   if (add(list.map(([, v]) => v)) !== 0) throw new Error(`${note.memo}: the lines do not add up to zero`);
   if (new Set(list.map(([a]) => a)).size !== list.length) throw new Error(`${note.memo}: an account is there twice`);
   if (!note.forced && !QUIET.has(note.kind)) for (const [a, v] of list) {
-    if (a.startsWith("A-")) { const d = await getDeposit(c, a, note.kind === "cash-in"); await guard(c, { what: v > 0 ? "out" : "in", deposit: d, amount: Math.abs(v), kind: note.kind }); }
+    if (a.startsWith("L-")) await guard(c, { what: "loan", loan: a });
+    else if (a.startsWith("A-")) { const d = await getDeposit(c, a, note.kind === "cash-in"); await guard(c, { what: v > 0 ? "out" : "in", deposit: d, amount: Math.abs(v), kind: note.kind }); }
     else if (a === GL.cash || /^[TM]-/.test(a)) await guard(c, { what: "cash", acct: a, amount: Math.abs(v), way: v > 0 ? "in" : "out", kind: note.kind });
   }
   // Lock accounts in one fixed order, so two pieces of work cannot wait for each other.
@@ -52,7 +53,7 @@ export function totals(t: Map<string, Cents>): Totals {
   return { assets: of("1"), deposits: -v("2000"), loans: v("1200") + v("1205") + v("1210") + v("1240"), reserve: v("1290"), ownersMoney: -of("3") + income - costs, income, costs, result: income - costs };
 }
 
-export interface DepositRow { id: string; number: string; customer: string; holder: string; product: string; product_name: string; type: "checking" | "savings" | "certificate"; status: string; opened: Day; matures: Day | null; rate: string | null; accrued: string; paid_year: Cents; balance: Cents; min_balance: Cents; penalty_days: number; months: number | null; held: Cents; owner_kind: string }
+export interface DepositRow { id: string; number: string; customer: string; holder: string; product: string; product_name: string; type: "checking" | "savings" | "certificate"; status: string; opened: Day; matures: Day | null; term_start: Day | null; at_end: "renew" | "move" | "wait"; end_to: string | null; rate: string | null; accrued: string; paid_year: Cents; balance: Cents; min_balance: Cents; penalty_days: number; months: number | null; held: Cents; owner_kind: string }
 /** Money in a deposit account is a debt of the bank, so the ledger has it as a minus. Here it is a plus. */
 export const DEPOSIT = `select d.*, c.name holder, c.kind owner_kind, p.name product_name, p.type, p.min_balance, p.penalty_days, p.months, -a.balance balance,
   coalesce((select sum(h.amount) from hold h where h.deposit = d.id and h.until > (select day from bank_day)), 0)::bigint held

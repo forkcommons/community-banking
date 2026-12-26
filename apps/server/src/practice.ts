@@ -28,7 +28,7 @@ const PLANS: Record<Kind, Plan> = {
 const ORDER: Kind[] = ["bank", "cu", "npo", "city"];
 /** Numbers that start with 99 belong to no real bank. */
 const ROUTE: Record<Kind, string> = { bank: routing("99000011"), cu: routing("99000012"), npo: routing("99000013"), city: routing("99000014") }, FAR = routing("99000099");
-export const STAFF: [string, string, Role][] = [["demo-teller", "Tess Marchetti", "teller"], ["demo-lender", "Leo Kowalke", "lender"], ["demo-manager", "Mina Okonjo", "manager"], ["demo-manager2", "Marta Greenlee", "manager"], ["demo-operations", "Omar Pellworth", "operations"], ["demo-compliance", "Cora Lindqvist", "compliance"], ["demo-admin", "Noel Yarrow", "admin"], ["demo-board", "Bea Hathorne", "board"], ["demo-auditor", "Opal Iverley", "auditor"]];
+export const STAFF: [string, string, Role][] = [["demo-teller", "Tess Marchetti", "teller"], ["demo-lender", "Leo Kowalke", "lender"], ["demo-manager", "Mina Okonjo", "manager"], ["demo-manager2", "Marta Greenlee", "manager"], ["demo-manager3", "Milo Tremblay", "manager"], ["demo-operations", "Omar Pellworth", "operations"], ["demo-compliance", "Cora Lindqvist", "compliance"], ["demo-admin", "Noel Yarrow", "admin"], ["demo-board", "Bea Hathorne", "board"], ["demo-auditor", "Opal Iverley", "auditor"]];
 const FIRST = ["Ada", "Ben", "Carla", "Dev", "Elena", "Farid", "Grace", "Hugo", "Imani", "Jonas", "Kira", "Leo", "Mina", "Noel", "Opal", "Pablo", "Quinn", "Rosa", "Sam", "Tess", "Uma", "Victor", "Wren", "Yusuf", "Zoe"];
 const LAST = ["Abernethy", "Bolanos", "Castellan", "Dunmore", "Eastwick", "Farrow", "Greenlee", "Hathorne", "Iverley", "Jessup", "Kowalke", "Lindqvist", "Marchetti", "Norcross", "Okonjo", "Pellworth", "Quintero", "Rademaker", "Silvanus", "Tremblay", "Underhay", "Vasquell", "Wetherly", "Yarrow", "Zelinka"];
 const BIZ1 = ["Alder", "Bluestem", "Cottonwood", "Dry Creek", "Elk Run", "Foothill", "Granite", "High Mesa", "Juniper", "Larkspur", "Magpie", "North Fork", "Prairie", "Red Clay", "Sagebrush", "Tumbleweed"];
@@ -162,7 +162,7 @@ export class Practice {
     }
   }
   private async lend(b: Bank, day: Day, d: Dice): Promise<void> {
-    const kind = b.cfg.kind, acct = await one<{ customer: string; id: string }>(b.pool, "select d.customer, d.id from deposit d join product p on p.id = d.product join customer c on c.id = d.customer where d.status = 'open' and p.type <> 'certificate' and c.kind <> 'government' order by md5(d.id || $1) limit 1", [`lend${day}`]);
+    const kind = b.cfg.kind, acct = await one<{ customer: string; id: string }>(b.pool, "select d.customer, d.id from deposit d join product p on p.id = d.product join customer c on c.id = d.customer where d.status = 'open' and p.type <> 'certificate' and c.kind <> 'government' and c.id not in (select customer from staff where customer is not null) order by md5(d.id || $1) limit 1", [`lend${day}`]);
     const who = acct ?? await one<{ customer: string; id: string }>(b.pool, "select id customer, 'cash' id from customer where kind = 'business' order by md5(id || $1) limit 1", [day]);
     if (!who) return;
     const r = await this.act(b, "demo-lender", "loan.ask", { customer: who.customer, purpose: kind === "cu" ? "Car" : "Business", amount: kind === "cu" ? d.int(800_000, 4_000_000) : d.int(3_000_000, 30_000_000), rate: (PLANS[kind].loanRate + d.next()).toFixed(2), count: kind === "cu" ? 60 : 120, dueDay: d.int(1, 28), fee: kind === "cu" ? 0 : 25_000 });
@@ -188,6 +188,7 @@ export class Practice {
       const customer = (await this.act(lead, "demo-lender", "customer.add", { name: s.borrower, kind: "business" }))!["customer"];
       const deposit = (await this.act(lead, "demo-lender", "deposit.open", { customer, product: cu ? "share" : "checking", amount: 20_000_000 }))!["deposit"];
       const loan = (await this.act(lead, "demo-lender", "loan.ask", { customer, purpose: s.purpose, amount: ORDER.reduce((t, k) => t + s[k], 0) * 100, rate: s.rate, count: s.count, dueDay: 15, parts: parts.map((k) => ({ lender: k, amount: s[k] * 100 })) }))!["loan"];
+      if (s[s.lead] > 2_000_000) await this.act(lead, "demo-board", "board.yes", { about: loan }); // above the amount where the board votes too
       await this.act(lead, "demo-manager", "loan.decide", { loan, yes: true }); await deliver();
       for (const k of parts) { const x = this.banks.get(k)!, offer = await one<{ id: string }>(x.pool, "select id from bought where lender = $1 and loan = $2", [s.lead, loan]); await this.act(x, "demo-manager", "part.answer", { part: offer!.id, yes: true }); }
       await deliver();
