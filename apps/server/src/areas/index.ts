@@ -16,8 +16,9 @@ import office from "./office.ts";
 import origination from "./origination.ts";
 import payments from "./payments.ts";
 import products from "./products.ts";
+import returns from "./returns.ts";
 import risk from "./risk.ts";
 import shared from "./shared.ts";
 import transfers from "./transfers.ts";
 
-register(shared, accounts, crime, cash, lending, origination, transfers, payments, cards, checks, products, office, house, board, risk, access, books, customers);
+register(shared, accounts, crime, cash, lending, origination, transfers, payments, cards, checks, products, office, house, board, risk, access, books, returns, customers);

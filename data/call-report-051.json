@@ -1,0 +1,1459 @@
+{
+  "form": "051",
+  "title": "FFIEC 051 Consolidated Reports of Condition and Income",
+  "source": "FFIEC 051 reporting form for a bank with domestic offices only and total assets less than $5 billion. Codes were read in the filed September 30, 2026 form PDF (63 pages) at https://dfi.wi.gov/Documents/FinancialInstitutions/BankingSavingsInstitutions/TrustCallReports/2026TrustCallReports/20260930Legacy.pdf and the FFIEC 051 current information page https://www.ffiec.gov/resources/reporting-forms/ffiec051 on December 26, 2026.",
+  "note": "A code is the MDRM code printed on the form, with its prefix. A 'how' that starts with gl: is a line of our books. A 'how' that starts with fn: is a sum worked out in areas/returns/form.ts. A line with how null and report zero is a thing we do not do. A line with how null and no report is something we do not have.",
+  "schedules": [
+    {
+      "id": "RC",
+      "name": "Balance Sheet",
+      "lines": [
+        {
+          "code": "RCON 0081",
+          "line": "RC-1 1.a",
+          "name": "Cash and coin, and checks on the way to other banks",
+          "how": "fn:cashAndCoin",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 0071",
+          "line": "RC-1 1.b",
+          "name": "Money at the Federal Reserve and at other banks",
+          "how": "fn:interestBearingAtBanks",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON JJ34",
+          "line": "RC-1 2.a",
+          "name": "Bonds held to maturity",
+          "how": "fn:heldToMaturity",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 1773",
+          "line": "RC-1 2.b",
+          "name": "Bonds available to sell",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON JA22",
+          "line": "RC-1 2.c",
+          "name": "Stocks with a ready market",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON B987",
+          "line": "RC-1 3.a",
+          "name": "Money sold to other banks for one day",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON B989",
+          "line": "RC-1 3.b",
+          "name": "Agreements to buy securities back later",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 5369",
+          "line": "RC-1 4.a",
+          "name": "Loans held to sell",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON B528",
+          "line": "RC-1 4.b",
+          "name": "Loans held to keep",
+          "how": "fn:loansHeldForInvestment",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3123",
+          "line": "RC-1 4.c",
+          "name": "Money set aside for bad loans (allowance)",
+          "how": "fn:allowance",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON B529",
+          "line": "RC-1 4.d",
+          "name": "Loans after setting money aside for bad loans",
+          "how": "fn:loansNet",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3545",
+          "line": "RC-1 5",
+          "name": "Trading assets",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2145",
+          "line": "RC-1 6",
+          "name": "Buildings, equipment and their wear",
+          "how": "fn:premises",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2150",
+          "line": "RC-1 7",
+          "name": "Property taken back from borrowers",
+          "how": "fn:oreo",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2130",
+          "line": "RC-1 8",
+          "name": "Investments in other companies",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3656",
+          "line": "RC-1 9",
+          "name": "Investments in property ventures",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2143",
+          "line": "RC-1 10",
+          "name": "Intangible assets",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2160",
+          "line": "RC-1 11",
+          "name": "All other assets",
+          "how": "fn:otherAssets",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2170",
+          "line": "RC-1 12",
+          "name": "Total assets",
+          "how": "fn:totalAssets",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2200",
+          "line": "RC-1 13.a",
+          "name": "Deposits in domestic offices",
+          "how": "fn:deposits",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 6631",
+          "line": "RC-1 13.a.(1)",
+          "name": "Deposits that pay no interest",
+          "how": "fn:depositNonInterest",
+          "why": null,
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 6636",
+          "line": "RC-1 13.a.(2)",
+          "name": "Deposits that pay interest",
+          "how": "fn:depositInterestBearing",
+          "why": null,
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3190",
+          "line": "RC-1 16",
+          "name": "Other money borrowed",
+          "how": "fn:borrowed",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3200",
+          "line": "RC-1 19",
+          "name": "Subordinated notes and debentures",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2930",
+          "line": "RC-2 20",
+          "name": "Other liabilities",
+          "how": "fn:otherLiabilities",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2948",
+          "line": "RC-2 21",
+          "name": "Total liabilities",
+          "how": "fn:totalLiabilities",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3838",
+          "line": "RC-2 23",
+          "name": "Preferred stock",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3230",
+          "line": "RC-2 24",
+          "name": "Common stock",
+          "how": "fn:commonStock",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3839",
+          "line": "RC-2 25",
+          "name": "Surplus",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3632",
+          "line": "RC-2 26.a",
+          "name": "Retained earnings",
+          "how": "fn:retainedEarnings",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON B530",
+          "line": "RC-2 26.b",
+          "name": "Unrealized gains and losses in equity",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON A130",
+          "line": "RC-2 26.c",
+          "name": "Other equity components",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3210",
+          "line": "RC-2 27.a",
+          "name": "Total bank equity capital",
+          "how": "fn:totalEquity",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3000",
+          "line": "RC-2 27.b",
+          "name": "Minority interests in subsidiaries",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON G105",
+          "line": "RC-2 28",
+          "name": "Total equity capital",
+          "how": "fn:totalEquity",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3300",
+          "line": "RC-2 29",
+          "name": "Total liabilities and equity capital",
+          "how": "fn:totalLiabilitiesAndEquity",
+          "unit": "cents"
+        }
+      ]
+    },
+    {
+      "id": "RI",
+      "name": "Income Statement",
+      "lines": [
+        {
+          "code": "RIAD 4435",
+          "line": "RI-1 1.a.(1)(a)",
+          "name": "Interest from home loans",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4012",
+          "line": "RI-1 1.a.(2)",
+          "name": "Interest from business loans",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4010",
+          "line": "RI-1 1.a.(6)",
+          "name": "Total interest and fees from loans",
+          "how": "fn:loanInterestIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4115",
+          "line": "RI-1 1.c",
+          "name": "Interest from money at other banks",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD B488",
+          "line": "RI-1 1.d.(1)",
+          "name": "Interest from US government bonds",
+          "how": "fn:usBondIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD B489",
+          "line": "RI-1 1.d.(2)",
+          "name": "Interest from mortgage-backed bonds",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4060",
+          "line": "RI-1 1.d.(3)",
+          "name": "Interest from local government bonds",
+          "how": "fn:localBondIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4518",
+          "line": "RI-1 1.g",
+          "name": "Other interest income",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4107",
+          "line": "RI-1 1.h",
+          "name": "Total interest income",
+          "how": "fn:totalInterestIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4508",
+          "line": "RI-1 2.a.(1)",
+          "name": "Interest paid on checking accounts",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 0093",
+          "line": "RI-1 2.a.(2)(a)",
+          "name": "Interest paid on savings accounts",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD HK03",
+          "line": "RI-1 2.a.(2)(b)",
+          "name": "Interest paid on time deposits of $250,000 or less",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD HK04",
+          "line": "RI-1 2.a.(2)(c)",
+          "name": "Interest paid on time deposits of more than $250,000",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4180",
+          "line": "RI-1 2.b",
+          "name": "Interest paid on money bought from other banks",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD GW44",
+          "line": "RI-1 2.c",
+          "name": "Other interest expense",
+          "how": "fn:otherInterestExpense",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4073",
+          "line": "RI-1 2.e",
+          "name": "Total interest expense",
+          "how": "fn:totalInterestExpense",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4074",
+          "line": "RI-1 3",
+          "name": "Net interest income",
+          "how": "fn:netInterestIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD JJ33",
+          "line": "RI-1 4",
+          "name": "Provision for credit losses",
+          "how": "fn:provisions",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4080",
+          "line": "RI-2 5.b",
+          "name": "Service charges on accounts",
+          "how": "fn:accountFees",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD B497",
+          "line": "RI-2 5.l",
+          "name": "Other noninterest income",
+          "how": "fn:otherNoninterestIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4079",
+          "line": "RI-2 5.m",
+          "name": "Total noninterest income",
+          "how": "fn:totalNoninterestIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 3521",
+          "line": "RI-2 6.a",
+          "name": "Gains on held-to-maturity bonds",
+          "how": "fn:realizedGains",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 3196",
+          "line": "RI-2 6.b",
+          "name": "Gains on bonds available to sell",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4135",
+          "line": "RI-2 7.a",
+          "name": "Salaries and employee benefits",
+          "how": "fn:salaries",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4217",
+          "line": "RI-2 7.b",
+          "name": "Buildings and equipment expense",
+          "how": "fn:premisesExpense",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4092",
+          "line": "RI-2 7.d",
+          "name": "Other noninterest expense",
+          "how": "fn:otherNoninterestExpense",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4093",
+          "line": "RI-2 7.e",
+          "name": "Total noninterest expense",
+          "how": "fn:totalNoninterestExpense",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4301",
+          "line": "RI-2 8.c",
+          "name": "Income before tax",
+          "how": "fn:pretaxIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4302",
+          "line": "RI-2 9",
+          "name": "Income tax expense",
+          "how": "fn:taxes",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4300",
+          "line": "RI-2 10",
+          "name": "Income before discontinued operations",
+          "how": "fn:netIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD G104",
+          "line": "RI-2 12",
+          "name": "Net income",
+          "how": "fn:netIncome",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4340",
+          "line": "RI-2 14",
+          "name": "Net income of the bank",
+          "how": "fn:netIncome",
+          "unit": "cents"
+        }
+      ]
+    },
+    {
+      "id": "RI-A",
+      "name": "Changes in Bank Equity Capital",
+      "lines": [
+        {
+          "code": "RIAD 3217",
+          "line": "RI-4 1",
+          "name": "Equity at December 31 of last year",
+          "how": "fn:equityPriorYearEnd",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD B507",
+          "line": "RI-4 2",
+          "name": "Changes from accounting corrections",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD B508",
+          "line": "RI-4 3",
+          "name": "Equity at the start of the year",
+          "how": "fn:equityPriorYearEnd",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4460",
+          "line": "RI-4 9",
+          "name": "Cash dividends on common stock",
+          "how": "fn:dividendsDeclared",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4415",
+          "line": "RI-4 11",
+          "name": "Other changes with owners",
+          "how": "fn:otherEquityChanges",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 3210",
+          "line": "RI-4 12",
+          "name": "Equity at the end of this period",
+          "how": "fn:totalEquity",
+          "unit": "cents",
+          "note": "Code RCON 3210 is the same total on the balance sheet."
+        }
+      ]
+    },
+    {
+      "id": "RI-B",
+      "name": "Charge-offs and Recoveries, and Allowance for Credit Losses",
+      "lines": [
+        {
+          "code": "RIAD 4638",
+          "line": "RI-5 4",
+          "name": "Bad business loans written off",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4635",
+          "line": "RI-5 9",
+          "name": "Total loans written off this year",
+          "how": "fn:chargeOffs",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4605",
+          "line": "RI-5 9",
+          "name": "Total money got back on written-off loans",
+          "how": "fn:recoveries",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD B522",
+          "line": "RI-6 1",
+          "name": "Allowance at December 31 of last year",
+          "how": "fn:beginningAllowance",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD C079",
+          "line": "RI-6 3",
+          "name": "Charge-offs",
+          "how": "fn:chargeOffs",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 4230",
+          "line": "RI-6 5",
+          "name": "Provisions for credit losses",
+          "how": "fn:provisions",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD C233",
+          "line": "RI-6 6",
+          "name": "Adjustments",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RIAD 3123",
+          "line": "RI-6 7",
+          "name": "Allowance at the end of this period",
+          "how": "fn:allowance",
+          "unit": "cents",
+          "note": "Code RCON 3123 is the same total on the balance sheet."
+        }
+      ]
+    },
+    {
+      "id": "RC-B",
+      "name": "Securities",
+      "lines": [
+        {
+          "code": "RCON 0211",
+          "line": "RC-3 1 column A",
+          "name": "US Treasury bonds held to maturity, cost",
+          "how": "gl:1100",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 0213",
+          "line": "RC-3 1 column B",
+          "name": "US Treasury bonds held to maturity, fair value",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 1286",
+          "line": "RC-3 1 column C",
+          "name": "US Treasury bonds available to sell, cost",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 1287",
+          "line": "RC-3 1 column D",
+          "name": "US Treasury bonds available to sell, fair value",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON HT50",
+          "line": "RC-3 2 column A",
+          "name": "US agency bonds held to maturity, cost",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON HT51",
+          "line": "RC-3 2 column B",
+          "name": "US agency bonds held to maturity, fair value",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 8496",
+          "line": "RC-3 3 column A",
+          "name": "Local government bonds held to maturity, cost",
+          "how": "gl:1110",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 8497",
+          "line": "RC-3 3 column B",
+          "name": "Local government bonds held to maturity, fair value",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 1754",
+          "line": "RC-4 8 column A",
+          "name": "Total bonds held to maturity, cost",
+          "how": "fn:bondsHeldTotal",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 1771",
+          "line": "RC-4 8 column B",
+          "name": "Total bonds held to maturity, fair value",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 1772",
+          "line": "RC-4 8 column C",
+          "name": "Total bonds available to sell, cost",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 0416",
+          "line": "RC-5 M.1",
+          "name": "Bonds pledged as security",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        }
+      ]
+    },
+    {
+      "id": "RC-C",
+      "name": "Loans and Lease Financing Receivables",
+      "lines": [
+        {
+          "code": "RCON 1420",
+          "line": "RC-6 1.b",
+          "name": "Loans secured by farmland",
+          "how": "fn:rcFarmland",
+          "why": "the split is not known",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 5367",
+          "line": "RC-6 1.c.(2)(a)",
+          "name": "Closed home loans secured by a first lien",
+          "how": "fn:rcHomeFirst",
+          "why": "the split is not known",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 5368",
+          "line": "RC-6 1.c.(2)(b)",
+          "name": "Closed home loans secured by a junior lien",
+          "how": "fn:rcHomeJunior",
+          "why": "the split is not known",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 1766",
+          "line": "RC-6 4",
+          "name": "Commercial and industrial loans",
+          "how": "fn:rcCommercial",
+          "why": null,
+          "unit": "cents"
+        },
+        {
+          "code": "RCON B538",
+          "line": "RC-6 6.a",
+          "name": "Credit card loans",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON B539",
+          "line": "RC-6 6.b",
+          "name": "Other revolving consumer loans",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON K137",
+          "line": "RC-6 6.c",
+          "name": "Car loans",
+          "how": "fn:rcCar",
+          "why": null,
+          "unit": "cents"
+        },
+        {
+          "code": "RCON K207",
+          "line": "RC-6 6.d",
+          "name": "Other consumer loans",
+          "how": "fn:rcOtherConsumer",
+          "why": null,
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2122",
+          "line": "RC-6 12",
+          "name": "Total loans and leases",
+          "how": "fn:loansListTotal",
+          "unit": "cents"
+        }
+      ]
+    },
+    {
+      "id": "RC-E",
+      "name": "Deposit Liabilities",
+      "lines": [
+        {
+          "code": "RCON B549",
+          "line": "RC-13 1 column A",
+          "name": "Checking accounts of people and businesses",
+          "how": "fn:depositTransaction",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON B550",
+          "line": "RC-13 1 column C",
+          "name": "Savings and time deposits of people and businesses",
+          "how": "fn:depositNontransaction",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2202",
+          "line": "RC-13 2 column A",
+          "name": "US government checking deposits",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2520",
+          "line": "RC-13 2 column C",
+          "name": "US government savings and time deposits",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2203",
+          "line": "RC-13 3 column A",
+          "name": "City and state checking deposits",
+          "how": "fn:depositGovTransaction",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2530",
+          "line": "RC-13 3 column C",
+          "name": "City and state savings and time deposits",
+          "how": "fn:depositGovNontransaction",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2215",
+          "line": "RC-13 7 column A",
+          "name": "Total checking accounts",
+          "how": "fn:totalDepositTransaction",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2210",
+          "line": "RC-13 7 column B",
+          "name": "Demand deposits inside total checking",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 2385",
+          "line": "RC-13 7 column C",
+          "name": "Total savings and time deposits",
+          "how": "fn:totalDepositNontransaction",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 6810",
+          "line": "RC-13 M.2.a",
+          "name": "Money market deposit accounts (MMDAs)",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 0352",
+          "line": "RC-13 M.2.a",
+          "name": "Other savings deposits",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 6648",
+          "line": "RC-13 M.2.b",
+          "name": "Time deposits of less than $100,000",
+          "how": "fn:timeDepositsSmall",
+          "why": null,
+          "unit": "cents"
+        },
+        {
+          "code": "RCON J473",
+          "line": "RC-13 M.2.c",
+          "name": "Time deposits of $100,000 through $250,000",
+          "how": "fn:timeDepositsMid",
+          "why": null,
+          "unit": "cents"
+        },
+        {
+          "code": "RCON J474",
+          "line": "RC-13 M.2.d",
+          "name": "Time deposits of more than $250,000",
+          "how": "fn:timeDepositsLarge",
+          "why": null,
+          "unit": "cents"
+        }
+      ]
+    },
+    {
+      "id": "RC-K",
+      "name": "Quarterly Averages",
+      "lines": [
+        {
+          "code": "RCON 3381",
+          "line": "RC-16 1",
+          "name": "Average money at the Federal Reserve and other banks",
+          "how": "fn:avgBanks",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON B558",
+          "line": "RC-16 2",
+          "name": "Average US government bonds",
+          "how": "fn:avgUsBonds",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON B559",
+          "line": "RC-16 3",
+          "name": "Average mortgage-backed bonds",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON B560",
+          "line": "RC-16 4",
+          "name": "Average other bonds",
+          "how": "fn:avgOtherBonds",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3365",
+          "line": "RC-16 5",
+          "name": "Average money sold to other banks for one day",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3360",
+          "line": "RC-16 6.a",
+          "name": "Average total loans",
+          "how": "fn:avgLoans",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3465",
+          "line": "RC-16 6.b.(1)",
+          "name": "Average home loans secured by a first lien",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3387",
+          "line": "RC-16 6.c",
+          "name": "Average commercial and industrial loans",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3368",
+          "line": "RC-16 9",
+          "name": "Average total assets",
+          "how": "fn:avgTotalAssets",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3485",
+          "line": "RC-16 10",
+          "name": "Average interest-bearing checking accounts",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON B563",
+          "line": "RC-16 11.a",
+          "name": "Average savings deposits",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3355",
+          "line": "RC-16 13",
+          "name": "Average other money borrowed",
+          "how": "fn:avgBorrowed",
+          "unit": "cents"
+        }
+      ]
+    },
+    {
+      "id": "RC-L",
+      "name": "Off-Balance Sheet Items",
+      "lines": [
+        {
+          "code": "RCON 3814",
+          "line": "RC-17 1.a",
+          "name": "Unused home equity lines",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3815",
+          "line": "RC-17 1.b",
+          "name": "Unused credit card lines",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3819",
+          "line": "RC-17 2",
+          "name": "Financial standby letters of credit",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3821",
+          "line": "RC-17 3",
+          "name": "Performance standby letters of credit",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3411",
+          "line": "RC-17 4",
+          "name": "Commercial letters of credit",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3433",
+          "line": "RC-17 6.a",
+          "name": "Securities lent",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3432",
+          "line": "RC-17 6.b",
+          "name": "Securities borrowed",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3430",
+          "line": "RC-17 9",
+          "name": "Other off-balance sheet liabilities",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 5591",
+          "line": "RC-17 10",
+          "name": "Other off-balance sheet assets",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        }
+      ]
+    },
+    {
+      "id": "RC-M",
+      "name": "Memoranda",
+      "lines": [
+        {
+          "code": "RCON 6164",
+          "line": "RC-18 1.a",
+          "name": "Loans to directors, officers and main owners",
+          "how": "fn:insiderLoans",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 6165",
+          "line": "RC-18 1.b",
+          "name": "Number of insiders with large loans",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "count"
+        },
+        {
+          "code": "RCON 3164",
+          "line": "RC-18 2.a",
+          "name": "Mortgage servicing assets",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3163",
+          "line": "RC-18 2.b",
+          "name": "Goodwill",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON JF76",
+          "line": "RC-18 2.c",
+          "name": "Other intangible assets",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON LG27",
+          "line": "RC-20 17.b",
+          "name": "Paycheck Protection Program loans outstanding",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        }
+      ]
+    },
+    {
+      "id": "RC-N",
+      "name": "Past Due and Nonaccrual Loans",
+      "lines": [
+        {
+          "code": "RCON 1406",
+          "line": "RC-21 9 column A",
+          "name": "Loans 30 to 89 days late and still counting interest",
+          "how": "fn:late30to89",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 1407",
+          "line": "RC-21 9 column B",
+          "name": "Loans 90 days late or more and still counting interest",
+          "how": "fn:late90stillAccruing",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 1403",
+          "line": "RC-21 9 column C",
+          "name": "Loans not counting interest (nonaccrual)",
+          "how": "fn:nonaccrualLoans",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3505",
+          "line": "RC-21 10 column A",
+          "name": "Debt securities 30 to 89 days late",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3506",
+          "line": "RC-21 10 column B",
+          "name": "Debt securities 90 days late or more",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON 3507",
+          "line": "RC-21 10 column C",
+          "name": "Debt securities not counting interest",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        }
+      ]
+    },
+    {
+      "id": "RC-O",
+      "name": "Other Data for Deposit Insurance Assessments",
+      "lines": [
+        {
+          "code": "RCON F236",
+          "line": "RC-25 1",
+          "name": "Total deposits before exclusions",
+          "how": "fn:deposits",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON F237",
+          "line": "RC-25 2",
+          "name": "Allowable exclusions from deposits",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON K652",
+          "line": "RC-25 4",
+          "name": "Average total assets for the quarter",
+          "how": "fn:avgTotalAssets",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON K654",
+          "line": "RC-25 5",
+          "name": "Average tangible equity for the quarter",
+          "how": "fn:avgTangibleEquity",
+          "unit": "cents"
+        },
+        {
+          "code": "RCON F049",
+          "line": "RC-26 M.1.a.(1)",
+          "name": "Deposit accounts of $250,000 or less, amount",
+          "how": "fn:depositSmallAmount",
+          "unit": "cents",
+          "note": "Counted by account, not by owner."
+        },
+        {
+          "code": "RCON F050",
+          "line": "RC-26 M.1.a.(2)",
+          "name": "Deposit accounts of $250,000 or less, number",
+          "how": "fn:depositSmallCount",
+          "unit": "count"
+        },
+        {
+          "code": "RCON F051",
+          "line": "RC-26 M.1.b.(1)",
+          "name": "Deposit accounts of more than $250,000, amount",
+          "how": "fn:depositLargeAmount",
+          "unit": "cents",
+          "note": "Counted by account, not by owner."
+        },
+        {
+          "code": "RCON F052",
+          "line": "RC-26 M.1.b.(2)",
+          "name": "Deposit accounts of more than $250,000, number",
+          "how": "fn:depositLargeCount",
+          "unit": "count"
+        },
+        {
+          "code": "RCON 5597",
+          "line": "RC-26 M.2",
+          "name": "Estimated uninsured deposits",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        }
+      ]
+    },
+    {
+      "id": "RC-R",
+      "name": "Regulatory Capital, Part I",
+      "lines": [
+        {
+          "code": "RCOA P742",
+          "line": "RC-27 1",
+          "name": "Common stock and related surplus",
+          "how": "fn:commonStock",
+          "unit": "cents"
+        },
+        {
+          "code": "RCOA KW00",
+          "line": "RC-27 2",
+          "name": "Retained earnings",
+          "how": "fn:retainedEarnings",
+          "unit": "cents"
+        },
+        {
+          "code": "RCOA B530",
+          "line": "RC-27 3",
+          "name": "Accumulated other comprehensive income",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCOA P840",
+          "line": "RC-27 5",
+          "name": "Common equity tier 1 before adjustments",
+          "how": "fn:totalEquity",
+          "unit": "cents"
+        },
+        {
+          "code": "RCOA P841",
+          "line": "RC-27 6",
+          "name": "Less: goodwill",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCOA P842",
+          "line": "RC-27 7",
+          "name": "Less: intangible assets",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCOA P843",
+          "line": "RC-27 8",
+          "name": "Less: deferred tax assets",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCOA P859",
+          "line": "RC-27 19",
+          "name": "Common equity tier 1 capital",
+          "how": "fn:commonEquityTier1",
+          "unit": "cents"
+        },
+        {
+          "code": "RCOA 8274",
+          "line": "RC-28 26",
+          "name": "Tier 1 capital",
+          "how": "fn:tier1Capital",
+          "unit": "cents"
+        },
+        {
+          "code": "RCOA KW03",
+          "line": "RC-28 27",
+          "name": "Average total consolidated assets",
+          "how": "fn:avgTotalAssets",
+          "unit": "cents"
+        },
+        {
+          "code": "RCOA 7204",
+          "line": "RC-29 31",
+          "name": "Leverage ratio",
+          "how": "fn:leverageRatio",
+          "unit": "percent"
+        },
+        {
+          "code": "RCOA LE74",
+          "line": "RC-29 31.a",
+          "name": "CBLR framework election",
+          "how": null,
+          "report": "zero",
+          "why": "we do not do this",
+          "unit": "count"
+        },
+        {
+          "code": "RCOA A223",
+          "line": "RC-30 48",
+          "name": "Total risk-weighted assets",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "cents"
+        },
+        {
+          "code": "RCOA P793",
+          "line": "RC-30 49",
+          "name": "Common equity tier 1 capital ratio",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "percent"
+        },
+        {
+          "code": "RCOA 7206",
+          "line": "RC-30 50",
+          "name": "Tier 1 capital ratio",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "percent"
+        },
+        {
+          "code": "RCOA 7205",
+          "line": "RC-30 51",
+          "name": "Total capital ratio",
+          "how": null,
+          "why": "we do not have this",
+          "unit": "percent"
+        }
+      ]
+    }
+  ]
+}
