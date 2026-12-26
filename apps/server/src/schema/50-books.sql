@@ -16,7 +16,7 @@ create unique index on stmt_line (entry, stmt);
 
 create table vendor (
   id text primary key, name text not null, ok boolean not null default false, routing text, account_secret text, account_last4 text,
-  new_routing text, new_secret text, new_last4 text, call_note text, asked_by text references staff, ok_by text references staff
+  new_routing text, new_secret text, new_last4 text, call_note text, asked_by text references staff, ok_by text references staff, req text
 );
 create table bill (
   id text primary key, vendor text not null references vendor, number text not null, day date not null, due date not null, amount bigint not null check (amount > 0),
@@ -29,6 +29,15 @@ create table asset (
 );
 create table payee_staff (id text primary key, title text not null, yearly bigint not null check (yearly >= 0), held_percent numeric not null check (held_percent >= 0 and held_percent < 60));
 create table payroll (period text primary key, day date not null, total bigint not null, held bigint not null, paid bigint not null, entry bigint not null references entry);
+-- A change of pay and a payroll run wait here for a second person. The action log does not keep the amounts.
+create table pay_request (
+  id text primary key, job text not null, title text not null, yearly bigint not null check (yearly >= 0),
+  held_percent numeric not null check (held_percent >= 0 and held_percent < 60), asked_by text not null references staff, day date not null
+);
+create table payrun_request (
+  id text primary key, period text not null, total bigint not null check (total > 0), held bigint not null, paid bigint not null,
+  asked_by text not null references staff, day date not null
+);
 
 create table tax_loss (year int primary key, amount bigint not null, used bigint not null default 0);
 create table month_step (month text not null, step text not null, day date not null, staff text not null references staff, primary key (month, step));
@@ -39,4 +48,4 @@ create table budget (month text not null, line text not null references gl, amou
 create table past_year (year int primary key, retained bigint not null);
 create table dividend (id text primary key, day date not null, vote text not null, vote_day date not null, total bigint not null check (total > 0), paid date);
 create table dividend_payee (dividend text not null references dividend, customer text not null references customer, amount bigint not null check (amount > 0), entry bigint references entry, primary key (dividend, customer));
-create sequence vendor_no; create sequence bill_no; create sequence asset_no; create sequence dividend_no;
+create sequence vendor_no; create sequence vendor_req_no; create sequence pay_request_no; create sequence payrun_request_no; create sequence bill_no; create sequence asset_no; create sequence dividend_no;

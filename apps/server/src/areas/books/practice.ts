@@ -16,10 +16,13 @@ const vendor = (i: number): string => `V-${String(i + 1).padStart(4, "0")}`;
 
 export async function practiceStart(k: PracticeKit): Promise<void> {
   const kind = k.b.cfg.kind, [pay, tech, other] = COSTS[kind], m = k.day.slice(0, 7);
-  for (const [i, [title, part, held]] of JOBS.entries()) await k.act("demo-operations", "payroll.person", { id: `P-${String(i + 1).padStart(2, "0")}`, title, yearly: cents((pay * part) / 100), heldPercent: held });
+  for (const [i, [title, part, held]] of JOBS.entries()) {
+    const r = await k.act("demo-operations", "payroll.person", { id: `P-${String(i + 1).padStart(2, "0")}`, title, yearly: cents((pay * part) / 100), heldPercent: held });
+    if (r?.["request"]) await k.act("demo-manager", "payroll.person.ok", { request: r["request"] });
+  }
   for (const [i, name] of VENDORS.entries()) {
-    await k.act("demo-operations", "vendor.add", { name, routing: routing(`9900002${i}`), account: String(40_000_000 + i * 1117) });
-    await k.act("demo-manager", "vendor.ok", { vendor: vendor(i) });
+    const r = await k.act("demo-operations", "vendor.add", { name, routing: routing(`9900002${i}`), account: String(40_000_000 + i * 1117) });
+    if (r?.["request"]) await k.act("demo-manager", "vendor.ok", { vendor: vendor(i), request: r["request"] });
   }
   const assets: [string, "building" | "equipment", number, number][] = kind === "city" ? [["Computers", "equipment", 90_000, 48]] : [["Main office building", "building", kind === "cu" ? 900_000 : 2_100_000, 360], ["Vault and counters", "equipment", 240_000, 120], ["Computers", "equipment", 130_000, 48]];
   for (const [name, what, cost, months] of assets) await k.act("demo-operations", "asset.buy", { name, kind: what, cost: cents(cost), months });
@@ -43,7 +46,7 @@ async function history(k: PracticeKit): Promise<void> {
 async function statements(k: PracticeKit): Promise<void> {
   const q = k.b.pool, day = addDays(k.day, -1);
   for (const s of await many<{ id: number }>(q, "select id from stmt where reviewed_by is null and day < $1 order by id limit 3", [day])) await k.act("demo-manager", "stmt.review", { statement: s.id }, false);
-  const open = await many<{ stmt: number; n: number; kind: string }>(q, "select l.stmt, l.n, l.kind from stmt_line l join stmt h on h.id = l.stmt where l.entry is null and h.day < $1 order by 1, 2", [addDays(day, -1)]);
+  const open = await many<{ stmt: number; n: number; kind: string }>(q, "select l.stmt, l.n, l.kind from stmt_line l join stmt h on h.id = l.stmt where l.entry is null and h.reviewed_by is null and h.day < $1 order by 1, 2", [addDays(day, -1)]);
   for (const o of open.slice(0, 1)) await k.act("demo-operations", "match.book", { statement: o.stmt, line: o.n, to: "5120", memo: `${o.kind}, from the statement` }, false);
   for (const account of ["1005", "1008", "2320"]) {
     const last = await one<{ day: string; closing: number }>(q, "select day, closing from stmt where account = $1 order by day desc limit 1", [account]);
@@ -58,7 +61,7 @@ async function statements(k: PracticeKit): Promise<void> {
     const now = todays.filter((_, i) => !(i === 0 && k.dice.next() < 0.25));
     const items = [...late, ...now].map((e) => ({ amount: e.amount, kind: e.memo, ref: `E${e.entry}` }));
     if (account === "1005" && k.dice.next() < 0.15) items.push({ amount: -k.dice.int(500, 9_000), kind: "Fed service fee", ref: `FEE-${day}` });
-    await k.act("demo-operations", "stmt.load", { account, content: writeStatement({ day, opening, closing: opening + items.reduce((t, i) => t + i.amount, 0), items }) });
+    await k.act("demo-operations", "stmt.load", { account, content: writeStatement({ account, day, opening, closing: opening + items.reduce((t, i) => t + i.amount, 0), items }) });
   }
 }
 
@@ -79,7 +82,10 @@ async function bills(k: PracticeKit): Promise<void> {
 
 async function people(k: PracticeKit): Promise<void> {
   const q = k.b.pool, d = dayOfMonth(k.day);
-  if (d === 15 || isMonthEnd(k.day)) await k.act("demo-operations", "payroll.run", { period: `${k.day.slice(0, 7)}-${d === 15 ? 1 : 2}` }, false);
+  if (d === 15 || isMonthEnd(k.day)) {
+    const r = await k.act("demo-operations", "payroll.run", { period: `${k.day.slice(0, 7)}-${d === 15 ? 1 : 2}` }, false);
+    if (r?.["request"]) await k.act("demo-manager", "payroll.run.ok", { request: r["request"] }, false);
+  }
   if (d === 3) {
     const held = -(await one<{ balance: number }>(q, "select balance from acct where id = '2340'"))!.balance;
     if (held > 0) await k.act("demo-operations", "payroll.taxpay", { amount: held }, false);
@@ -88,7 +94,7 @@ async function people(k: PracticeKit): Promise<void> {
 
 async function suspense(k: PracticeKit): Promise<void> {
   const q = k.b.pool;
-  for (const x of await many<{ id: string }>(q, "select id from unclear u where cleared is null and day <= $1 and not exists (select 1 from unclear_note n where n.item = u.id) order by id limit 4", [addDays(k.day, -24)])) await k.act("demo-manager", "unclear.note", { item: x.id, note: "We asked the sender again. We wait for the answer." });
+  for (const x of await many<{ id: string }>(q, "select u.id from unclear u where u.cleared is null and u.day <= $1 and not exists (select 1 from unclear_note n where n.item = u.id and n.day > $2) order by u.id limit 4", [addDays(k.day, -24), addDays(k.day, -20)])) await k.act("demo-manager", "unclear.note", { item: x.id, note: "We asked the sender again. We wait for the answer." });
   const mine = await one<{ id: string; side: string }>(q, "select id, side from unclear where cleared is null and about is null and day <= $1 and id like 'X-%' and memo like 'Practice:%' order by id limit 1", [addDays(k.day, -4)]);
   if (mine && k.dice.next() < 0.5) await k.act("demo-operations", "unclear.clear", { item: mine.id, to: mine.side === "in" ? "4210" : "5120", memo: "The sender could not be found" });
   const count = (await one<{ n: number }>(q, "select count(*) n from unclear where cleared is null"))!.n;

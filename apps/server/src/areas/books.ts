@@ -18,9 +18,9 @@ const real = (x: string): string => { try { return asDay(x); } catch { throw new
 export default area({
   id: "books",
   commands: { ...lineCommands, ...suspenseCommands, ...matchCommands, ...billCommands, ...yearCommands },
-  tables: [["gl_more", "code"], ["entry_dept", "entry"], ["unclear", "id"], ["unclear_note", "id"], ["stmt", "id"], ["stmt_line", "stmt, n"], ["vendor", "id"], ["bill", "id"], ["asset", "id"], ["payee_staff", "id"], ["payroll", "period"],
+  tables: [["gl_more", "code"], ["entry_dept", "entry"], ["unclear", "id"], ["unclear_note", "id"], ["stmt", "id"], ["stmt_line", "stmt, n"], ["vendor", "id"], ["bill", "id"], ["asset", "id"], ["payee_staff", "id"], ["payroll", "period"], ["pay_request", "id"], ["payrun_request", "id"],
     ["tax_loss", "year"], ["month_step", "month, step"], ["month_close", "month"], ["budget", "month, line"], ["past_year", "year"], ["dividend", "id"], ["dividend_payee", "dividend, customer"]],
-  sequences: ["unclear_no", "unclear_note_id_seq", "stmt_id_seq", "vendor_no", "bill_no", "asset_no", "dividend_no"],
+  sequences: ["unclear_no", "unclear_note_id_seq", "stmt_id_seq", "vendor_no", "vendor_req_no", "pay_request_no", "payrun_request_no", "bill_no", "asset_no", "dividend_no"],
   secrets: { vendor: { account_secret: "account", new_secret: "new_account" } },
   reads: (t) => {
     t.read("lines", "all", async (b) => ({ depts: DEPTS, rows: (await many<{ code: string }>(b.pool, "select g.code, g.name, g.grp \"group\", g.by_hand, g.active, m.under, a.balance, exists (select 1 from line l where l.acct = a.id) used from gl g left join gl_more m on m.code = g.code left join acct a on a.id = g.code order by g.code")).map((r) => ({ ...r, main: MAIN.has(r.code) })) }));

@@ -11,6 +11,7 @@ import type { Ctx } from "../../ledger.ts";
 import type { Report } from "../../reports.ts";
 import { addTask, finishTask } from "../../shared.ts";
 import { code } from "./lines.ts";
+import { staleUnclear } from "./suspense.ts";
 
 const held = async (q: Q, gl: string): Promise<Cents> => (await one<{ balance: Cents }>(q, "select balance from acct where id = $1", [gl]))!.balance;
 export const taxed = (kind: string): boolean => kind === "bank" || kind === "npo";
@@ -28,10 +29,12 @@ export async function taxSoFar(q: Q, kind: "bank" | "cu" | "npo" | "city", day: 
   const lossLeft = (await one<{ n: Cents }>(q, "select coalesce(sum(amount - used), 0)::bigint n from tax_loss where year < $1", [yearOf(day)]))!.n;
   return incomeTax({ result, freeInterest: await moved(q, from, day, "g.code = $3", [GL.inLocal]), lossLeft, federalPercent: rate("tax-federal"), statePercent: rate("tax-state"), lossUsePercent: rate("tax-loss-use") });
 }
+/** Income tax already booked this year. */
+const bookedTax = async (q: Q, day: Day): Promise<Cents> => -(await moved(q, `${yearOf(day)}-01-01`, day, "g.code = $3", [GL.coTax]));
 /** Books the tax for the year so far, less what was booked before. So a bad month takes back tax of a good month. */
 export async function bookTax(c: Ctx): Promise<Cents> {
   if (!taxed(c.bank.cfg.kind)) return 0;
-  const t = await taxSoFar(c.q, c.bank.cfg.kind, c.day), booked = -(await moved(c.q, `${yearOf(c.day)}-01-01`, c.day, "g.code = $3", [GL.coTax])), more = t.total - booked;
+  const t = await taxSoFar(c.q, c.bank.cfg.kind, c.day), more = t.total - (await bookedTax(c.q, c.day));
   if (more) await post(c, { kind: "tax", memo: `Income tax for ${c.day.slice(0, 7)}` }, [[GL.coTax, more], [GL.incomeTaxDue, -more]]);
   if (-(await held(c.q, GL.incomeTaxDue)) > 0) await addTask(c, { area: "books", text: "Pay the estimated income tax", who: "operations", page: "month", due: nextDue(addDays(c.day, 1)), about: "tax" });
   return more;
@@ -51,9 +54,11 @@ export async function endBookYear(c: Ctx): Promise<void> {
 
 export interface Room { profits: Cents; recent: Cents; most: Cents }
 /** The most that the owners may get today: within the profit that was kept (12 USC 56), and within recent profit (12 USC 60). */
-export async function dividendRoom(q: Q, day: Day): Promise<Room> {
-  const year = yearOf(day), result = -(await one<{ n: Cents }>(q, "select coalesce(sum(a.balance), 0)::bigint n from acct a join gl g on g.code = a.gl where g.grp in ('income','cost')"))!.n;
-  const paid = await held(q, GL.dividends), past = (await one<{ n: Cents }>(q, "select coalesce(sum(retained), 0)::bigint n from past_year where year in ($1, $2)", [year - 1, year - 2]))!.n;
+export async function dividendRoom(q: Q, day: Day, kind: "bank" | "cu" | "npo" | "city"): Promise<Room> {
+  const year = yearOf(day), gross = -(await one<{ n: Cents }>(q, "select coalesce(sum(a.balance), 0)::bigint n from acct a join gl g on g.code = a.gl where g.grp in ('income','cost')"))!.n;
+  // Tax is booked only at month end. The profit that the law looks at must already keep back what the year so far owes.
+  const owed = taxed(kind) ? Math.max(0, (await taxSoFar(q, kind, day)).total - (await bookedTax(q, day))) : 0;
+  const result = gross - owed, paid = await held(q, GL.dividends), past = (await one<{ n: Cents }>(q, "select coalesce(sum(retained), 0)::bigint n from past_year where year in ($1, $2)", [year - 1, year - 2]))!.n;
   const profits = -(await held(q, GL.kept)) + result - paid, recent = result + past - paid;
   return { profits, recent, most: Math.max(0, Math.min(profits, recent)) };
 }
@@ -94,6 +99,9 @@ export const yearCommands: Commands = {
       const done = new Set((await many<{ step: string }>(c.q, "select step from month_step where month = $1", [x.month])).map((s) => s.step));
       const open = STEPS.filter((s) => !done.has(s[0]));
       if (open.length) throw new RuleError(`${open.length} steps are open, so the month cannot be closed. The first one: ${open[0]![1]}.`);
+      if (await one(c.q, "select 1 from stmt where to_char(day, 'YYYY-MM') = $1 and reviewed_by is null", [x.month])) throw new RuleError("A statement of this month is not reviewed yet. See Match with outside.");
+      const end = addDays(`${nextMonth(x.month, 1)}-01`, -1), stale = await staleUnclear(c.q, addDays(end, 1));
+      if (stale.length) throw new RuleError(`Unclear item ${stale[0]!.id} is more than 30 days old without a recent note. Clear it or write a manager's note before the month can close.`);
       if (!(await c.q.query("insert into month_close values ($1,$2,$3) on conflict do nothing", [x.month, c.day, c.staff])).rowCount) throw new RuleError("That month is closed already.");
       await finishTask(c, "books", x.month);
       return { month: x.month };
@@ -120,7 +128,7 @@ export const yearCommands: Commands = {
         if (!who) throw new RuleError(`There is no customer ${p.customer}.`);
         if (kind === "npo" && !who.is_owner) throw new RuleError("This bank has one owner, the nonprofit. Only the nonprofit can get this payment.");
       }
-      const total = add(x.payees.map((p) => p.amount)), room = await dividendRoom(c.q, c.day);
+      const total = add(x.payees.map((p) => p.amount)), room = await dividendRoom(c.q, c.day, kind);
       if (total > room.profits) throw new RuleError(`The law does not allow this. The profit that the bank kept is ${usd(Math.max(0, room.profits))} (12 USC 56, C.R.S. 11-103-406).`);
       if (total > room.recent) throw new RuleError(`This needs the regulator's yes. This year's profit and the two years before allow ${usd(Math.max(0, room.recent))} (12 USC 60).`);
       const d = `N-${String((await one<{ n: number }>(c.q, "select nextval('dividend_no') n"))!.n).padStart(4, "0")}`;
@@ -165,7 +173,7 @@ export async function monthView(q: Q, kind: "bank" | "cu" | "npo" | "city", day:
     month: m, over: m < now, closed: (await one(q, "select staff, day from month_close where month = $1", [m])) ?? null,
     steps: STEPS.map(([step, what]) => ({ step, what, done: done.get(step) ?? null })), budget: await budgetLines(q, `${m}-01`, end),
     tax: taxed(kind) ? { soFar: await taxSoFar(q, kind, day), owed: -(await held(q, GL.incomeTaxDue)), due: nextDue(day) } : null,
-    owners: kind === "cu" ? null : { room: await dividendRoom(q, day), dividends: await many(q, "select d.id, d.day, d.vote, d.vote_day, d.total, d.paid, (select count(*) from dividend_payee p where p.dividend = d.id) owners from dividend d order by d.id desc limit 30") },
+    owners: kind === "cu" ? null : { room: await dividendRoom(q, day, kind), dividends: await many(q, "select d.id, d.day, d.vote, d.vote_day, d.total, d.paid, (select count(*) from dividend_payee p where p.dividend = d.id) owners from dividend d order by d.id desc limit 30") },
   };
 }
 export async function yearProof(q: Q): Promise<string[]> {

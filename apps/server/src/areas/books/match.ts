@@ -4,7 +4,7 @@ import type { Cents, Day, OutsideStatement } from "@cb/engine";
 import { z } from "zod";
 import { many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
-import { def, OFFICE, text } from "../../define.ts";
+import { BOSSES, def, OFFICE, text } from "../../define.ts";
 import type { Commands } from "../../define.ts";
 import { post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
@@ -39,8 +39,9 @@ async function auto(c: Ctx, gl: string, upTo: Day): Promise<number> {
 }
 
 async function openLine(c: Ctx, stmt: number, n: number): Promise<{ account: string; day: Day; amount: Cents; kind: string }> {
-  const l = await one<{ account: string; day: Day; amount: Cents; kind: string; entry: number | null }>(c.q, "select h.account, h.day, s.amount, s.kind, s.entry from stmt_line s join stmt h on h.id = s.stmt where s.stmt = $1 and s.n = $2 for update of s", [stmt, n]);
+  const l = await one<{ account: string; day: Day; amount: Cents; kind: string; entry: number | null; reviewed_by: string | null }>(c.q, "select h.account, h.day, s.amount, s.kind, s.entry, h.reviewed_by from stmt_line s join stmt h on h.id = s.stmt where s.stmt = $1 and s.n = $2 for update of s", [stmt, n]);
   if (!l) throw new RuleError("There is no such statement line.");
+  if (l.reviewed_by) throw new RuleError("This statement was reviewed. A manager can open the review again first.");
   if (l.entry) throw new RuleError("That line is matched already.");
   return l;
 }
@@ -51,6 +52,7 @@ export const matchCommands: Commands = {
     run: async (c, x) => {
       let s: OutsideStatement;
       try { s = readStatement(x.content); } catch (e) { if (e instanceof StatementError) throw new RuleError(e.message); throw e; }
+      if (s.account !== x.account) throw new RuleError(`This statement names account ${s.account}, not ${x.account}. Choose the matching account.`);
       if (s.day >= c.day) throw new RuleError("A statement is for a day that is over.");
       const last = await one<{ day: Day; closing: Cents }>(c.q, "select day, closing from stmt where account = $1 order by day desc limit 1", [x.account]);
       if (last && s.day <= last.day) throw new RuleError(`The statements up to ${last.day} are loaded already.`);
@@ -101,6 +103,25 @@ export const matchCommands: Commands = {
       return { statement: x.statement };
     },
   }),
+  "stmt.reopen": def({
+    title: "Open a reviewed statement again", who: BOSSES, input: z.strictObject({ statement: num }), second: () => "Opening a reviewed statement again needs a second person.",
+    run: async (c, x) => {
+      if (!(await c.q.query("update stmt set reviewed_by = null, reviewed = null where id = $1 and reviewed_by is not null", [x.statement])).rowCount) throw new RuleError("This statement is not reviewed.");
+      return { statement: x.statement };
+    },
+  }),
+  "stmt.remove": def({
+    title: "Remove a statement that has no match", who: OFFICE, input: z.strictObject({ statement: num }), second: () => "Removing a statement needs a second person.",
+    run: async (c, x) => {
+      const s = await one<{ account: string; day: Day }>(c.q, "select account, day from stmt where id = $1 for update", [x.statement]);
+      if (!s) throw new RuleError("There is no such statement.");
+      if (await one(c.q, "select 1 from stmt_line where stmt = $1 and entry is not null", [x.statement])) throw new RuleError("This statement has a match. Take the matches apart first.");
+      if (await one(c.q, "select 1 from stmt where account = $1 and day > $2", [s.account, s.day])) throw new RuleError("A later statement is loaded. Remove the later statement first.");
+      await c.q.query("delete from stmt_line where stmt = $1", [x.statement]);
+      await c.q.query("delete from stmt where id = $1", [x.statement]);
+      return { statement: x.statement };
+    },
+  }),
 };
 
 /** The statement that the pretend other side would send for yesterday: all of our open entries of that day. So a visitor can try the matching. */
@@ -109,7 +130,7 @@ export async function pretendStatement(q: Q, gl: string, today: Day): Promise<{ 
   if (last && last.day >= day) return { content: null };
   const items = (await ourOpen(q, gl, day, day)).map((e) => ({ amount: e.amount, kind: e.memo, ref: `E${e.entry}` }));
   const opening = last?.closing ?? (await one<{ n: Cents }>(q, "select coalesce(sum(l.amount), 0)::bigint n from line l join entry e on e.id = l.entry join acct a on a.id = l.acct where a.gl = $1 and e.day < $2", [gl, day]))!.n;
-  return { content: writeStatement({ day, opening, closing: opening + add(items.map((i) => i.amount)), items }) };
+  return { content: writeStatement({ account: gl, day, opening, closing: opening + add(items.map((i) => i.amount)), items }) };
 }
 /** Where one account stands on its newest statement: our balance, less our open items, plus theirs, against their balance. */
 export async function matchView(q: Q, gl: string): Promise<object> {
