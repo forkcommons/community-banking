@@ -181,6 +181,7 @@ create table bank_check (
   from_account text references deposit,
   status text not null default 'issued' check (status in ('issued','paid','void','lost','claimed','unclaimed')),
   sale_entry bigint references entry,
+  made_for text, -- set when the program wrote the check for another job, such as a levy or an estate. Nobody bought it at the window.
   paid_day date,
   paid_amount bigint,
   paid_entry bigint references entry,
