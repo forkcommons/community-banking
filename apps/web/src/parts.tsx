@@ -52,7 +52,8 @@ export function Act({ type, title, fields, fixed, open, shape, button }: { type:
     setBusy(true); setSay(null);
     try {
       const all = { ...fixed, ...input }, o = await call<Outcome>(app.url("commands"), { key, type, input: shape ? shape(all) : all });
-      setSay(o.status === "done" ? { cls: "", text: `Done.${note(o)}` } : o.status === "waiting" ? { cls: "wait", text: `It waits for a second person. ${o.why ?? ""}` } : { cls: "fail", text: `Not done. ${o.error ?? ""}` });
+      const no = o.result?.["yes"] === false;
+      setSay(o.status === "done" ? (no ? { cls: "fail", text: `No. ${String(o.result?.["reason"] ?? "The card payment was refused.")}` } : { cls: "", text: `Done.${note(o)}` }) : o.status === "waiting" ? { cls: "wait", text: `It waits for a second person. ${o.why ?? ""}` } : { cls: "fail", text: `Not done. ${o.error ?? ""}` });
       setKey(newKey()); if (o.status === "done") set(start()); if (o.status !== "refused") app.changed();
       // After a lost connection or trouble at the server, the same key makes a second try safe.
     } catch (e) { const x = e as ApiError; setSay({ cls: "fail", text: x.message }); if (x.status > 0 && x.status < 500) setKey(newKey()); }
