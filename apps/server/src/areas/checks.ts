@@ -12,6 +12,7 @@ import type { Q } from "../db.ts";
 import { addDocument, addLetter, addTask, blockOn, finishTask } from "../shared.ts";
 import { sha256 } from "../secrets.ts";
 import { unclear } from "../unclear.ts";
+import { windowReceipt } from "./cash/helpers.ts";
 import { into } from "../work.ts";
 import { area } from "../registry.ts";
 
@@ -420,15 +421,16 @@ const checkInInput = z.strictObject({
 
 export default area({
   id: "checks",
-  tables: [["check_setting", "one"], ["check_file", "id"], ["check_match", "id"], ["check_item", "id"], ["on_us", "id"], ["check_stop", "id"], ["checkbook", "id"], ["unclear", "id"]],
-  sequences: ["check_no", "checkbook_no", "unclear_no", "check_file_id_seq", "check_item_id_seq", "check_stop_id_seq", "check_match_id_seq", "checkbook_id_seq", "on_us_id_seq"],
+  tables: [["check_setting", "one"], ["check_file", "id"], ["check_match", "id"], ["check_item", "id"], ["on_us", "id"], ["check_stop", "id"], ["checkbook", "id"]],
+  sequences: ["check_no", "checkbook_no", "check_file_id_seq", "check_item_id_seq", "check_stop_id_seq", "check_match_id_seq", "checkbook_id_seq", "on_us_id_seq"],
   commands: {
     "check.in": def({
       title: "Check deposit", who: TELLERS, input: checkInInput,
       run: async (c, x) => {
         const d = await getDeposit(c, x.deposit), routing = x.kind === "own" ? c.bank.cfg.routing : x.routing ?? ROUTE_DEFAULT;
         const number = x.number ?? await checkNumber(c);
-        return takeCheck(c, { deposit: d, amount: x.amount, routing, account: x.account?.trim() || "00000000", number, numberKey: x.number ? normCheckNo(x.number) : null, kind: kindOf(c, routing, x.kind), ...(x.doubtful ? { doubtful: x.doubtful } : {}) });
+        const taken = await takeCheck(c, { deposit: d, amount: x.amount, routing, account: x.account?.trim() || "00000000", number, numberKey: x.number ? normCheckNo(x.number) : null, kind: kindOf(c, routing, x.kind), ...(x.doubtful ? { doubtful: x.doubtful } : {}) });
+        return { ...taken, receipt: await windowReceipt(c, { what: "Check deposit", amount: x.amount, deposit: d.id }) };
       },
     }),
     "check.picture": def({

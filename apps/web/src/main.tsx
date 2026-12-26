@@ -3,10 +3,12 @@ import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Ten, WhatIf } from "./ahead.tsx";
 import { ApiError, call, date, useData } from "./api.ts";
-import { Approvals, Books, Close, Leave, Loans, People, Reports, Rules, Shared, Staff, Today, Transfers } from "./pages.tsx";
+import { Approvals, Books, Close, Leave, Loans, People, Reports, Rules, Shared, Staff, Today } from "./pages.tsx";
+import { Transfers } from "./areas/transfers.tsx";
 import { Ctx, Load } from "./parts.tsx";
 import type { App, Me } from "./parts.tsx";
 import { AREAS } from "./areas/index.ts";
+import { Password } from "./areas/access.tsx";
 import { InsuranceSign } from "./areas/house.tsx";
 import type { AreaPage } from "./registry.ts";
 import { explain, GROUPS, KIND_LABEL, PAGES, ROLES } from "./words.ts";
@@ -42,8 +44,9 @@ function Inside({ info, at }: { info: BankInfo; at: Place }): ReactNode {
   const pages = ALL.filter((p) => !p.kinds || p.kinds.includes(info.kind)), page = pages.find((p) => p.id === at.page) ?? pages[0]!, stop = pages.indexOf(page), next = pages[stop + 1];
   useEffect(() => { document.title = `${page.name} - ${info.name}`; if (first.current) { first.current = false; return; } scrollTo(0, 0); main.current?.focus({ preventScroll: true }); }, [at.page, at.id, page.name, info.name]);
   if (!app) return <main>{me.error?.status === 401 ? <SignIn info={info} done={changed} /> : <Load error={me.error} />}</main>;
+  if (app.me.mustChange) return <Ctx.Provider value={app}><main><h1>Choose your own password</h1><p className="lead">The first password was made by someone else. Change it before you do anything else.</p><Password /></main></Ctx.Provider>;
   const e = page.explain(info.kind), View = page.view, closed = page.who && !page.who.includes(app.me.role), role = ROLES.find((r) => r.role === app.me.role);
-  return <Ctx.Provider value={app}><div className="shell"><nav aria-label="Pages">{GROUPS.map((g) => ({ g, list: pages.filter((p) => p.group === g && (info.demo || !p.who || p.who.includes(app.me.role))) })).filter((x) => x.list.length).map(({ g, list }) => <div key={g} role="group" aria-label={g}><h2>{g}</h2>{list.map((p) => <button key={p.id} aria-current={p.id === page.id ? "page" : undefined} onClick={() => go(p.id)}>{p.name}</button>)}</div>)}</nav>
+  return <Ctx.Provider value={app}><Cover info={info} done={changed} /><div className="shell"><nav aria-label="Pages">{GROUPS.map((g) => ({ g, list: pages.filter((p) => p.group === g && (info.demo || !p.who || p.who.includes(app.me.role))) })).filter((x) => x.list.length).map(({ g, list }) => <div key={g} role="group" aria-label={g}><h2>{g}</h2>{list.map((p) => <button key={p.id} aria-current={p.id === page.id ? "page" : undefined} onClick={() => go(p.id)}>{p.name}</button>)}</div>)}</nav>
     <main ref={main} tabIndex={-1}><div className="act"><div className="yes" style={{ marginTop: 0, alignItems: "center" }}><span>You are {app.me.name}, <b>{role?.name.toLowerCase() ?? app.me.role}</b>. The bank day is <b>{date(app.me.day)}</b>.</span>{info.demo && <Roles id={info.id} now={ROLES.find((r) => r.id === app.me.id)?.id ?? app.me.role} done={changed} />}</div></div>
       <h1>{page.name}</h1><p className="lead">{at.page === "today" ? `${info.name}. ${info.what}` : page.asks}</p>
       {at.page !== "building" && <InsuranceSign kind={info.kind} demo={info.demo} where="screen" />}
@@ -51,13 +54,38 @@ function Inside({ info, at }: { info: BankInfo; at: Place }): ReactNode {
       {closed ? <p className="say wait">{role?.name ?? "Your job"}: this job does not include this page. {info.demo ? "At the top, change to" : "These jobs can open it:"} {page.who!.map((w) => ROLES.find((x) => x.role === w)?.name.toLowerCase() ?? w).join(" or ")}.</p> : <View key={`${at.page}/${at.id}`} id={at.id} />}
       {!at.id && <p className="next">{next ? <><button className="go" onClick={() => go(next.id)}>Next: {next.name}</button><span>{next.asks}</span></> : <><button className="go" onClick={() => { location.hash = "/"; }}>Back to the start</button><span>That is the end of the tour.</span></>}</p>}</main></div></Ctx.Provider>;
 }
+/** After some minutes without use the page is covered, so that a passer-by cannot read it. */
+const COVER_AFTER = 5 * 60_000;
+function Cover({ info, done }: { info: BankInfo; done: () => void }): ReactNode {
+  const [covered, setCovered] = useState(false), button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (covered) return;
+    let t = 0;
+    const wait = (): void => { clearTimeout(t); t = window.setTimeout(() => setCovered(true), COVER_AFTER); }, seen = ["pointerdown", "pointermove", "keydown", "scroll"];
+    for (const e of seen) addEventListener(e, wait, true);
+    wait();
+    return () => { clearTimeout(t); for (const e of seen) removeEventListener(e, wait, true); };
+  }, [covered]);
+  const back = useCallback((): void => { setCovered(false); if (!info.demo) void call(`${info.id}/logout`, {}).then(done, done); }, [info, done]);
+  useEffect(() => { if (!covered) return; button.current?.focus(); if (!info.demo) return; addEventListener("keydown", back); return () => removeEventListener("keydown", back); }, [covered, info.demo, back]);
+  // Nothing behind the cover can be reached, also not with the keyboard.
+  useEffect(() => {
+    if (!covered) return;
+    const behind = [...document.querySelectorAll<HTMLElement>("header, .shell")];
+    for (const e of behind) e.inert = true;
+    button.current?.focus();
+    return () => { for (const e of behind) e.inert = false; };
+  }, [covered]);
+  if (!covered) return null;
+  return <div className="cover" role="dialog" aria-modal="true" aria-label="The page is covered"><p>{info.demo ? "No one used this page for five minutes. Press any key to go on." : "No one used this page for five minutes. Sign in again to go on."}</p><button ref={button} className="go" onClick={back}>{info.demo ? "Continue" : "Sign in again"}</button></div>;
+}
 function Roles({ id, now, done }: { id: string; now: string; done: () => void }): ReactNode {
   const [error, setError] = useState("");
   return <><label className="note">Change to <select aria-label="Change who you are" value={now} onChange={(e) => { void call(`${id}/demo`, { role: e.target.value }).then(() => { setError(""); done(); }, (x: ApiError) => setError(x.message)); }} style={{ font: "inherit", padding: "6px 8px" }}>{ROLES.map((r) => <option key={r.id ?? r.role} value={r.id ?? r.role}>{r.name}</option>)}</select></label>{error && <span role="alert">{error}</span>}</>;
 }
 function SignIn({ info, done }: { info: BankInfo; done: () => void }): ReactNode {
   const [error, setError] = useState(""), enter = (path: string, body: object): void => { setError(""); call(`${info.id}/${path}`, body).then(done, (e: ApiError) => setError(e.message)); };
-  return <><h1>{info.name}</h1><p className="lead">{info.what}</p><InsuranceSign kind={info.kind} demo={info.demo} where="screen" />{info.demo && <><h2>Choose a job to enter</h2><p>Each job can do different things. You can change it at any time.</p><div className="roles">{ROLES.map((r) => <button key={r.id ?? r.role} onClick={() => enter("demo", { role: r.id ?? r.role })}><strong>Enter as {r.name.toLowerCase()}</strong><span>{r.does}</span></button>)}</div></>}
+  return <><h1>{info.name}</h1><p className="lead">{info.what}</p><InsuranceSign kind={info.kind} demo={info.demo} where="screen" />{info.demo && <><h2>Choose a job to enter</h2><p>Each job can do different things. You can change it at any time.</p><div className="roles">{ROLES.filter((r) => !r.more).map((r) => <button key={r.id ?? r.role} onClick={() => enter("demo", { role: r.id ?? r.role })}><strong>Enter as {r.name.toLowerCase()}</strong><span>{r.does}</span></button>)}</div></>}
     {error && <p className="say fail" role="alert">{error}</p>}
     <details open={!info.demo}><summary>Sign in with a name, a password and a code</summary><form className="login" onSubmit={(e) => { e.preventDefault(); const f = new FormData(e.currentTarget); enter("login", { user: f.get("user"), password: f.get("password"), code: f.get("code") }); }}><label>Name<input name="user" autoComplete="username" required /></label><label>Password<input name="password" type="password" autoComplete="current-password" required /></label><label>Six-digit code from your phone<input name="code" inputMode="numeric" autoComplete="one-time-code" required /></label><button className="go">Sign in</button></form></details></>;
 }
