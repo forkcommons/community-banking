@@ -10,6 +10,7 @@ import { coverFromLine } from "./areas/plans/lines.ts";
 import type { LoanRow } from "./loans.ts";
 import { AREAS } from "./registry.ts";
 import { sha256 } from "./secrets.ts";
+import { blockOn } from "./shared.ts";
 
 export async function notePaid(c: Ctx, deposits: string[], amounts: Cents[]): Promise<void> {
   await c.q.query("insert into interest_paid select d, $1, a from unnest($2::text[], $3::bigint[]) x(d, a) where a <> 0 on conflict (deposit, year) do update set amount = interest_paid.amount + excluded.amount", [yearOf(c.day), deposits, amounts]);
@@ -29,10 +30,11 @@ export async function closeDay(c: Ctx): Promise<object> {
   if (monthEnd) { await payPartners(c); await setReserve(c); }
   for (const a of AREAS) Object.assign(more, (await a.night?.(c, n)) ?? {});
   const before = await trial(c.q), t = totals(before);
+  // The last day of the year shows its income and costs. The year-end entry moves them after those totals are saved.
+  await c.q.query("insert into day_balance select $1, gl, sum(balance)::bigint from acct group by gl", [D]);
   if (n.yearEnd) await endYear(c, before);
   const wrong = await proof(c.q);
   if (wrong.length) throw new Error(`The books do not match. The day stays open. ${wrong.join(" ")}`);
-  await c.q.query("insert into day_balance select $1, gl, sum(balance)::bigint from acct group by gl", [D]);
   const facts = { ...t, ...more, autopay, late, transfersSent: sent, renewed, waiting: waiting!.n };
   await c.q.query("insert into close_log (day, took_ms, facts) values ($1, $2, $3)", [D, Date.now() - began, facts]);
   await c.q.query("update bank_day set day = $1", [next]);
@@ -51,6 +53,7 @@ async function payLoans(c: Ctx): Promise<number> {
     let d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [l.autopay]);
     if (d?.status === "open" && available(d) < due && (await coverFromLine(c, d.id, due))) d = await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [l.autopay]);
     if (d?.status !== "open" || available(d) < due) continue; // it stays unpaid, and the late rules start
+    if (await blockOn(c, d.id, "out")) continue; // the same for a blocked account
     const entry = await moveLoan(c, l, pay(s, l.terms, due), l.autopay!, { kind: "loan-pay", memo: `Automatic payment, loan ${l.id}` });
     await addEvent(c, l.id, { type: "pay", day: c.day, amount: due }, l.autopay, entry);
     n++;
@@ -102,17 +105,44 @@ async function nightOnBonds(c: Ctx, monthEnd: boolean, next: Day): Promise<void>
   }
   if ([...p.values()].some((v) => v !== 0)) await post(c, { kind: "bonds", memo: "Bond interest and bonds that ended" }, [...p]);
 }
-/** A certificate that ends starts again for the same time, at the rate of that day. */
+/** A certificate that started again can be closed without a penalty for this many days. The bank chose this. */
+export const GRACE_DAYS = 10;
+/** A certificate that ends starts again for the same time, at the rate of that day. The customer may choose that it stops. */
 async function renewCertificates(c: Ctx, next: Day): Promise<number> {
-  const rows = await many<{ id: string; months: number; rate: string }>(c.q, `select d.id, p.months, (select r.rate from product_rate r where r.product = p.id and r.from_day <= $1 order by r.from_day desc limit 1) rate
-    from deposit d join product p on p.id = d.product where p.type = 'certificate' and d.status = 'open' and d.matures <= $1`, [next]);
+  const rows = await many<{ id: string; customer: string; months: number; rate: string; at_end: string; end_to: string | null; accrued: string; balance: Cents }>(c.q, `select d.id, d.customer, p.months, d.at_end, d.end_to, d.accrued, -a.balance balance,
+    (select r.rate from product_rate r where r.product = p.id and r.from_day <= $1 order by r.from_day desc limit 1) rate
+    from deposit d join acct a on a.id = d.id join product p on p.id = d.product
+    where p.type = 'certificate' and d.status = 'open' and d.matures <= $1 and not (d.at_end = 'wait' and d.term_start >= d.matures) order by d.id`, [next]);
+  let renewed = 0;
   for (const r of rows) {
-    await c.q.query("update deposit set opened = $2, matures = $3, rate = $4 where id = $1", [r.id, next, addMonths(next, r.months), r.rate]);
-    await c.q.query("insert into deposit_term values ($1, $2, $3)", [r.id, next, r.rate]);
+    if (r.at_end === "renew") {
+      await c.q.query("update deposit set term_start = $2, matures = $3, rate = $4 where id = $1", [r.id, next, addMonths(next, r.months), r.rate]);
+      await c.q.query("insert into deposit_term values ($1, $2, $3)", [r.id, next, r.rate]);
+      renewed++;
+    } else if (r.at_end !== "move" || !(await moveAtEnd(c, r))) {
+      // It waits: no interest from now on, and no penalty, because its end day has passed.
+      await c.q.query("update deposit set at_end = 'wait', term_start = $2, rate = 0 where id = $1", [r.id, next]);
+      await c.q.query("insert into deposit_term values ($1, $2, 0) on conflict do nothing", [r.id, next]);
+    }
   }
-  return rows.length;
+  return renewed;
 }
-/** Sets aside money for bad loans: a fixed part of all loans that we own. */
+/** Sends the money of an ended certificate to the account that the owner chose. False if that account cannot take it. */
+async function moveAtEnd(c: Ctx, r: { id: string; customer: string; end_to: string | null; accrued: string; balance: Cents }): Promise<boolean> {
+  if (!(await one(c.q, "select 1 from deposit d join product p on p.id = d.product where d.id = $1 and d.customer = $2 and d.status = 'open' and p.type <> 'certificate'", [r.end_to, r.customer]))) return false;
+  const interest = toCents(dec(r.accrued)), pay = Math.max(0, interest);
+  await c.q.query("savepoint move_at_end");
+  try {
+    if (r.balance + pay > 0 || interest !== 0) await post(c, { kind: "close", memo: `Certificate ${r.id} ended. Money moved to ${r.end_to}`, customer: r.customer }, [[r.id, r.balance], [GL.depositInterest, interest], [GL.coDeposits, pay - interest], [r.end_to!, -(r.balance + pay)]]);
+  } catch (e) {
+    if (!(e instanceof RuleError)) throw e;
+    await c.q.query("rollback to savepoint move_at_end");
+    return false;
+  }
+  await c.q.query("update deposit set status = 'closed', closed = $2, accrued = 0 where id = $1", [r.id, c.day]);
+  await notePaid(c, [r.id], [pay]);
+  return true;
+}
 async function setReserve(c: Ctx): Promise<void> {
   const t = await trial(c.q), target = toCents(dec(totals(t).loans - (await guaranteed(c.q))).times(c.bank.cfg.reservePercent).div(100)), change = target + (t.get(GL.reserve) ?? 0);
   if (change !== 0) await post(c, { kind: "reserve", memo: "Money set aside for bad loans" }, [[GL.coLoss, change], [GL.reserve, -change]]);

@@ -18,7 +18,8 @@ const TABLES: [string, string][] = [
   ...AREAS.flatMap((a) => a.tables ?? []),
 ];
 /** Secret columns, and the names that they have as open text in a copy. */
-const SECRETS: Record<string, Record<string, string>> = Object.assign({ customer: { tax_secret: "tax_number" } }, ...AREAS.map((a) => a.secrets ?? {})) as Record<string, Record<string, string>>;
+export const SECRETS: Record<string, Record<string, string>> = { customer: { tax_secret: "tax_number" }, command: { secret: "open_input" } };
+for (const a of AREAS) for (const [t, s] of Object.entries(a.secrets ?? {})) SECRETS[t] = { ...SECRETS[t], ...s };
 const FIXED = ["entry", "line", "loan_event", ...AREAS.flatMap((a) => a.fixed ?? [])];
 /** Renames each secret column and opens or hides its value. */
 const turn = (table: string, row: string, out: boolean): string => {
@@ -43,7 +44,7 @@ export async function* exportAll(pool: pg.Pool): AsyncGenerator<string> {
       await q.query(`declare rows no scroll cursor for select row_to_json(x)::text r from (select ${cols} from ${table} order by ${order}) x`);
       counts[table] = 0;
       for (;;) {
-        const rows = await many<{ r: string }>(q, "fetch 2000 from rows");
+        const rows = await many<{ r: string }>(q, `fetch ${table === "document" ? 10 : 2000} from rows`);
         if (!rows.length) break;
         counts[table] += rows.length;
         let chunk = "";
@@ -74,12 +75,12 @@ export async function importAll(pool: pg.Pool, copy: AsyncIterable<string | Uint
     if ((await one<{ n: number }>(q, "select (select count(*) from gl) + (select count(*) from setting) n"))!.n > 0) throw new Error("This database is not empty.");
     for (const t of FIXED) await q.query(`alter table ${t} disable trigger user`);
     const hash = createHash("sha256"), counts: Record<string, number> = {}, cols = new Map<string, string>();
-    let last = "", table = "", batch: string[] = [], end: End | null = null;
+    let last = "", table = "", batch: string[] = [], size = 0, end: End | null = null;
     const flush = async (): Promise<void> => {
       if (!batch.length) return;
       const c = cols.get(table)!;
       await q.query(`insert into public.${table} (${c}) overriding system value select ${c} from json_populate_recordset(null::public.${table}, $1::json)`, [`[${batch.join(",")}]`]);
-      batch = [];
+      batch = []; size = 0;
     };
     for await (const line of split(copy)) {
       if (line === "") continue;
@@ -92,7 +93,8 @@ export async function importAll(pool: pg.Pool, copy: AsyncIterable<string | Uint
       if (name !== table) { await flush(); table = name; if (!TABLES.some(([t]) => t === name)) throw new Error(`There is no table ${name}.`); if (!cols.has(name)) cols.set(name, (await columns(q, name)).map((c) => `"${c}"`).join(",")); }
       row = turn(name, row, false);
       counts[name] = (counts[name] ?? 0) + 1;
-      if (batch.push(row) === 1000) await flush();
+      size += row.length;
+      if (batch.push(row) === 1000 || size > 20_000_000) await flush();
     }
     await flush();
     if (!end) throw new Error("The copy is cut off.");
