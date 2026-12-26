@@ -622,11 +622,13 @@ test("finding 5: owners who sign together, a representative payee or a conservat
 test("finding 6: of a yes and a no at the same moment only one wins", async () => {
   const f = await firm();
   await done(f.o, "biz.two", { above: 1_000 });
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 8; i++) {
     await done(f.k, "transfer.bank", { from: f.acct, name: "Parts", routing: FAR, account: "112233", type: "checking", amount: 2_000 + i });
     const r = (await get(f.o, "requests")).rows.find((x: any) => x.canYes);
-    // The codes are asked for first, so that the two answers start together.
-    const yes = does(f.o, "request.approve", { request: r.id }), nay = does(await session(f.clerk), "request.decline", { request: r.id });
+    // The code of the yes is asked for first, so that the two answers start together. The no starts a little earlier or later each time.
+    const key = randomUUID(), input = { request: r.id }, maker = await session(f.clerk);
+    const code = /\d{6}/.exec((await call("POST", "my/do/request.approve", { key, input }, f.o)).json().phone)![0];
+    const yes = call("POST", "my/do/request.approve", { key, input, code }, f.o), nay = new Promise((go) => setTimeout(go, i * 2)).then(() => does(maker, "request.decline", input));
     const [a, n] = await Promise.all([yes, nay]);
     assert.equal([a, n].filter((x) => x.statusCode === 200).length, 1, `${a.body} ${n.body}`);
     const state = (await one<{ state: string; command: string | null }>(b.pool, "select state, command from online_request where id = $1", [r.id]))!;
