@@ -20,4 +20,4 @@ import returns from "./returns.tsx";
 import risk from "./risk.tsx";
 import transfers from "./transfers.tsx";
 
-export const AREAS: WebArea[] = [crime, cash, origination, plans, loancare, transfers, payments, cards, checks, products, letters, house, board, risk, access, online, books, returns, customers];
+export const AREAS: WebArea[] = [crime, cash, origination, plans, loancare, transfers, payments, cards, checks, products, letters, house, board, risk, access, books, returns, online, customers];

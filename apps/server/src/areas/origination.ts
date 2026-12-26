@@ -11,7 +11,8 @@ import type { LoanRow } from "../loans.ts";
 import { area } from "../registry.ts";
 import { addLetter, addTask, finishTask, sendLetter } from "../shared.ts";
 import { aprOf, change, usd } from "../work.ts";
-import { AREA, aprMoved, asked, atNo, atWithdraw, beforeFunding, beforeYes, borrower, breaches, consumer, ensureEstimate, fileOf, floodNeed, homeSecured, isFlood, keepCopy, missingPapers, otherOwed, owedOn, paymentOf, payoutTerms, productKey, received, refreshMilitary, releaseDeposits, rule, tellNow, zoneOf } from "./origination/core.ts";
+import { AREA, aprMoved, asked, atNo, atWithdraw, beforeFunding, beforeYes, borrower, breaches, consumer, ensureEstimate, fileOf, firstStart, floodNeed, giveBack, homeSecured, isFlood, keepCopy, missingPapers, olderLoans, otherOwed, owedOn, paymentOf, payoutTerms, productKey, received, refreshMilitary, releaseDeposits, rule, tellNow, zoneOf } from "./origination/core.ts";
+import { protectLine } from "./plans/lines.ts";
 import type { Collateral } from "./origination/core.ts";
 import { BREACH, isHome, PAPERS, REASONS, specificDays, USES } from "./origination/math.ts";
 import { counterLetter, disclosure, truthPaper } from "./origination/papers.ts";
@@ -36,19 +37,6 @@ async function setHold(c: Ctx, deposit: string, amount: Cents, what: string, old
 async function floodNotice(c: Ctx, idNo: number, customer: string, what: string): Promise<void> {
   await addLetter(c, { customer, about: `col-${idNo}`, kind: "flood-notice", title: "Your building is in a flood zone", body: [`PRACTICE DRAFT. The flood map (pretend) puts this building in a high-risk flood area: ${what}.`, "The law says that you must have flood insurance for as long as the loan lasts, at least for what you owe, up to the value of the building and the most that the federal program sells.", "You can buy it from the National Flood Insurance Program or from a private insurer. Federal disaster help may be limited without it.", `${c.bank.cfg.name} (made up)`] });
   await addTask(c, { area: AREA, text: "Give the flood notice and see the flood insurance", who: "lender", page: "collateral", about: `flood-${idNo}` });
-}
-
-/** The interest that a rate change from `from` would have saved, by playing the loan again. */
-async function extraInterest(c: Ctx, l: LoanRow, from: Day, cap: string): Promise<Cents> {
-  const all = await events(c, l.id), s = l.state!, at = all.findIndex((e) => e.day >= from), withRate: LoanEvent[] = [...all];
-  withRate.splice(at < 0 ? all.length : at, 0, { type: "rate", day: from, rate: cap } as LoanEvent);
-  const paid = (x: typeof s): number => x.interestPaid + Math.round(Number(x.accrued));
-  try {
-    const old = replay(l.terms, all, c.day);
-    if (old.principal === s.principal) return Math.max(0, paid(old) - paid(replay(l.terms, withRate, c.day)));
-  } catch (x) { if (!(x instanceof RuleError)) throw x; }
-  // A loan from an older system cannot be played again. Then use what is owed now.
-  return Math.max(0, Math.round((s.principal * (Number(l.terms.rate) - Number(cap)) * daysBetween(from, c.day)) / 36500));
 }
 
 export default area({
@@ -234,23 +222,16 @@ export default area({
     "loan.service-rate": def({
       title: "Lower the rate for military service", who: LENDERS, input: z.strictObject({ loan: id, from: date }), second: () => "A new rate needs a second person.",
       run: async (c, x) => {
+        if (x.loan.startsWith("R-")) return protectLine(c, x.loan, x.from);
         const l = await activeLoan(c, x.loan), cap = String(await rule(c, "service-rate"));
         if (l.weights.length > 1) throw new RuleError("Partner lenders own parts of this loan. Its rate cannot change here.");
         if ((await borrower(c, l.customer)).kind !== "person") throw new RuleError("This protection is for people.");
         if (x.from > c.day) throw new RuleError("Service has not started yet.");
-        if (l.terms.start >= x.from) throw new RuleError("This protection is for debts from before military service.");
-        if (Number(l.terms.rate) <= Number(cap) || l.status !== "active") throw new RuleError(`The rate is not above ${cap}%.`);
-        const f = await fileOf(c.q, l.id), oldFrom = f?.service_from ?? null, from = oldFrom && oldFrom < x.from ? oldFrom : x.from;
-        const entitled = await extraInterest(c, l, from, cap), already = (f?.service_refunds ?? []).reduce((t, r) => t + r.amount, 0);
-        const back = Math.max(0, entitled - already);
+        if ((await firstStart(c, l)) >= x.from) throw new RuleError("This protection is for debts from before military service.");
+        if (l.status !== "active" || (Math.max(Number(l.terms.rate), Number(l.state.rate)) <= Number(cap) && !(await olderLoans(c.q, l.id)).length)) throw new RuleError(`The rate is not above ${cap}%.`);
+        const oldFrom = (await fileOf(c.q, l.id))?.service_from ?? null, from = oldFrom && oldFrom < x.from ? oldFrom : x.from;
         if (Number(l.state!.rate) > Number(cap)) await change(c, l.id, { type: "rate", day: c.day, rate: cap }, `Rate lowered to ${cap}% for military service`);
-        const refunds = [...(f?.service_refunds ?? []), { day: c.day, from, rate: cap, amount: back }];
-        await c.q.query("insert into app_file (loan, asked, service_from, service_refunds) values ($1,$2,$3,$4) on conflict (loan) do update set service_from = $3, service_refunds = $4, military = true", [l.id, l.asked, from, JSON.stringify(refunds)]);
-        if (back > 0) {
-          const d = await one<{ id: string }>(c.q, "select d.id from deposit d join product p on p.id = d.product where d.customer = $1 and d.status = 'open' and p.type <> 'certificate' order by (d.id = $2) desc, d.id limit 1", [l.customer, l.autopay]);
-          await post(c, { kind: "refund", memo: `Interest above ${cap}% given back, loan ${l.id}`, customer: l.customer, forced: true }, [[GL.inLoans, back], [d?.id ?? GL.bankChecks, -back]]);
-        }
-        return { loan: l.id, rate: cap, givenBack: back };
+        return { loan: l.id, rate: cap, givenBack: await giveBack(c, l.id, from, cap) };
       },
     }),
     "col.add": def({

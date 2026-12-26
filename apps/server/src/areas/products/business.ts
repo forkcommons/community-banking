@@ -1,4 +1,5 @@
 // Business accounts: signers with limits and "two must sign", the monthly analysis, and lawyer trust accounts with a part for each client.
+import { noteChange } from "../../limits.ts";
 import { daysBetween, dec, RuleError, toCents, usd } from "@cb/engine";
 import type { Cents } from "@cb/engine";
 import { z } from "zod";
@@ -67,6 +68,9 @@ export const commands = {
     title: "Set the price list of the business analysis", who: BOSSES, input: z.strictObject({ product: text, monthly: z.number().int().min(0).max(1_000_000), perItem: z.number().int().min(0).max(10_000), creditRate: z.string().regex(/^\d{1,2}(\.\d{1,4})?$/) }), second: () => "A change of prices needs a second person.",
     run: async (c, x) => {
       if (!(await infoOf(c.q, x.product)).analysis) throw new RuleError("That kind of account has no monthly analysis.");
+      const old = await one<{ monthly: number; per_item: number; credit_rate: string }>(c.q, "select * from analysis_price where product = $1", [x.product]);
+      const shown = (m: number, i: number, r: string): string => `${usd(m)} a month, ${usd(i)} an item, credit ${r}%`;
+      await noteChange(c, "fee", `${x.product} business analysis`, "prices", old ? shown(old.monthly, old.per_item, old.credit_rate) : null, shown(x.monthly, x.perItem, x.creditRate));
       await c.q.query("insert into analysis_price values ($1,$2,$3,$4) on conflict (product) do update set monthly = excluded.monthly, per_item = excluded.per_item, credit_rate = excluded.credit_rate", [x.product, x.monthly, x.perItem, x.creditRate]);
       return { product: x.product };
     },

@@ -43,6 +43,9 @@ test("branches: two branches, staff and customers belong to one, and the report 
   await refused(b, "teller", "branch.customer", { customer: ann, branch: "BR-99" }, /no branch/);
   // The lender works at the north branch, so the loan payout is money moved there.
   await ok(b, "lender", "loan.fund", { loan: L, to: annAcct });
+  // An entry keeps the branch where it was made, so the main branch needs an entry made after its teller was put there.
+  await ok(b, "teller", "cash.in", { deposit: annAcct, amount: 100 });
+  await ok(b, "teller", "cash.out", { deposit: annAcct, amount: 100 });
   const rep = await cashArea.reports!["branch-money"]!.run(b.pool, b, "2026-10-01", "2026-10-01");
   const north = rep.rows.find((r) => r[0] === "BR-02");
   assert.ok(north, "the north branch has entries");

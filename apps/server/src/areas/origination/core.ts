@@ -1,14 +1,15 @@
 // The shared parts of the lending area: the file of an application, the tests before a yes or a payout.
-import { addBusinessDays, addDays, addMonths, RuleError, ruleOn, schedule } from "@cb/engine";
-import type { Cents, Day } from "@cb/engine";
+import { addBusinessDays, addDays, addMonths, daysBetween, GL, replay, RuleError, ruleOn, schedule } from "@cb/engine";
+import type { Cents, Day, LoanEvent, LoanState } from "@cb/engine";
 import { loadRules, many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
 import type { Ctx } from "../../ledger.ts";
-import { firstDueFor, getLoan } from "../../loans.ts";
+import { events, firstDueFor, getLoan } from "../../loans.ts";
+import { post } from "../../ledger.ts";
 import type { LoanRow } from "../../loans.ts";
 import { show } from "../../secrets.ts";
 import { addDocument, addLetter, addTask, finishTask, sendLetter } from "../../shared.ts";
-import { aprOf, usd } from "../../work.ts";
+import { aprOf, change, usd } from "../../work.ts";
 import { BREACH, BUREAU, factorsFor, floodZone, isHome, militaryOf, needed, PAPERS, POLICY, REASONS, scoreOf, specificDays } from "./math.ts";
 import type { Breach } from "./math.ts";
 import { costPapers, estimate, noLetter } from "./papers.ts";
@@ -69,6 +70,80 @@ export async function refreshMilitary(c: Ctx, l: LoanRow, f?: AppFile): Promise<
     file.military = military; file.mapr = mapr;
   }
   await militaryStop(c, l, file);
+}
+
+/** The highest rate that a loan of a person in military service may have (50 USC 3937), or null when the loan has no such protection. */
+export async function serviceCap(c: Ctx, loan: string): Promise<string | null> {
+  return (await one(c.q, "select 1 from app_file where loan = $1 and service_from is not null", [loan])) ? String(await rule(c, "service-rate")) : null;
+}
+/** A rate that moves by itself stops at the military cap. */
+export async function capRate(c: Ctx, loan: string, rate: string): Promise<string> {
+  const cap = await serviceCap(c, loan);
+  return cap !== null && Number(rate) > Number(cap) ? cap : rate;
+}
+/** A rate that a person asks for is refused above the military cap. */
+export async function mustKeepCap(c: Ctx, loan: string, rate: string): Promise<void> {
+  const cap = await serviceCap(c, loan);
+  if (cap !== null && Number(rate) > Number(cap)) throw new RuleError(`The law does not allow this. This borrower is protected for military service, so the rate can be at most ${cap}% (50 USC 3937).`);
+}
+
+/** The loans that this one took the place of after new terms, the nearest first. */
+export const olderLoans = async (q: Q, loan: string): Promise<string[]> => (await many<{ id: string }>(q, `with recursive chain (id, n) as (select old_loan, 1 from loan_help where new_loan = $1 union all select h.old_loan, chain.n + 1 from loan_help h join chain on h.new_loan = chain.id)
+  select id from chain order by n`, [loan])).map((r) => r.id);
+/** New terms do not make a new debt: the day that counts is the day of the first loan. */
+export async function firstStart(c: Ctx, l: LoanRow): Promise<Day> {
+  const first = (await olderLoans(c.q, l.id)).at(-1);
+  return first ? (await getLoan(c, first)).terms.start : l.terms.start;
+}
+const paid = (x: LoanState): Cents => x.interestPaid + Math.round(Number(x.accrued));
+/** The events as they would have been with the cap from `from`. A later rise of a moving rate does not count either. */
+function capped(all: LoanEvent[], from: Day, cap: string): LoanEvent[] {
+  const at = all.findIndex((e) => e.day >= from), out = all.map((e) => (e.type === "rate" && e.day >= from && Number(e.rate) > Number(cap) ? { ...e, rate: cap } : e));
+  out.splice(at < 0 ? out.length : at, 0, { type: "rate", day: from, rate: cap } as LoanEvent);
+  return out;
+}
+/** The interest that a rate change from `from` would have saved, by playing the loan again. */
+async function extraInterest(c: Ctx, l: LoanRow, from: Day, cap: string): Promise<Cents> {
+  const all = await events(c, l.id), s = l.state!;
+  // This loan cannot have saved anything before it began. A loan made by new terms began later than the service.
+  if (from < l.terms.start) from = l.terms.start;
+  try {
+    const old = replay(l.terms, all, c.day);
+    if (old.principal === s.principal) return Math.max(0, paid(old) - paid(replay(l.terms, capped(all, from, cap), c.day)));
+  } catch (x) { if (!(x instanceof RuleError)) throw x; }
+  // A loan from an older system cannot be played again. Then use what is owed now.
+  return Math.max(0, Math.round((s.principal * (Number(l.terms.rate) - Number(cap)) * daysBetween(from, c.day)) / 36500));
+}
+/** The same for a loan that new terms paid off, up to that day. */
+async function extraOnOld(c: Ctx, loan: string, from: Day, cap: string): Promise<Cents> {
+  const l = await getLoan(c, loan), all = await events(c, loan), end = all.find((e) => e.type === "new-terms")?.day;
+  if (!end || from >= end || Number(l.terms.rate) <= Number(cap)) return 0;
+  const before = all.filter((e) => e.type !== "new-terms");
+  try { return Math.max(0, paid(replay(l.terms, before, end)) - paid(replay(l.terms, capped(before, from, cap), end))); } catch (x) { if (!(x instanceof RuleError)) throw x; }
+  return Math.max(0, Math.round((l.terms.principal * (Number(l.terms.rate) - Number(cap)) * daysBetween(from, end)) / 36500));
+}
+/** Gives back the interest above the cap that was not given back before, on this loan and on the ones before it. */
+export async function giveBack(c: Ctx, loan: string, from: Day, cap: string): Promise<Cents> {
+  const l = await getLoan(c, loan), f = await fileOf(c.q, loan);
+  let entitled = l.status === "active" ? await extraInterest(c, l, from, cap) : 0;
+  for (const older of await olderLoans(c.q, loan)) entitled += await extraOnOld(c, older, from, cap);
+  const already = (f?.service_refunds ?? []).reduce((t, r) => t + r.amount, 0), back = Math.max(0, entitled - already);
+  const refunds = [...(f?.service_refunds ?? []), { day: c.day, from, rate: cap, amount: back }];
+  await c.q.query("insert into app_file (loan, asked, service_from, service_refunds) values ($1,$2,$3,$4) on conflict (loan) do update set service_from = $3, service_refunds = $4, military = true", [loan, l.asked, from, JSON.stringify(refunds)]);
+  if (back > 0) {
+    const d = await one<{ id: string }>(c.q, "select d.id from deposit d join product p on p.id = d.product where d.customer = $1 and d.status = 'open' and p.type <> 'certificate' order by (d.id = $2) desc, d.id limit 1", [l.customer, l.autopay]);
+    await post(c, { kind: "refund", memo: `Interest above ${cap}% given back, loan ${l.id}`, customer: l.customer, forced: true }, [[GL.inLoans, back], [d?.id ?? GL.bankChecks, -back]]);
+  }
+  return back;
+}
+/** Undoing a change must not take the military cap away. */
+export async function keepCapAfterUndo(c: Ctx, loan: string): Promise<void> {
+  const cap = await serviceCap(c, loan);
+  if (cap === null) return;
+  const l = await getLoan(c, loan);
+  if (l.status !== "active" || Number(l.state!.rate) <= Number(cap)) return;
+  await change(c, loan, { type: "rate", day: c.day, rate: cap }, `Rate kept at ${cap}% for military service`);
+  await giveBack(c, loan, (await fileOf(c.q, loan))!.service_from!, cap);
 }
 
 /** What other loans already use of this thing, so one thing cannot secure more than it is worth. */

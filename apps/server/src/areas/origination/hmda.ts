@@ -59,17 +59,19 @@ export async function linesReported(q: Q, bank: Bank, day: Day, year: number): P
 }
 const openLines = async (q: Q, year: number): Promise<number> => (await one<{ n: number }>(q, "select count(*) n from credit_line where kind = 'home' and status in ('open','closed','lost') and extract(year from (terms->>'start')::date) = $1", [year]))!.n;
 
+/** The loan `l` and the loans that took it over with new terms. The house and the co-borrowers moved to the newest one. */
+const AND_LATER = "(with recursive n (id) as (select l.id union all select h.new_loan from loan_help h join n on h.old_loan = n.id) select id from n)";
 /** Every home loan application and home equity line asked for by `to`. The year of the action is chosen later. */
 export async function hmdaRows(q: Q, to: Day, lines: boolean): Promise<HmdaRow[]> {
   const loans = await many<HmdaRow>(q, `select l.id, l.customer, c.name, c.born, c.kind, l.status, l.purpose, l.fee, (l.terms->>'principal')::bigint principal, l.terms->>'rate' rate, (l.terms->>'count')::int count, (l.terms->>'start')::date start,
     f.asked, f.decided, f.outcome, f.use, f.income, f.dti, f.score, f.reasons, f.asked_amount, f.canceled, f.closed_incomplete, f.cltv_debt, false line,
-    (select sum(co.value)::bigint from pledge p join collateral co on co.id = p.collateral where p.loan = l.id and co.kind in ('house','land')) value,
-    (select co.what from pledge p join collateral co on co.id = p.collateral where p.loan = l.id and co.kind = 'house' order by co.id limit 1) what,
+    (select sum(co.value)::bigint from pledge p join collateral co on co.id = p.collateral where p.loan in ${AND_LATER} and co.kind in ('house','land')) value,
+    (select co.what from pledge p join collateral co on co.id = p.collateral where p.loan in ${AND_LATER} and co.kind = 'house' order by co.id limit 1) what,
     x.ethnicity, x.race, x.races, x.sex, x.age, coalesce(h.values, '{}') values,
-    exists (select 1 from app_party a where a.loan = l.id and a.role = 'co') co
+    exists (select 1 from app_party a where a.loan in ${AND_LATER} and a.role = 'co') co
     from app_file f join loan l on l.id = f.loan join customer c on c.id = l.customer
     left join app_fair x on x.loan = f.loan left join hmda_data h on h.loan = l.id
-    where f.use in ('buy-home','refinance-home','home-equity') and f.asked <= $1 order by l.id`, [to]);
+    where f.use in ('buy-home','refinance-home','home-equity') and f.asked <= $1 and not exists (select 1 from loan_help h2 where h2.new_loan = l.id) order by l.id`, [to]);
   if (!lines) return loans;
   const open = await many<HmdaRow>(q, `select l.id, l.customer, c.name, c.born, c.kind, l.status, l.purpose, 0::bigint fee, (l.terms->>'limit')::bigint principal, l.terms->>'rate' rate,
     ((extract(year from age((l.terms->>'ends')::date, (l.terms->>'start')::date)) * 12) + extract(month from age((l.terms->>'ends')::date, (l.terms->>'start')::date)))::int count, (l.terms->>'start')::date start,

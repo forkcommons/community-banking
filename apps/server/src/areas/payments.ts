@@ -12,7 +12,7 @@ import type { Report } from "../reports.ts";
 import { area } from "../registry.ts";
 import {
   addPayeeFor, addPlanFor, answerInstant, callbackWire, clearBankChecks, expireInstant, instantAnswerInput, instantRecallInput, instantReceiveInput, instantSendInput, markReturned, maskAccount, newPayeeLimit,
-  newWireFor, payBillFor, payeeAddInput, payeeStopInput, paymentSendInput, paymentStopInput, planStopInput, proofPayments, receiveInstant, receiveWire, recallInstant, runDuePayments,
+  newWireFor, payBillFor, payeeOfOwner, payeeAddInput, payeeStopInput, paymentSendInput, paymentStopInput, planStopInput, proofPayments, receiveInstant, receiveWire, recallInstant, runDuePayments,
   sendBackWire, sendInstantFor, sendWire, stopPayee, stopPayment, stopPlan, stopWire, wireCallbackInput, wireNewInput, wireReceiveInput, wireSendBackInput, wireSendInput, wireStopInput,
 } from "./payments/actions.ts";
 import type { InstantRow, PaymentRow, PayeeRow, PlanRow, WireRow } from "./payments/actions.ts";
@@ -93,7 +93,7 @@ export default area({
       second: async (c, x) => {
         const d = await one<{ customer: string }>(c.q, "select customer from deposit where id = $1", [x.deposit]);
         const p = await one<{ customer: string; day: Day }>(c.q, "select customer, day from pay_payee where id = $1", [x.payee]);
-        if (!d || !p || p.customer !== d.customer) return null;
+        if (!d || !p || !(await payeeOfOwner(c.q, { id: x.deposit, customer: d.customer }, p.customer))) return null;
         await lockMoneyChecks(c, d.customer);
         const goDay = x.way !== "instant" && x.afterCutoff ? addBusinessDays(c.day, 1) : c.day, top = c.bank.cfg.tellerLimit;
         const over = dailyWhy(await outOn(c, d.customer, goDay), x.amount, top);

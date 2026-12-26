@@ -125,6 +125,16 @@ function PullAdd({ id }: { id: string }): ReactNode {
   return <><label className="find">Attach the signed paper or recorded yes<input type="file" accept="application/pdf,image/png,image/jpeg,text/plain" onChange={(e) => read(e.target.files?.[0])} /></label>
     <Act type="pull.add" title="Record a yes to take money" fixed={{ deposit: id, ...(doc ? { document: doc.data, docName: doc.name, docType: doc.type } : {}) }} fields={[...where, { name: "purpose", label: "What the money is for", kind: "choice", options: [["deposit", "To put in this account"], ["loan", "To pay a loan"]] }, { name: "loan", label: "Loan number", optional: true }, { name: "dayLimit", label: "Limit for each day", kind: "money" }, ...yes]} /></>;
 }
+/** On the customer page: a new account whose first money comes from the person's account at another bank. */
+function OpenByPull({ id }: { id: string }): ReactNode {
+  const { me } = useApp(), { data: p, error } = useBank<{ id: string; name: string; type: string }[]>("products");
+  if (!me.can.includes("deposit.open-pull")) return null;
+  if (!p) return <Load error={error} />;
+  const kinds = p.filter((x) => x.type !== "certificate" && !(me.bank.kind === "cu" && x.id === "share")).map((x): [string, string] => [x.id, x.name]);
+  return <><h2>New account, first money from another bank</h2>
+    <p className="note">The account opens empty. A test entry goes to the other bank first. Then the money is taken, and it stays on hold until the time for a return has passed.</p>
+    <Act type="deposit.open-pull" title="Open an account with money from another bank" fixed={{ customer: id }} fields={[{ name: "product", label: "Kind of account", kind: "choice", options: kinds }, ...where, { name: "amount", label: "First deposit", kind: "money" }, ...yes]} /></>;
+}
 function OnAccount({ id }: { id: string }): ReactNode {
   const { me } = useApp(), { data: d, error } = useBank<Mine>(`account-transfers/${id}`);
   if (!d) return <Load error={error} />;
@@ -145,6 +155,7 @@ function OnAccount({ id }: { id: string }): ReactNode {
 
 export default webArea({
   id: "transfers",
+  customer: ({ id }) => <OpenByPull id={id} />,
   account: OnAccount,
   pages: [
     { id: "transfer-returns", group: "Money that moves", name: "Returned and corrected", asks: "Which transfers came back, or need a correction?", view: ReturnsPage, who: ["teller", "lender", "manager", "operations", "compliance", "auditor"], explain: () => ({
@@ -156,7 +167,7 @@ export default webArea({
   ],
   actions: {
     "transfer.cancel": "Stop a transfer before it goes", "ach.window": "Send the same-day file (pretend)", "ach.dispute": "A customer did not allow a debit", "ach.return": "Send a received entry back", "ach.wait-return": "Send a waiting entry back", "ach.wait-book": "Book a waiting entry to an account", "ach.noc-approve": "Use a change notice", "transfer.task-done": "Mark a transfer task done",
-    "repeat.add": "Set up a repeat payment", "repeat.stop": "Stop a repeat payment", "pull.add": "Record a yes to take money", "pull.take": "Take money from another bank", "pull.stop": "End a permission to take money",
+    "repeat.add": "Set up a repeat payment", "repeat.stop": "Stop a repeat payment", "pull.add": "Record a yes to take money", "deposit.open-pull": "Open an account with money from another bank", "pull.take": "Take money from another bank", "pull.stop": "End a permission to take money",
     "company.add": "Make a company agreement", "company.stop": "Stop a company agreement", "batch.make": "Load a company file", "batch.send": "Send a company file", "batch.cancel": "Stop a company file",
   },
 });

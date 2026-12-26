@@ -20,7 +20,9 @@ create table card_auth (
   fee bigint not null default 0 check (fee >= 0),
   status text not null check (status in ('held','posted','released','expired','declined')),
   reason text, forced boolean not null default false, hold bigint, until date,
-  entry bigint references entry, settle_on date, settled date, settle_entry bigint references entry
+  entry bigint references entry, settle_on date, settled date, settle_entry bigint references entry,
+  -- True when the yes used the customer's overdraft. Only then does the payment cost the overdraft fee.
+  overdraws boolean not null default false
 );
 create index on card_auth (card, day);
 create index on card_auth (deposit, day);

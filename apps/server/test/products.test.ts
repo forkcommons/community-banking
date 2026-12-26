@@ -79,6 +79,7 @@ test("fees: monthly with a way to avoid it, given back by one person only below 
   await ok(b, "teller", "fee.charge", { deposit: poor, kind: "copy", about: "Old statements" });
   await ok(b, "teller", "fee.charge", { deposit: poor, kind: "copy", about: "Check pictures" });
   const fees = await many<{ id: number }>(b.pool, "select id from fee_taken where deposit = $1 and kind = 'copy' order by id", [poor]);
+  await ok(b, "boss", "fee.back-alone", { amount: 5_000 });
   assert.equal((await act(b, "teller", "fee.back", { fee: fees[0]!.id, why: "Our mistake" })).status, "done");
   const o = await act(b, "teller", "fee.back", { fee: fees[1]!.id, why: "Our mistake" });
   assert.equal(o.status, "waiting", "$80 in one day is above what one person can give back"); await answer(b, "boss", o.key);

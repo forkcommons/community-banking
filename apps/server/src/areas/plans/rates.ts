@@ -11,6 +11,7 @@ import type { Ctx } from "../../ledger.ts";
 import { addEvent, getLoan, LOAN, saveLoan } from "../../loans.ts";
 import type { LoanRow } from "../../loans.ts";
 import { addLetter, addTask, finishTask } from "../../shared.ts";
+import { capRate } from "../origination/core.ts";
 
 export interface FloatRow { loan: string; idx: string; margin: string; cap_each: string | null; cap_life: string | null; floor: string; round: string; start_rate: string; next_change: Day; every: number; home: boolean; told_first: boolean; pending: { rate: string; value: string; day: Day } | null }
 
@@ -23,7 +24,7 @@ async function rateFor(c: Ctx, f: FloatRow, current: string, on: Day): Promise<{
   if (value === null) return null;
   const top = ruleOn(await loadRules(c.q, c.bank.cfg.kind), "top-rate", c.bank.cfg.kind, on);
   const moved = movedRate(value, follow(f), current);
-  return { rate: top && Number(moved) > Number(top.value) ? top.value : moved, value, day: on };
+  return { rate: await capRate(c, f.loan, top && Number(moved) > Number(top.value) ? top.value : moved), value, day: on };
 }
 /** The first payment that is due after a day, also when it pays only interest. */
 const firstAfter = (s: LoanState, day: Day): Day | undefined => s.owed.find((o) => o.due > day)?.due;
@@ -101,9 +102,11 @@ export async function nightOnRates(c: Ctx): Promise<number> {
     const next = pending ?? await rateFor(c, f, s.rate, s.day);
     if (!next) { await addTask(c, { area: "plans", text: "A rate change waits for a value of the public rate", who: "lender", page: "rates", about: f.loan }); continue; }
     await finishTask(c, "plans", f.loan);
-    if (next.rate !== s.rate) {
-      const e = { type: "rate" as const, day: s.day, rate: next.rate };
-      await saveLoan(c, l, changeRate(s, l.terms, next.rate));
+    // The protection may have started after the new rate was worked out.
+    const rate = await capRate(c, f.loan, next.rate);
+    if (rate !== s.rate) {
+      const e = { type: "rate" as const, day: s.day, rate };
+      await saveLoan(c, l, changeRate(s, l.terms, rate));
       await addEvent(c, l.id, e, null, null);
       changed++;
     }

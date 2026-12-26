@@ -76,8 +76,8 @@ Node 22.18 or newer. To check it: `pnpm typecheck` and `pnpm test`.
 - The prototype: see the list in [docs/prototype.md](docs/prototype.md).
 - The ten-year page is simple math. Interest rates stay the same. The [money model](model/public-bank-model.xlsx) is the detailed one.
 - The city bank is a new bank for one city's money. The plan recommends a different kind of public bank.
-- It fills only a small sample of one report.
-- No bank, credit union, city or lawyer has looked at it.
+- The mock-up fills only a small sample of one report. The prototype fills much more.
+- No lawyer has looked at it, and nobody from outside has tested its safety.
 
 ## License
 

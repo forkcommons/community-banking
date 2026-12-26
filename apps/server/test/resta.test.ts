@@ -478,6 +478,26 @@ test("HMDA: business applicants, all debts on the house, and home equity lines w
   } finally { await b.pool.end(); }
 });
 
+test("HMDA: a home loan that got new terms is in the file once, with the value of the house", async () => {
+  const b = await bank("resta_hm4", "bank", "2026-10-05");
+  try {
+    const x = await home(b, "Later Terms", { house: 20_000_000 }), acct = await open(b, x.who, "checking", 100_000);
+    await ok(b, "boss", "loan.decide", { loan: x.l, yes: true });
+    await payOut(b, x.l, acct);
+    const read = async (): Promise<[string, string, string | null][]> => (await hmdaReport(b.pool, b, await dayOf(b), "2026-01-01", "2026-12-31", true)).lines.map((l) => [l.row.id, l.action!, l.row.value === null ? null : String(l.row.value)]);
+    assert.deepEqual(await read(), [[x.l, "1", "20000000"]]);
+    await ok(b, "lender", "help.terms", { loan: x.l, rate: "6", note: "Lost work" });
+    assert.equal((await many(b.pool, "select 1 from loan_help where old_loan = $1", [x.l])).length, 1);
+    assert.deepEqual(await read(), [[x.l, "1", "20000000"]]);
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+const payOut = async (b: Bank, l: string, to: string): Promise<void> => {
+  for (const p of await many<{ id: number }>(b.pool, "select id from letter where about = $1 and sent is null order by id", [l])) await act(b, "lender", "papers.give", { letter: p.id, way: "window" });
+  await ok(b, "lender", "papers.sign", { loan: l });
+  await ok(b, "lender", "loan.fund", { loan: l, to });
+};
+
 type TaxRow = { type: string; customer: string; about: string; boxes: Record<string, string | number>; version: number; letter: number };
 const forms = (b: Bank, type: string): Promise<TaxRow[]> => many<TaxRow>(b.pool, "select type, customer, about, boxes, version, letter from tax_form where year = 2026 and type = $1 order by id", [type]);
 const ira = async (b: Bank, who: string, product: string, amount: number): Promise<string> => (await ok<{ deposit: string }>(b, "teller", "ira.open", { customer: who, product, amount, taxYear: 2026 })).deposit;

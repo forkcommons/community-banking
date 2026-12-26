@@ -29,6 +29,7 @@ interface BuildingData {
   checks: { place: string; kind: string; step: string; by_staff: string; by_name: string; at_time: string }[];
   tests: { id: number; day: string; place: string; kind: string; ok: boolean; note: string | null; by_name: string }[];
   keys: { id: number; kind: string; name: string; holder: string; holder_name: string; given: string; returned: string | null; holder_active: boolean }[];
+  codes: { id: number; day: string; kind: string; name: string; why: string; by_name: string; second_name: string | null }[];
   visits: { id: number; day: string; place: string; name: string; company: string | null; what: string; in_time: string; out_time: string | null; by_name: string }[];
   shred: { id: number; day: string; what: string; by_name: string; with_name: string; at_time: string }[];
   desk: { id: number; day: string; place: string; ok: boolean; note: string | null; by_name: string }[];
@@ -66,6 +67,10 @@ function Building(): ReactNode {
       <Act type="key.give" title="Give out a key or a code" fields={[{ name: "kind", label: "Kind", kind: "choice", options: [["key", "Key"], ["code", "Code"]] }, { name: "name", label: "What it opens, not the code" }, { name: "holder", label: "Who holds it", kind: "choice", options: staffChoices }]} />
       <Act type="key.back" title="Record a key or code coming back" fields={[{ name: "id", label: "Number in the list", kind: "number" }]} />
       <Table heads={["Number", "Kind", "What it opens", "Holder", "Given", "Back"]} rows={d.keys.map((k) => [k.id, k.kind, k.name, `${k.holder_name}${k.holder_active ? "" : " (does not work here now)"}`, date(k.given), k.returned ? date(k.returned) : "Still out"])} />
+      <h3>Changed codes and combinations</h3>
+      <p className="note">Write down that a door code, alarm code or safe combination was changed: which one and why. Never write the code. A second person says yes. When a person who knew it leaves, the manager gets a task to change it.</p>
+      <Act type="code.changed" title="Write down a changed code or combination" fields={[{ name: "kind", label: "Kind", kind: "choice", options: [["door", "Door code"], ["alarm", "Alarm code"], ["safe", "Safe combination"]] }, { name: "name", label: "Which one, like Back door (not the code)" }, { name: "why", label: "Why it was changed" }]} />
+      <Table heads={["Day", "Kind", "Which", "Why", "By", "Second person"]} rows={d.codes.map((c) => [date(c.day), c.kind, c.name, c.why, c.by_name, c.second_name ?? ""])} />
       <h3>Visitors and cleaners after hours</h3>
       <Act type="visitor.in" title="Sign a visitor in" fields={[{ name: "name", label: "Name" }, { name: "company", label: "Company", optional: true }, { name: "what", label: "Why they are here" }, { name: "place", label: "Place", value: firstPlace(d.places) }, { name: "inTime", label: "Time in, like 18:30", value: "18:30" }]} />
       <Act type="visitor.out" title="Sign a visitor out" fields={[{ name: "id", label: "Number in the list", kind: "number" }, { name: "outTime", label: "Time out, like 20:15", value: "20:15" }]} />
@@ -353,7 +358,7 @@ export default webArea({
   id: "house",
   actions: {
     "building.place": "Add a place to open and close", "building.check": "Do a step to open or close a place", "building.test": "Record a monthly safety test",
-    "key.give": "Give out a key or a code", "key.back": "Take back a key or a code", "visitor.in": "Sign a visitor in", "visitor.out": "Sign a visitor out",
+    "key.give": "Give out a key or a code", "key.back": "Take back a key or a code", "code.changed": "Write down a changed code or combination", "visitor.in": "Sign a visitor in", "visitor.out": "Sign a visitor out",
     "shred.log": "Write in the shredding log", "desk.check": "Do the weekly clean desk check",
     "plan.write": "Write a new version of a safety plan", "plan.yes": "Say yes to a safety plan this year", "drill.log": "Record a drill", "call.add": "Add a person to the call list", "call.drop": "Take a person off the call list", "robbery.form": "Give a teller a robbery form",
     "course.add": "Add a training course", "course.done": "Record a course that a person did", "away.add": "Book two weeks away", "stafffile.set": "Record a background check date",

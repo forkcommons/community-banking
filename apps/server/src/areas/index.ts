@@ -25,4 +25,4 @@ import risk from "./risk.ts";
 import shared from "./shared.ts";
 import transfers from "./transfers.ts";
 
-register(shared, accounts, crime, cash, lending, origination, plans, loancare, transfers, payments, cards, checks, products, letters, office, house, board, risk, access, online, books, returns, customers);
+register(shared, accounts, crime, cash, lending, origination, plans, loancare, transfers, payments, cards, checks, products, letters, office, house, board, risk, access, books, returns, online, customers);
