@@ -2,127 +2,127 @@
   {
     "name": "@esbuild/aix-ppc64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/android-arm",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/android-arm64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/android-x64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/darwin-arm64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/darwin-x64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/freebsd-arm64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/freebsd-x64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/linux-arm",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/linux-arm64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/linux-ia32",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/linux-loong64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/linux-mips64el",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/linux-ppc64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/linux-riscv64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/linux-s390x",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/linux-x64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/netbsd-arm64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/netbsd-x64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/openbsd-arm64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/openbsd-x64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/openharmony-arm64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/sunos-x64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/win32-arm64",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/win32-ia32",
     "version": "0.28.2",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@esbuild/win32-x64",
@@ -202,77 +202,77 @@
   {
     "name": "@rolldown/binding-android-arm-eabi",
     "version": "1.6.0",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@rolldown/binding-android-arm64",
     "version": "1.6.0",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@rolldown/binding-darwin-arm64",
     "version": "1.6.0",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@rolldown/binding-darwin-x64",
     "version": "1.6.0",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@rolldown/binding-freebsd-x64",
     "version": "1.6.0",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@rolldown/binding-linux-arm-gnueabihf",
     "version": "1.6.0",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@rolldown/binding-linux-arm64-gnu",
     "version": "1.6.0",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@rolldown/binding-linux-arm64-musl",
     "version": "1.6.0",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@rolldown/binding-linux-ppc64-gnu",
     "version": "1.6.0",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@rolldown/binding-linux-s390x-gnu",
     "version": "1.6.0",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@rolldown/binding-linux-x64-gnu",
     "version": "1.6.0",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@rolldown/binding-linux-x64-musl",
     "version": "1.6.0",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@rolldown/binding-openharmony-arm64",
     "version": "1.6.0",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@rolldown/binding-wasm32-wasi",
     "version": "1.6.0",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@rolldown/binding-win32-arm64-msvc",
     "version": "1.6.0",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "@rolldown/binding-win32-x64-msvc",
@@ -307,102 +307,102 @@
   {
     "name": "@typescript/typescript-aix-ppc64",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-android-arm64",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-darwin-arm64",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-darwin-x64",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-freebsd-arm64",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-freebsd-x64",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-linux-arm",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-linux-arm64",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-linux-loong64",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-linux-mips64el",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-linux-ppc64",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-linux-riscv64",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-linux-s390x",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-linux-x64",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-netbsd-arm64",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-netbsd-x64",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-openbsd-arm64",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-openbsd-x64",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-sunos-x64",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-win32-arm64",
     "version": "7.1.2",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0 (assumed from the family)"
   },
   {
     "name": "@typescript/typescript-win32-x64",
@@ -552,7 +552,7 @@
   {
     "name": "fsevents",
     "version": "2.3.3",
-    "license": "MIT"
+    "license": "MIT (assumed from the family)"
   },
   {
     "name": "glob",
@@ -597,52 +597,52 @@
   {
     "name": "lightningcss-android-arm64",
     "version": "1.33.0",
-    "license": "MPL-2.0"
+    "license": "MPL-2.0 (assumed from the family)"
   },
   {
     "name": "lightningcss-darwin-arm64",
     "version": "1.33.0",
-    "license": "MPL-2.0"
+    "license": "MPL-2.0 (assumed from the family)"
   },
   {
     "name": "lightningcss-darwin-x64",
     "version": "1.33.0",
-    "license": "MPL-2.0"
+    "license": "MPL-2.0 (assumed from the family)"
   },
   {
     "name": "lightningcss-freebsd-x64",
     "version": "1.33.0",
-    "license": "MPL-2.0"
+    "license": "MPL-2.0 (assumed from the family)"
   },
   {
     "name": "lightningcss-linux-arm-gnueabihf",
     "version": "1.33.0",
-    "license": "MPL-2.0"
+    "license": "MPL-2.0 (assumed from the family)"
   },
   {
     "name": "lightningcss-linux-arm64-gnu",
     "version": "1.33.0",
-    "license": "MPL-2.0"
+    "license": "MPL-2.0 (assumed from the family)"
   },
   {
     "name": "lightningcss-linux-arm64-musl",
     "version": "1.33.0",
-    "license": "MPL-2.0"
+    "license": "MPL-2.0 (assumed from the family)"
   },
   {
     "name": "lightningcss-linux-x64-gnu",
     "version": "1.33.0",
-    "license": "MPL-2.0"
+    "license": "MPL-2.0 (assumed from the family)"
   },
   {
     "name": "lightningcss-linux-x64-musl",
     "version": "1.33.0",
-    "license": "MPL-2.0"
+    "license": "MPL-2.0 (assumed from the family)"
   },
   {
     "name": "lightningcss-win32-arm64-msvc",
     "version": "1.33.0",
-    "license": "MPL-2.0"
+    "license": "MPL-2.0 (assumed from the family)"
   },
   {
     "name": "lightningcss-win32-x64-msvc",

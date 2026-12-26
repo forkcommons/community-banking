@@ -3,10 +3,11 @@ import { useState } from "react";
 import type { ReactNode } from "react";
 import { call, date, newKey } from "../api.ts";
 import type { Outcome } from "../api.ts";
-import { Act, ICON, Load, Table, useApp, useBank } from "../parts.tsx";
+import { Act, ICON, Load, More, Table, useApp, useBank } from "../parts.tsx";
 import type { Field } from "../parts.tsx";
 import { webArea } from "../registry.ts";
 import type { Explainer, Kind } from "../words.ts";
+import { consentLabel, fileLaw, fileResult, fileShort, insuranceSign, securityExplain, securityLaw } from "./houseText.ts";
 
 const STEPS = ["outside look", "all-clear sign", "alarm", "vault", "lights", "cameras"];
 const COURSE_ROLES = ["teller", "lender", "manager", "operations", "compliance", "auditor", "board", "admin"];
@@ -18,10 +19,9 @@ const firstPlace = (xs: { name: string }[]): string => xs[0]?.name ?? "Main offi
 
 /** The official deposit insurance sign for each kind of institution. A city bank has none: its insurance is an open question. */
 export function InsuranceSign({ kind, demo, where = "screen" }: { kind: Kind; demo?: boolean; where?: "screen" | "window" }): ReactNode {
-  if (kind === "city") return null;
-  const pretend = demo ? <p><b>Pretend: this is a prototype.</b></p> : null;
-  if (kind === "cu") return <div className="law" role="note" aria-label="Share insurance sign"><span>Official NCUA sign</span><p><b>NCUA</b></p><p>Your savings federally insured to at least $250,000 and backed by the full faith and credit of the United States Government.</p><p>National Credit Union Administration, a U.S. Government Agency.</p>{pretend}</div>;
-  return <div className="law" role="note" aria-label="Deposit insurance sign"><span>Official FDIC sign</span><p><b>FDIC</b></p>{where === "window" ? <><p>Each depositor insured to at least $250,000.</p><p>Federal Deposit Insurance Corporation, www.fdic.gov</p><p>Backed by the full faith and credit of the United States Government.</p></> : <p><i>FDIC-Insured—Backed by the full faith and credit of the U.S. Government.</i></p>}{pretend}</div>;
+  const s = insuranceSign(kind, demo, where);
+  if (!s) return null;
+  return <div className="law" role="note" aria-label={s.aria}><span>{s.top}</span><p><b>{s.agency}</b></p>{s.lines.map((l, i) => l.italic ? <p key={i}><i>{l.text}</i></p> : <p key={i}>{l.text}</p>)}{s.pretend && <p><b>Pretend: this is a prototype.</b></p>}</div>;
 }
 
 interface BuildingData {
@@ -56,7 +56,7 @@ function Building(): ReactNode {
     <section><h2>Open and close the building</h2>
       <p className="note">The bank day is {date(d.day)}. One person opens and a different person closes. Each step has a time. A missing step makes a task for the manager.</p>
       <Act type="building.place" title="Add a place" fields={[{ name: "name", label: "Name of the place, like Main office" }]} />
-      <Act type="building.check" title="Record open or close steps" fields={[{ name: "place", label: "Place", kind: "choice", options: placeChoices }, { name: "kind", label: "Open or close", kind: "choice", options: [["open", "Open"], ["close", "Close"]] }, { name: "atTime", label: "Time, like 08:15", value: "08:15" }, ...STEPS.map((s): Field => ({ name: s, label: s, kind: "check" }))]} shape={({ place, kind, atTime, ...rest }) => ({ place, kind, atTime, steps: STEPS.filter((s) => rest[s] === true) }) } />
+      <Act type="building.check" title="Record open or close steps" fields={[{ name: "place", label: "Place", kind: "choice", options: placeChoices }, { name: "kind", label: "Open or close", kind: "choice", options: [["open", "Open"], ["close", "Close"]] }, { name: "day", label: "Day of the check", kind: "date", value: d.day }, { name: "atTime", label: "Time, like 08:15", value: "08:15" }, ...STEPS.map((s): Field => ({ name: s, label: s, kind: "check" }))]} shape={({ place, kind, day, atTime, ...rest }) => ({ place, kind, day, atTime, steps: STEPS.filter((s) => rest[s] === true) }) } />
       <Act type="building.test" title="Record a monthly test" fields={[{ name: "place", label: "Place", kind: "choice", options: placeChoices }, { name: "kind", label: "Test", kind: "choice", options: [["alarm", "Alarm"], ["vault_light", "Vault light"], ["locks", "Locks"]] }, { name: "ok", label: "It works", kind: "check" }, { name: "note", label: "Note", optional: true }]} />
       {d.places.map((p) => <div key={p.name} className="stack"><h3>{p.name}</h3><Table heads={["Step", "Open", "By", "Time", "Close", "By", "Time"]} rows={STEPS.map((s) => { const o = check(p.name, "open", s), c = check(p.name, "close", s); return [s, o ? <b className="pass">{ICON.pass}</b> : <b className="fail">{ICON.fail}</b>, o?.by_name ?? "", o?.at_time ?? "", c ? <b className="pass">{ICON.pass}</b> : <b className="fail">{ICON.fail}</b>, c?.by_name ?? "", c?.at_time ?? ""]; })} /></div>)}
       <Table heads={["Day", "Place", "Test", "OK", "By", "Note"]} rows={d.tests.map((x) => [date(x.day), x.place, x.kind === "vault_light" ? "vault light" : x.kind, <b className={x.ok ? "pass" : "fail"}>{x.ok ? ICON.pass : ICON.fail}</b>, x.by_name, x.note ?? ""])} />
@@ -78,7 +78,7 @@ function Building(): ReactNode {
       <Table heads={["Day", "Place", "Clean", "By", "Note"]} rows={d.desk.map((x) => [date(x.day), x.place, <b className={x.ok ? "pass" : "fail"}>{x.ok ? ICON.pass : ICON.fail}</b>, x.by_name, x.note ?? ""])} />
     </section>
     <section><h2>Robbery and disaster steps</h2>
-      <p className="note">12 CFR 21 subpart A and 12 CFR 326 subpart A ask for a written security program, steps for opening and closing, training, and a report to the board each year.</p>
+      <p className="note">{securityLaw(me.bank.kind)}</p>
       <Act type="plan.write" title="Write a new version of a plan" fields={[{ name: "name", label: "Short name, like robbery or no-computers", value: "robbery" }, { name: "title", label: "Title" }, { name: "body", label: "Steps" }]} />
       <Act type="plan.yes" title="Say yes to a plan this year" fields={[{ name: "name", label: "Plan", kind: "choice", options: d.plans.map((p) => [p.name, p.title]) }]} />
       {d.plans.length === 0 && <p>No plan is written yet.</p>}
@@ -110,8 +110,9 @@ interface TrainingData {
   files: { staff: string; staff_name: string; checked: string; result: string; note: string | null; day: string }[];
 }
 function Training(): ReactNode {
-  const { data: d, error } = useBank<TrainingData>("house/training");
+  const { me } = useApp(), { data: d, error } = useBank<TrainingData>("house/training");
   if (!d) return <Load error={error} />;
+  const canFiles = ["manager", "operations", "compliance", "auditor", "admin"].includes(me.role);
   const ids: [string, string][] = d.staff.filter((s) => s.active).map((s) => [s.id, `${s.name} (${s.id})`]);
   const courseChoices: [string, string][] = d.courses.map((c) => [String(c.id), c.name]);
   const late = d.training.filter((x) => x.late);
@@ -132,9 +133,9 @@ function Training(): ReactNode {
       <Table heads={["Person", "Year", "From", "To"]} rows={d.away.map((a) => [a.staff_name, a.year, date(a.start_day), date(a.end_day)])} />
     </section>
     <section><h2>Staff files: background check</h2>
-      <p>12 USC 1829 says a person convicted of a crime of dishonesty may not work at an insured bank without the FDIC's written consent. Keep only the date and the result. Do not keep ID numbers or criminal records in this program.</p>
-      <Act type="stafffile.set" title="Record a background check date" fields={[{ name: "staff", label: "Person", kind: "choice", options: ids }, { name: "checked", label: "Date checked", kind: "date" }, { name: "result", label: "Result", kind: "choice", options: [["clear", "Clear"], ["needs consent", "Needs FDIC consent"], ["waiting", "Waiting"]] }, { name: "note", label: "Note, no private details", optional: true }]} />
-      <Table heads={["Person", "Checked", "Result", "Note"]} rows={d.staff.filter((s) => s.role !== "system").map((s) => { const f = d.files.find((x) => x.staff === s.id); return [s.name, f ? date(f.checked) : "No date", f ? f.result : "", f?.note ?? ""]; })} />
+      <p>{fileLaw(me.bank.kind)} Keep only the date and the result. Do not keep ID numbers or criminal records in this program.</p>
+      <Act type="stafffile.set" title="Record a background check date" fields={[{ name: "staff", label: "Person", kind: "choice", options: ids }, { name: "checked", label: "Date checked", kind: "date" }, { name: "result", label: "Result", kind: "choice", options: [["clear", "Clear"], ["needs consent", consentLabel(me.bank.kind)], ["waiting", "Waiting"]] }, { name: "note", label: "Note, no private details", optional: true }]} />
+      {canFiles ? <Table heads={["Person", "Checked", "Result", "Note"]} rows={d.staff.filter((s) => s.role !== "system").map((s) => { const f = d.files.find((x) => x.staff === s.id); return [s.name, f ? date(f.checked) : "No date", f ? fileResult(f.result, me.bank.kind) : "", f?.note ?? ""]; })} /> : <p className="note">Only a manager, the back office, the rules officer, the auditor or the admin can see background check dates.</p>}
     </section>
   </>;
 }
@@ -186,7 +187,7 @@ interface RecordsData {
   day: string;
   keep: { kind: string; years: number | null; months: number | null; from_event: string; source: string; url: string }[];
   holds: { id: number; why: string; scope: string; from_day: string; released: string | null; made_by_name: string }[];
-  purges: { id: number; day: string; papers: { id: number; oldName: string; day: string; sha256: string }[]; logs: { id: number; at: string; staff: string | null; what: string; about: string | null }[]; made_by_name: string }[];
+  purges: { id: number; day: string; papers: number; paper_from: string | null; paper_to: string | null; logs: number; log_from: string | null; log_to: string | null; made_by_name: string }[];
   documents: { id: number; about: string | null; name: string; day: string; type: string; size: number; sha256: string; keep_until: string | null; deleted: boolean }[];
   counts: { entries: number; lines: number; days: number };
 }
@@ -210,9 +211,9 @@ function Records(): ReactNode {
       <Table heads={["Number", "Why", "Covers", "From", "Lifted", "By"]} rows={d.holds.map((h) => [h.id, h.why, h.scope, date(h.from_day), h.released ? date(h.released) : "Still on", h.made_by_name])} />
     </section>
     <section><h2>Delete records past their date</h2>
-      <p>This deletes the data of old papers and old look logs. It needs two people. It writes down what was deleted.</p>
+      <p>This deletes the data of old papers and old look logs. It needs two people. It keeps only the count and the oldest and newest day of what was deleted.</p>
       <Act type="records.purge" title="Delete papers and old look logs past their date" fields={[]} button="Ask a second person" />
-      <Table heads={["Number", "Day", "Asked by", "Papers", "Logs", "What was deleted"]} rows={d.purges.map((p) => [p.id, date(p.day), p.made_by_name, p.papers.length, p.logs.length, <details><summary>See the list</summary><ul>{p.papers.map((x) => <li key={`p${x.id}`}>Paper {x.id}: {x.oldName}, {date(x.day)}, {x.sha256.slice(0, 16)}…</li>)}{p.logs.map((x) => <li key={`l${x.id}`}>Log {x.id}: {stamp(x.at)}, {x.staff ?? "no name"}, {x.what}{x.about ? `, ${x.about}` : ""}</li>)}</ul></details>])} />
+      <Table heads={["Number", "Day", "Asked by", ">Papers", "Oldest paper", "Newest paper", ">Logs", "Oldest log", "Newest log"]} rows={d.purges.map((p) => [p.id, date(p.day), p.made_by_name, p.papers, p.paper_from ? date(p.paper_from) : "", p.paper_to ? date(p.paper_to) : "", p.logs, p.log_from ? date(p.log_from) : "", p.log_to ? date(p.log_to) : ""])} />
     </section>
     <section><h2>Papers</h2>
       <Table heads={["Number", "About", "Name", "Day", "Type", "Size", "Keep until", "Fingerprint"]} rows={d.documents.map((x) => [x.id, x.about ?? "", x.deleted ? <span className="gone">deleted</span> : x.name, date(x.day), x.type, x.size, x.keep_until ? date(x.keep_until) : "No date", x.sha256.slice(0, 16) + "…"])} />
@@ -234,7 +235,7 @@ interface SafetyData {
   parts: { name: string; version: string; license: string }[];
   updates: { id: number; day: string; version: string; what: string; made_by_name: string }[];
   outside: { id: number; day: string; who: string; what: string; result: string; made_by_name: string }[];
-  incidents: { id: number; what: string; found_at: string; found_by_name: string; decision: string | null; decision_why: string | null; decided_by_name: string | null; decided_at: string | null; told_to: string | null; told_how: string | null; notice: string | null; told_at: string | null; closed_at: string | null; close_note: string | null; elapsed_hours: number }[];
+  incidents: { id: number; what: string; found_at: string; found_by_name: string; decision: string | null; decision_why: string | null; decided_by_name: string | null; decided_at: string | null; told_to: string | null; told_how: string | null; notice: string | null; told_at: string | null; closed_at: string | null; close_note: string | null; elapsed_hours: number | null; late: boolean }[];
   incidentHours: number;
   incidentCite: string;
 }
@@ -277,23 +278,27 @@ function Safety(): ReactNode {
       <Act type="outside.add" title="Record an outside security test" fields={[{ name: "who", label: "Who did the test" }, { name: "what", label: "What they tested" }, { name: "result", label: "Result" }]} />
     </section>
     <section><h2>Report a computer attack</h2>
-      <p>{d.incidentCite}. The clock uses the real clock. A bank must tell its regulator as soon as possible, and no later than {d.incidentHours} hours after it decides that a computer incident is a notification incident.</p>
+      <p>{d.incidentCite}. The clock uses the real clock and starts when the bank decides that a computer incident is a notification incident. A bank must tell its regulator as soon as possible, and no later than {d.incidentHours} hours after that decision. The clock stops when the notice is sent.</p>
       <Act type="incident.open" title="Open a computer incident" fields={[{ name: "what", label: "What happened" }]} />
       <Act type="incident.decide" title="Decide if it must be reported" fields={[{ name: "incident", label: "Incident", kind: "choice", options: incChoices }, { name: "decision", label: "Decision", kind: "choice", options: [["report", "Report it to the regulator"], ["not reportable", "Not reportable"]] }, { name: "why", label: "Why" }]} shape={(x) => ({ ...x, incident: Number(x["incident"]) })} />
       <Act type="incident.tell" title="Tell the regulator" fields={[{ name: "incident", label: "Incident", kind: "choice", options: incChoices }, { name: "toldTo", label: "Who was told", value: defaultRegulator }, { name: "how", label: "How", kind: "choice", options: [["email", "Email"], ["phone", "Phone"], ["other", "Other"]] }, { name: "notice", label: "Text of the notice" }]} shape={(x) => ({ ...x, incident: Number(x["incident"]) })} />
       <Act type="incident.close" title="Close an incident" fields={[{ name: "incident", label: "Incident", kind: "choice", options: incChoices }, { name: "note", label: "Note", optional: true }]} shape={(x) => ({ ...x, incident: Number(x["incident"]) })} />
-      <Table heads={["Number", "What", "Found", "Hours", "Decision", "Told", "Notice", "State"]} rows={d.incidents.map((i) => { const late = i.decision === "report" && !i.told_at && i.elapsed_hours > d.incidentHours; return [i.id, i.what, `${stamp(i.found_at)} by ${i.found_by_name}`, `${i.elapsed_hours} of ${d.incidentHours}`, i.decision ? `${i.decision === "report" ? "Report" : "Not reportable"}: ${i.decision_why ?? ""}` : "Not decided yet", i.told_to ? `${i.told_to} by ${i.told_how} at ${stamp(i.told_at)}` : "", i.notice ?? "", i.closed_at ? `Closed ${stamp(i.closed_at)}${i.close_note ? `: ${i.close_note}` : ""}` : late ? <b className="fail">Late</b> : i.decision === "report" ? <b className="watch">Clock is running</b> : "Open"]; })} />
+      <Table heads={["Number", "What", "Found", "Hours", "Decision", "Told", "Notice", "State"]} rows={d.incidents.map((i) => {
+        const closed = i.closed_at ? `Closed ${stamp(i.closed_at)}${i.close_note ? `: ${i.close_note}` : ""}` : "";
+        const state = closed || (i.told_at ? "Notice sent" : i.decision === "report" ? "Clock is running" : "Open");
+        return [i.id, i.what, `${stamp(i.found_at)} by ${i.found_by_name}`, i.decision === "report" && i.elapsed_hours !== null ? `${i.elapsed_hours} of ${d.incidentHours}` : "", i.decision ? `${i.decision === "report" ? "Report" : "Not reportable"}: ${i.decision_why ?? ""}${i.decided_at ? ` (${stamp(i.decided_at)})` : ""}` : "Not decided yet", i.told_to ? `${i.told_to} by ${i.told_how} at ${stamp(i.told_at)}` : "", i.notice ?? "", <>{state}{i.late && <b className="fail"> Late notice.</b>}</>];
+      })} />
     </section>
   </>;
 }
 
-function SpeakBox(): ReactNode {
-  const app = useApp(), [what, setWhat] = useState(""), [about, setAbout] = useState(""), [code, setCode] = useState(""), [say, setSay] = useState<{ cls: string; text: string } | null>(null), [busy, setBusy] = useState(false);
+function SpeakBox({ bank }: { bank: string }): ReactNode {
+  const [what, setWhat] = useState(""), [about, setAbout] = useState(""), [code, setCode] = useState(""), [say, setSay] = useState<{ cls: string; text: string } | null>(null), [busy, setBusy] = useState(false);
   const send = async (): Promise<void> => {
     if (!what.trim()) { setSay({ cls: "fail", text: "Write what happened." }); return; }
     setBusy(true); setSay(null);
     try {
-      const r = await call<{ code: string }>(app.url("speak-up"), { what, ...(about.trim() ? { about } : {}) });
+      const r = await call<{ code: string }>(`${bank}/speak-up`, { what, ...(about.trim() ? { about } : {}) });
       setCode(r.code); setWhat(""); setAbout(""); setSay({ cls: "", text: "Sent. Keep the code word. Use it to read the answer later." });
     } catch (e) { setSay({ cls: "fail", text: (e as Error).message }); }
     setBusy(false);
@@ -309,11 +314,11 @@ function SpeakBox(): ReactNode {
     {code && <p className="say" role="status">Your code word is <b>{code}</b>. Write it down. The program cannot find it again for you.</p>}
   </section>;
 }
-function CheckBox(): ReactNode {
-  const app = useApp(), [code, setCode] = useState(""), [out, setOut] = useState<{ what: string; about: string | null; answered: boolean; reply: string | null; answered_day: string | null } | null>(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
+function CheckBox({ bank }: { bank: string }): ReactNode {
+  const [code, setCode] = useState(""), [out, setOut] = useState<{ what: string; about: string | null; answered: boolean; reply: string | null; answered_day: string | null } | null>(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
   const check = async (): Promise<void> => {
     setBusy(true); setErr(""); setOut(null);
-    try { setOut(await call(app.url(`speak-up/${encodeURIComponent(code.trim())}`))); } catch (e) { setErr((e as Error).message); }
+    try { setOut(await call(`${bank}/speak-up/${encodeURIComponent(code.trim())}`)); } catch (e) { setErr((e as Error).message); }
     setBusy(false);
   };
   return <section><h2>Read an answer by code word</h2>
@@ -325,17 +330,22 @@ function CheckBox(): ReactNode {
     {out && <p className="say" role="status">You sent: “{out.what}”. {out.answered ? `Answer: ${out.reply}` : "No answer yet."}</p>}
   </section>;
 }
+function SpeakUpOutside({ bank, name }: { bank: string; name: string }): ReactNode {
+  return <div className="shell" style={{ display: "block" }}><main>
+    <h1>Report a wrong without fear</h1>
+    <p className="lead">{name}. A private way to the audit committee. No sign-in is needed.</p>
+    <SpeakBox bank={bank} /><CheckBox bank={bank} />
+    <p className="next"><button className="go" onClick={() => { location.hash = "/"; }}>Back to the start</button></p>
+  </main></div>;
+}
 function ConcernList(): ReactNode {
-  const { data: d, error } = useBank<{ id: number; code: string; what: string; about: string | null; made_at: string; reply: string | null; answered: string | null }[]>("house/concerns");
+  const [skip, setSkip] = useState(0), { data: d, error } = useBank<{ rows: { id: number; what: string; about: string | null; made_day: string; reply: string | null; answered: string | null }[]; total: number }>(`house/concerns?skip=${skip}`);
   if (!d) return <Load error={error} />;
   return <section><h2>Reports for the auditor and board</h2>
     <Act type="concern.answer" title="Answer a report" fields={[{ name: "id", label: "Number in the list", kind: "number" }, { name: "reply", label: "Answer" }]} />
-    <Table heads={["Number", "Code word", "What happened", "Where", "Sent", "Answer"]} rows={d.map((x) => [x.id, x.code, x.what, x.about ?? "", stamp(x.made_at), x.reply ? `${x.reply} (${date(x.answered)})` : "No answer yet"])} />
+    <Table heads={["Number", "What happened", "Where", "Sent", "Answer"]} rows={d.rows.map((x) => [x.id, x.what, x.about ?? "", date(x.made_day), x.reply ? `${x.reply} (${date(x.answered)})` : "No answer yet"])} />
+    <More skip={skip} total={d.total} set={setSkip} />
   </section>;
-}
-function SpeakUp(): ReactNode {
-  const app = useApp(), canRead = app.me.role === "auditor" || app.me.role === "board";
-  return <><SpeakBox /><CheckBox />{canRead ? <ConcernList /> : <section><h2>Reports for the auditor and board</h2><p>Only the auditor and board jobs can read the list of reports. Enter as an auditor or a board member to see it.</p></section>}</>;
 }
 
 const pageWhoSafety = ["manager", "compliance", "auditor", "admin", "board"];
@@ -357,14 +367,14 @@ export default webArea({
   pages: [
     { id: "building", group: "House", name: "Building and safety", asks: "Is the building safe to open, and who holds the keys?", view: Building,
       explain: (k) => explain("The list to open and close each place, the keys, visitors after hours, shredding, robbery plans and insurance signs.",
-        "12 CFR 21 subpart A and 12 CFR 326 subpart A ask for written security steps. Two people and a time for each step make a record that an examiner can read.",
+        securityExplain(k),
         "Use the checklist to open “Main office” as a teller. Then change to the manager and close it. Try to close it as the same person: the program says no.",
         [["Place", "A branch or office that opens and closes. The branch list comes from another area, so here it is just a name."], ["All-clear sign", "A sign or message that says the building is safe. The first person looks outside and gives it before the second person comes in."], ["Shredding log", "A list of papers destroyed, with two people named."], ["SOC report", "A report from an outside company that says its computer controls were checked."]]) },
     { id: "training", group: "House", name: "Staff files and training", asks: "Did every person learn what the job needs, and take time away?", view: Training,
       explain: (k) => explain("Courses by job, when each person did them, the late list, two weeks away each year, and the background check date.",
         "People forget safety steps. A dated list shows who needs the course again. Two weeks away in one block catches mistakes that hide in a job done every day.",
         "Look at the late list. Record a course for the person who is late. Book two weeks away for the person who has not booked it.",
-        [["Late", "The course must be done again, and the day has passed."], ["Background check date", "The day the bank checked that a person may work here under 12 USC 1829. The program keeps the date only, never the private record."]]) },
+        [["Late", "The course must be done again, and the day has passed."], ["Background check date", fileShort(k)]]) },
     { id: "suppliers", group: "House", name: "Suppliers", asks: "Which outside companies touch our money or data, and how do we leave them?", view: Suppliers,
       explain: (k) => explain("Companies that work for the bank, what they do, their risk, when the contract ends, the yearly check and their safety report.",
         "The 2023 interagency guidance on third-party relationships asks a bank to check a company before it signs, watch it each year, and have a way out.",
@@ -380,10 +390,11 @@ export default webArea({
         "An examiner expects a bank to watch its own systems and to tell its regulator fast after a computer attack: 36 hours for banks, 72 hours for credit unions.",
         "Look at the incident list. Open a small incident, decide that it is not reportable, and see it stay open for follow-up.",
         [["Signal", "A pattern in the logs that may show a problem, such as many failed sign-ins."], ["Notification incident", "A computer problem that badly stops the bank from working."], ["Parts list", "Every package that the program uses, with its version and licence."]]) },
-    { id: "speak-up", group: "House", name: "Report a wrong without fear", asks: "How can a person report a wrong without giving a name?", view: SpeakUp,
-      explain: (k) => explain("A form with no name, a code word to read the answer, and a list that only the auditor and board can open.",
-        "People often stay quiet about a wrong because they fear payback. A report with no name and no log line lets them speak. The auditor and board answer by a code word.",
-        "Write a made-up report and send it. Keep the code word. Enter as the auditor and answer it. Then use the code word to read the answer.",
-        [["Code word", "A short word and number given when you send a report. It is the only way to read the answer."], ["Auditor", "A person who checks the bank and can change nothing."]]) },
+    { id: "concerns", group: "House", name: "Reports to the auditor and board", asks: "What did people report without a name, and what did we answer?", view: ConcernList, who: ["auditor", "board"],
+      explain: (k) => explain("A list of reports that people sent with no name and a code word, and the answers.",
+        "Only the auditor and board can read these reports. The person who sent a report uses the code word to read the answer.",
+        "Read a report and write an answer. The person can then read the answer with the code word.",
+        [["Code word", "A group of 16 letters and digits given when a report is sent. The program keeps only a hash of it, not the code word."], ["Auditor", "A person who checks the bank and can change nothing."]]) },
   ],
+  outside: { id: "speak-up", name: "Report a wrong without fear", view: (p) => <SpeakUpOutside bank={p.bank} name={p.name} /> },
 });

@@ -2,8 +2,9 @@
 // Run: node scripts/parts.ts
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+const root = fileURLToPath(new URL("..", import.meta.url));
 const lock = readFileSync(join(root, "pnpm-lock.yaml"), "utf8");
 const start = lock.indexOf("\npackages:\n"), end = lock.indexOf("\nsnapshots:\n");
 if (start < 0 || end < 0) throw new Error("pnpm-lock.yaml has no packages section");
@@ -33,12 +34,13 @@ for (const key of keys) {
     families[family] ??= license;
   } else parts.push({ name, version, license: "" });
 }
-// Platform packages that this computer did not install get the licence of their own family.
+// Platform packages that this computer did not install get a marked guess from their own family.
 const extra: Record<string, string> = { fsevents: "MIT" }; // from registry.npmjs.org/fsevents/2.3.3
 const filled = parts.map((p) => {
   if (p.license) return p;
   const family = p.name.startsWith("@") ? p.name.split("/")[0]! : p.name.replace(/-.*/, "");
-  return { ...p, license: families[family] ?? extra[p.name] ?? "not found" };
+  const guess = families[family] ?? extra[p.name];
+  return { ...p, license: guess ? `${guess} (assumed from the family)` : "not found" };
 }).sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
 const out = join(root, "apps", "server", "src", "parts.json");
 writeFileSync(out, JSON.stringify(filled, null, 2) + "\n");
