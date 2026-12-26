@@ -186,3 +186,63 @@ test("each Spanish letter keeps its English words: they differ, no English is le
     console.log(`Spanish letters compared: ${all.length}, kinds: ${kinds.join(", ")}`);
   } finally { await b.pool.end(); }
 });
+
+// The screens are React files that Node cannot run, so their markup is walked as text: a form field without a label,
+// a table without a name, or a button with nothing to read, fails here.
+interface Tag { name: string; attrs: string; closing: boolean; selfClosing: boolean; end: number; start: number }
+function tags(src: string): Tag[] {
+  const out: Tag[] = [];
+  for (const m of src.matchAll(/<(\/?)(label|input|select|textarea|table|button|caption)(?=[\s>/])/g)) {
+    let i = m.index + m[0].length, depth = 0, quote = "";
+    for (; i < src.length; i++) {
+      const c = src[i]!;
+      if (quote) { if (c === quote && src[i - 1] !== "\\") quote = ""; continue; }
+      if (c === '"' || c === "'" || c === "`") quote = c;
+      else if (c === "{") depth++;
+      else if (c === "}") depth--;
+      else if (c === ">" && !depth) break;
+    }
+    const attrs = src.slice(m.index + m[0].length, i);
+    out.push({ name: m[2]!, attrs, closing: m[1] === "/", selfClosing: attrs.endsWith("/"), start: m.index, end: i + 1 });
+  }
+  return out;
+}
+test("every form field has a label, every table a name, and every button something to read", () => {
+  const web = join(SRC, "../../web/src"), bad: string[] = [];
+  let fields = 0;
+  for (const f of readdirSync(web, { recursive: true }) as string[]) {
+    if (!f.endsWith(".tsx")) continue;
+    const src = readFileSync(join(web, f), "utf8"), all = tags(src);
+    let inLabel = 0;
+    all.forEach((t, i) => {
+      const at = (): string => `${f}:${src.slice(0, t.start).split("\n").length} <${t.name}>`;
+      if (t.name === "label") { if (!t.selfClosing) inLabel += t.closing ? -1 : 1; return; }
+      if (t.closing) return;
+      if (["input", "select", "textarea"].includes(t.name)) { fields++; const id = /(?:^|\s)id=(\{[^}]*\}|"[^"]*")/.exec(t.attrs)?.[1];
+        if (!inLabel && !/aria-label=/.test(t.attrs) && !(id && src.includes(`htmlFor=${id}`))) bad.push(`${at()} has no label`); }
+      if (t.name === "table" && !/aria-label=/.test(t.attrs) && all[i + 1]?.name !== "caption") bad.push(`${at()} has no name`);
+      if (t.name === "button" && !/aria-label=/.test(t.attrs)) {
+        const close = all.slice(i + 1).find((x) => x.name === "button" && x.closing);
+        if (t.selfClosing || !close || !src.slice(t.end, close.start).trim()) bad.push(`${at()} has nothing to read`);
+      }
+    });
+  }
+  assert.ok(fields > 20, `only ${fields} fields seen`);
+  assert.deepEqual(bad, []);
+});
+
+test("the screens say their language, have a way past the list of pages, and tell which of like buttons is which", () => {
+  const web = join(SRC, "../../web/src"), online = readFileSync(join(web, "areas/online.tsx"), "utf8"), main = readFileSync(join(web, "main.tsx"), "utf8");
+  for (const src of [online, main]) assert.match(src, /className="skip"/);
+  assert.match(online, /documentElement\.lang = "en"/, "the page stays Spanish after the customer's side is left");
+  assert.doesNotMatch(online, /className="paper" lang=\{lang\}/, "a letter is in its own language, not the screen's");
+  assert.match(online, /a\.balance < 0 && <small/, "'below zero' only when the balance is below zero");
+  // Each button that is repeated in a list says which one it is.
+  for (const key of ["openStatement", "openLetter", "removeName", "lockCard", "unlockCard", "frontOf", "backOf", "sayYesTo", "sayNoTo"]) assert.ok(online.includes(`w("${key}"`), key);
+});
+
+test("the Spanish wording repairs of the review stay", () => {
+  const src = (f: string): string => readFileSync(join(SRC, "areas", f), "utf8"), all = ["origination.ts", "origination/papers.ts", "loancare/collect.ts", "checks.ts", "customers/orders.ts"].map(src).join("\n");
+  for (const gone of [/envíelo antes del/, /confírmela por escrito antes del/, /antes de la última fecha para pagar/, /Se le entregó el/, /un reclamo sobre su casa/, /Aviso del derecho a corregir/, /después de lo más tarde de/]) assert.doesNotMatch(all, gone);
+  assert.doesNotMatch(src("loancare/collect.ts"), /^\s*"Questions\? Call /m);
+});
