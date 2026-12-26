@@ -1,12 +1,4 @@
 -- Debit cards, card payment holds, card error cases, and the link to a partner's credit cards.
-create table card_limit_top (
-  one boolean primary key default true check (one),
-  atm bigint not null default 30000 check (atm >= 0),
-  shop bigint not null default 100000 check (shop >= 0),
-  online bigint not null default 50000 check (online >= 0)
-);
-insert into card_limit_top default values;
-
 create sequence card_no;
 -- A card number is stored with hide(). Only last4 can be read. No PIN and no security code are stored.
 create table card (
