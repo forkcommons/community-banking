@@ -12,6 +12,7 @@ import { loadRules, many, one } from "../db.ts";
 import { area } from "../registry.ts";
 import { boardAmount, boardSaidYes, boughtTotal, committee, isInsider, needsBoard, noteChange, otherOwner, overToday } from "../limits.ts";
 import { usd } from "../work.ts";
+import { windowReceipt } from "./cash/helpers.ts";
 
 /** A large loan needs a committee of managers, and a very large one or an insider's loan needs the board. */
 async function mayApprove(c: Ctx, l: { id: string; customer: string; own_part: Cents; asked_by: string | null }): Promise<void> {
@@ -95,7 +96,7 @@ export default area({ id: "lending", commands: {
   "loan.pay": def({
     title: "Loan payment", who: TELLERS, input: z.strictObject({ loan: id, amount: money, from, principalOnly: z.boolean().default(false) }),
     second: async (c, x) => otherOwner(c, x.from, (await one<{ customer: string }>(c.q, "select customer from loan where id = $1", [x.loan]))?.customer, x.amount),
-    run: async (c, x) => ({ loan: x.loan, entry: await payLoan(c, x.loan, x.amount, x.from, x.principalOnly) }),
+    run: async (c, x) => { const entry = await payLoan(c, x.loan, x.amount, x.from, x.principalOnly); const receipt = await windowReceipt(c, { what: "Loan payment", amount: x.amount, loan: x.loan, from: x.from }); return { loan: x.loan, entry, receipt }; },
   }),
   "loan.undo": def({
     title: "Undo a loan payment", who: LENDERS, input: z.strictObject({ loan: id, n: z.number().int().positive(), why: text }), second: () => "Undoing a payment needs a second person.",
