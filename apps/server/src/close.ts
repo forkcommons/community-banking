@@ -1,6 +1,6 @@
 // The end of the bank's day. All of it happens, or none of it.
-import { add, addBusinessDays, addDays, addMonths, advance, BILL_DAYS, dec, GL, interestDue, isBusinessDay, isMonthEnd, loanPosting, nightInterest, parts, pay, payoff, RuleError, sign, toCents, writeAch, yearOf } from "@cb/engine";
-import type { AchEntry, Cents, Day, Posting } from "@cb/engine";
+import { add, addBusinessDays, addDays, addMonths, advance, BILL_DAYS, dec, GL, interestDue, isBusinessDay, isMonthEnd, loanPosting, nightInterest, parts, pay, payoff, RuleError, sign, toCents, yearOf } from "@cb/engine";
+import type { Cents, Day, Posting } from "@cb/engine";
 import { many, one } from "./db.ts";
 import type { Q } from "./db.ts";
 import { DEPOSIT, available, post, sumPostings, totals, trial } from "./ledger.ts";
@@ -8,7 +8,6 @@ import type { Ctx, DepositRow } from "./ledger.ts";
 import { addEvent, LOAN, moveLoan, payPartners, saveLoan } from "./loans.ts";
 import type { LoanRow } from "./loans.ts";
 import { AREAS } from "./registry.ts";
-import { sha256 } from "./secrets.ts";
 import { blockOn } from "./shared.ts";
 
 export async function notePaid(c: Ctx, deposits: string[], amounts: Cents[]): Promise<void> {
@@ -20,7 +19,6 @@ export async function closeDay(c: Ctx): Promise<object> {
   const waiting = await one<{ n: number }>(c.q, "select count(*) n from command where status = 'waiting'");
   const n = { next, monthEnd, yearEnd: D.endsWith("-12-31"), businessDay: isBusinessDay(D) }, more: Record<string, number> = {};
   for (const a of AREAS) await a.early?.(c, n);
-  const sent = n.businessDay ? await sendTransfers(c) : 0;
   await settleTransfers(c);
   const autopay = await payLoans(c), late = await nightOnLoans(c, next);
   await nightOnDeposits(c, monthEnd);
@@ -34,7 +32,7 @@ export async function closeDay(c: Ctx): Promise<object> {
   if (n.yearEnd) await endYear(c, before);
   const wrong = await proof(c.q);
   if (wrong.length) throw new Error(`The books do not match. The day stays open. ${wrong.join(" ")}`);
-  const facts = { ...t, ...more, autopay, late, transfersSent: sent, renewed, waiting: waiting!.n };
+  const facts = { ...t, ...more, autopay, late, renewed, waiting: waiting!.n };
   await c.q.query("insert into close_log (day, took_ms, facts) values ($1, $2, $3)", [D, Date.now() - began, facts]);
   await c.q.query("update bank_day set day = $1", [next]);
   return { closed: D, next, ...facts };
@@ -155,32 +153,6 @@ async function endYear(c: Ctx, t: Map<string, Cents>): Promise<void> {
   if (lines.some(([, v]) => v !== 0)) await post(c, { kind: "year-end", memo: `Result of ${yearOf(c.day)}` }, [...lines, [GL.kept, -result]]);
 }
 
-const entryTo = (t: { routing: string; account: string; code: number; amount: Cents; name: string }, id: string, trace: string): AchEntry => ({ code: t.code, routing: t.routing, account: t.account, amount: t.amount, id, name: t.name, trace });
-async function writeFile(c: Ctx, way: "out" | "returns", effective: Day, entries: AchEntry[]): Promise<number> {
-  const { cfg } = c.bank, content = writeAch({ to: "990000008", from: cfg.routing, toName: "PRACTICE CLEARING", fromName: cfg.name, day: c.day, modifier: way === "out" ? "A" : "B", batches: [{ company: cfg.name, companyId: cfg.routing, kind: "PPD", what: way === "out" ? "TRANSFER" : "RETURN", effective, odfi: cfg.routing.slice(0, 8), entries }] });
-  const credit = add(entries.filter((e) => [21, 22, 31, 32].includes(e.code)).map((e) => e.amount)), all = add(entries.map((e) => e.amount));
-  return (await one<{ id: number }>(c.q, "insert into ach_file (way, day, hash, content, items, debit, credit) values ($1,$2,$3,$4,$5,$6,$7) returning id", [way, c.day, sha256(content), content, entries.length, all - credit, credit]))!.id;
-}
-const traceOf = (routing: string, n: number): string => routing.slice(0, 8) + String(n % 10_000_000).padStart(7, "0");
-async function sendTransfers(c: Ctx): Promise<number> {
-  const { routing } = c.bank.cfg, effective = addBusinessDays(c.day, 1);
-  const waiting = await many<{ id: number; deposit: string; routing: string; account: string; code: number; amount: Cents; name: string }>(c.q, "select id, deposit, routing, account, code, amount, name from transfer where status = 'waiting' order by id for update");
-  const out: typeof waiting = [];
-  for (const t of waiting) {
-    const why = await blockOn(c, t.deposit, "out");
-    if (why) { await c.q.query("update transfer set why = $2 where id = $1", [t.id, `Stopped: ${why}`]); continue; }
-    out.push(t);
-  }
-  if (out.length) {
-    const file = await writeFile(c, "out", effective, out.map((t) => entryTo(t, `T${t.id}`, traceOf(routing, t.id))));
-    for (const t of out) await c.q.query("update transfer set status = 'sent', file = $2, effective = $3, trace = $4, why = null where id = $1", [t.id, file, effective, traceOf(routing, t.id)]);
-  }
-  // Money that came for an account that we could not use goes back.
-  const back = await many<{ file: number; n: number; trace: string; code: number; account: string; name: string; amount: Cents; result: string }>(c.q, "update ach_item set result = result || ' sent' where result ~ '^R[0-9][0-9]$' returning file, n, trace, code, account, name, amount, left(result, 3) result");
-  if (back.length) await writeFile(c, "returns", effective, back.map((b, i) => ({ code: b.code - 1, routing: b.trace.slice(0, 8) + check(b.trace.slice(0, 8)), account: b.account, amount: b.amount, id: `F${b.file}-${b.n}`, name: b.name, trace: traceOf(routing, 5_000_000 + b.file * 1000 + i), returns: { reason: b.result, trace: b.trace } })));
-  return out.length;
-}
-const check = (eight: string): string => String((10 - (add([...eight].map((d, i) => Number(d) * [3, 7, 1][i % 3]!)) % 10)) % 10);
 /** Our cash goes down on the day that the other bank gets the money. */
 async function settleTransfers(c: Ctx): Promise<void> {
   const rows = await many<{ amount: Cents }>(c.q, "update transfer set status = 'settled' where status = 'sent' and effective <= $1 returning amount", [c.day]), total = add(rows.map((r) => r.amount));

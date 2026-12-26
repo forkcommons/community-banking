@@ -96,7 +96,18 @@ export default area({ id: "accounts", commands: {
       if (d.held > 0) throw new RuleError("Some money is still on hold.");
       if (d.balance < 0) throw new RuleError("This account is below zero.");
       if (await one(c.q, "select 1 from loan where autopay = $1 and status = 'active'", [deposit])) throw new RuleError("A loan is paid from this account. Change that first.");
-      if (await one(c.q, "select 1 from transfer where deposit = $1 and status in ('waiting','sent')", [deposit])) throw new RuleError("A transfer from this account is not finished.");
+      const ids = async (sql: string): Promise<string> => (await many<{ id: number }>(c.q, sql, [deposit])).map((r) => r.id).join(", "), blockers: string[] = [];
+      const repeats = await ids("select id from ach_repeat where deposit = $1 and status = 'on' order by id");
+      const auths = await ids("select id from ach_auth where deposit = $1 and status = 'active' order by id");
+      const moves = await ids("select id from (select id, deposit, status from transfer union all select id, deposit, status from ach_pull) t where deposit = $1 and status in ('waiting','sent') order by id");
+      const companies = await ids("select id from ach_company where deposit = $1 and stopped is null order by id");
+      const files = await ids("select b.id from ach_batch b join ach_company o on o.id = b.company where o.deposit = $1 and o.stopped is null and b.status in ('preview','approved','held') order by b.id");
+      if (repeats) blockers.push(`repeat payments (${repeats})`);
+      if (auths) blockers.push(`permissions to take money (${auths})`);
+      if (moves) blockers.push(`transfers or pulls (${moves})`);
+      if (companies) blockers.push(`company agreements (${companies})`);
+      if (files) blockers.push(`company files (${files})`);
+      if (blockers.length) throw new RuleError(`Stop or finish these first: ${blockers.join("; ")}.`);
       if (d.product === "share" && (await one(c.q, "select 1 from deposit where customer = $1 and id <> $2 and status = 'open' union all select 1 from loan where customer = $1 and status in ('approved','active')", [d.customer, deposit]))) throw new RuleError("This is the membership account. Close the member's other accounts and loans first.");
       const interest = toCents(dec(d.accrued)), pay = Math.max(0, interest);
       // A certificate that started again has some days in which it can be closed without a penalty.

@@ -11,5 +11,6 @@ import customers from "./customers.tsx";
 import house from "./house.tsx";
 import payments from "./payments.tsx";
 import risk from "./risk.tsx";
+import transfers from "./transfers.tsx";
 
-export const AREAS: WebArea[] = [crime, cash, payments, cards, checks, house, board, risk, access, books, customers];
+export const AREAS: WebArea[] = [crime, cash, transfers, payments, cards, checks, house, board, risk, access, books, customers];

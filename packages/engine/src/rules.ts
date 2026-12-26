@@ -135,6 +135,11 @@ export const RULES: readonly Rule[] = [
   r("req314-transactions", ALL, "Government name request transaction search", "Search transactions during this many months before the request.", "months", "6", "31 CFR 1010.520(b)(3)(i)", cfr31("1010.520")),
   r("wire-record", ALL, "Wire records", "Keep a record of each wire of this amount or more, with the sender, the receiver and the bank.", "cents", "300000", "31 CFR 1020.410(a)", "https://www.ecfr.gov/current/title-31/section-1020.410"),
   r("wire-keep", ALL, "How long to keep wire records", "Keep each wire record for this many years.", "years", "5", "31 CFR 1010.430(d)", "https://www.ecfr.gov/current/title-31/section-1010.430"),
+  r("stop-days", ALL, "Stop a repeat payment", "A person can stop a repeat payment from their account if they tell the bank this many business days before.", "days", "3", "12 CFR 1005.10(c)", cfr("1005.10")),
+  r("unauthorized-days", ALL, "A debit that was not allowed", "A person's bank can send back a debit that the person did not allow for this many calendar days from the day it settled.", "days", "60", "Nacha, return reasons R10 and R11", "https://www.nacha.org/rules/differentiating-unauthorized-return-reasons"),
+  r("return-days", ALL, "Time to send an entry back", "A bank has this many banking days to send back most entries, such as one with not enough money.", "days", "2", "Nacha, public page on claims and returns", "https://www.nacha.org/rules/limitation-warranty-claims"),
+  r("same-day-limit", ALL, "Largest same-day transfer", "One same-day transfer can be at most this large.", "cents", "100000000", "Federal Reserve page on Same Day ACH", "https://www.frbservices.org/resources/resource-centers/same-day-ach", START, "2027-09-16"),
+  r("same-day-limit", ALL, "Largest same-day transfer", "One same-day transfer can be at most this large.", "cents", "1000000000", "Nacha, new rules", "https://www.nacha.org/rules", "2027-09-17"),
 ];
 export const ruleOn = (rules: readonly Rule[], id: string, kind: Kind, day: Day): Rule | undefined =>
   rules.filter((x) => x.id === id && x.kinds.includes(kind) && x.from <= day && (x.to === null || day <= x.to)).sort((a, b) => (a.from < b.from ? 1 : -1))[0];
