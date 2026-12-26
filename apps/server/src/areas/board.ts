@@ -1,6 +1,6 @@
 // The board and its papers, the owners or members, policies, the audit work, letters to prove balances, and findings.
-import { add, addBusinessDays, addDays, checkAll, day as asDay, daysLate, GL, replay, RULES, ruleOn, RuleError, usd, yearOf } from "@cb/engine";
-import type { Cents, Day, Finding, LoanEvent, LoanState, LoanTerms, Rule, Standing } from "@cb/engine";
+import { lineDaysLate, replayLine, add, addBusinessDays, addDays, checkAll, day as asDay, daysLate, GL, replay, RULES, ruleOn, RuleError, usd, yearOf } from "@cb/engine";
+import type { LineEvent, LineTerms, Cents, Day, Finding, LoanEvent, LoanState, LoanTerms, Rule, Standing } from "@cb/engine";
 import { z } from "zod";
 import type { Role } from "../define.ts";
 import { BadRequest, date, def, id, longText, money, text } from "../define.ts";
@@ -83,6 +83,28 @@ async function standingAt(q: Q, day: Day, t: Map<string, Cents>): Promise<{ s: S
     topRate = Math.max(topRate, Number(s.rate));
     if (c0.is_owner || cm.get(root)?.is_owner) toOwner += own;
   }
+  // Credit lines and building promises count as they do when a new loan is approved. A late line is a late loan.
+  const count = (customer: string, cents: Cents): void => {
+    const c0 = cm.get(customer);
+    if (!c0 || cents <= 0) return;
+    const root = c0.linked_to ?? c0.id;
+    roots.set(root, (roots.get(root) ?? 0) + cents);
+    if (c0.is_owner || cm.get(root)?.is_owner) toOwner += cents;
+  };
+  for (const l of loans) {
+    const terms = l.terms as LoanTerms & { plan?: { kind: string } };
+    if (!l.state || terms.start > day || terms.plan?.kind !== "build") continue;
+    const s = replay(l.terms, byLoan.get(l.id) ?? [], day) as LoanState & { lent: Cents };
+    if (s.status === "active" && day < (s.owed.filter((o) => (o as { io?: boolean }).io).map((o) => o.due).sort().at(-1) ?? "")) count(l.customer, terms.principal - s.lent);
+  }
+  const lineEvs = await many<{ line: string; day: Day; type: string; data: Record<string, unknown> }>(q, "select line, day, type, data from line_event where day <= $1 order by line, n", [day]);
+  for (const l of await many<{ id: string; customer: string; terms: LineTerms }>(q, "select id, customer, terms from credit_line where state is not null and terms->>'start' <= $1 order by id", [day])) {
+    const s = replayLine(l.terms, lineEvs.filter((e) => e.line === l.id).map((e) => ({ type: e.type, day: e.day, ...e.data }) as LineEvent), day);
+    if (s.status !== "open") continue;
+    count(l.customer, Math.max(s.limit, s.principal));
+    if (lineDaysLate(s) > 0) late++;
+    topRate = Math.max(topRate, Number(s.rate));
+  }
   const shared = new Map<string, Cents>(), ownerNames = new Set(cs.filter((c) => c.is_owner || (c.linked_to && cm.get(c.linked_to)?.is_owner)).map((c) => c.name.toLowerCase()));
   let ownerParts = 0;
   for (const b of await many<{ borrower: string; rate: string; part: { principal: Cents } | null; amount: Cents }>(q, "select borrower, rate, part, amount from bought where status = 'active'")) {
@@ -129,7 +151,8 @@ type Row = Record<string, unknown>;
 async function auditFile(q: Q, p: { from_day: Day; to_day: Day; sample: { deposits: string[]; loans: string[] } }, file: CheckFile): Promise<[string[], unknown[][]]> {
   const values = (rows: Row[]): unknown[][] => rows.map((r) => Object.values(r));
   if (file === "accounts") return [["number", "customer", "product", "opened", "closed", "balance_cents"], values(await many<Row>(q, "select d.number, c.name, p.name product, d.opened, d.closed, coalesce((select -sum(l.amount) from line l join entry e on e.id = l.entry where l.acct = d.id and e.day <= $1), 0)::bigint balance_cents from deposit d join customer c on c.id = d.customer join product p on p.id = d.product where d.opened <= $1 and (d.closed is null or d.closed > $1) order by d.number", [p.to_day]))];
-  if (file === "loans") return [["loan", "customer", "status", "asked", "own_part_cents"], values(await many<Row>(q, "select l.id, c.name, l.status, l.asked, l.own_part from loan l join customer c on c.id = l.customer where l.asked <= $1 order by l.id", [p.to_day]))];
+  // Credit lines are in this list too. Their amount is the limit.
+  if (file === "loans") return [["loan", "customer", "status", "asked", "own_part_cents"], values(await many<Row>(q, "select l.id, c.name, l.status, l.asked, l.amount_asked from credits l join customer c on c.id = l.customer where l.asked <= $1 order by l.id", [p.to_day]))];
   if (file === "entries") return [["entry", "day", "kind", "memo", "undoes", "account", "gl", "amount_cents"], values(await many<Row>(q, "select e.id entry, e.day, e.kind, e.memo, e.undoes, l.acct account, a.gl, l.amount as amount_cents from entry e join line l on l.entry = e.id join acct a on a.id = l.acct where e.day between $1 and $2 order by e.id, l.acct", [p.from_day, p.to_day]))];
   if (file === "rights") {
     const { COMMANDS } = await import("../commands.ts");
@@ -473,7 +496,7 @@ export default area({
         if (x.to > c.day) throw new RuleError("The visit cannot end after today.");
         if (x.from > x.to) throw new RuleError("The start is after the end.");
         const deps = (await many<{ id: string }>(c.q, "select id from deposit where opened <= $1 and (closed is null or closed > $1)", [x.to])).map((r) => r.id);
-        const loans = (await many<{ id: string }>(c.q, "select id from loan where asked <= $1", [x.to])).map((r) => r.id);
+        const loans = (await many<{ id: string }>(c.q, "select id from credits where asked <= $1 order by id", [x.to])).map((r) => r.id);
         const sample = { deposits: sampleOf(x.seed, deps, 10), loans: sampleOf(x.seed + 1, loans, 5) };
         const packet = (await one<{ id: number }>(c.q, "insert into audit_packet (purpose, from_day, to_day, seed, sample, made, made_by) values ($1, $2, $3, $4, $5, $6, $7) returning id::int id", [x.purpose, x.from, x.to, x.seed, JSON.stringify(sample), c.day, c.staff]))!.id;
         return { audit: packet, accounts: deps.length, loans: loans.length, sample: sample.deposits.length + sample.loans.length };
@@ -584,7 +607,7 @@ export default area({
         const cov = s.toOwner + covered!.n;
         const limits = (["owner-loans", "affiliate-all"] as const).map((rid) => { const r = ruleOn(rules, rid, "npo", to); return r ? [`Limit ${r.value}% (${r.cite})`, usd(Math.floor((s.ownersMoney * Number(r.value)) / 100)), usd(cov), cov > Math.floor((s.ownersMoney * Number(r.value)) / 100) ? "Over" : "Within"] : null; }).filter((x): x is string[] => x !== null);
         const out: (string | number | null)[][] = rows.map((r) => [r.day, r.owner, r.kind, r.what, r.amount, r.bank_pays ? "bank pays" : "owner pays", r.market, r.market === null ? "No market price given" : (r.bank_pays ? r.amount <= r.market : r.amount >= r.market) ? "On market terms" : "Not on market terms"]);
-        return { title, note: `Dealings from ${from} to ${to}. The loans to the owner come from the loan list. Limits: covered dealings with the owner (section 23A) against the limit. Only one affiliate is known to the program: the owner.`, heads: ["Day", "Owner", "Kind", "What", "$Amount", "Who pays", "$Market price", "Market terms (23B)"], rows: [...out, ...limits.map((l) => [l[0]!, null, null, null, null, null, null, `${l[1]} limit, ${l[2]} now, ${l[3]}`])] };
+        return { title, note: `Dealings from ${from} to ${to}. The loans to the owner come from the list of loans and credit lines. Limits: covered dealings with the owner (section 23A) against the limit. Only one affiliate is known to the program: the owner.`, heads: ["Day", "Owner", "Kind", "What", "$Amount", "Who pays", "$Market price", "Market terms (23B)"], rows: [...out, ...limits.map((l) => [l[0]!, null, null, null, null, null, null, `${l[1]} limit, ${l[2]} now, ${l[3]}`])] };
       },
     },
   },
@@ -652,8 +675,8 @@ export default area({
         const s = await standing(b.pool), rules = await loadRules(b.pool, "npo");
         const dealings = await many(b.pool, `select d.id, d.day, ${named ? "c.name" : "d.owner"} owner, ${named ? "c.id" : "d.owner"} owner_id, d.kind, d.what, d.amount, d.bank_pays, d.market from dealing d join customer c on c.id = d.owner order by d.day desc, d.id desc limit 300`);
         const covered = await one<{ n: number }>(b.pool, "select coalesce(sum(amount), 0)::bigint n from dealing where kind in ('asset','guarantee')");
-        const ownLoans = await many(b.pool, `select l.id, ${named ? "c.name" : "c.id"} name, l.status, (l.state->>'rate') rate from loan l join customer c on c.id = l.customer where c.is_owner and l.status = 'active'`);
-        const others = await one<{ rate: string | null }>(b.pool, "select round(avg((l.state->>'rate')::numeric), 2)::text rate from loan l join customer c on c.id = l.customer where l.status = 'active' and not c.is_owner");
+        const ownLoans = await many(b.pool, `select l.id, ${named ? "c.name" : "c.id"} name, l.status, (l.state->>'rate') rate from credits l join customer c on c.id = l.customer where c.is_owner and l.status = 'active' order by l.id`);
+        const others = await one<{ rate: string | null }>(b.pool, "select round(avg((l.state->>'rate')::numeric), 2)::text rate from credits l join customer c on c.id = l.customer where l.status = 'active' and not c.is_owner");
         const limits = (["owner-loans", "affiliate-all"] as const).map((rid) => { const r = ruleOn(rules, rid, "npo", d); return r ? { id: rid, value: r.value, cite: r.cite, max: Math.floor((s.ownersMoney * Number(r.value)) / 100) } : null; }).filter((x) => x !== null);
         return { kind, ownersMoney: s.ownersMoney, covered: s.toOwner + covered!.n, limits, dealings, ownLoans, otherLoanRate: others?.rate ?? null };
       }

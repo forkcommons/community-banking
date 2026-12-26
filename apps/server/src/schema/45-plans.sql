@@ -15,6 +15,12 @@ create table credit_line (
   status text not null check (status in ('asked','declined','open','closed','lost')), terms jsonb not null, state jsonb, idx text references rate_index, margin numeric, max_rate numeric,
   deposit text references deposit, asked_by text references staff, asked date not null, checks jsonb, decided date
 );
+-- May we refuse more money at any time, as far as federal law permits? The agreement says so for home and overdraft lines.
+-- Only then does the unused part count 0% in the capital test (12 CFR 324.2, "unconditionally cancelable").
+alter table credit_line add column may_refuse boolean;
+create function line_may_refuse() returns trigger language plpgsql as $$ begin new.may_refuse := coalesce(new.may_refuse, new.kind <> 'business'); return new; end $$;
+create trigger line_may_refuse before insert on credit_line for each row execute function line_may_refuse();
+alter table credit_line alter column may_refuse set not null;
 create index on credit_line (customer);
 create trigger line_in_branch after insert on credit_line for each row execute function loan_home();
 create unique index on credit_line (deposit) where status = 'open' and kind = 'overdraft';
