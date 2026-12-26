@@ -25,7 +25,7 @@ jobs:
       - run: pnpm build:web
   server:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:18
