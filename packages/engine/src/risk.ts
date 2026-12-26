@@ -80,13 +80,13 @@ export function ceclCalc(loans: readonly CeclLoan[], groups: readonly CeclGroup[
 }
 
 // ---- What if rates change. ----
-export type RateKind = "loan" | "bond" | "fed" | "checking" | "savings" | "certificate" | "borrow";
+export type RateKind = "loan" | "bond" | "fed" | "cash" | "checking" | "savings" | "certificate" | "borrow";
 export interface RateItem { kind: RateKind; balance: Cents; rate: string; matures?: Day; name?: string; group?: string }
 export interface RateAssumptions { betaChecking: number; betaSavings: number; loanBeta: number; bondBeta: number; discountSpread: number; nmdLife: number }
 export const RATE_DEFAULTS: RateAssumptions = { betaChecking: 0.5, betaSavings: 0.6, loanBeta: 1, bondBeta: 1, discountSpread: 0, nmdLife: 5 };
 export interface ShockInput { day: Day; shock: number; mode: "once" | "slow"; months: 12 | 24; curve: readonly CurvePoint[]; assumptions: RateAssumptions; items: readonly RateItem[] }
 export interface ShockResult { incomeBase: Cents; incomeShock: Cents; incomeDelta: Cents; eveBase: Cents; eveShock: Cents; eveDelta: Cents; eveDeltaPct: number; nevRatio: number; baseNevRatio: number; nevSensitivity: number }
-const isAsset = (k: RateKind): boolean => k === "loan" || k === "bond" || k === "fed";
+const isAsset = (k: RateKind): boolean => k === "loan" || k === "bond" || k === "fed" || k === "cash";
 const isNmd = (k: RateKind): boolean => k === "checking" || k === "savings";
 /** How many whole months from `day` to `matures`, at least one. Missing means one year. */
 function monthsTo(day: Day, matures?: Day): number {
@@ -103,6 +103,7 @@ function projectedIncome(items: readonly RateItem[], input: ShockInput, shock: n
   let income = dec(0);
   for (const it of items) {
     const bal = dec(it.balance), rate = dec(it.rate);
+    if (it.kind === "cash") continue;
     if (it.kind === "loan" || it.kind === "bond") {
       const n = monthsTo(input.day, it.matures), beta = it.kind === "loan" ? a.loanBeta : a.bondBeta;
       for (let k = 1; k <= input.months; k++) {
@@ -134,7 +135,7 @@ function annualFlows(items: readonly RateItem[], input: ShockInput, shock: numbe
   const a = input.assumptions;
   for (const it of items) {
     const bal = dec(it.balance), rate = dec(it.rate);
-    if (it.kind === "fed") { fed += it.balance; continue; }
+    if (it.kind === "fed" || it.kind === "cash") { fed += it.balance; continue; }
     const n = isNmd(it.kind) ? Math.max(1, Math.ceil(a.nmdLife)) : Math.max(1, Math.ceil(Math.max(0, daysBetween(input.day, it.matures ?? input.day)) / 365));
     const addFlow = (list: Flow[], year: number, amount: Decimal): void => { list.push({ year, amount: toCents(amount) }); };
     const beta = it.kind === "checking" ? a.betaChecking : it.kind === "savings" ? a.betaSavings : 0;

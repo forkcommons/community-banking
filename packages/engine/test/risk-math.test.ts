@@ -97,11 +97,13 @@ test("concentration classes, colours and the NCUA NEV test", () => {
   assert.equal(creClass("Building"), "construction");
   assert.equal(creClass("Small business"), "cre");
   assert.equal(creClass("Home"), "none");
+  assert.equal(against(9, 10, "max"), "pass");
   assert.equal(against(9.5, 10, "max"), "watch");
-  assert.equal(against(10, 10, "max"), "pass");
+  assert.equal(against(10, 10, "max"), "watch");
   assert.equal(against(10.01, 10, "max"), "fail");
   assert.equal(against(11, 10, "min"), "pass");
   assert.equal(against(10.5, 10, "min"), "watch");
+  assert.equal(against(10, 10, "min"), "watch");
   assert.equal(against(9.9, 10, "min"), "fail");
   assert.equal(nevClass(7.5, 39), "low");
   assert.equal(nevClass(7, 10), "moderate");

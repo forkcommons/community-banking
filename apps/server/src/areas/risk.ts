@@ -178,7 +178,7 @@ async function spreadCalc(q: Q, bank: Bank, day: Day): Promise<object> {
   const kinds = group((l) => KINDS[l.kind] ?? l.kind, lim.borrowerKind, "borrower kind"), places = group((l) => l.place, lim.place, "place");
   const construction = add(loans.filter((l) => creClass(l.purpose) === "construction").map((l) => l.amount)), creTotal = construction + add(loans.filter((l) => creClass(l.purpose) === "cre").map((l) => l.amount));
   const cRule = ruleOn(rules, "cre-construction", bank.cfg.kind, day), tRule = ruleOn(rules, "cre-total", bank.cfg.kind, day), crePct = (v: Cents): number => (capital > 0 ? (v / capital) * 100 : 0);
-  const cre = { applicable: !!cRule && !!tRule, construction, creTotal, capital, constructionPct: crePct(construction), crePct: crePct(creTotal), constructionLimit: cRule ? Number(cRule.value) : lim.creConstruction, totalLimit: tRule ? Number(tRule.value) : lim.creTotal, constructionStatus: cRule ? against(crePct(construction), Number(cRule.value), "max") : null, totalStatus: tRule ? against(crePct(creTotal), Number(tRule.value), "max") : null };
+  const cre = { applicable: !!cRule && !!tRule, construction, creTotal, capital, constructionPct: crePct(construction), crePct: crePct(creTotal), constructionLimit: lim.creConstruction, totalLimit: lim.creTotal, constructionGuidance: cRule ? Number(cRule.value) : lim.creConstruction, totalGuidance: tRule ? Number(tRule.value) : lim.creTotal, constructionStatus: cRule ? against(crePct(construction), lim.creConstruction, "max") : null, totalStatus: tRule ? against(crePct(creTotal), lim.creTotal, "max") : null };
   const oneRule = ruleOn(rules, "one-borrower", bank.cfg.kind, day), onePct = Number(oneRule?.value ?? 15), bMap = new Map<string, { name: string; amount: Cents }>();
   for (const l of loans) { const x = bMap.get(l.root) ?? { name: l.rootName, amount: 0 }; x.amount += l.amount; bMap.set(l.root, x); }
   const largestBorrowers = [...bMap.values()].sort((a, b) => b.amount - a.amount).slice(0, 10).map((x) => { const pct = capital > 0 ? (x.amount / capital) * 100 : 0; return { ...x, pct, limitPct: onePct, limitCents: Math.floor((capital * onePct) / 100), status: against(pct, onePct, "max") }; });
@@ -217,7 +217,8 @@ export default area({
       second: () => "Buying a bond needs a second person.",
       run: async (c, x) => {
         if (x.matures <= c.day) throw new RuleError("The end date of the bond must be after today.");
-        const gl = x.safe ? GL.safeBonds : GL.localBonds, n = await next(c, "bond_no"), idv = `B-${String(n).padStart(3, "0")}`;
+        await c.q.query("select pg_advisory_xact_lock(3)");
+        const gl = x.safe ? GL.safeBonds : GL.localBonds, n = (await one<{ n: number }>(c.q, "select greatest(99, coalesce(max(substring(id from 3)::int), 0)) + 1 n from bond where id ~ '^B-[0-9]+$'"))!.n, idv = `B-${String(n).padStart(3, "0")}`;
         await c.q.query("insert into bond (id, issuer, what, gl, amount, cost, rate, matures, book, bought) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [idv, x.issuer, x.what, gl, x.amount, x.amount, x.rate, x.matures, x.book, c.day]);
         const entry = await post(c, { kind: "bonds", memo: `Bought: ${x.issuer}, ${x.what}` }, [[gl, x.amount], [GL.fed, -x.amount]]);
         const tid = `BT-${String(await next(c, "bond_trade_no")).padStart(4, "0")}`;
@@ -288,7 +289,8 @@ export default area({
           capacity += capacityOfBond(split(loan.state.principal, loan.weights)[0]!, l.loan_cut);
         }
         if (x.amount > capacity) throw new RuleError(`The pledged loans and bonds support ${usd(capacity)} after the cut. Add more collateral or borrow less.`);
-        const idv = `B-${String(await next(c, "borrow_no")).padStart(5, "0")}`;
+        await c.q.query("select pg_advisory_xact_lock(4)");
+        const bn = (await one<{ n: number }>(c.q, "select coalesce(max(substring(id from 3)::int), 0) + 1 n from borrow where id ~ '^B-[0-9]+$'"))!.n, idv = `B-${String(bn).padStart(5, "0")}`;
         await c.q.query("insert into acct (id, gl) values ($1, $2)", [idv, GL.borrowed]);
         await c.q.query("insert into borrow (id, line, lender, name, drawn, rate, opened, matures, collateral) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)", [idv, l.id, l.lender, l.name, x.amount, l.rate, c.day, x.matures ?? null, JSON.stringify({ bonds: bids, loans: lids })]);
         if (bids.length) await c.q.query("update bond set pledged = $2 where id = any($1::text[])", [bids, idv]);
@@ -471,7 +473,9 @@ export default area({
       for (const d of await many<{ id: string; rate: string; matures: Day; amount: Cents }>(q, "select d.id, coalesce(d.rate, 0)::text rate, d.matures, -a.balance::bigint amount from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type = 'certificate' and d.matures is not null order by d.matures")) items.push({ kind: "certificate", balance: d.amount, rate: d.rate, matures: d.matures, name: d.id, group: "Certificate" });
       for (const p of await many<{ id: string; name: string; type: string; rate: string; amount: Cents }>(q, "select p.id, p.name, p.type, coalesce((select r.rate from product_rate r where r.product = p.id and r.from_day <= $1 order by r.from_day desc limit 1), 0)::text rate, sum(-a.balance)::bigint amount from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type <> 'certificate' group by p.id, p.name, p.type order by p.type, p.id", [day])) items.push({ kind: p.type === "checking" ? "checking" : "savings", balance: p.amount, rate: p.rate, name: p.id, group: p.name });
       for (const x of await many<BorrowRow>(q, "select * from borrow where closed is null and drawn > 0 order by id")) items.push({ kind: "borrow", balance: x.drawn, rate: x.rate, matures: x.matures ?? addMonths(x.opened, 12), name: x.id, group: x.lender });
-      const fed = Math.max(0, trial_.get(GL.fed) ?? 0); if (fed > 0) items.push({ kind: "fed", balance: fed, rate: "0", name: "Money at the Federal Reserve" });
+      const fed = Math.max(0, trial_.get(GL.fed) ?? 0), cash = Math.max(0, trial_.get(GL.cash) ?? 0);
+      if (fed > 0) items.push({ kind: "fed", balance: fed, rate: "0", name: "Money at the Federal Reserve", group: "Federal Reserve" });
+      if (cash > 0) items.push({ kind: "cash", balance: cash, rate: "0", name: "Cash in the vault and drawers", group: "Vault" });
       const run = (shock: number, mode: "once" | "slow", months: 12 | 24) => rateWhatIf({ day, shock, mode, months, curve, assumptions: assume.value, items });
       const base12 = run(0, "once", 12), base24 = run(0, "once", 24);
       const rows = [-4, -3, -2, -1, 1, 2, 3, 4].map((shock) => {
@@ -480,8 +484,8 @@ export default area({
         const f12 = fall(r12.incomeDelta, base12.incomeBase), f24 = fall(r24.incomeDelta, base24.incomeBase), fe = r12.eveDeltaPct;
         return { shock, once12: r12.incomeDelta, once24: r24.incomeDelta, slow12: s12.incomeDelta, slow24: s24.incomeDelta, evePct: fe, status: { nii12: against(f12, lim.value.nii12, "max"), nii24: against(f24, lim.value.nii24, "max"), eve: against(fe, lim.value.eve, "max") } };
       });
-      const nevRaw = run(NEV_TEST.shock, "once", 12), nev = b.cfg.kind === "cu" ? { ratio: nevRaw.nevRatio, baseRatio: nevRaw.baseNevRatio, sensitivity: nevRaw.nevSensitivity, classification: nevClass(nevRaw.nevRatio, nevRaw.nevSensitivity), shock: NEV_TEST.shock, limits: NEV_TEST } : null;
-      const repricing = items.filter((x) => x.kind !== "fed").map((x) => ({ kind: x.kind, name: x.name ?? "", group: x.group ?? "", balance: x.balance, rate: x.rate, matures: x.matures ?? null, when: x.matures ?? null })).sort((a, bb) => (a.matures === bb.matures ? 0 : a.matures === null ? 1 : bb.matures === null ? -1 : a.matures < bb.matures ? -1 : 1));
+      const nevRaw = run(NEV_TEST.shock, "once", 12), nev = b.cfg.kind === "cu" ? { ratio: nevRaw.nevRatio, baseRatio: nevRaw.baseNevRatio, sensitivity: nevRaw.nevSensitivity, classification: nevClass(nevRaw.nevRatio, nevRaw.nevSensitivity), shock: NEV_TEST.shock, limits: NEV_TEST, ratioStatus: against(nevRaw.nevRatio, lim.value.nevRatio, "min"), sensitivityStatus: against(nevRaw.nevSensitivity, lim.value.nevSensitivity, "max") } : null;
+      const repricing = items.filter((x) => x.kind !== "fed" && x.kind !== "cash").map((x) => ({ kind: x.kind, name: x.name ?? "", group: x.group ?? "", balance: x.balance, rate: x.rate, matures: x.matures ?? null, when: x.matures ?? null })).sort((a, bb) => (a.matures === bb.matures ? 0 : a.matures === null ? 1 : bb.matures === null ? -1 : a.matures < bb.matures ? -1 : 1));
       return { day, curve, assumptions: assume, limits: lim, items: items.length, base: { income12: base12.incomeBase, income24: base24.incomeBase, eve: base12.eveBase }, rows, nev, repricing };
     });
     t.read("loss-money", SEES, async (b) => {
@@ -491,7 +495,7 @@ export default area({
     });
     t.read("spread", SEES, async (b) => {
       const q = b.pool, day = await t.today(b), lim = await latest(q, "limits", LIMITS), data = await spreadCalc(q, b, day);
-      return { day, limits: lim, ...data };
+      return { day, ...data, limits: lim };
     });
   },
   reports: {
@@ -530,7 +534,7 @@ export default area({
         await c.q.query("insert into bond_price (bond, day, price, value, yield, gain) values ($1,$2,$3,$4,$5,$6) on conflict (bond, day) do update set price = excluded.price, value = excluded.value, yield = excluded.yield, gain = excluded.gain", [b.id, c.day, price, value, y, gain]);
       }
       const m = Number(c.day.slice(5, 7));
-      if ([3, 6, 9, 12].includes(m)) await addTask(c, { area: "risk", text: "Write the quarterly paper on money for bad loans", due: addDays(c.day, 30), who: "manager", page: "loss-money", about: quarterOf(c.day) });
+      if ([3, 6, 9, 12].includes(m)) await addTask(c, { area: "risk", text: "Write the quarterly paper on money for bad loans", due: addDays(c.day, 30), who: "manager", page: "loss-money", about: quarterOf(addMonths(c.day, 1)) });
     }
   },
   reserve: async (c) => {
