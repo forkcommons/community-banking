@@ -77,12 +77,12 @@ export function fairReads({ read, log, today, need }: Tools): void {
   read("hmda", HMDA, async (b, w, { query }) => {
     const { day, year } = await hmdaYear(b, query);
     await log(b, w.id, "looked at home loan data", String(year));
-    const r = await buildHmda(b.pool, b, day, `${year}-01-01`, `${year}-12-31`);
+    const r = await buildHmda(b.pool, b, day, `${year}-01-01`, `${year}-12-31`, FAIR.includes(w.role));
     return { day, year, from: r.from, to: r.to, heads: r.heads, rows: r.rows, checks: r.checks, partial: r.partial, setup: r.setup, counts: r.counts };
   });
   read("hmda/file", HMDA, async (b, w, { query }, reply) => {
     const { day, year } = await hmdaYear(b, query);
-    const f = await hmdaFileText(b.pool, b, day, `${year}-01-01`, `${year}-12-31`);
+    const f = await hmdaFileText(b.pool, b, day, `${year}-01-01`, `${year}-12-31`, FAIR.includes(w.role));
     await log(b, w.id, "took the home loan data file", String(year));
     return reply.type("text/plain").header("content-disposition", `attachment; filename="hmda-lar-${year}-draft.txt"`).send(f.text);
   });
@@ -124,7 +124,7 @@ const ACTION: Record<string, string> = { yes: "Approved", no: "Denied", counter:
 export const hmdaReport: { title: string; who: Role[]; run: (q: Q, bank: Bank, from: Day, to: Day) => Promise<Report> } = {
   title: "Home loan data (HMDA) lines", who: FAIR,
   run: async (q, bank, from, to) => {
-    const day = (await one<{ day: Day }>(q, "select day from bank_day"))!.day, r = await buildHmda(q, bank, day, from, to);
+    const day = (await one<{ day: Day }>(q, "select day from bank_day"))!.day, r = await buildHmda(q, bank, day, from, to, true);
     return { title: "Home loan data (HMDA) lines", note: `Draft of the HMDA loan/application register (12 CFR 1003.4(a)) in the official pipe layout. ${r.counts.filed} rows with a final action; ${r.counts.missing} still miss fields that staff must type. Small lender part-exemption (12 CFR 1003.3(d)): ${r.partial.applies ? "may apply" : "does not apply"}. The draft file is on the Home loan data page.`,
       heads: r.heads, rows: r.rows };
   },

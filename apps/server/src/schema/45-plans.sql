@@ -13,7 +13,7 @@ create table loan_float (
 create table credit_line (
   id text primary key references acct, customer text not null references customer, kind text not null check (kind in ('business','home','overdraft')), purpose text not null,
   status text not null check (status in ('asked','declined','open','closed','lost')), terms jsonb not null, state jsonb, idx text references rate_index, margin numeric, max_rate numeric,
-  deposit text references deposit, asked_by text references staff, asked date not null, checks jsonb
+  deposit text references deposit, asked_by text references staff, asked date not null, checks jsonb, decided date
 );
 create index on credit_line (customer);
 create unique index on credit_line (deposit) where status = 'open' and kind = 'overdraft';

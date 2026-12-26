@@ -118,7 +118,7 @@ export async function parentRead(q: Q, bank: Bank, day: Day): Promise<object> {
     const v = saved.find((x) => x.form === form && x.period === period)?.values ?? {};
     return PARENT_FIELDS[form].map((f) => { const text = (v[f.name] ?? "").trim(); return { label: f.label, value: text || "not filled", source: text ? "typed by staff" : "not filled" }; });
   };
-  const y6p = y6?.asOf ?? `${day.slice(0, 4)}-12-31`, y9p = y9?.asOf ?? `${day.slice(0, 4)}-12-31`;
+  const y10p = day.slice(0, 4), y6p = y6?.asOf ?? `${day.slice(0, 4)}-12-31`, y9p = y9?.asOf ?? `${day.slice(0, 4)}-12-31`;
   const papers: Record<ParentFormId, Paper> = {
     "Y-6": { title: "Form FR Y-6: Annual Report of Holding Companies", period: y6p, draft, rows: [
       { label: "Top-tier holding company", value: owner, source: "from the program" },
@@ -134,9 +134,9 @@ export async function parentRead(q: Q, bank: Bank, day: Day): Promise<object> {
       ...numbers.filter((n) => n.form.startsWith("Y-9SP")).map((n): PaperRow => ({ label: n.item, value: fmt(n.value), source: "from the program" })),
       ...typed("Y-9SP", y9p),
     ] },
-    "Y-10": { title: "Form FR Y-10: Report of Changes in Organizational Structure", period: "events", draft, rows: [
+    "Y-10": { title: "Form FR Y-10: Report of Changes in Organizational Structure", period: y10p, draft, rows: [
       { label: "Reporting company", value: owner, source: "from the program" },
-      ...typed("Y-10", "events"),
+      ...typed("Y-10", y10p),
       ...events.map((e): PaperRow => ({ label: `Event ${e.id}: ${eventLabel(e.kind)}`, value: `${e.name}, ${e.day}. Due ${e.due}. ${e.filed ? `Sent ${e.filed}.` : "Not sent yet."}`, source: "from the program" })),
     ] },
   };

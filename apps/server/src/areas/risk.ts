@@ -10,7 +10,7 @@ import { balance, post, totals, trial } from "../ledger.ts";
 import type { Ctx } from "../ledger.ts";
 import { AREAS, area } from "../registry.ts";
 import { addTask, finishTask } from "../shared.ts";
-import { naicsName } from "../naics.ts";
+import { sectorName } from "../naics.ts";
 import { standing } from "../standing.ts";
 import { usd } from "../work.ts";
 
@@ -252,8 +252,9 @@ async function spreadCalc(q: Q, bank: Bank, day: Day): Promise<object> {
   const kinds = group((l) => KINDS[l.kind] ?? l.kind, lim.borrowerKind, "borrower kind"), places = group((l) => l.place, lim.place, "place");
   // A spread by the two-digit NAICS sector of each business borrower. The share is of loans to businesses.
   const bizLoans = loans.filter((l) => l.kind === "business"), bizTotal = add(bizLoans.map((l) => l.amount)), bizMap = new Map<string, Cents>();
-  for (const l of bizLoans) { const name = naicsName(l.naics); bizMap.set(name, (bizMap.get(name) ?? 0) + l.amount); }
-  const industry = [...bizMap].map(([name, amount]) => { const share = bizTotal > 0 ? (amount / bizTotal) * 100 : 0; return { name, amount, share, status: against(share, lim.industry, "max"), limit: lim.industry }; }).sort((a, b) => b.amount - a.amount);
+  for (const l of bizLoans) { const name = sectorName(l.naics); bizMap.set(name, (bizMap.get(name) ?? 0) + l.amount); }
+  // "Not known" is shown, and has no limit.
+  const industry = [...bizMap].map(([name, amount]) => { const share = bizTotal > 0 ? (amount / bizTotal) * 100 : 0, known = name !== "Not known"; return { name, amount, share, status: known ? against(share, lim.industry, "max") : "none", limit: known ? lim.industry : null }; }).sort((a, b) => b.amount - a.amount);
   const construction = add(loans.filter((l) => creClass(l.purpose) === "construction").map((l) => l.amount)), creTotal = construction + add(loans.filter((l) => creClass(l.purpose) === "cre").map((l) => l.amount));
   const cRule = ruleOn(rules, "cre-construction", bank.cfg.kind, day), tRule = ruleOn(rules, "cre-total", bank.cfg.kind, day), crePct = (v: Cents): number => (capital > 0 ? (v / capital) * 100 : 0);
   const cre = { applicable: !!cRule && !!tRule, construction, creTotal, capital, constructionPct: crePct(construction), crePct: crePct(creTotal), constructionLimit: lim.creConstruction, totalLimit: lim.creTotal, constructionGuidance: cRule ? Number(cRule.value) : lim.creConstruction, totalGuidance: tRule ? Number(tRule.value) : lim.creTotal, constructionStatus: cRule ? against(crePct(construction), lim.creConstruction, "max") : null, totalStatus: tRule ? against(crePct(creTotal), lim.creTotal, "max") : null };
@@ -634,7 +635,7 @@ export default area({
     } },
     "concentration": { title: "Too much of one thing", who: SEES, run: async (q, bank, _from, to) => {
       const d = await spreadCalc(q, bank, to) as unknown as { purposes: { name: string; amount: Cents; share: number; status: string }[]; kinds: { name: string; amount: Cents; share: number; status: string }[]; industry: { name: string; amount: Cents; share: number; status: string }[]; places: { name: string; amount: Cents; share: number; status: string }[]; cre: { applicable: boolean; construction: Cents; creTotal: Cents; constructionPct: number; crePct: number; constructionLimit: number; totalLimit: number; constructionStatus: string | null; totalStatus: string | null }; largestBorrowers: { name: string; amount: Cents; pct: number; limitPct: number; status: string }[]; largestDepositors: { name: string; amount: Cents; share: number; limit: number; status: string }[] };
-      const word = (s: string | null): string => (s === "fail" ? "Over" : s === "watch" ? "Look" : s === "pass" ? "OK" : "Not for this kind");
+      const word = (s: string | null): string => (s === "fail" ? "Over" : s === "watch" ? "Look" : s === "pass" ? "OK" : s === "none" ? "No limit" : "Not for this kind");
       const rows: (string | number)[][] = [];
       for (const x of d.purposes) rows.push(["By purpose", x.name, x.amount, `${x.share.toFixed(1)}%`, word(x.status)]);
       for (const x of d.kinds) rows.push(["By kind of borrower", x.name, x.amount, `${x.share.toFixed(1)}%`, word(x.status)]);

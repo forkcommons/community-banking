@@ -1,4 +1,5 @@
 // What happens with the special accounts at a practice institution.
+import { practiceSector } from "../../naics.ts";
 import { addDays, addMonths, isBusinessDay, routing, writeAch } from "@cb/engine";
 import { many, one } from "../../db.ts";
 import type { Area, PracticeKit } from "../../registry.ts";
@@ -9,7 +10,7 @@ const FAR = routing("99000099");
 const MARK = "Practice Lane";
 
 async function person(k: PracticeKit, name: string, born: string | undefined, kind = "person"): Promise<string> {
-  const r = await k.act(TELLER, "customer.add", { name, kind, ...(born ? { born } : {}), taxId: `9${String(k.dice.int(10_000_000, 99_999_999))}`, address: `${k.dice.int(1, 99)} ${MARK}` });
+  const r = await k.act(TELLER, "customer.add", { name, kind, ...(kind === "business" ? { naics: practiceSector(name) } : {}), ...(born ? { born } : {}), taxId: `9${String(k.dice.int(10_000_000, 99_999_999))}`, address: `${k.dice.int(1, 99)} ${MARK}` });
   const id = r!["customer"] as string;
   // A credit union account needs membership first.
   if (k.b.cfg.kind === "cu") await k.act(TELLER, "deposit.open", { customer: id, product: "share", amount: 2_500 });

@@ -197,7 +197,7 @@ export default area({
       const key = fileKey.safeParse(params["key"]), x = key.success ? await one<{ input: { year: number; type: Type; corrected?: boolean } }>(b.pool, "select input from command where key = $1 and type = 'tax.file' and status = 'done' and made_by = $2", [key.data, w.id]) : undefined;
       const { year, type, corrected } = t.need(x, "file for you").input;
       await t.log(b, w.id, "took a tax file with full tax numbers", `${type} ${year}`);
-      return reply.type("text/csv").header("content-disposition", `attachment; filename="${type}-${year}${corrected ? "-corrected" : ""}-draft.csv"`).send(await irisFile(b.pool, b, year, type, !!corrected));
+      return reply.type("text/csv").header("content-disposition", `attachment; filename="${type}-${year}${corrected ? "-corrected" : ""}-draft.csv"`).send(await irisFile(b.pool, b, year, type, !!corrected, key.data));
     });
   },
   practice: { start: practiceStart, day: practiceDay, end: practiceEnd },

@@ -1,5 +1,6 @@
 // I8: collections: the daily call list, contact notes, promises, late letters, right to cure,
 // repossession steps, legal steps, and the early contact rules for home loans.
+import { langOf, write } from "../letters/core.ts";
 import { addDays, addMonths, daysLate, payoff, pastDue, RuleError } from "@cb/engine";
 import type { Cents, Day, LoanState, Rule } from "@cb/engine";
 import { writeBankCheck } from "../cash/helpers.ts";
@@ -118,8 +119,9 @@ export async function lettersNight(c: Ctx, _next: Day): Promise<number> {
     const mine = existing.filter((x) => x.loan === l.id && x.episode === episode);
     const kinds = new Set(mine.map((x) => x.kind));
     const lastEarlyNotice = mine.filter((x) => x.kind === "early-notice").map((x) => x.day).sort().at(-1);
+    const lang = await langOf(c.q, l.customer), es = lang === "es";
     const add = async (kind: string, body: string[] | null, title: string): Promise<void> => {
-      const letter = body ? await addLetter(c, { customer: l.customer, about: l.id, kind: "collect", title, body }) : null;
+      const letter = body ? await write(c, { customer: l.customer, about: l.id, kind: "collect", title, body }, lang) : null;
       await c.q.query("insert into collect_letter (loan, kind, day, episode, letter) values ($1,$2,$3,$4,$5)", [l.id, kind, c.day, episode, letter]);
       existing.push({ loan: l.id, kind, day: c.day, episode });
       kinds.add(kind);
@@ -127,13 +129,19 @@ export async function lettersNight(c: Ctx, _next: Day): Promise<number> {
     for (const k of THRESHOLDS) {
       if (late >= k && !kinds.has(String(k))) {
         made++;
-        await add(String(k), [
+        await add(String(k), es ? [
+          c.bank.cfg.name,
+          `El préstamo ${l.id} de ${l.borrower} tiene ${late} días de atraso.`,
+          `Los pagos sin pagar suman ahora ${usd(pastDue(s))}. La cantidad para pagar todo hoy es ${usd(payoff(s))}.`,
+          `Por favor pague ahora, o llame al ${PHONE} para hablar de un plan. Si no puede pagar, pregúntenos por nuevas condiciones.`,
+          `¿Preguntas? Llame al ${PHONE} o escriba a ${ADDRESS}.`,
+        ] : [
           c.bank.cfg.name,
           `Loan ${l.id} for ${l.borrower} is ${late} days late.`,
           `Unpaid payments now total ${usd(pastDue(s))}. The full payoff today is ${usd(payoff(s))}.`,
           `Please pay now, or call ${PHONE} so we can talk about a plan. If you cannot pay, ask us about new terms.`,
           `Questions? Call ${PHONE} or write to ${ADDRESS}.`,
-        ], `Late payment letter (day ${k}) for loan ${l.id}`);
+        ], es ? `Carta de pago atrasado (día ${k}) del préstamo ${l.id}` : `Late payment letter (day ${k}) for loan ${l.id}`);
       }
     }
     if (homeLoan(l.purpose)) {
@@ -145,13 +153,19 @@ export async function lettersNight(c: Ctx, _next: Day): Promise<number> {
       }
       if (late >= earlyNotice && (!lastEarlyNotice || c.day >= addDays(lastEarlyNotice, earlyRepeat))) {
         made++;
-        await add("early-notice", [
+        await add("early-notice", es ? [
+          c.bank.cfg.name,
+          `El préstamo ${l.id} de ${l.borrower} tiene ${late} días de atraso. Por favor comuníquese con nosotros al ${PHONE} o en ${ADDRESS}.`,
+          "Podemos hablar de formas de ayudar, como más tiempo para pagar, una tasa más baja, saltar pagos o perdonar una parte. Pregúntenos cómo solicitarlo.",
+          `Para recibir ayuda gratuita de un consejero de vivienda, vea ${HUD_COUNSELOR} o llame a la línea de consejeros de vivienda de HUD al ${HUD_PHONE}.`,
+          `${c.bank.cfg.name} administra ${homes} préstamos hipotecarios. Un administrador pequeño con ${small.toLocaleString()} o menos está exento de 12 CFR 1024.39 (12 CFR 1024.30(b)(1)). Esta regla es solo para administradores grandes.`,
+        ] : [
           c.bank.cfg.name,
           `Loan ${l.id} for ${l.borrower} is ${late} days late. Please contact us at ${PHONE} or ${ADDRESS}.`,
           "We can talk about ways to help, such as a longer time to pay, a lower rate, skipped payments or part forgiven. Ask us how to apply.",
           `For free help from a housing counselor, see ${HUD_COUNSELOR} or call the HUD housing counselor line at ${HUD_PHONE}.`,
           smallNote,
-        ], `Early intervention notice for loan ${l.id}`);
+        ], es ? `Aviso temprano sobre el préstamo ${l.id}` : `Early intervention notice for loan ${l.id}`);
       }
     }
   }

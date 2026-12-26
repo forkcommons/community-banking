@@ -1,4 +1,5 @@
 // Practice data for loan care: a little of each thing at all four institutions, kept light and deterministic.
+import { practiceSector } from "../../naics.ts";
 import { NORMAL } from "../../shared.ts";
 import { addDays } from "@cb/engine";
 import { many, one } from "../../db.ts";
@@ -23,7 +24,7 @@ async function startEscrow(k: PracticeKit): Promise<void> {
 
 async function startTaken(k: PracticeKit): Promise<void> {
   const name = k.dice.pick(PROPERTY_NAMES);
-  const c = await k.act("demo-lender", "customer.add", { name, kind: "business" }, false);
+  const c = await k.act("demo-lender", "customer.add", { name, kind: "business", naics: practiceSector(name) }, false);
   if (!c) return;
   const customer = String(c["customer"]);
   if (k.b.cfg.kind === "cu") await k.act("demo-teller", "deposit.open", { customer, product: "share", amount: 100_000 }, false);

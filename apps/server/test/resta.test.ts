@@ -7,7 +7,7 @@ import { loadRules, many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import { sha256 } from "../src/secrets.ts";
 import { buildServer } from "../src/server.ts";
-import { buildReport, loadDefs } from "../src/areas/returns/form.ts";
+import { buildReport, checksFor, loadDefs } from "../src/areas/returns/form.ts";
 import { irisFile } from "../src/areas/letters/tax.ts";
 import { hmdaReport } from "../src/areas/origination/hmda.ts";
 import { parentRead } from "../src/areas/returns/parent.ts";
@@ -197,9 +197,17 @@ test("N7: owner company forms are filled from the program and staff fields, with
     assert.ok(y9.rows.some((r) => r.label.includes("Other items") && r.value === "No nonbank subsidiaries." && r.source === "typed by staff"));
     assert.ok(p.papers["Y-10"].rows.some((r) => r.label.startsWith(`Event ${ev.event}`) && r.source === "from the program"));
     assert.match(p.papers["Y-10"].title, /FR Y-10/); assert.match(p.papers["Y-10"].draft, /DRAFT/);
-    await ok(b, "office", "parent.fill", { form: "Y-10", period: "events", values: { company: "Larkspur Test Owner (made up), RSSD 123456" } });
+    await ok(b, "office", "parent.fill", { form: "Y-10", period: "2026", values: { company: "Larkspur Test Owner (made up), RSSD 123456" } });
     const p2 = await parentRead(b.pool, b, await dayOf(b)) as unknown as P;
     assert.ok(p2.papers["Y-10"].rows.some((r) => r.label.includes("Company name") && r.value.includes("RSSD 123456") && r.source === "typed by staff"));
+    assert.equal(p2.papers["Y-10"].period, "2026", "Y-10 values are kept for each year");
+    // The form on the page sends every field, so that a typed value can be taken out again.
+    assert.match(readFileSync("apps/web/src/areas/returns.tsx", "utf8"), /d\.parentFields\[f\]\.map\(\(x\) => \[x\.name, ""\]\)/);
+    await ok(b, "office", "parent.fill", { form: "Y-10", period: "2026", values: { company: "" } });
+    const p3 = await parentRead(b.pool, b, await dayOf(b)) as unknown as P;
+    assert.ok(p3.papers["Y-10"].rows.some((r) => r.label.includes("Company name") && r.source === "not filled"));
+    const p4 = await parentRead(b.pool, b, "2027-01-04") as unknown as P;
+    assert.equal(p4.papers["Y-10"].period, "2027");
     await clean(b);
   } finally { await b.pool.end(); }
 });
@@ -316,34 +324,345 @@ function tagsOf(src: string, name: string): { tag: string; start: number; end: n
   return out;
 }
 
-test("J6: basic screen-reader checks that code can test on the web source", () => {
+/** What a screen reader would miss in one source file. */
+function screenReaderFaults(f: string, src: string): string[] {
   const failures: string[] = [];
-  for (const f of walk("apps/web/src")) {
-    const src = readFileSync(f, "utf8");
-    const openedLabels = [...src.matchAll(/<label\b/g)].map((m) => m.index!), closedLabels = [...src.matchAll(/<\/label>/g)].map((m) => m.index!);
-    const inLabel = (at: number): boolean => { const open = Math.max(-1, ...openedLabels.filter((x) => x < at)), close = Math.max(-1, ...closedLabels.filter((x) => x < at)); return open > close; };
-    for (const name of ["input", "select", "textarea"]) for (const t of tagsOf(src, name)) {
-      if (/aria-label=|aria-labelledby=/.test(t.tag) || inLabel(t.start)) continue;
-      const idExpr = /id=\{([^}]+)\}/.exec(t.tag)?.[1], idStr = /id="([^"]+)"/.exec(t.tag)?.[1];
-      if (idExpr && src.includes(`htmlFor={${idExpr.trim()}}`)) continue;
-      if (idStr && new RegExp(`htmlFor="${idStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`).test(src)) continue;
-      failures.push(`${f}: ${name} has no label: ${t.tag.slice(0, 70)}`);
-    }
-    for (const t of tagsOf(src, "button")) {
-      const close = src.indexOf("</button>", t.end);
-      const inner = close < 0 ? "" : src.slice(t.end + 1, close).replace(/<[^>]+>/g, "").trim();
-      if (!inner && !/aria-label=|title=/.test(t.tag)) failures.push(`${f}: button has no name: ${t.tag.slice(0, 70)}`);
-    }
-    for (const m of src.matchAll(/<table\b/g)) {
-      const close = src.indexOf("</table>", m.index!);
-      if (close < 0 || !/<th\b/.test(src.slice(m.index!, close))) failures.push(`${f}: table has no header`);
-    }
-    for (const t of tagsOf(src, "img")) if (!/\balt=/.test(t.tag)) failures.push(`${f}: image has no alt text: ${t.tag.slice(0, 70)}`);
-    for (const t of tagsOf(src, "svg")) if (/role="img"/.test(t.tag) && !/aria-label=/.test(t.tag)) failures.push(`${f}: picture has no text: ${t.tag.slice(0, 70)}`);
+  const openedLabels = [...src.matchAll(/<label\b/g)].map((m) => m.index!), closedLabels = [...src.matchAll(/<\/label>/g)].map((m) => m.index!);
+  const inLabel = (at: number): boolean => { const open = Math.max(-1, ...openedLabels.filter((x) => x < at)), close = Math.max(-1, ...closedLabels.filter((x) => x < at)); return open > close; };
+  // An empty name is no name.
+  const named = (tag: string): boolean => /aria-label=(?!""|''|\{""\}|\{''\})|aria-labelledby=(?!"")/.test(tag);
+  const byId = new Map<string, number>();
+  for (const name of ["input", "select", "textarea"]) for (const t of tagsOf(src, name)) {
+    if (named(t.tag) || inLabel(t.start)) continue;
+    const id = /\sid=(\{[^}]+\}|"[^"]+")/.exec(t.tag)?.[1];
+    if (id) byId.set(id, (byId.get(id) ?? 0) + 1);
+    else failures.push(`${f}: ${name} has no label: ${t.tag.slice(0, 70)}`);
   }
+  // Each control needs a label of its own: one label does not cover two controls that use the same id.
+  for (const [id, n] of byId) { const labels = src.split(`htmlFor=${id}`).length - 1; if (labels < n) failures.push(`${f}: ${n} controls use id ${id} but ${labels} labels point to it`); }
+  for (const t of tagsOf(src, "button")) {
+    const close = t.tag.endsWith("/>") ? -1 : src.indexOf("</button>", t.end);
+    const inner = close < 0 ? "" : src.slice(t.end + 1, close).replace(/<[^>]+>|\{\s*("")?\s*\}/g, "").trim();
+    if (!inner && !named(t.tag) && !/title=(?!"")/.test(t.tag)) failures.push(`${f}: button has no name: ${t.tag.slice(0, 70)}`);
+  }
+  for (const m of src.matchAll(/<table\b/g)) {
+    const close = src.indexOf("</table>", m.index!);
+    if (close < 0 || !/<th\b/.test(src.slice(m.index!, close))) failures.push(`${f}: table has no header`);
+  }
+  for (const t of tagsOf(src, "img")) if (!/\balt=/.test(t.tag)) failures.push(`${f}: image has no alt text: ${t.tag.slice(0, 70)}`);
+  for (const t of tagsOf(src, "svg")) if (/role="img"/.test(t.tag) && !named(t.tag)) failures.push(`${f}: picture has no text: ${t.tag.slice(0, 70)}`);
+  return failures;
+}
+
+test("J6: basic screen-reader checks that code can test on the web source", () => {
+  for (const bad of ['<label htmlFor={id}>A</label><input id={id}/> <input id={id}/>', '<button onClick={x} /><button>Save</button>', '<button aria-label="">{}</button>', '<input aria-label="" />'])
+    assert.ok(screenReaderFaults("bad", bad).length > 0, bad);
+  assert.deepEqual(screenReaderFaults("good", '<label htmlFor={id}>A</label><input id={id}/><button aria-label={say} /><button>Save</button>'), []);
+  const failures = walk("apps/web/src").flatMap((f) => screenReaderFaults(f, readFileSync(f, "utf8")));
   assert.deepEqual(failures, []);
   const html = readFileSync("apps/web/index.html", "utf8"); assert.match(html, /<html[^>]*lang="[a-z]{2}"/);
   const css = readFileSync("apps/web/src/style.css", "utf8"); assert.match(css, /:focus-visible\{[^}]*outline:\s*[2-9]px/);
   const letters = readFileSync("apps/web/src/areas/letters.tsx", "utf8");
   assert.ok(letters.includes("lang={p.lang}") && letters.includes("lang={f.lang}"), "letters and statements state their language");
+});
+
+// Repairs after the review of this area. Each test is one finding.
+const home = async (b: Bank, name: string, o: { more?: object; use?: string; income?: number; street?: string; house?: number } = {}): Promise<{ who: string; l: string }> => {
+  const who = await customer(b, name, "person", { born: "1980-02-03", address: "3 River Road, Vista Verde, CO 80000", ...o.more });
+  const l = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: who, purpose: "Home", amount: 5_000_000, rate: "6.75", count: 240, dueDay: 5 })).loan;
+  await ok(b, "lender", "app.numbers", { loan: l, use: o.use ?? "buy-home", income: o.income ?? 900_000, debts: 45_000, summary: "Steady work.", papers: ["id", "income", "debts", "appraisal"] });
+  await ok(b, "lender", "col.add", { loan: l, kind: "house", what: o.street ?? "House at 12 River Road", value: o.house ?? 25_000_000, valuedBy: "Appraiser", building: 20_000_000 });
+  return { who, l };
+};
+
+test("HMDA: codes and fields follow the action, the year of the action, and only compliance sees the answers", async () => {
+  const b = await bank("resta_hm2", "bank", "2026-12-28");
+  const app = buildServer(new Map([["resta_hm2", b]]), { web: "/nowhere" });
+  try {
+    const den = await home(b, "Den Ied", { income: 900_000 });
+    await ok(b, "lender", "fair.answers", { loan: den.l, ethnicity: "not-hispanic", race: "more", sex: "female", marital: "married", races: ["asian", "white"] });
+    await ok(b, "boss", "loan.decide", { loan: den.l, yes: false, why: "Debts", reasons: ["income-low", "debts-high", "job-short", "job-unknown"] });
+    const acc = await home(b, "Not Accepted");
+    await ok(b, "boss", "loan.decide", { loan: acc.l, yes: true });
+    await ok(b, "lender", "loan.cancel", { loan: acc.l, why: "Went elsewhere", by: "customer", signed: true });
+    const gone = await home(b, "With Drawn");
+    await ok(b, "lender", "loan.cancel", { loan: gone.l, why: "Changed plans", by: "customer", signed: true });
+    const open1 = await home(b, "Open Counter");
+    await ok(b, "boss", "app.counter", { loan: open1.l, amount: 4_000_000, rate: "7", count: 240, reasons: ["debts-high"] });
+    const open2 = await home(b, "Open Incomplete");
+    await ok(b, "lender", "app.incomplete", { loan: open2.l, need: ["income"], days: 30 });
+    const cnt = await home(b, "Counter Left");
+    await ok(b, "boss", "app.counter", { loan: cnt.l, amount: 4_000_000, rate: "7", count: 240, reasons: ["debts-high"] });
+    await ok(b, "lender", "loan.cancel", { loan: cnt.l, why: "No", by: "customer", signed: true });
+    const inc = await home(b, "Never Sent Papers");
+    await ok(b, "lender", "app.incomplete", { loan: inc.l, need: ["income"], days: 10 });
+    await ok(b, "boss", "loan.decide", { loan: inc.l, yes: false, why: "Papers never came", reasons: ["incomplete"] });
+    const late = await home(b, "Next Year");
+    await until(b, "2027-01-04");
+    await ok(b, "boss", "loan.decide", { loan: late.l, yes: false, why: "Debts", reasons: ["debts-high"] });
+    await ok(b, "office", "hmda.setup", { lei: "9999TESTBANK00000001" });
+    for (const x of [den, acc, gone, cnt, inc]) await ok(b, "office", "hmda.set", { loan: x.l, propertyStreet: "12 River Rd | Unit 2", propertyCity: "Vista Verde", propertyState: "CO", propertyZip: "80000", county: "08999", censusTract: "08999000100", occupancy: "1", rateSpread: "0.428" });
+
+    const get = async (who: string, path: string): Promise<{ body: string; statusCode: number }> => app.inject({ url: `/api/resta_hm2/${path}`, headers: { cookie: await cookieFor(b, who) } }) as never;
+    const rows = async (who: string, year: number): Promise<Map<string, string[]>> => {
+      const r = await get(who, `hmda/file?year=${year}`); assert.equal(r.statusCode, 200, r.body);
+      const out = r.body.trim().split("\n").slice(1).map((x) => x.split("|"));
+      for (const f of out) assert.equal(f.length, 110, f.join("|"));
+      return new Map(out.map((f) => [f[2]!.slice(20, -2), f]));
+    };
+    const y26 = await rows("watch", 2026), y27 = await rows("watch", 2027), id = (l: string): string => l.replace("-", "");
+    assert.ok(!y26.has(id(late.l)) && y27.has(id(late.l)), "the year of the action, not of the application");
+    assert.ok(!y26.has(id(open1.l)) && !y26.has(id(open2.l)) && !y27.has(id(open1.l)), "an open application is not in the file");
+    const f = (l: string): string[] => y26.get(id(l))!, at = (l: string, ...n: number[]): string[] => n.map((i) => f(l)[i - 1]!);
+    assert.deepEqual(at(den.l, 11, 57), ["3", "108"], "yearly income in thousands");
+    assert.deepEqual(at(den.l, 68, 69, 70), ["1", "2", ""], "income too low is code 1 and no code twice");
+    assert.deepEqual(at(den.l, 59, 60, 78, 79), ["NA", "3", "NA", "NA"]);
+    assert.deepEqual(at(den.l, 33, 34, 35), ["2", "5", ""], "more than one race is each race");
+    assert.deepEqual(at(acc.l, 11, 60, 59), ["2", "3", "0.428"]);
+    assert.deepEqual(at(gone.l, 11, 59, 62, 64, 65, 78, 80, 81, 88), ["4", "NA", "8888", "9", "", "NA", "NA", "NA", "NA"]);
+    assert.deepEqual(at(cnt.l, 11, 10), ["3", "50000"], "a counteroffer not taken is a denial of what was asked");
+    assert.deepEqual(at(inc.l, 11, 68, 78), ["5", "10", "NA"]);
+    assert.equal(at(den.l, 13)[0], "12 River Rd Unit 2", "a pipe sign typed by staff cannot add a field");
+    for (const who of ["lender", "office", "boss"]) {
+      const page = JSON.parse((await get(who, "hmda?year=2026")).body) as { heads: string[]; rows: string[][] };
+      const row = page.rows.find((r) => r[0] === den.l)!;
+      for (const h of ["Ethnicity", "Race", "Sex", "Age"]) assert.equal(row[page.heads.indexOf(h)], "hidden", `${who} ${h}`);
+      const file = (await rows(who, 2026)).get(id(den.l))!;
+      assert.deepEqual([file[18], file[32], file[50], file[54]], ["hidden", "hidden", "hidden", "hidden"]);
+    }
+    const seen = JSON.parse((await get("watch", "hmda?year=2026")).body) as { heads: string[]; rows: unknown[][] };
+    assert.equal(seen.rows.find((r) => r[0] === den.l)![seen.heads.indexOf("Sex")], "female");
+    const rep = JSON.parse((await get("watch", "reports/hmda?from=2026-01-01&to=2026-12-31")).body) as { heads: string[] };
+    for (const h of ["$Income a month", "Debt to income", "$Property value", "Loan to value", "Reasons"]) assert.ok(rep.heads.includes(h), h);
+    await app.close();
+    await clean(b);
+  } finally { await app.close(); await b.pool.end(); }
+});
+
+test("HMDA: business applicants, all debts on the house, and home equity lines when they must be reported", async () => {
+  const b = await bank("resta_hm3", "bank", "2026-10-05");
+  try {
+    const biz = await customer(b, "House Buyers LLC", "business");
+    const bl = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: biz, purpose: "Home", amount: 5_000_000, rate: "7", count: 120, dueDay: 5 })).loan;
+    await ok(b, "lender", "app.numbers", { loan: bl, use: "buy-home", income: 0, debts: 0, businessCash: 9_000_000, summary: "Rents.", papers: ["id", "statements", "tax"] });
+    await ok(b, "boss", "loan.decide", { loan: bl, yes: false, why: "Cash flow", reasons: ["debts-high"] });
+    // Two loans on one house: the second one counts the first in the combined loan to value.
+    const one1 = await home(b, "Two Loans", { house: 20_000_000 });
+    await ok(b, "boss", "loan.decide", { loan: one1.l, yes: true });
+    const second = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: one1.who, purpose: "Home", amount: 3_000_000, rate: "7", count: 120, dueDay: 5 })).loan;
+    await ok(b, "lender", "app.numbers", { loan: second, use: "home-equity", income: 900_000, debts: 45_000, summary: "Fits.", papers: ["id", "income", "debts", "appraisal"] });
+    const house = (await one<{ collateral: number }>(b.pool, "select collateral from pledge where loan = $1", [one1.l]))!.collateral;
+    await ok(b, "lender", "col.pledge", { collateral: house, loan: second });
+    await ok(b, "boss", "loan.decide", { loan: second, yes: false, why: "Too much on the house", reasons: ["collateral"] });
+    const idx = (await ok<{ index: string }>(b, "lender", "index.add", { name: "Home rate", source: "Made up" })).index;
+    await ok(b, "office", "index.value", { index: idx, day: "2026-10-05", value: "6" });
+    const eq = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: one1.who, kind: "home", purpose: "Repairs", limit: 1_000_000, index: idx, margin: "0.5", maxRate: "12", months: 120, drawMonths: 60 })).line;
+    await ok(b, "boss", "line.decide", { line: eq, yes: true });
+    const report = async (): Promise<Awaited<ReturnType<typeof hmdaReport>>> => hmdaReport(b.pool, b, await dayOf(b), "2026-01-01", "2026-12-31", true);
+    let r = await report();
+    const fld = (id: string, n: number): string => r.lines.find((x) => x.row.id === id)!.fields[n - 1]!;
+    assert.deepEqual([19, 25, 31, 33, 41, 49, 51, 53, 55, 56, 57, 62, 64, 80, 110].map((n) => fld(bl, n)), ["4", "5", "3", "7", "8", "3", "4", "3", "8888", "9999", "NA", "8888", "9", "NA", "1"]);
+    assert.equal(fld(second, 81), "40.00", "(5,000,000 + 3,000,000) / 20,000,000");
+    assert.ok(!r.lines.some((x) => x.row.id === eq), "fewer than 200 lines in the two years before: not in");
+    // With enough lines opened in 2024 and 2025 the line is reported.
+    await b.pool.query("update rule set value = '1' where id = 'hmda-open-min'");
+    for (const year of ["2024", "2025"]) {
+      const old = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: await customer(b, `Old Line ${year}`), kind: "home", purpose: "Repairs", limit: 100_000, index: idx, margin: "0.5", maxRate: "12", months: 120, drawMonths: 60 })).line;
+      await ok(b, "boss", "line.decide", { line: old, yes: true });
+      await b.pool.query("update credit_line set terms = jsonb_set(terms, '{start}', to_jsonb($2::text)) where id = $1", [old, `${year}-03-01`]);
+    }
+    await ok(b, "lender", "hmda.set", { loan: eq, propertyStreet: "12 River Road" });
+    r = await report();
+    assert.deepEqual([1, 10, 11, 12, 13, 109].map((n) => fld(eq, n)), ["2", "10000", "1", "20261005", "12 River Road", "1"]);
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+type TaxRow = { type: string; customer: string; about: string; boxes: Record<string, string | number>; version: number; letter: number };
+const forms = (b: Bank, type: string): Promise<TaxRow[]> => many<TaxRow>(b.pool, "select type, customer, about, boxes, version, letter from tax_form where year = 2026 and type = $1 order by id", [type]);
+const ira = async (b: Bank, who: string, product: string, amount: number): Promise<string> => (await ok<{ deposit: string }>(b, "teller", "ira.open", { customer: who, product, amount, taxYear: 2026 })).deposit;
+const file = async (b: Bank, type: string, corrected: boolean, key?: string): Promise<string[]> => (await irisFile(b.pool, b, 2026, type as "5498", corrected, key)).trim().split("\r\n");
+const column = (lines: string[], head: RegExp, row: string): string => { const i = lines[0]!.split(",").findIndex((h) => head.test(h)); return lines.find((l) => l.includes(row))!.split(",")[i]!; };
+
+test("tax forms: year-end value from the ledger, box 2a and 1b, death payout, copies, empty accounts and files", async () => {
+  const b = await bank("resta_tax2", "bank", "2026-12-29");
+  try {
+    await ok(b, "boss", "product.make", { id: "ira", template: "ira-traditional" });
+    await ok(b, "boss", "product.make", { id: "roth", template: "ira-roth" });
+    await ok(b, "boss", "books.hand", { memo: "Fees", lines: [{ account: "1005", amount: 60_000_000 }, { account: "4100", amount: -60_000_000 }] });
+    const person = (name: string, tin: string, born: string): Promise<string> => customer(b, name, "person", { taxId: tin, born, address: "4 Aspen Street, Vista Verde, CO 80000" });
+    const div = await person("-2 cmd Dana", "900111333", "1980-01-01");
+    await open(b, div, "savings", 1_000_000);
+    const dec = await ok<{ dividend: string }>(b, "office", "dividend.declare", { vote: "2026-1", voteDay: "2026-12-29", payees: [{ customer: div, amount: 5_000 }] });
+    await ok(b, "office", "dividend.pay", { dividend: dec.dividend });
+    const old = await person("Early Eve", "900222444", "1990-05-01");
+    const trad = await ira(b, old, "ira", 500_000), roth = await ira(b, old, "roth", 100_000);
+    await ok(b, "teller", "ira.take", { deposit: trad, amount: 100_000, reason: "early", to: "cash" });
+    await ok(b, "teller", "ira.take", { deposit: roth, amount: 10_000, reason: "early", to: "cash" });
+    const dead = await person("Dead Dan", "900333555", "1950-05-01"), heir = await person("Heir Hal", "900444666", "1985-05-01");
+    const his = await ira(b, dead, "ira", 300_000);
+    await refused(b, "teller", "ira.take", { deposit: his, amount: 100_000, reason: "death", to: "cash" }, /who gets the money/);
+    await refused(b, "teller", "ira.take", { deposit: his, amount: 100_000, reason: "death", to: "cash", beneficiary: dead }, /another/);
+    await ok(b, "teller", "ira.take", { deposit: his, amount: 100_000, reason: "death", to: "cash", beneficiary: heir });
+    // An account that was closed before the year gets no Form 5498.
+    const shut = await ira(b, await person("Shut Sue", "900555777", "1960-05-01"), "ira", 100_000);
+    await b.pool.query("update deposit set status = 'closed', opened = '2024-03-01', closed = '2025-03-01' where id = $1", [shut]);
+    await b.pool.query("update ira_move set day = '2024-03-01', tax_year = 2024 where deposit = $1", [shut]);
+    await until(b, "2027-01-02");
+    // A later year end has been written over the value of 2026.
+    const value2026 = (await one<{ prior_value: number }>(b.pool, "select prior_value from ira where deposit = $1", [trad]))!.prior_value;
+    await b.pool.query("update ira set prior_year = 2027, prior_value = 999 where deposit = $1", [trad]);
+    await ok(b, "office", "tax.make", { year: 2026 });
+
+    const p = (await forms(b, "5498")).find((r) => r.about === trad)!;
+    assert.equal(Number(p.boxes["5"]), value2026, "the value on December 31 from the ledger");
+    assert.ok(!(await forms(b, "5498")).some((r) => r.about === shut), "closed all year: no Form 5498");
+    const all = await forms(b, "1099-R"), t = all.find((r) => r.about === `${trad}:1`)!, j = all.find((r) => r.about.startsWith(`${roth}:`))!;
+    assert.deepEqual([Number(t.boxes["2a"]), t.boxes["2b"], t.boxes["7b"]], [100_000, "Y", "Y"]);
+    assert.deepEqual([j.boxes["2a"], j.boxes["7b"]], [undefined, undefined], "Roth: no taxable amount and no IRA mark");
+    const death = all.find((r) => r.about === `${his}:4`)!;
+    assert.equal(death.customer, heir, "a death payout is reported for the beneficiary");
+    const fileR = await file(b, "1099-R", false);
+    assert.equal(column(fileR, /IRA\/SEP\/SIMPLE/i, ",J,"), "N");
+    assert.ok(fileR.some((l) => l.includes("900-44-4666")) && !fileR.some((l) => l.includes("900-33-3555")));
+    const d = (await forms(b, "1099-DIV")).find((r) => r.customer === div)!;
+    assert.equal(Number(d.boxes["1b"]), 5_000);
+    const fileDiv = await file(b, "1099-DIV", false);
+    assert.equal(column(fileDiv, /^Box 1b/, "900-11-1333"), "50.00");
+    assert.ok(fileDiv.some((l) => l.includes(",'-2 cmd")), "text that starts like a formula is shown as text");
+    for (const r of [t, p]) {
+      const body = (await one<{ body: string }>(b.pool, "select body from letter where id = $1", [r.letter]))!.body;
+      assert.match(body, /Account A-\d+/); assert.doesNotMatch(body, /Loan A-|A-\d+:\d/);
+    }
+
+    // Each correction goes to the IRS once, and a form first made after filing does not repeat the old ones.
+    const send = async (corrected: boolean): Promise<string> => { const w = await act(b, "office", "tax.file", { year: 2026, type: "5498", corrected }); assert.equal(w.status, "waiting", `${corrected} ${w.error} ${JSON.stringify(await many(b.pool, "select about, version, batch is null unfiled from tax_form where type = '5498' order by id"))}`); assert.equal((await answer(b, "boss2", w.key)).status, "done", w.error ?? ""); return w.key; };
+    const first = await send(false), n = (await file(b, "5498", false, first)).length;
+    await ok(b, "teller", "ira.put", { deposit: trad, amount: 100_000, taxYear: 2026 });
+    await ok(b, "office", "tax.make", { year: 2026 });
+    const one1 = await send(true);
+    await ok(b, "teller", "ira.put", { deposit: roth, amount: 20_000, taxYear: 2026 });
+    const late = await ira(b, await person("Late Lou", "900666888", "1970-05-01"), "ira", 100_000);
+    await ok(b, "office", "tax.make", { year: 2026 });
+    const two = await send(true);
+    assert.equal((await file(b, "5498", true, one1)).length, 2);
+    const second = await file(b, "5498", true, two);
+    assert.equal(second.length, 2, second.join("\n")); assert.ok(second[1]!.includes("900-22-2444") && second[1]!.includes(",Roth IRA,"));
+    const newOnes = await send(false);
+    const only = await file(b, "5498", false, newOnes);
+    assert.equal(only.length, 2, only.join("\n")); assert.ok(only[1]!.includes("900-66-6888"), late);
+    assert.equal((await file(b, "5498", false, first)).length, n, "a file can be taken again as it was");
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+test("call report: an ended quarter does not move with today's balances, checks can pass and fail, late home loans are not placed", async () => {
+  const b = await bank("resta_q", "bank", "2026-10-28");
+  try {
+    const who = await customer(b, "Quarter Quinn", "person", { taxId: "900666111", address: "12 Mesa Street, Vista Verde" });
+    const biz = await customer(b, "Quarter Bakery", "business");
+    const bAcct = await open(b, biz, "checking", 2_000_000);
+    await open(b, who, "savings", 30_000_000);
+    const made = async (purpose: string): Promise<string> => {
+      const l = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: biz, purpose, amount: 4_000_000, rate: "7", count: 60, dueDay: 5 })).loan;
+      await ok(b, "boss", "loan.decide", { loan: l, yes: true });
+      await ok(b, "lender", "loan.fund", { loan: l, to: bAcct });
+      return l;
+    };
+    const homeLoan = await made("Home"), buildingLoan = await made("Building");
+    const fhlb = (await ok<{ line: string }>(b, "boss", "borrow.line", { lender: "FHLB", name: "Test line", limit: 50_000_000, rate: "4.2", bondCut: 2, loanCut: 20 })).line;
+    await ok(b, "boss", "borrow.take", { line: fhlb, amount: 1_000_000, loans: [homeLoan], matures: "2027-06-29" });
+    const bl = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: biz, kind: "business", purpose: "Stock", limit: 1_000_000, rate: "7.3", months: 12 })).line;
+    await ok(b, "boss", "line.decide", { line: bl, yes: true });
+    await until(b, "2027-01-02");
+    const report = (): ReturnType<typeof buildReport> => dayOf(b).then((d) => buildReport(b.pool, b, d, "051", "2026-12-31"));
+    const before = await report();
+    const values = (r: typeof before): [string, number | null][] => r.lines.map((l) => [l.code, l.value]);
+    const map = Object.fromEntries(before.lines.map((l) => [l.code, l]));
+    const ck = (id: string): boolean | null => before.checks.find((c) => c.id === id)!.pass;
+    assert.equal(ck("rc-assets"), true, before.checks.find((c) => c.id === "rc-assets")!.text);
+    const wrong = { ...map, "RCON B529": { ...map["RCON B529"]!, value: map["RCON B529"]!.value! + 1 } };
+    assert.equal(checksFor("051", wrong, { unplaced: [], t: new Map(), period: "2026-12-31" }, null).find((c) => c.id === "rc-assets")!.pass, false);
+    // New money, borrowing, lines and bonds after the quarter end.
+    await open(b, who, "savings", 100_000_000);
+    await ok(b, "boss", "borrow.take", { line: fhlb, amount: 2_000_000, loans: [buildingLoan], matures: "2027-07-29" });
+    await ok(b, "lender", "line.draw", { line: bl, amount: 500_000, to: bAcct });
+    const bl2 = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: biz, kind: "business", purpose: "More", limit: 700_000, rate: "7.3", months: 12 })).line;
+    await ok(b, "boss", "line.decide", { line: bl2, yes: true });
+    await ok(b, "boss", "bond.buy", { issuer: "US Treasury", what: "Note", amount: 5_000_000, rate: "4", matures: "2029-12-31" });
+    assert.deepEqual(values(await report()), values(before));
+    // By March the home loan is late. Which lien it has is not kept, so those lines are not known.
+    await until(b, "2027-04-02");
+    const q1 = await buildReport(b.pool, b, "2027-04-02", "051", "2027-03-31");
+    const m = Object.fromEntries(q1.lines.map((l) => [l.code, l]));
+    const late = [["C236", "C237", "C229"], ["5459", "5460", "5461"]].map((codes) => codes.map((c) => m[`RCON ${c}`]!.state));
+    assert.ok(late[0]!.includes("unknown"), JSON.stringify(late));
+    assert.ok(late[1]!.includes("unknown"), "a late building loan is real estate, not an other loan");
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+test("risk page: manufacturing and retail are one row each, and Not known has no limit", async () => {
+  const b = await bank("resta_sect", "bank", "2026-12-29");
+  const app = buildServer(new Map([["resta_sect", b]]), { web: "/nowhere" });
+  try {
+    for (const naics of ["31", "32", "33", undefined]) {
+      const biz = await customer(b, `Maker ${naics ?? "none"}`, "business", naics ? { naics } : {});
+      const acct = await open(b, biz, "checking", 100_000);
+      const L = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: biz, purpose: "Shop", amount: 1_000_000, rate: "7", count: 60, dueDay: 10 })).loan;
+      await ok(b, "boss", "loan.decide", { loan: L, yes: true });
+      await ok(b, "lender", "loan.fund", { loan: L, to: acct });
+    }
+    const sp = (await app.inject({ url: "/api/resta_sect/spread", headers: { cookie: await cookieFor(b, "boss") } })).json() as { industry: { name: string; share: number; status: string; limit: number | null }[] };
+    assert.deepEqual(sp.industry.map((x) => [x.name, x.share, x.status, x.limit]), [["31-33 Manufacturing", 75, "fail", 30], ["Not known", 25, "none", null]]);
+    await app.close();
+    await clean(b);
+  } finally { await app.close(); await b.pool.end(); }
+});
+
+test("common letters from other areas are in Spanish with the same numbers and the translator mark", async () => {
+  const b = await bank("resta_es", "bank", "2026-12-29");
+  try {
+    const idx = (await ok<{ index: string }>(b, "lender", "index.add", { name: "Test rate", source: "Made up" })).index;
+    await ok(b, "office", "index.value", { index: idx, day: "2026-12-29", value: "6" });
+    const people: string[] = [];
+    for (const language of ["en", "es"]) {
+      const who = await customer(b, `Same Person ${language}`, "person", { born: "1980-01-01", address: "1 Mesa Street, Vista Verde" });
+      await ok(b, "teller", "letter.prefs", { customer: who, language, large: false });
+      const acct = await open(b, who, "checking", 1_000_000), other = await open(b, who, "checking", 1_000_000);
+      const cert = await open(b, who, "cd12", 100_000);
+      await b.pool.query("update deposit set matures = '2027-02-20' where id = $1", [cert]);
+      await ok(b, "teller", "card.issue", { deposit: acct });
+      await ok(b, "teller", "check.in", { deposit: acct, amount: 900_000, kind: "other", number: `P${language}`, doubtful: "The signature looks wrong" });
+      for (const purpose of ["Home", "Car"]) {
+        const l = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: who, purpose, amount: 1_000_000, rate: "7", count: 36, dueDay: 20 })).loan;
+        await ok(b, "boss", "loan.decide", { loan: l, yes: true });
+        for (const x of await many<{ id: number }>(b.pool, "select id from letter where about = $1 and sent is null and kind in ('truth-in-lending','loan-estimate')", [l])) await ok(b, "lender", "papers.give", { letter: x.id, way: "window" });
+        if (purpose === "Car") { await ok(b, "lender", "papers.sign", { loan: l }); await ok(b, "lender", "loan.fund", { loan: l, to: other }); }
+      }
+      const line = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: who, kind: "business", purpose: "Stock", limit: 1_000_000, rate: "7.3", months: 24 })).line;
+      await ok(b, "boss", "line.decide", { line, yes: true });
+      await ok(b, "teller", "line.draw", { line, amount: 200_000, to: acct });
+      await ok(b, "lender", "line.freeze", { line, on: true, reason: "Late on other debts" });
+      await ok(b, "boss", "line.limit", { line, limit: 900_000, reason: "Late on other debts" });
+      people.push(who);
+    }
+    await until(b, "2027-01-05");
+    for (const item of await many<{ id: number }>(b.pool, "select id from check_item where number in ('Pen','Pes') order by number")) await ok(b, "office", "check.return", { check: item.id, reason: "Not enough money" });
+    await until(b, "2027-03-05");
+    const kinds = ["card", "hold", "return", "bill", "collect", "certificate-end", "statement", "line"];
+    const read = (who: string, kind: string): Promise<{ body: string; lang: string }[]> => many(b.pool, "select l.body, coalesce(i.lang, 'en') lang from letter l left join letter_info i on i.letter = l.id where l.customer = $1 and l.kind like $2 order by l.id", [who, kind === "bill" ? "%bill%" : kind]);
+    // Numbers and legal parts, without the numbers of accounts, loans and cards, which are not the same for two people.
+    const numbers = (text: string): string[] => (text.replace(/\b[A-Z]-\d+\b/g, "").replace(/ending in \d+|termina en \d+|ends in \d+|\bP(en|es)\b/g, "").match(/\$?\d[\d,.]*\d|\$?\d/g) ?? []).sort();
+    for (const kind of kinds) {
+      const en = await read(people[0]!, kind), es = await read(people[1]!, kind);
+      assert.ok(en.length > 0 && en.length === es.length, `${kind}: ${en.length} and ${es.length} letters`);
+      for (const [i, x] of es.entries()) {
+        assert.equal(x.lang, "es", `${kind} ${x.body}`);
+        assert.match(x.body, /no ha sido revisada por un traductor/);
+      }
+      if (kind !== "card") assert.deepEqual(numbers(es[0]!.body.replace("Esta traducción no ha sido revisada por un traductor.", "")), numbers(en[0]!.body), `${kind}\n${en[0]!.body}\n${es[0]!.body}`);
+    }
+    await clean(b);
+  } finally { await b.pool.end(); }
 });

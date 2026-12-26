@@ -125,7 +125,7 @@ function Parent(): ReactNode {
         <Table heads={["Item", "What it says", "Where it came from"]} rows={p.rows.map((r) => [r.label, r.value, r.source])} />
         <p className="noprint"><button className="go" onClick={() => window.print()}>Print this draft</button></p>
       </article>
-      <Act type="parent.fill" title={`Fill what the program does not know (${f})`} fixed={{ form: f, period: p.period }} shape={({ form, period, ...values }) => ({ form, period, values })}
+      <Act type="parent.fill" title={`Fill what the program does not know (${f})`} fixed={{ form: f, period: p.period }} shape={({ form, period, ...values }) => ({ form, period, values: { ...Object.fromEntries(d.parentFields[f].map((x) => [x.name, ""])), ...values } })}
         fields={d.parentFields[f].map((x) => ({ name: x.name, label: x.label, optional: true, value: (() => { const r = p.rows.find((y) => y.label === x.label); return r?.source === "typed by staff" ? r.value : ""; })() }))} />
     </details>; })}
   </>;

@@ -1,8 +1,9 @@
 // The public form lines, how each one is worked out from our books, and the edit checks.
 // No line and no code is written here: codes come from data/call-report-051.json and data/ncua-5300.json.
 import { readFileSync } from "node:fs";
-import { add, addDays, BANK_WEIGHTS, bondQuote, bondValue, capitalRatios, CHART, curveYield, daysBetween, daysLate, dec, exposureClass, groupOf, MADE_UP_CURVE, parts, replay, riskWeightedAssets, ruleOn, split, usd } from "@cb/engine";
-import type { Cents, CurvePoint, Day, ExposureClass, LoanEvent, LoanState, LoanTerms, Part } from "@cb/engine";
+import { add, addDays, BANK_WEIGHTS, bondQuote, bondValue, capitalRatios, CHART, curveYield, daysBetween, daysLate, dec, exposureClass, groupOf, MADE_UP_CURVE, parts, replay, replayLine, riskWeightedAssets, ruleOn, split, usd } from "@cb/engine";
+import type { Cents, CurvePoint, Day, ExposureClass, LineEvent, LineTerms, LoanEvent, LoanState, LoanTerms, Part } from "@cb/engine";
+import { csvRow } from "../../cells.ts";
 import { loadRules, many, one } from "../../db.ts";
 import type { Bank, Q } from "../../db.ts";
 import { totals, trial } from "../../ledger.ts";
@@ -117,7 +118,7 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   cashAndCoin: (c) => c.sum(["1000", "1006"]),
   interestBearingAtBanks: (c) => c.sum(["1005", "1008"]),
   heldToMaturity: (c) => c.sum(["1100", "1110"]),
-  bondsHeldTotal: async (c) => add((await many<{ amount: Cents }>(c.q, "select amount from bond where amount > 0 and gl in ('1100','1110')")).map((x) => x.amount)),
+  bondsHeldTotal: async (c) => add((await bondsOn(c, ["1100", "1110"])).map((x) => x.face)),
   loansHeldForInvestment: (c) => c.tot.loans,
   loansListTotal: (c) => c.listTotal(),
   allowance: (c) => -c.sum(["1290"]),
@@ -239,9 +240,9 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   memberCount: (c) => c.memberCount,
   netWorthRatio: (c) => c.tot.assets > 0 ? r4((c.tot.ownersMoney / c.tot.assets) * 100) : null,
   // FFIEC 051 lines that the books and the account lists can fill now.
-  usBondFair: (c) => bondFair(c.q, ["1100"], at(c)),
-  localBondFair: (c) => bondFair(c.q, ["1110"], at(c)),
-  bondsFairTotal: (c) => bondFair(c.q, ["1100", "1110"], at(c)),
+  usBondFair: (c) => bondFair(c, ["1100"]),
+  localBondFair: (c) => bondFair(c, ["1110"]),
+  bondsFairTotal: (c) => bondFair(c, ["1100", "1110"]),
   demandDeposits: (c) => c.depositWhere((d) => d.type === "checking" && Number(d.rate) === 0),
   depositMMDA: (c) => c.depositWhere((d) => d.type === "savings" && d.template === "money-market"),
   depositOtherSavings: (c) => c.depositWhere((d) => d.type === "savings" && d.template !== "money-market"),
@@ -251,11 +252,11 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   cet1Ratio: async (c) => ratiosOf(c).cet1,
   tier1Ratio: async (c) => ratiosOf(c).tier1,
   totalCapitalRatio: async (c) => ratiosOf(c).total,
-  unusedHomeEquity: (c) => unusedLines(c.q, "home"),
-  unusedBusinessLines: (c) => unusedLines(c.q, "business"),
+  unusedHomeEquity: (c) => unusedLines(c, "home"),
+  unusedBusinessLines: (c) => unusedLines(c, "business"),
   unusedDepositoryLines: () => 0,
   unusedNonDepositoryLines: () => 0,
-  unusedOverdraftLines: (c) => unusedLines(c.q, "overdraft"),
+  unusedOverdraftLines: (c) => unusedLines(c, "overdraft"),
   badBusinessLoans: (c) => c.chargeOffsGroup.get("commercial") ?? 0,
   fhlbShort: (c) => borrowMaturity(c.q, "FHLB", 0, 12, at(c)),
   fhlb1to3: (c) => borrowMaturity(c.q, "FHLB", 12, 36, at(c)),
@@ -271,42 +272,76 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
 const SPECIAL_SAVINGS = new Set(["club", "youth", "hsa", "ira-traditional", "ira-roth"]);
 const GROUPS: [string, LoanGroup[]][] = [["Farm", ["farm"]], ["HomeFirst", ["home"]], ["Commercial", ["commercial"]], ["Vehicle", ["vehicle"]], ["Consumer", ["personal"]], ["Other", ["other", "otherRE"]]];
 for (const [name, gs] of GROUPS) {
-  F[`late30${name}`] = (c) => add(gs.map((g) => c.lateGroup(g, 30, 89, false)));
-  F[`late90${name}`] = (c) => add(gs.map((g) => c.lateGroup(g, 90, 99999, false)));
-  F[`nonaccrual${name}`] = (c) => add(gs.flatMap((g) => c.active().filter((l) => loanGroup(l.purpose) === g && l.state!.stopped).map((l) => c.own(l))));
+  // The books do not keep which lien a home loan has, nor which real estate line a building loan belongs on. A late one is not placed.
+  const unplaced: LoanGroup | null = name === "HomeFirst" ? "home" : name === "Other" ? "otherRE" : null;
+  const stoppedOf = (c: Calc, g: LoanGroup): Cents => add(c.active().filter((l) => loanGroup(l.purpose) === g && l.state!.stopped).map((l) => c.own(l)));
+  const placed = (c: Calc, f: (g: LoanGroup) => Cents): Cents | null => (unplaced && f(unplaced) > 0 ? null : add(gs.map(f)));
+  F[`late30${name}`] = (c) => placed(c, (g) => c.lateGroup(g, 30, 89, false));
+  F[`late90${name}`] = (c) => placed(c, (g) => c.lateGroup(g, 90, 99999, false));
+  F[`nonaccrual${name}`] = (c) => placed(c, (g) => stoppedOf(c, g));
 }
 const at = (c: Calc): Day => (c.period < c.day ? c.period : c.day);
 async function curveOf(q: Q): Promise<CurvePoint[]> {
   const rows = await many<{ years: string; yield: string }>(q, "select years::text years, yield::text yield from risk_yield order by years");
   return rows.length ? rows.map((r) => ({ years: Number(r.years), yield: r.yield })) : [...MADE_UP_CURVE];
 }
-async function bondFair(q: Q, gls: string[], day: Day): Promise<Cents> {
-  const curve = await curveOf(q), rows = await many<{ amount: Cents; rate: string; matures: Day }>(q, "select amount, rate::text, matures from bond where amount > 0 and gl = any($1)", [gls]);
+/** A quarter that is over is worked out from what was kept up to its last day, never from today's balances. */
+const over = (c: Calc): boolean => c.period < c.day;
+interface Held { id: string; face: Cents; rate: string; matures: Day }
+/** The bonds held on the report day, at face. */
+async function bondsOn(c: Calc, gls: string[]): Promise<Held[]> {
+  if (!over(c)) return many<Held>(c.q, "select id, amount face, rate::text rate, matures from bond where amount > 0 and gl = any($1)", [gls]);
+  return many<Held>(c.q, `select b.id, coalesce((select t.face from bond_trade t where t.bond = b.id and t.side = 'buy' order by t.id limit 1), nullif(b.amount, 0), b.cost)::bigint face, b.rate::text rate, b.matures
+    from bond b where b.gl = any($1) and coalesce(b.bought, $2) <= $2 and b.matures > $2 and (b.sold is null or b.sold > $2)`, [gls, c.period]);
+}
+/** Fair values: today's curve for today, and for an ended quarter the price that was kept on its last day. Null when none was kept. */
+async function bondFair(c: Calc, gls: string[]): Promise<Cents | null> {
+  const rows = await bondsOn(c, gls);
   let total = 0;
+  if (over(c)) {
+    for (const b of rows) {
+      const p = await one<{ value: Cents }>(c.q, "select value from bond_price where bond = $1 and day = $2", [b.id, c.period]);
+      if (!p) return null;
+      total += p.value;
+    }
+    return total;
+  }
+  const curve = await curveOf(c.q);
   for (const b of rows) {
-    if (b.matures <= day) continue;
-    const years = Math.max(0, daysBetween(day, b.matures)) / 365, quote = bondQuote(b.rate, curveYield(curve, years), day, b.matures);
-    total += bondValue(b.amount, quote.clean);
+    if (b.matures <= c.day) continue;
+    const years = Math.max(0, daysBetween(c.day, b.matures)) / 365, quote = bondQuote(b.rate, curveYield(curve, years), c.day, b.matures);
+    total += bondValue(b.face, quote.clean);
   }
   return total;
 }
-async function unusedLines(q: Q, kind: string): Promise<Cents> {
-  const rows = await many<{ state: { limit?: Cents; principal?: Cents } }>(q, "select state from credit_line where kind = $1 and status = 'open' and state is not null", [kind]);
-  return add(rows.map((r) => Math.max(0, (r.state.limit ?? 0) - (r.state.principal ?? 0))));
+async function unusedLines(c: Calc, kind: string): Promise<Cents> {
+  if (!over(c)) {
+    const rows = await many<{ state: { limit?: Cents; principal?: Cents } }>(c.q, "select state from credit_line where kind = $1 and status = 'open' and state is not null", [kind]);
+    return add(rows.map((r) => Math.max(0, (r.state.limit ?? 0) - (r.state.principal ?? 0))));
+  }
+  // Each line as it stood on the report day, from its terms and what had happened by then.
+  const lines = await many<{ id: string; terms: LineTerms }>(c.q, "select id, terms from credit_line where kind = $1 and status in ('open','closed','lost') and terms->>'start' <= $2 order by id", [kind, c.period]);
+  let total = 0;
+  for (const l of lines) {
+    const events = (await many<{ day: Day; type: string; data: object }>(c.q, "select day, type, data from line_event where line = $1 and day <= $2 order by n", [l.id, c.period])).map((e) => ({ type: e.type, day: e.day, ...e.data }) as LineEvent);
+    const s = replayLine(l.terms, events, c.period);
+    if (s.status === "open") total += Math.max(0, s.limit - s.principal);
+  }
+  return total;
 }
 async function insidersLarge(c: Calc): Promise<number> {
-  const rows = await many<{ root: string; insider: boolean; state: LoanState; weights: number[] }>(c.q, "select coalesce(k.linked_to, k.id) root, (k.insider or coalesce(r.insider, false)) insider, l.state || jsonb_build_object('owed', l.owed) state, l.weights from loan l join customer k on k.id = l.customer left join customer r on r.id = k.linked_to where l.status = 'active'");
-  const by = new Map<string, { amount: Cents; insider: boolean }>();
-  for (const r of rows) { if (!r.state) continue; const x = by.get(r.root) ?? { amount: 0, insider: r.insider }; x.amount += split(r.state.principal, r.weights)[0]!; x.insider ||= r.insider; by.set(r.root, x); }
+  const rows = await many<{ id: string; root: string; insider: boolean }>(c.q, "select l.id, coalesce(k.linked_to, k.id) root, (k.insider or coalesce(r.insider, false)) insider from loan l join customer k on k.id = l.customer left join customer r on r.id = k.linked_to");
+  const of = new Map(rows.map((r) => [r.id, r])), by = new Map<string, { amount: Cents; insider: boolean }>();
+  for (const l of c.active()) { const r = of.get(l.id)!, x = by.get(r.root) ?? { amount: 0, insider: r.insider }; x.amount += split(l.state!.principal, l.weights)[0]!; x.insider ||= r.insider; by.set(r.root, x); }
   const least = Math.min(50_000_000, Math.floor((c.tot.ownersMoney * 5) / 100));
   return [...by.values()].filter((x) => x.insider && x.amount >= least).length;
 }
 async function uninsuredDeposits(c: Calc): Promise<Cents> {
-  const rule = ruleOn(await loadRules(c.q, c.bank.cfg.kind), "insured-limit", c.bank.cfg.kind, c.day), limit = Number(rule?.value ?? 25_000_000);
-  const rows = await many<{ other: Cents; retirement: Cents }>(c.q, `select coalesce(sum(case when coalesce(i.ira, '') = '' then -a.balance else 0 end), 0)::bigint other,
-    coalesce(sum(case when coalesce(i.ira, '') <> '' then -a.balance else 0 end), 0)::bigint retirement
-    from deposit d join acct a on a.id = d.id left join product_info i on i.product = d.product where d.status = 'open' group by d.customer`);
-  return add(rows.map((r) => Math.max(0, r.other - limit) + Math.max(0, r.retirement - limit)));
+  const rule = ruleOn(await loadRules(c.q, c.bank.cfg.kind), "insured-limit", c.bank.cfg.kind, over(c) ? c.period : c.day), limit = Number(rule?.value ?? 25_000_000);
+  const retirement = new Set((await many<{ product: string }>(c.q, "select product from product_info where coalesce(ira, '') <> ''")).map((r) => r.product));
+  const by = new Map<string, Cents>();
+  for (const d of c.deposits) { const key = `${d.customer}/${retirement.has(d.product)}`; by.set(key, (by.get(key) ?? 0) + d.balance); }
+  return add([...by.values()].map((x) => Math.max(0, x - limit)));
 }
 function exposuresOf(c: Calc): { cls: ExposureClass; amount: Cents }[] {
   const out: { cls: ExposureClass; amount: Cents }[] = [], bal = (code: string): Cents => c.t.get(code) ?? 0, push = (cls: ExposureClass, amount: Cents): void => { if (amount !== 0) out.push({ cls, amount }); };
@@ -322,8 +357,10 @@ function ratiosOf(c: Calc): { cet1: number; tier1: number; total: number } {
   const rwa = rwaOf(c), allowance = Math.max(0, -(c.t.get("1290") ?? 0));
   return capitalRatios(c.tot.ownersMoney, rwa, allowance);
 }
+/** What was owed on each borrowing on that day, from its own account in the books. */
 const borrowRows = async (q: Q, lens: string | "other", day: Day): Promise<{ drawn: Cents; matures: Day | null; opened: Day }[]> =>
-  many<{ drawn: Cents; matures: Day | null; opened: Day }>(q, `select drawn, matures, opened from borrow where closed is null and drawn > 0 and opened <= $1 and ${lens === "other" ? "lender <> 'FHLB'" : "lender = 'FHLB'"}`, [day]);
+  (await many<{ drawn: Cents; matures: Day | null; opened: Day }>(q, `select (-coalesce((select sum(l.amount) from line l join entry e on e.id = l.entry where l.acct = b.id and e.day <= $1), 0))::bigint drawn, matures, opened
+    from borrow b where (closed is null or closed > $1) and opened <= $1 and ${lens === "other" ? "lender <> 'FHLB'" : "lender = 'FHLB'"}`, [day])).filter((r) => r.drawn > 0);
 const remMonths = (r: { matures: Day | null; opened: Day }, day: Day): number => { const end = r.matures ?? addDays(day, 365); return Math.max(0, daysBetween(day, end)) / 30.44; };
 async function borrowMaturity(q: Q, lens: string | "other", lo: number, hi: number, day: Day): Promise<Cents> {
   const rows = await borrowRows(q, lens, day);
@@ -410,7 +447,7 @@ export async function signedPrior(q: Q, form: FormId, period: Day): Promise<{ pe
   return { period: r.period, lines: Object.fromEntries(r.lines.map((l) => [l.code, l])) };
 }
 
-function checksFor(form: FormId, map: Record<string, LineResult>, c: Calc, prior: { period: Day; lines: Record<string, LineResult> } | null): CheckResult[] {
+export function checksFor(form: FormId, map: Record<string, LineResult>, c: Pick<Calc, "unplaced" | "t" | "period">, prior: { period: Day; lines: Record<string, LineResult> } | null): CheckResult[] {
   const v = (code: string): number | null => map[code]?.value ?? null;
   const out: CheckResult[] = [];
   const money = (x: number | null): string => (x === null ? "not known" : usd(x));
@@ -450,7 +487,7 @@ function checksFor(form: FormId, map: Record<string, LineResult>, c: Calc, prior
       else { const exp = priorEq + (cNi - pNi) - (cDiv - pDiv) + ((cOth ?? 0) - (pOth ?? 0)); out.push({ id: "last-quarter", name: "Last quarter agrees", pass: curEq === exp, text: `Last signed equity ${money(priorEq)} plus this quarter's change = ${money(exp)}; this report ${money(curEq)}.${pOth === null || cOth === null ? " Other changes with owners are not known, so this check used zero for them." : ""}` }); }
     }
     const sumRc = (codes: string[]): number | null => { const xs = codes.map(rc); return xs.some((x) => x === null) ? null : xs.reduce<number>((t, x) => t + x!, 0); };
-    same("rc-assets", "RC-1 parts add to total assets", sumRc(["0081","0071","JJ34","1773","JA22","B987","B989","5369","B528","3123","B529","3545","2145","2150","2130","3656","2143","2160"]), rc("2170"), "the parts of RC-1 and total assets");
+    same("rc-assets", "RC-1 parts add to total assets", sumRc(["0081","0071","JJ34","1773","JA22","B987","B989","5369","B529","3545","2145","2150","2130","3656","2143","2160"]), rc("2170"), "the parts of RC-1 and total assets");
     same("rc-liab-eq", "Total liabilities and equity equal total assets", rc("3300"), rc("2170"), "RC 29 and RC 12");
     same("rc-b-fair", "RC-B fair values add to the total", (rc("0213") ?? 0) + (rc("8497") ?? 0), rc("1771"), "RC-3 fair values and RC-4 total");
     same("rc-e-checking", "RC-13 checking parts add to total checking", sumRc(["B549","2202","2203"]), rc("2215"), "the checking parts and RC-13 7 column A");
@@ -544,5 +581,5 @@ export function draftCsv(r: Pick<ReportData, "lines" | "form">): string {
     const value = l.value === null ? "" : l.unit === "cents" ? String(r.form === "051" ? Math.round(l.value / 100_000) : Math.round(l.value / 100)) : String(l.value);
     return [l.code, value, unit];
   })];
-  return rows.map((row) => row.map((v) => (/[",\n\r]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v)).join(",")).join("\r\n") + "\r\n";
+  return rows.map(csvRow).join("\r\n") + "\r\n";
 }

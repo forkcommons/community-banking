@@ -11,4 +11,17 @@ export const NAICS: readonly [string, string][] = [
   ["81", "Other services (except public administration)"], ["92", "Public administration"],
 ];
 export const naicsOk = (code: string): boolean => NAICS.some(([k]) => k === code);
+/** The sector by its name, with the codes it covers: 31, 32 and 33 are one sector, as are 44 and 45, and 48 and 49. */
+export const sectorName = (code: string | null | undefined): string => {
+  const name = NAICS.find(([k]) => k === code)?.[1];
+  if (!name) return code ? `${code} other sector` : "Not known";
+  const range = /^(.*) \((\d\d-\d\d)\)$/.exec(name);
+  return range ? `${range[2]} ${range[1]}` : `${code} ${name}`;
+};
 export const naicsName = (code: string | null | undefined): string => (code ? `${code} ${NAICS.find(([k]) => k === code)?.[1] ?? "other sector"}` : "Not known");
+/** A made-up kind of business for a made-up practice customer, taken from its name. */
+export function practiceSector(name: string): string {
+  const words: [RegExp, string][] = [[/farm|orchard|ranch|dairy/i, "11"], [/build|roof|homes|construction|works co/i, "23"], [/brew|bakery|mill|print|paper|craft|metal/i, "31"], [/supply|wholesale/i, "42"],
+    [/book|market|store|shop|motors|hardware|grocer/i, "45"], [/storage|apartment|property|center/i, "53"], [/law|design|office/i, "54"], [/dental|clinic|care|health/i, "62"], [/cafe|café|diner|kitchen|inn|lodge/i, "72"], [/solar|energy/i, "22"]];
+  return words.find(([r]) => r.test(name))?.[1] ?? "81";
+}

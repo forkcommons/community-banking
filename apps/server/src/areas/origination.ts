@@ -163,7 +163,7 @@ export default area({
         await c.q.query("update loan set terms = $2, apr = $3, own_part = $4 where id = $1", [l.id, terms, aprOf(terms, l.fee), x.amount]);
         l.terms = terms;
         await c.q.query("insert into app_file (loan, asked) values ($1, $2) on conflict do nothing", [l.id, l.asked]);
-        await c.q.query("update app_file set outcome = 'counter', decided = $2, reasons = $3 where loan = $1", [l.id, c.day, JSON.stringify(x.reasons)]);
+        await c.q.query("update app_file set outcome = 'counter', decided = $2, reasons = $3, asked_amount = coalesce(asked_amount, $4) where loan = $1", [l.id, c.day, JSON.stringify(x.reasons), original.terms.principal]);
         const b = await borrower(c, l.customer), f = (await fileOf(c.q, l.id))!, body = counterLetter(c, original, b, f, x, x.reasons.map((r) => (r === "other" ? `Other: ${x.why}` : REASONS[r]!)));
         await addLetter(c, { customer: l.customer, about: l.id, kind: "counteroffer", title: "Other terms that we can offer", body });
         await keepCopy(c, l, b, "Counteroffer", body);
@@ -333,13 +333,13 @@ export default area({
     }),
     "fair.answers": def({
       title: "Write the fair-treatment answers", who: ["lender", "operations"], hide: (x) => ({ loan: x.loan, answers: "(kept apart)" }),
-      input: z.strictObject({ loan: id, ethnicity: z.enum(["hispanic", "not-hispanic", "not-given"]), race: z.enum(["native", "asian", "black", "pacific", "white", "more", "not-given"]), sex: z.enum(["female", "male", "not-given"]), marital: z.enum(["married", "unmarried", "separated", "not-given"]) }),
+      input: z.strictObject({ loan: id, ethnicity: z.enum(["hispanic", "not-hispanic", "not-given"]), race: z.enum(["native", "asian", "black", "pacific", "white", "more", "not-given"]), sex: z.enum(["female", "male", "not-given"]), marital: z.enum(["married", "unmarried", "separated", "not-given"]), races: z.array(z.enum(["native", "asian", "black", "pacific", "white"])).min(1).max(5).optional() }),
       run: async (c, x) => {
         const l = await getLoan(c, x.loan), f = await fileOf(c.q, x.loan);
         if (f?.use !== "buy-home" && f?.use !== "refinance-home") throw new RuleError("These questions are only for a loan to buy or refinance the home that the borrower lives in.");
         const born = (await one<{ born: Day | null }>(c.q, "select born from customer where id = $1", [l.customer]))?.born;
-        await c.q.query("insert into app_fair values ($1,$2,$3,$4,$5,$6,$7) on conflict (loan) do update set ethnicity = $2, race = $3, sex = $4, marital = $5, age = $6, day = $7",
-          [l.id, x.ethnicity, x.race, x.sex, x.marital, born ? Math.floor(daysBetween(born, f.asked) / 365.25) : null, c.day]);
+        await c.q.query("insert into app_fair (loan, ethnicity, race, sex, marital, age, day, races) values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (loan) do update set ethnicity = $2, race = $3, sex = $4, marital = $5, age = $6, day = $7, races = $8",
+          [l.id, x.ethnicity, x.race, x.sex, x.marital, born ? Math.floor(daysBetween(born, f.asked) / 365.25) : null, c.day, x.race === "more" && x.races ? x.races.join(",") : null]);
         return { loan: l.id };
       },
     }),

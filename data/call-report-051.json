@@ -123,7 +123,8 @@
           "line": "RC-1 8",
           "name": "Investments in other companies",
           "how": null,
-          "why": "we do not have this",
+          "report": "zero",
+          "why": "we do not do this",
           "unit": "cents"
         },
         {

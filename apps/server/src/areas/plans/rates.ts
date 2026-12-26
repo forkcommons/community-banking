@@ -1,4 +1,5 @@
 // Rates that move: a public rate, how each loan follows it, and the letters before a payment changes.
+import { langOf, write } from "../letters/core.ts";
 import { addDays, addMonths, advance, changeRate, movedRate, pay, RuleError, ruleOn, usd as money } from "@cb/engine";
 import type { Day, Follow, LoanState, LoanTerms } from "@cb/engine";
 import { z } from "zod";
@@ -60,13 +61,22 @@ async function rateLetter(c: Ctx, l: LoanRow, s: LoanState, f: FloatRow, next: {
   const moved = movedDue.owed.find((o) => o.due === due)?.amount ?? old;
   const name = (await one<{ name: string; source: string }>(c.q, "select name, source from rate_index where id = $1", [f.idx]))!;
   const caps = [f.cap_each ? `One change can move the rate at most ${f.cap_each} points.` : "", f.cap_life ? `The rate can never be more than ${f.cap_life} points above the first rate, ${f.start_rate}%.` : "", `The rate can never be less than ${f.floor}%.`].filter(Boolean).join(" ");
-  await addLetter(c, { customer: l.customer, kind: first ? "rate-first" : "rate", about: l.id, title: first ? `The first rate change of loan ${l.id} is coming` : `New rate and payment for loan ${l.id}`, body: [
+  const lang = await langOf(c.q, l.customer), es = lang === "es";
+  const capsEs = [f.cap_each ? `Un solo cambio puede mover la tasa como máximo ${f.cap_each} puntos.` : "", f.cap_life ? `La tasa nunca puede estar más de ${f.cap_life} puntos por encima de la primera tasa, ${f.start_rate}%.` : "", `La tasa nunca puede ser menor que ${f.floor}%.`].filter(Boolean).join(" ");
+  const title = first ? (es ? `Se acerca el primer cambio de tasa del préstamo ${l.id}` : `The first rate change of loan ${l.id} is coming`) : es ? `Nueva tasa y nuevo pago del préstamo ${l.id}` : `New rate and payment for loan ${l.id}`;
+  await write(c, { customer: l.customer, kind: first ? "rate-first" : "rate", about: l.id, title, body: es ? [
+    `Su tasa cambia el ${f.next_change}. Su primer pago al nuevo nivel vence el ${due}.`,
+    `Tasa ahora: ${s.rate}%. ${first ? "Tasa nueva estimada" : "Tasa nueva"}: ${next.rate}%. Pago ahora: ${money(old)}. ${first ? "Pago nuevo estimado" : "Pago nuevo"}: ${money(moved)}.`,
+    `La tasa nueva es la tasa pública "${name.name}" (${name.source}), que era ${next.value}% el ${next.day}, más un margen de ${f.margin} puntos${Number(f.round) > 0 ? `, redondeada al ${f.round} más cercano` : ""}. ${capsEs}`,
+    `Usted todavía deberá ${money(at.principal)} el ${f.next_change}, si cada pago llega a tiempo.`,
+    ...(f.home ? ["Si este pago va a ser difícil para usted, hable con nosotros pronto. Puede preguntar por otras condiciones, puede vender, o puede refinanciar con otro prestamista. Un consejero de vivienda aprobado y gratuito puede ayudar. La Oficina para la Protección Financiera del Consumidor (CFPB) tiene una lista en su sitio web."] : []),
+  ] : [
     `Your rate changes on ${f.next_change}. Your first payment at the new level is due on ${due}.`,
     `Rate now: ${s.rate}%. ${first ? "Estimated new rate" : "New rate"}: ${next.rate}%. Payment now: ${money(old)}. ${first ? "Estimated new payment" : "New payment"}: ${money(moved)}.`,
     `The new rate is the public rate "${name.name}" (${name.source}), which was ${next.value}% on ${next.day}, plus a margin of ${f.margin} points${Number(f.round) > 0 ? `, rounded to the nearest ${f.round}` : ""}. ${caps}`,
     `You will still owe ${money(at.principal)} on ${f.next_change}, if each payment comes on time.`,
     ...(f.home ? ["If this payment will be hard for you, talk to us early. You can ask about other terms, you can sell, or you can refinance with another lender. A free, approved housing counselor can help. The Consumer Financial Protection Bureau keeps a list on its website."] : []),
-  ] });
+  ] }, lang);
 }
 
 /** Runs each night for each loan that follows a public rate. `today` is the loan's day after the close. */
