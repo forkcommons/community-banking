@@ -189,9 +189,9 @@ test("bill pay: payees with a pretend name check, then transfer, instant payment
   const beforeChecks = await bal(b, "2310"), bal3 = await bal(b, acct), fed3 = await bal(b, "1005");
   const c = await ok<{ payment: string; checkNo: string; entry: number }>(b, "teller", "payment.send", { deposit: acct, payee: payee.payee, amount: 5_000, way: "check" });
   assert.equal(await bal(b, acct), bal3 + 5_000); assert.equal(await bal(b, "2310"), beforeChecks - 5_000); assert.equal(await bal(b, "1005"), fed3, "a check does not leave the Fed account yet");
-  assert.equal(c.checkNo, "BC-000001");
+  assert.match(String(c.checkNo), /^\d+$/);
   const row = await payOf(c.payment);
-  assert.equal(row!.check_no, "BC-000001"); assert.match(String(row!.check_text), /PRETEND/); assert.match(String(row!.check_text), /Vista Verde Water/);
+  assert.equal(row!.check_no, c.checkNo); assert.match(String(row!.check_text), /PRETEND/); assert.match(String(row!.check_text), /Vista Verde Water/);
   // Limits for each payment and each day.
   await refused(b, "teller", "payment.send", { deposit: bobAcct, payee: payee.payee, amount: 1_000, way: "transfer" }, /not this customer's/);
   const bobPayee = await ok<{ payee: string }>(b, "teller", "payee.add", { customer: bob, name: "Prairie Power", address: "2 Power Road", routing: FAR, account: "7654321" });

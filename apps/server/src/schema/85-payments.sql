@@ -4,7 +4,6 @@ create sequence pay_wire_no;
 create sequence pay_instant_no;
 create sequence pay_payment_no;
 create sequence pay_plan_no;
-create sequence pay_bank_check_no;
 create sequence pay_unclear_no;
 
 -- People and companies that a customer pays.

@@ -13,6 +13,8 @@ import { blockOn } from "../../shared.ts";
 import { guard } from "../../registry.ts";
 import { lockMoneyChecks } from "../../limits.ts";
 import { no } from "../../work.ts";
+import { payBankCheck } from "../cash.ts";
+import { writeBankCheck } from "../cash/helpers.ts";
 import { fedNow, fedwire, INSTANT_DAY_MAX, INSTANT_MAX, NEW_PAYEE_MAX, PAY_DAY_MAX, PAY_MAX, pacs008, payeeNameCheck, pretendCheck, sanctionsMatch, sanctionsText, WIRE_FEE } from "./pretend.ts";
 
 const routeNumber = z.string().refine(routingOk, "That is not a good routing number.");
@@ -365,8 +367,7 @@ async function sendBillNow(c: Ctx, customer: string, d: DepositRow, p: PayeeRow,
     return { entry, transfer: t!.id, instant: null, check_no: null, check_text: null };
   }
   const entry = await post(c, { kind: "bill-check", memo: `Bank check to ${p.name}`, customer: d.customer }, [[d.id, amount], [GL.bankChecks, -amount]]);
-  const n = (await one<{ n: number }>(c.q, "select nextval('pay_bank_check_no') n"))!.n;
-  const checkNo = `BC-${String(n).padStart(6, "0")}`;
+  const checkNo = await writeBankCheck(c, { amount, payee: p.name, entry, about: "bill payment", customer: d.customer, from: d.id });
   return { entry, transfer: null, instant: null, check_no: checkNo, check_text: pretendCheck(c.bank.cfg.name, checkNo, p.name, p.address, amount) };
 }
 
@@ -515,20 +516,21 @@ export async function markReturned(c: Ctx): Promise<number> {
   return rows.length;
 }
 
-/** Pretend clearing: a bank check in the mail clears after 3 business days. */
+/** Pretend clearing: a bank check in the mail clears after 3 business days. A check that was voided at the window came back. */
 export async function clearBankChecks(c: Ctx): Promise<number> {
-  const rows = await many<{ id: string; amount: Cents; check_no: string | null; done_day: Day }>(c.q, "select id, amount, check_no, done_day from pay_payment where way = 'check' and status = 'sent' and clear_entry is null and done_day is not null order by id for update");
+  const rows = await many<{ id: string; amount: Cents; check_no: string; done_day: Day; status: string; paid_day: Day | null; paid_entry: number | null; void_why: string | null }>(c.q, "select p.id, p.amount, p.check_no, p.done_day, b.status, b.paid_day, b.paid_entry, b.void_why from pay_payment p join bank_check b on b.number = p.check_no where p.way = 'check' and p.status = 'sent' and p.clear_entry is null order by p.id for update of p");
   let n = 0;
   for (const r of rows) {
-    if (c.day < addBusinessDays(r.done_day, 3)) continue;
-    const entry = await post(c, { kind: "bill-check-clear", memo: `Bank check ${r.check_no ?? r.id} cleared` }, [[GL.bankChecks, r.amount], [GL.fed, -r.amount]]);
-    await c.q.query("update pay_payment set clear_day = $2, clear_entry = $3 where id = $1", [r.id, c.day, entry]);
+    if (r.status === "void") { await c.q.query("update pay_payment set status = 'returned', why = $2 where id = $1", [r.id, `The bank check was voided: ${r.void_why ?? ""}`]); continue; }
+    if (r.status === "paid") { await c.q.query("update pay_payment set clear_day = $2, clear_entry = $3 where id = $1", [r.id, r.paid_day, r.paid_entry]); n++; continue; }
+    if (r.status !== "issued" || c.day < addBusinessDays(r.done_day, 3)) continue;
+    await c.q.query("update pay_payment set clear_day = $2, clear_entry = $3 where id = $1", [r.id, c.day, await payBankCheck(c, r.check_no, r.amount)]);
     n++;
   }
   return n;
 }
 
-/** Our unclear accounts and bank checks must agree with our payment lists. */
+/** Our unclear accounts must agree with our payment lists. The cash area proves the bank checks. */
 export async function proofPayments(q: Q): Promise<string[]> {
   const bad: string[] = [];
   const wires = await many<{ id: string; amount: Cents; status: string; unclear_acct: string }>(q, "select id, amount, status, unclear_acct from pay_wire where unclear_acct is not null");
@@ -544,9 +546,6 @@ export async function proofPayments(q: Q): Promise<string[]> {
     if (have !== want) bad.push(`Instant payment ${r.id}: the books say ${have} in ${r.unclear_acct}, but the payment says ${want}.`);
   }
   for (const a of await many<{ id: string }>(q, "select a.id from acct a where a.gl = $1 and a.id like 'UW-%' and not exists (select 1 from pay_wire w where w.unclear_acct = a.id) and not exists (select 1 from pay_instant i where i.unclear_acct = a.id)", [GL.unclearIn])) bad.push(`Account ${a.id} holds unclear money, but no payment points to it.`);
-  const outstanding = (await one<{ n: Cents }>(q, "select coalesce(sum(amount), 0)::bigint n from pay_payment where way = 'check' and status = 'sent' and clear_entry is null"))!.n;
-  const book = await balance(q, GL.bankChecks);
-  if (book !== -outstanding) bad.push(`Bank checks: the books say ${book} in ${GL.bankChecks}, but the bill checks not cleared say ${-outstanding}.`);
   return bad;
 }
 

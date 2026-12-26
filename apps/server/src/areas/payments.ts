@@ -42,7 +42,7 @@ const dailyWhy = (used: Cents, amount: Cents, limit: Cents): string | null => (u
 export default area({
   id: "payments",
   tables: [["pay_payee", "id"], ["pay_plan", "id"], ["pay_wire", "id"], ["pay_instant", "id"], ["pay_payment", "id"], ["pay_setting", "key"]],
-  sequences: ["pay_payee_no", "pay_wire_no", "pay_instant_no", "pay_payment_no", "pay_plan_no", "pay_bank_check_no", "pay_unclear_no"],
+  sequences: ["pay_payee_no", "pay_wire_no", "pay_instant_no", "pay_payment_no", "pay_plan_no", "pay_unclear_no"],
   approval: async (q, type, input) => {
     if (type !== "wire.send" || typeof input["wire"] !== "string") return null;
     const w = await one<WireRow & { made_name: string | null; callback_name: string | null }>(q, `select w.*, m.name made_name, cb.name callback_name from pay_wire w left join staff m on m.id = w.made_by left join staff cb on cb.id = w.callback_staff where w.id = $1`, [input["wire"]]);
