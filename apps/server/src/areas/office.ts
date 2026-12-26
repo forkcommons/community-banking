@@ -8,6 +8,7 @@ import { one } from "../db.ts";
 import { closeDay } from "../close.ts";
 import { hashPassword, hide, newTotpSecret } from "../secrets.ts";
 import { area } from "../registry.ts";
+import { noteChange } from "../limits.ts";
 
 export default area({ id: "office", commands: {
   "books.journal": def({
@@ -29,6 +30,7 @@ export default area({ id: "office", commands: {
       if (old.from_day === x.from) throw new RuleError("A limit starts on that date already.");
       await c.q.query("insert into rule select id, $2::date, to_day, $3, name, plain, unit, $4, $5 from rule where id = $1 and from_day = $6", [x.id, x.from, x.value, x.cite, x.url, old.from_day]);
       await c.q.query("update rule set to_day = $2::date - 1 where id = $1 and from_day = $3", [x.id, x.from, old.from_day]);
+      await noteChange(c, "legal limit", x.id, `from ${x.from}`, (await one<{ value: string }>(c.q, "select value from rule where id = $1 and from_day = $2", [x.id, old.from_day]))!.value, x.value);
       return { rule: x.id };
     },
   }),
@@ -36,8 +38,9 @@ export default area({ id: "office", commands: {
     title: "Add a staff member", who: ADMIN, hide: (x) => ({ ...x, password: "(hidden)" }), input: z.strictObject({ id: z.string().regex(/^[a-z][a-z0-9.-]{1,30}$/), name: text, role: z.enum(["teller", "lender", "manager", "operations", "compliance", "auditor", "board", "admin"]), password: z.string().min(12, "Use at least 12 letters.").max(200) }),
     run: async (c, x) => {
       const secret = newTotpSecret();
-      const r = await c.q.query("insert into staff (id, name, role, password, totp, active) values ($1,$2,$3,$4,$5,false) on conflict do nothing", [x.id, x.name, x.role, hashPassword(x.password), hide(secret)]);
+      const r = await c.q.query("insert into staff (id, name, role, password, totp, active, must_change) values ($1,$2,$3,$4,$5,false,true) on conflict do nothing", [x.id, x.name, x.role, hashPassword(x.password), hide(secret)]);
       if (!r.rowCount) throw new RuleError("That name is taken.");
+      await noteChange(c, "staff", x.id, "added as", null, x.role);
       return { staff: x.id };
     },
   }),
@@ -48,7 +51,8 @@ export default area({ id: "office", commands: {
       const maker = await one<{ made_by: string }>(c.q, "select made_by from command where type = 'staff.add' and status = 'done' and input->>'id' = $1", [x.staff]);
       if (!maker) throw new RuleError("There is no new staff member with that name.");
       if (maker.made_by === c.staff) throw new RuleError("A second person must do this. You added this person.");
-      if (!(await c.q.query("update staff set active = true where id = $1 and not active and totp_step = 0", [x.staff])).rowCount) throw new RuleError("This person can sign in already.");
+      if (!(await c.q.query("update staff set active = true, code_for = $2 where id = $1 and not active and totp_step = 0 and off is null", [x.staff, c.staff])).rowCount) throw new RuleError("This person can sign in already, or was turned off.");
+      await noteChange(c, "staff", x.staff, "can sign in", "no", "yes");
       return { staff: x.staff };
     },
   }),
