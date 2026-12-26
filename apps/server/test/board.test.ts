@@ -6,7 +6,7 @@ import type { Bank } from "../src/db.ts";
 import { buildServer } from "../src/server.ts";
 import { sha256 } from "../src/secrets.ts";
 import { sampleOf } from "../src/areas/board.ts";
-import { act, bank, clean, customer, dayOf, ok, open, refused, until } from "./helpers.ts";
+import { act, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
 
 let b: Bank, ann = "", ben = "";
 before(async () => {
@@ -17,7 +17,9 @@ before(async () => {
 after(async () => { await clean(b); await b.pool.end(); });
 
 test("the packet is frozen when it is sent, and it has no customer names", async () => {
-  await open(b, ann, "checking", 1_000_000);
+  const acct = await open(b, ann, "checking", 1_000_000);
+  const lo = await loan(b, ann);
+  await ok(b, "lender", "loan.fund", { loan: lo, to: acct });
   const r = await ok<{ month: string }>(b, "boss", "packet.send", { month: "2026-10" });
   assert.equal(r.month, "2026-10");
   await refused(b, "boss", "packet.send", { month: "2026-10" }, /sent already/);
@@ -27,6 +29,8 @@ test("the packet is frozen when it is sent, and it has no customer names", async
   const p = (await one<{ numbers: Record<string, unknown> }>(b.pool, "select numbers from packet where month = '2026-10'"))!.numbers;
   assert.equal(p["crimeReports"], "not built yet", "no sar table, so the count says not built yet");
   assert.equal(p["complaints"], "not built yet");
+  assert.equal(p["lateLoans"], 0, "one loan is active and not late, and the late count ran on it");
+  assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from loan where status = 'active'"))!.n, 1, "the packet had an active loan to count");
   assert.ok(!JSON.stringify(p).includes("Ann Packet") && !JSON.stringify(p).includes("Ben Packet"), "no customer name in the packet");
 });
 

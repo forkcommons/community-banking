@@ -43,7 +43,7 @@ export async function packetNumbers(q: Q, bank: Bank, day: Day, month: string): 
   const t = await trial(q), sum = totals(t), s = await standing(q), rules = await loadRules(q, bank.cfg.kind);
   const findings = checkAll(rules, bank.cfg.kind, day, { ...s, topBorrower: { name: "", cents: s.topBorrower.cents }, topShared: { name: "", cents: s.topShared.cents } });
   const result = await months(q, day), last = addDays(`${month}-01`, -1).slice(0, 7);
-  const late = await many<{ state: LoanState }>(q, "select state from loan where status = 'active' and state is not null");
+  const late = await many<{ state: LoanState }>(q, "select l.state || jsonb_build_object('owed', l.owed) state from loan l where l.status = 'active' and l.state is not null");
   const hasSar = await one<{ ok: boolean }>(q, "select to_regclass('public.sar') is not null ok");
   const crime = hasSar?.ok ? { count: (await one<{ n: number }>(q, "select count(*)::int n from sar"))!.n, note: "All rows in the sar table up to this day" } : "not built yet";
   const audits = (await one<{ n: number }>(q, "select count(*)::int n from audit_packet where to_char(made, 'YYYY-MM') = $1", [month]))!.n;
