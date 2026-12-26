@@ -157,9 +157,10 @@ test("retirement: the yearly limit, last year's money, reason codes, tax held ba
   await refused(b, "teller", "ira.put", { deposit: mine, amount: 1_000, taxYear: year - 1 }, /until/);
   await refused(b, "teller", "cash.in", { deposit: mine, amount: 1_000 }, /retirement/);
   await refused(b, "teller", "ira.take", { deposit: mine, amount: 1_000, reason: "normal" }, /59 and a half/);
+  const heldBefore = await money("2340");
   await ok(b, "teller", "ira.take", { deposit: mine, amount: 100_000, reason: "early" });
   assert.deepEqual(await one(b.pool, "select code, withheld, amount from ira_move where deposit = $1 and way = 'out'", [mine]), { code: "1", withheld: 10_000, amount: 100_000 });
-  assert.equal(await money("2340"), 10_000);
+  assert.equal((await money("2340")) - heldBefore, 10_000);
   const spare = await open(b, ann, "checking", 1_000);
   const old = (await ok<{ deposit: string }>(b, "teller", "ira.open", { customer: ann, product: "ira", amount: 100_000, taxYear: year, payoutTo: spare })).deposit;
   await ok(b, "teller", "ira.setup", { deposit: old, priorValue: 2_000_000 });

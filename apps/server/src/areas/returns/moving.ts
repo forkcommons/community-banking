@@ -6,11 +6,12 @@ import type { Bank, Q } from "../../db.ts";
 import { proof, closeDay } from "../../close.ts";
 import { post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
+import { hide } from "../../secrets.ts";
 import { bringLoan } from "../../setup.ts";
 import { openDeposit } from "../../work.ts";
 
 export const FILES = [
-  { file: "customers", required: true, compare: false, columns: ["id", "name", "kind", "address", "tax_last4", "since"], optional: [] },
+  { file: "customers", required: true, compare: false, columns: ["id", "name", "kind", "address", "tax_last4", "since", "tax_number"], optional: ["tax_number"] },
   { file: "accounts", required: true, compare: false, columns: ["account_id", "customer_id", "product", "opened", "matures", "rate", "interest"], optional: ["matures", "rate", "interest"] },
   { file: "balances", required: true, compare: false, columns: ["account_id", "balance", "accrued_interest", "as_of"], optional: [] },
   { file: "loans", required: false, compare: false, columns: ["loan_id", "customer_id", "purpose", "principal", "rate", "payments_left", "next_due", "due_day", "autopay_account", "accrued_interest", "days_late", "late_fees", "payment"], optional: ["accrued_interest", "days_late", "late_fees", "payment"] },
@@ -120,7 +121,7 @@ export async function loadOld(bank: Bank, files: Record<string, string>, opts: {
     const sc = sheets.get("customers");
     for (let i = 0; i < (sc?.rows.length ?? 0); i++) {
       const r = sc!.rows[i]!, n = i + 2, get = (col: string): string => cell(r, sc!.idx, col);
-      const id = get("id"), name = get("name"), kind = get("kind"), since = dayOf(get("since")), last4 = get("tax_last4");
+      const id = get("id"), name = get("name"), kind = get("kind"), since = dayOf(get("since")), whole = get("tax_number"), last4 = get("tax_last4") || whole.slice(-4);
       if (!/^[A-Z]-\d{4,10}$/.test(id)) { failures.push({ file: "customers", row: n, key: id, why: "Customer number must look like C-90001." }); continue; }
       if (cust.has(id)) { failures.push({ file: "customers", row: n, key: id, why: `Customer ${id} appears twice.` }); continue; }
       if (!name) { failures.push({ file: "customers", row: n, key: id, why: "The name is empty." }); continue; }
@@ -128,8 +129,9 @@ export async function loadOld(bank: Bank, files: Record<string, string>, opts: {
       if (!since) { failures.push({ file: "customers", row: n, key: id, why: `Since date “${get("since")}” is not a real date.` }); continue; }
       if (since > D) { failures.push({ file: "customers", row: n, key: id, why: "Since date is after the move day." }); continue; }
       if (last4 && !/^\d{4}$/.test(last4)) { failures.push({ file: "customers", row: n, key: id, why: "Tax number ending must be four digits." }); continue; }
+      if (whole && (!/^\d{9}$/.test(whole) || !whole.endsWith(last4))) { failures.push({ file: "customers", row: n, key: id, why: "The tax number must be nine digits, with the same last four." }); continue; }
       const err = await row(q, async () => {
-        await q.query("insert into customer (id, name, kind, tax_last4, address, since) values ($1,$2,$3,$4,$5,$6)", [id, name, kind, last4 || null, get("address") || null, since]);
+        await q.query("insert into customer (id, name, kind, tax_last4, address, since, tax_secret) values ($1,$2,$3,$4,$5,$6,$7)", [id, name, kind, last4 || null, get("address") || null, since, whole ? hide(whole) : null]);
         await q.query("insert into moving_id values ('customer', $1, $1)", [id]);
       });
       if (err) { failures.push({ file: "customers", row: n, key: id, why: err.message }); continue; }

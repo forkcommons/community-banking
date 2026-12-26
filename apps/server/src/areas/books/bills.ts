@@ -6,7 +6,7 @@ import { many, one } from "../../db.ts";
 import type { Q } from "../../db.ts";
 import { BOSSES, date, def, money, OFFICE, text } from "../../define.ts";
 import type { Commands } from "../../define.ts";
-import { post } from "../../ledger.ts";
+import { post, taxHeld } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { hide, show } from "../../secrets.ts";
 import { code, dept } from "./lines.ts";
@@ -165,8 +165,8 @@ export const billCommands: Commands = {
   "payroll.taxpay": def({
     title: "Send the tax held from pay to the IRS (pretend)", who: OFFICE, input: z.strictObject({ amount: money }), second: () => "Sending money needs a second person.",
     run: async (c, x) => {
-      const owed = -(await one<{ balance: Cents }>(c.q, "select balance from acct where id = $1", [GL.taxHeld]))!.balance;
-      if (x.amount > owed) throw new RuleError("That is more than the tax that is held.");
+      const owed = (await taxHeld(c.q)).pay;
+      if (x.amount > owed) throw new RuleError("That is more than the tax that is held from pay.");
       return { entry: await post(c, { kind: "payroll-tax", memo: "Tax held from pay, sent to the IRS (pretend)" }, [[GL.taxHeld, x.amount], [GL.fed, -x.amount]]) };
     },
   }),
@@ -209,7 +209,7 @@ export async function billsView(q: Q): Promise<object> {
     payRequests: await many(q, "select id, job, title, yearly, held_percent::text held_percent, asked_by, day from pay_request order by id"),
     payrunRequests: await many(q, "select id, period, total, held, paid, asked_by, day from payrun_request order by id"),
     payroll: await many(q, "select period, day, total, held, paid from payroll order by period desc limit 24"),
-    held: -(await one<{ balance: Cents }>(q, "select balance from acct where id = $1", [GL.taxHeld]))!.balance,
+    held: (await taxHeld(q)).pay,
   };
 }
 export async function billProof(q: Q): Promise<string[]> {
