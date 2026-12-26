@@ -66,6 +66,18 @@ class Calc {
   readonly over: Cents; readonly overGov: Cents; readonly overOther: Cents; readonly overdrawnCount: number;
   afsFair: Cents | null = 0; afsCost: Cents = 0; afsUnamort: Cents = 0; cecl = false;
   get afsGain(): Cents | null { return this.afsFair === null ? null : this.afsFair - this.afsCost - this.afsUnamort; }
+  /** Credit lines in use on the report day. */
+  lines: { id: string; kind: string; principal: Cents }[] = [];
+  /** Home loans and lines that stand behind another mortgage. */
+  junior = new Set<string>();
+  drawn(kind: string, junior?: boolean): Cents { return add(this.lines.filter((l) => l.kind === kind && (junior === undefined || this.junior.has(l.id) === junior)).map((l) => l.principal)); }
+  /** Home loans whose file says they are first. */
+  first = new Set<string>();
+  /** Our own home loans by their place on the house, or null when a place is not known: no file says it, or we hold part of a partner's home loan. */
+  homeLoans(junior: boolean): Cents | null {
+    const home = this.active().filter((l) => loanGroup(l.purpose) === "home");
+    return this.boughtGroup("home") > 0 || home.some((l) => !this.first.has(l.id) && !this.junior.has(l.id)) ? null : add(home.filter((l) => this.junior.has(l.id) === junior).map((l) => this.own(l)));
+  }
   memberCount = 0; chargeOffs: Cents = 0; recoveries: Cents = 0; chargeOffsGroup = new Map<LoanGroup, Cents>();
 
   constructor(q: Q, bank: Bank, day: Day, period: Day, t: Map<string, Cents>, fl: Map<string, Cents>, loans: LoanRow[], bought: BoughtRow[], deposits: DepositRow[], days: Map<Day, Map<string, Cents>>, unplaced: Unplaced[], glNames: Map<string, string>, over: Cents, overGov: Cents, overdrawnCount: number) {
@@ -136,12 +148,13 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   afsGains: async (c) => (await one<{ n: Cents }>(c.q, "select coalesce(sum(gain), 0)::bigint n from bond_trade where side = 'sell' and book = 'sale' and day >= $1 and day <= $2", [`${c.period.slice(0, 4)}-01-01`, at(c)]))!.n,
   investmentsTotal: (c) => (c.afsFair === null ? null : c.sum(["1100", "1110"]) - c.afsCost + c.afsFair),
   pledged: (c) => pledgedOn(c),
-  overdraftDrawn: (c) => lineDrawn(c, "overdraft"),
+  overdraftDrawn: (c) => c.drawn("overdraft"),
+  homeLinesDrawn: (c) => c.drawn("home"),
   ceclFlag: (c) => (c.cecl ? 1 : 0),
   allowanceCecl: (c) => (c.cecl ? -c.sum(["1290"]) : 0),
   allowanceOld: (c) => (c.cecl ? 0 : -c.sum(["1290"])),
   loansHeldForInvestment: (c) => c.tot.loans,
-  loansListTotal: (c) => c.listTotal() + c.over,
+  loansListTotal: (c) => c.listTotal() + c.over + add(c.lines.map((l) => l.principal)),
   allowance: (c) => -c.sum(["1290"]),
   loansNet: (c) => c.tot.loans + c.sum(["1290"]),
   premises: (c) => c.sum(["1310", "1315"]),
@@ -217,9 +230,9 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   leverageRatio: (c) => { const a = c.avgTotal(); return a && a > 0 ? r4((c.tot.ownersMoney / a) * 100) : null; },
   // 051 RC-C loan groups
   rcFarmland: (c) => (c.group("farm") > 0 ? null : 0),
-  rcHomeFirst: (c) => (c.group("home") > 0 ? null : 0),
-  rcHomeJunior: (c) => (c.group("home") > 0 ? null : 0),
-  rcCommercial: (c) => c.group("commercial"),
+  rcHomeFirst: (c) => c.homeLoans(false),
+  rcHomeJunior: (c) => c.homeLoans(true),
+  rcCommercial: (c) => c.group("commercial") + c.drawn("business"),
   rcCar: (c) => c.group("vehicle"),
   rcOtherConsumer: (c) => c.group("personal"),
   rcOverdrawnGov: (c) => c.overGov,
@@ -243,18 +256,20 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   cuTotalNoninterestExpense: (c) => add([...c.fl].filter(([k]) => /^5/.test(k) && !["5000", "5010", "5200"].includes(k)).map(([, v]) => v)),
   cuMiscExpense: (c) => add([...c.fl].filter(([k]) => /^5/.test(k) && !["5000", "5010", "5100", "5110", "5120", "5130", "5200"].includes(k)).map(([, v]) => v)),
   cuNetIncome: (c) => c.resultFlow(),
-  cuLoansPersonal: (c) => c.group("personal") + c.over,
+  cuLoansPersonal: (c) => c.group("personal") + c.over + c.drawn("overdraft"),
+  noVehicleLoans: (c) => c.group("vehicle"),
+  noOtherLoans: (c) => c.group("other"),
   cuLoansNewVehicle: (c) => (c.group("vehicle") > 0 ? null : 0),
   cuLoansUsedVehicle: (c) => (c.group("vehicle") > 0 ? null : 0),
-  cuLoansHomeFirst: (c) => (c.group("home") > 0 ? null : 0),
-  cuLoansHomeJunior: (c) => (c.group("home") > 0 ? null : 0),
+  cuLoansHomeFirst: (c) => { const v = c.homeLoans(false); return v === null ? null : v + c.drawn("home", false); },
+  cuLoansHomeJunior: (c) => { const v = c.homeLoans(true); return v === null ? null : v + c.drawn("home", true); },
   cuLoansOtherRealEstate: (c) => c.group("otherRE"),
   cuLoansCommercialRealEstate: (c) => (c.group("farm") > 0 ? null : 0),
-  cuLoansCommercial: (c) => c.group("commercial"),
+  cuLoansCommercial: (c) => c.group("commercial") + c.drawn("business"),
   cuLoansOtherSecured: (c) => (c.group("other") > 0 ? null : 0),
   cuMemberShares: (c) => add(c.deposits.map((d) => d.balance)),
   cuTotalSharesDeposits: (c) => add(c.deposits.map((d) => d.balance)),
-  loanCount: (c) => c.active().length + c.bought.length + c.overdrawnCount,
+  loanCount: (c) => c.active().length + c.bought.length + c.overdrawnCount + c.lines.filter((l) => l.principal > 0).length,
   lateTotalAmount: (c) => c.late(30, 99999),
   lateTotalCount: (c) => c.active().filter((l) => daysLate(l.state!) >= 30).length + c.bought.filter((b) => b.days_late >= 30).length,
   depositTypeChecking: (c) => c.depositWhere((d) => d.type === "checking"),
@@ -364,17 +379,17 @@ async function pledgedOn(c: Calc): Promise<Cents | null> {
   }
   return total;
 }
-/** The part of the credit lines of one kind that is in use on the report day. */
-async function lineDrawn(c: Calc, kind: string): Promise<Cents> {
-  if (!over(c)) return add((await many<{ state: { principal?: Cents } }>(c.q, "select state from credit_line where kind = $1 and status = 'open' and state is not null", [kind])).map((r) => r.state.principal ?? 0));
-  const lines = await many<{ id: string; terms: LineTerms }>(c.q, "select id, terms from credit_line where kind = $1 and status in ('open','closed','lost') and terms->>'start' <= $2 order by id", [kind, c.period]);
-  let total = 0;
+/** What is in use on each credit line on the report day. */
+async function linesOn(c: Calc): Promise<{ id: string; kind: string; principal: Cents }[]> {
+  if (!over(c)) return (await many<{ id: string; kind: string; state: { principal?: Cents } }>(c.q, "select id, kind, state from credit_line where status = 'open' and state is not null order by id")).map((r) => ({ id: r.id, kind: r.kind, principal: r.state.principal ?? 0 }));
+  const lines = await many<{ id: string; kind: string; terms: LineTerms }>(c.q, "select id, kind, terms from credit_line where status in ('open','closed','lost') and terms->>'start' <= $1 order by id", [c.period]);
+  const out: { id: string; kind: string; principal: Cents }[] = [];
   for (const l of lines) {
     const events = (await many<{ day: Day; type: string; data: object }>(c.q, "select day, type, data from line_event where line = $1 and day <= $2 order by n", [l.id, c.period])).map((e) => ({ type: e.type, day: e.day, ...e.data }) as LineEvent);
     const s = replayLine(l.terms, events, c.period);
-    if (s.status === "open") total += s.principal;
+    if (s.status === "open") out.push({ id: l.id, kind: l.kind, principal: s.principal });
   }
-  return total;
+  return out;
 }
 async function unusedLines(c: Calc, kind: string): Promise<Cents> {
   if (!over(c)) {
@@ -512,6 +527,10 @@ async function calc(q: Q, bank: Bank, day: Day, period: Day): Promise<Calc> {
   c.recoveries = ownRec + add(partLines.filter((x) => x.amount < 0).map((x) => -x.amount));
   for (const b of await bondsOn(c, ["1100", "1110"], "sale")) { c.afsCost += b.face; c.afsUnamort += await unamortized(c, b.id); }
   c.afsFair = await bondFair(c, ["1100", "1110"], "sale");
+  c.lines = await linesOn(c);
+  // The place on the house: what the loan file says. A home equity loan or line stands behind a first mortgage, as in the HMDA report.
+  for (const r of await many<{ id: string; lien: string | null }>(q, `select l.id, coalesce(nullif(h.values->>'lien', ''), case f.use when 'home-equity' then '2' when 'buy-home' then '1' when 'refinance-home' then '1' end) lien from loan l left join app_file f on f.loan = l.id left join hmda_data h on h.loan = l.id
+    union all select l.id, coalesce(nullif(h.values->>'lien', ''), '2') from credit_line l left join hmda_data h on h.loan = l.id where l.kind = 'home'`)) if (r.lien) (r.lien === "2" ? c.junior : c.first).add(r.id);
   // The method as it was on the report day: the last choice made by then.
   const method = (await one<{ m: string }>(q, "select input->>'method' m from command where type = 'cecl.method' and status = 'done' and day <= $1 order by coalesce(decided_at, made_at) desc limit 1", [asOf]))?.m
     ?? ((await one(q, "select 1 from command where type = 'cecl.method' and status = 'done' and day > $1 limit 1", [asOf])) ? "simple" : (await one<{ value: string }>(q, "select value from setting where key = 'reserve.method'"))?.value);
@@ -599,7 +618,7 @@ export function checksFor(form: FormId, map: Record<string, LineResult>, c: Pick
     const liabParts = ["825", "820A", "LI0003", "860C", "018"].map(v);
     const liabSum = liabParts.some((x) => x === null) ? null : add(liabParts.map((x) => x!));
     same("liabilities", "Page 3 liability lines add to total liabilities", liabSum, v("LI0069"), "liability lines and LI0069");
-    const cat = ["396", "397A", "698A", "397", "385", "370", "002", "703A", "386A", "386B", "718A5", "400P"].map(v);
+    const cat = ["396", "397A", "698A", "397", "385", "370", "002", "698C", "703A", "386A", "386B", "718A5", "400P"].map(v);
     const sum = cat.some((x) => x === null) ? null : add(cat.map((x) => x!));
     const total1 = v("025B1"), total2 = v("025B");
     out.push({ id: "loans", name: "Schedule A loan parts add to the total", pass: sum === null || total1 === null || total2 === null ? null : sum === total1 && total1 === total2, text: sum === null ? "This check cannot run because a loan split is not known." : `Parts ${money(sum)}, 025B1 ${money(total1)}, 025B ${money(total2)}.` });
@@ -618,7 +637,7 @@ export function checksFor(form: FormId, map: Record<string, LineResult>, c: Pick
       out.push({ id: "last-quarter", name: "Last quarter agrees", pass: v("997") === exp, text: `Last signed net worth ${money(was)} plus change in net income = ${money(exp)}; this report ${money(v("997"))}.` });
     } else out.push({ id: "last-quarter", name: "Last quarter agrees", pass: null, text: "No report to compare with for this year yet." });
     const sumV = (codes: string[]): number | null => { const xs = codes.map(v); return xs.some((x) => x === null) ? null : xs.reduce<number>((t, x) => t + x!, 0); };
-    const lns = v("025B"), alw = v("719"), rest = sumV(["730A","730B","AS0013","798A","007","009A","009B","009C"]);
+    const lns = v("025B"), old = v("719"), cecl = v("AS0048"), alw = old === null || cecl === null ? null : old + cecl, rest = sumV(["730A","730B","AS0013","798A","007","009A","009B","009C"]);
     same("assets", "Page 2 asset parts add to total assets", rest !== null && lns !== null && alw !== null ? rest + lns - alw : null, v("010"), "the asset parts and total assets");
     same("equity-parts", "Equity parts add to total liabilities and equity", sumV(["LI0069","940","658","668","996","945A","945C","EQ0009","945B","602"]), v("014"), "the page 3 parts and total liabilities and equity");
     const nw = v("997"), avgA = v("010A"), nwr = v("998");
@@ -709,7 +728,7 @@ export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, peri
   for (const s of def.schedules) for (const l of s.lines) {
     const unit = l.unit ?? "cents", base = { code: l.code, schedule: s.id, line: l.line, name: l.name, how: l.how, unit, ...(l.note ? { note: l.note } : {}), ...(l.zeroRule ? { zeroRule: l.zeroRule } : {}) };
     if (l.how === "typed") {
-      if (l.zeroIf && !typed.get(l.code) && (await F[l.zeroIf]!(c)) === 0) lines.push({ ...base, why: "the books have no government deposits", state: "filled", value: 0 });
+      if (l.zeroIf && !typed.get(l.code) && (await F[l.zeroIf]!(c)) === 0) lines.push({ ...base, why: "the books have none of this today", state: "filled", value: 0 });
       else lines.push(typedLine(base, typed.get(l.code)));
       continue;
     }

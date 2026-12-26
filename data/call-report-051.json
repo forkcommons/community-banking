@@ -2400,7 +2400,7 @@
      "code": "RCON 1797",
      "line": "RC-7 1.c.(1)",
      "name": "REVOLVING; OPEN-END LOANS SECURED BY 1-4 FAMILY RESIDENTIAL PROPERTIES AND EXTENDED UNDER LINES OF CREDIT",
-     "how": "typed",
+     "how": "fn:homeLinesDrawn",
      "unit": "cents"
     },
     {

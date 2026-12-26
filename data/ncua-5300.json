@@ -933,9 +933,10 @@
      "code": "385",
      "line": "A-1 5",
      "name": "Amount of New Vehicle Loans",
-     "how": "fn:cuLoansNewVehicle",
+     "how": "typed",
      "why": "the split is not known",
-     "unit": "cents"
+     "unit": "cents",
+     "zeroIf": "noVehicleLoans"
     },
     {
      "code": "524",
@@ -955,9 +956,10 @@
      "code": "370",
      "line": "A-1 6",
      "name": "Amount of Used Vehicle Loans",
-     "how": "fn:cuLoansUsedVehicle",
+     "how": "typed",
      "unit": "cents",
-     "why": "the split is not known"
+     "why": "the split is not known",
+     "zeroIf": "noVehicleLoans"
     },
     {
      "code": "565",
@@ -977,9 +979,11 @@
      "code": "002",
      "line": "A-1 8",
      "name": "Amount of Leases Receivable",
-     "how": "fn:cuLoansOtherSecured",
-     "why": "the split is not known",
-     "unit": "cents"
+     "how": null,
+     "why": "we do not do this",
+     "unit": "cents",
+     "report": "zero",
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the loan area makes no leases."
     },
     {
      "code": "595B",
@@ -1000,7 +1004,8 @@
      "line": "A-1 26",
      "name": "Amount of All Other Secured Non-Real Estate Loans/Lines of Credit",
      "how": "typed",
-     "unit": "cents"
+     "unit": "cents",
+     "zeroIf": "noOtherLoans"
     },
     {
      "code": "563A",
@@ -3342,7 +3347,7 @@
      "code": "RL0016",
      "line": "A-7 16",
      "name": "1- to 4-Family Residential Property Loans/lines of Credit Secured by 1st Lien - Amount of Loans Outstanding - Total",
-     "how": "typed",
+     "how": "fn:cuLoansHomeFirst",
      "unit": "cents"
     },
     {
@@ -3440,7 +3445,7 @@
      "code": "RL0030",
      "line": "A-7 30",
      "name": "1- to 4-Family Residential Property Loans/lines of Credit Secured by Junior Lien - Amount of Loans Outstanding - Total",
-     "how": "typed",
+     "how": "fn:cuLoansHomeJunior",
      "unit": "cents"
     },
     {
@@ -3538,7 +3543,7 @@
      "code": "RL0044",
      "line": "A-7 44",
      "name": "All Other (Non-commercial) Real Estate - Amount of Loans Outstanding - Total",
-     "how": "typed",
+     "how": "fn:cuLoansOtherRealEstate",
      "unit": "cents"
     },
     {
@@ -8302,6 +8307,7 @@
     "385",
     "370",
     "002",
+    "698C",
     "703A",
     "386A",
     "386B",

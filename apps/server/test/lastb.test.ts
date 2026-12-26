@@ -12,7 +12,7 @@ import { buildReport, loadDefs, formFor } from "../src/areas/returns/form.ts";
 import * as form from "../src/areas/returns/form.ts";
 import { draftOf, quarterRead } from "../src/areas/returns/quarter.ts";
 import { parentRead, PARENT_FIELDS } from "../src/areas/returns/parent.ts";
-import { act, answer, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
+import { act, answer, bank, clean, customer, dayOf, deliver, loan, ok, open, refused, until } from "./helpers.ts";
 
 let b: Bank, cu: Bank, npo: Bank, city: Bank, app: FastifyInstance;
 const flowResult = async (x: Bank, from: string, to: string): Promise<number> => {
@@ -427,4 +427,77 @@ test("15: every check that is data passes on right data and fails on wrong data"
     set(target, map[target]!.value + 1);
     assert.equal(pass(), false, `${c.id} wrong data`);
   }
+});
+
+/** The lines of RC-C that add up to its total, item 12. 2123 (unearned income) is taken off. */
+const RC_C = ["RCON F158", "RCON F159", "RCON 1420", "RCON 1797", "RCON 5367", "RCON 5368", "RCON 1460", "RCON F160", "RCON F161", "RCON 1288", "RCON 1590", "RCON 1766", "RCON B538", "RCON B539", "RCON K137", "RCON K207", "RCON 2107", "RCON J454", "RCON J464", "RCON 2165"];
+
+test("credit lines in use land on their loan line, and every data check passes", async () => {
+  const names = [{ id: "rcl", name: "Lead" }, { id: "rcu", name: "Union" }];
+  const [lead, union] = await Promise.all([bank("rcl", "bank", "2026-12-28", [names[1]!]), bank("rcu", "cu", "2026-12-28", [names[0]!])]);
+  lead.id = "rcl"; union.id = "rcu";
+  const banks = new Map([["rcl", lead], ["rcu", union]]);
+  const made = async (x: Bank, f: "051" | "5300") => buildReport(x.pool, x, await dayOf(x), f, "2027-03-31");
+  try {
+    const idx = new Map<Bank, string>();
+    for (const x of [lead, union]) {
+      const who = await customer(x, "Line Person", "person"), shop = await customer(x, "Line Shop", "business");
+      if (x.cfg.kind === "cu") for (const c of [who, shop]) await open(x, c, "share", 500);
+      const chk = await open(x, who, "checking", 100_000), to = await open(x, shop, "checking", 100_000);
+      idx.set(x, (await ok<{ index: string }>(x, "lender", "index.add", { name: "Home rate", source: "Made up" })).index);
+      await ok(x, "office", "index.value", { index: idx.get(x)!, day: "2026-12-28", value: "6" });
+      const use = async (ask: object, amount: number, into: string): Promise<void> => {
+        const line = (await ok<{ line: string }>(x, "lender", "line.ask", ask)).line;
+        await ok(x, "boss", "line.decide", { line, yes: true });
+        await ok(x, "teller", "line.draw", { line, amount, to: into });
+      };
+      await use({ customer: who, kind: "home", purpose: "Repairs", limit: 1_000_000, index: idx.get(x)!, margin: "0.5", maxRate: "12", months: 120, drawMonths: 60 }, 300_000, chk);
+      await use({ customer: shop, kind: "business", purpose: "Stock", limit: 1_000_000, rate: "7.3", months: 12 }, 200_000, to);
+      await use({ customer: who, kind: "overdraft", purpose: "Cover", limit: 500_000, rate: "14", months: 24, deposit: chk }, 40_000, chk);
+    }
+    const c = await customer(lead, "Shared Shop", "business"), acct = await open(lead, c, "checking", 100_000);
+    const shared = await loan(lead, c, { purpose: "Business", amount: 3_000_000, parts: [{ lender: "rcu", amount: 1_000_000 }] });
+    await deliver(banks);
+    await ok(union, "boss", "part.answer", { part: (await one<{ id: string }>(union.pool, "select id from bought"))!.id, yes: true });
+    await deliver(banks);
+    await ok(lead, "lender", "loan.fund", { loan: shared, to: acct });
+    await deliver(banks);
+    // The credit union works out money for bad loans the CECL way, as the practice one does.
+    await ok(union, "boss", "cecl.method", { method: "cecl" });
+    // The second quarter end of these books, so that the end of last year is known.
+    for (const x of [lead, union]) await until(x, "2027-04-01");
+    await deliver(banks);
+    for (const [x, f] of [[lead, "051"], [union, "5300"]] as const) {
+      // What the books cannot say, a person types. Here there is none of it.
+      for (const def of loadDefs(f).validityChecks!) {
+        const rep = await made(x, f);
+        for (const code of [def.total, def.left, def.right, ...(def.parts ?? []), ...(def.expression?.split(/\s+[+-]\s+/) ?? [])]) {
+          const l = code ? rep.lines.find((r) => r.code === code.trim()) : undefined;
+          if (l && l.how === "typed" && l.state === "unknown") await ok(x, "office", "quarter.typed", { period: "2027-03-31", code: l.code, value: "0" });
+        }
+      }
+      const rep = await made(x, f), map = Object.fromEntries(rep.lines.map((l) => [l.code, l]));
+      const failed = form.dataChecks(f, map).filter((r) => r.pass !== true).map((r) => `${r.id} ${r.pass} ${r.text}`);
+      assert.deepEqual(failed, [], `${f} data checks`);
+      assert.deepEqual(rep.checks.filter((k) => k.pass === false).map((k) => `${k.id}: ${k.text}`), [], `${f} checks`);
+      const v = (code: string): number => lineOf(rep, code).value ?? 0;
+      const inUse = async (kind: string): Promise<number> => (await one<{ n: number }>(x.pool, "select coalesce(sum((state->>'principal')::bigint), 0)::bigint n from credit_line where kind = $1", [kind]))!.n;
+      const [home, business, cover] = [await inUse("home"), await inUse("business"), await inUse("overdraft")];
+      const owed = async (sql: string): Promise<number> => (await one<{ n: number }>(x.pool, sql))!.n;
+      assert.ok(home > 0 && business > 0 && cover > 0, "all three lines are in use");
+      if (f === "051") {
+        assert.equal(RC_C.reduce((n, code) => n + v(code), 0) - v("RCON 2123"), v("RCON 2122"), "the loans in RC-C add up to its total");
+        assert.equal(v("RCON 2122"), v("RCON B528"), "RC-C agrees with the balance sheet");
+        const commercial = await owed("select coalesce(sum(balance), 0)::bigint n from acct where gl in ('1200', '1205')");
+        assert.deepEqual([v("RCON 1797"), v("RCON 1766"), v("RCON B539")], [home, business + commercial, cover]);
+      } else {
+        // A home equity line stands behind a first mortgage; the business line and the part we bought are commercial.
+        const part = await owed("select coalesce(sum(balance), 0)::bigint n from acct where gl = '1210'");
+        assert.deepEqual([v("703A"), v("386A"), v("400P"), v("397")], [0, home, business + part, cover]);
+        assert.equal(v("025B1"), home + business + cover + part);
+        assert.ok(v("AS0048") > 0, "there is money set aside, which the assets check must take off");
+      }
+    }
+    for (const x of [lead, union]) await clean(x);
+  } finally { for (const x of [lead, union]) await x.pool.end(); }
 });
