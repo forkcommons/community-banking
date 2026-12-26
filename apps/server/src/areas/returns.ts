@@ -10,7 +10,7 @@ import type { Tools } from "../registry.ts";
 import { draftCsv, formFor } from "./returns/form.ts";
 import { draftOf, makeDraft, quarterRead, setTyped, signReport } from "./returns/quarter.ts";
 import { communityRead, INCOME_OPTIONS, isPlace, REVENUE_OPTIONS } from "./returns/community.ts";
-import { EVENT_KINDS, eventLabel, parentFill, parentRead, PARENT_FIELDS } from "./returns/parent.ts";
+import { EVENT_KINDS, eventLabel, ownerCompanyOnly, parentFill, parentRead, parentSend } from "./returns/parent.ts";
 import { columnsOf, movingRead, parseCsv } from "./returns/moving.ts";
 
 const incomeValues = INCOME_OPTIONS.map(([k]) => k) as [string, ...string[]], revenueValues = REVENUE_OPTIONS.map(([k]) => k) as [string, ...string[]];
@@ -22,10 +22,10 @@ const BOARD = ["manager", "operations", "compliance", "auditor", "board"] as con
 export default area({
   id: "returns",
   tables: [
-    ["quarter_report", "id"], ["quarter_typed", "form, period, code"], ["community_service", "id"], ["community_comment", "id"], ["community_income", "customer"],
-    ["parent_event", "id"], ["parent_form", "form, period"], ["moving_map", "file, theirs"], ["moving_run", "id"], ["moving_history", "run, account, day, memo"], ["moving_id", "kind, old"]
+    ["quarter_report", "id"], ["quarter_typed", "id"], ["community_service", "id"], ["community_comment", "id"], ["community_income", "customer"],
+    ["parent_event", "id"], ["parent_typed", "id"], ["parent_filed", "form, period"], ["moving_map", "file, theirs"], ["moving_run", "id"], ["moving_history", "run, account, day, memo"], ["moving_id", "kind, old"]
   ],
-  sequences: ["quarter_report_id_seq", "community_service_id_seq", "community_comment_id_seq", "parent_event_id_seq", "moving_run_id_seq"],
+  sequences: ["quarter_report_id_seq", "quarter_typed_id_seq", "parent_typed_id_seq", "community_service_id_seq", "community_comment_id_seq", "parent_event_id_seq", "moving_run_id_seq"],
   commands: {
     "quarter.make": def({
       title: "Make the quarterly report draft", who: ["operations", "manager", "compliance"],
@@ -39,7 +39,7 @@ export default area({
     }),
     "quarter.typed": def({
       title: "Type a line of the quarterly report", who: ["operations", "manager", "compliance"],
-      input: z.strictObject({ period: date, code: text, value: z.union([z.number(), z.string().max(40)]) }),
+      input: z.strictObject({ period: date, code: text, value: z.union([z.number(), z.string().max(500)]) }),
       run: async (c, x) => setTyped(c, x.period, x.code.trim(), x.value),
     }),
     "community.income": def({
@@ -81,6 +81,7 @@ export default area({
       title: "Record a change in the owner company", who: ["operations", "manager", "compliance"],
       input: z.strictObject({ kind: z.enum(eventValues), name: text, day: date, note: text.optional() }),
       run: async (c, x) => {
+        ownerCompanyOnly(c.bank);
         if (x.day > c.day) throw new RuleError("An event can only be recorded on or before the bank day.");
         const rule = ruleOn(await loadRules(c.q, c.bank.cfg.kind), "y10-days", c.bank.cfg.kind, c.day);
         if (!rule) throw new RuleError("This institution has no FR Y-10 clock.");
@@ -94,6 +95,7 @@ export default area({
       title: "Mark the FR Y-10 as sent", who: ["operations", "manager", "compliance"],
       input: z.strictObject({ event: z.number().int().positive() }),
       run: async (c, x) => {
+        ownerCompanyOnly(c.bank);
         const r = await c.q.query("update parent_event set filed = $2, filed_by = $3 where id = $1 and filed is null", [x.event, c.day, c.staff]);
         if (!r.rowCount) throw new RuleError("There is no such event, or it was marked as sent already.");
         await finishTask(c, "returns", `parent-event-${x.event}`);
@@ -103,11 +105,12 @@ export default area({
     "parent.fill": def({
       title: "Fill the owner company form", who: ["operations", "manager", "compliance"],
       input: z.strictObject({ form: z.enum(["Y-6", "Y-9SP", "Y-10"]), period: text, values: z.record(z.string(), z.string().trim().max(5000)) }),
-      run: async (c, x) => {
-        const known = PARENT_FIELDS[x.form].map((f) => f.name), bad = Object.keys(x.values).find((k) => !known.includes(k));
-        if (bad) throw new RuleError(`${bad} is not a field of form ${x.form}.`);
-        return parentFill(c, x.form, x.period, x.values);
-      },
+      run: async (c, x) => parentFill(c, x.form, x.period, x.values),
+    }),
+    "parent.send": def({
+      title: "Mark an owner company paper as filed", who: ["operations", "manager", "compliance"],
+      input: z.strictObject({ form: z.enum(["Y-6", "Y-9SP"]), period: date }),
+      run: async (c, x) => parentSend(c, x.form, x.period),
     }),
     "moving.map": def({
       title: "Set a column name from the old system", who: ["operations", "manager", "admin"],
@@ -136,7 +139,7 @@ export default area({
       return reply.type("text/csv").header("content-disposition", `attachment; filename="quarterly-draft-${t.skip(r.params["id"])}.csv"`).send(csv);
     });
     t.read("returns/community", [...SEE], async (b) => communityRead(b.pool, b, await t.today(b)));
-    t.read("returns/parent", [...BOARD], async (b) => parentRead(b.pool, b, await t.today(b)));
+    t.read("returns/parent", [...BOARD], async (b, _w, r) => parentRead(b.pool, b, await t.today(b), r.query["period"]));
     t.read("returns/moving", ["operations", "manager", "admin", "auditor", "compliance"], async (b, w) => movingRead(b.pool, b.id, await t.today(b), w.role === "admin"));
   },
   practice: {

@@ -12,8 +12,8 @@
      "code": "AS0010",
      "line": "Assets 1",
      "name": "(CECL) Indicator for adoption of CECL",
-     "how": "typed",
-     "unit": "count"
+     "how": "fn:ceclFlag",
+     "unit": "yesno"
     },
     {
      "code": "AS0007",
@@ -25,21 +25,21 @@
     {
      "code": "AS0004",
      "line": "page 1 1.a",
-     "name": "Coin and currency on hand",
+     "name": "Coin and Currency",
      "how": "gl:1000",
      "unit": "cents"
     },
     {
      "code": "AS0005",
      "line": "page 1 1.b",
-     "name": "Checks on the way to other banks",
+     "name": "Cash Items in Process of Collection",
      "how": "gl:1006",
      "unit": "cents"
     },
     {
      "code": "730A",
      "line": "page 1 1.c",
-     "name": "Total cash on hand",
+     "name": "Total Cash on Hand",
      "how": "fn:cuCashOnHand",
      "unit": "cents"
     },
@@ -53,23 +53,27 @@
     {
      "code": "AS0003",
      "line": "page 1 2.b",
-     "name": "Money at the Federal Reserve Bank",
+     "name": "Cash on Deposit in a Federal Reserve Bank",
      "how": "gl:1005",
      "unit": "cents"
     },
     {
      "code": "730B2",
      "line": "page 1 2.c",
-     "name": "Money at other financial institutions",
+     "name": "Cash on deposit in Other Financial Institutions",
      "how": "gl:1008",
      "unit": "cents"
     },
     {
      "code": "730B",
      "line": "page 1 2.d",
-     "name": "Total cash on deposit",
+     "name": "Total Cash on Deposit (Amounts Deposited in Financial Institutions)",
      "how": "fn:cuCashOnDeposit",
-     "unit": "cents"
+     "unit": "cents",
+     "less": [
+      "AS0007",
+      "AS0008"
+     ]
     },
     {
      "code": "AS0008",
@@ -81,44 +85,41 @@
     {
      "code": "AS0009",
      "line": "page 1 5",
-     "name": "Total cash and other deposits",
+     "name": "TOTAL CASH AND OTHER DEPOSITS",
      "how": "fn:cuCashAndDeposits",
      "unit": "cents"
     },
     {
      "code": "AS0055",
      "line": "page 1 6",
-     "name": "Equity securities",
+     "name": "Equity Securities",
      "how": null,
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program buys bonds only to keep or to sell, never shares or trading bonds, and holds no loan for sale."
     },
     {
      "code": "AS0061",
      "line": "page 1 7",
-     "name": "Trading debt securities",
+     "name": "Trading Debt Securities",
      "how": null,
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program buys bonds only to keep or to sell, never shares or trading bonds, and holds no loan for sale."
     },
     {
      "code": "AS0067",
      "line": "page 1 8",
-     "name": "Debt securities available to sell",
-     "how": null,
-     "report": "zero",
-     "why": "we do not do this",
-     "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "name": "Available-for-sale Debt Securities",
+     "how": "fn:afsFair",
+     "unit": "cents"
     },
     {
      "code": "AS0073",
      "line": "page 1 10",
-     "name": "Debt securities held to maturity",
+     "name": "Held-to-Maturity Debt Securities",
      "how": "fn:heldToMaturity",
      "unit": "cents"
     },
@@ -139,8 +140,8 @@
     {
      "code": "AS0013",
      "line": "page 1 12",
-     "name": "Total investment securities",
-     "how": "fn:heldToMaturity",
+     "name": "Total Investment Securities",
+     "how": "fn:investmentsTotal",
      "unit": "cents"
     },
     {
@@ -167,53 +168,47 @@
     {
      "code": "AS0017",
      "line": "page 1 14",
-     "name": "Total other investments",
-     "how": null,
-     "report": "zero",
-     "why": "we do not do this",
-     "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "name": "Total Other Investments",
+     "how": "typed",
+     "unit": "cents"
     },
     {
      "code": "003",
      "line": "page 2 15",
-     "name": "Loans held for sale",
+     "name": "Loans Held for Sale",
      "how": null,
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program buys bonds only to keep or to sell, never shares or trading bonds, and holds no loan for sale."
     },
     {
      "code": "025B",
      "line": "page 2 16",
-     "name": "Total loans and leases",
+     "name": "Total Amount of Loans and Leases",
      "how": "fn:loansHeldForInvestment",
      "unit": "cents"
     },
     {
      "code": "025A",
      "line": "page 2 16",
-     "name": "Number of loans and leases",
+     "name": "Total number of Loans and Leases",
      "how": "fn:loanCount",
      "unit": "count"
     },
     {
      "code": "719",
      "line": "page 2 17",
-     "name": "Allowance for loan and lease losses",
-     "how": "fn:allowance",
+     "name": "Allowance for Loan & Lease Losses",
+     "how": "fn:allowanceOld",
      "unit": "cents"
     },
     {
      "code": "AS0048",
      "line": "page 2 18",
-     "name": "Allowance for credit losses (CECL)",
-     "how": null,
-     "report": "zero",
-     "why": "we do not do this",
-     "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "name": "(CECL) Allowance for Credit Losses on Loans and Leases",
+     "how": "fn:allowanceCecl",
+     "unit": "cents"
     },
     {
      "code": "AS0022",
@@ -246,36 +241,33 @@
     {
      "code": "798A",
      "line": "page 2 19.e",
-     "name": "Total foreclosed and repossessed assets",
+     "name": "Total Foreclosed and Repossessed Assets",
      "how": "fn:oreo",
      "unit": "cents"
     },
     {
      "code": "007",
      "line": "page 2 20",
-     "name": "Land and building",
+     "name": "Land and Building",
      "how": "fn:premises",
-     "unit": "cents"
+     "unit": "cents",
+     "less": [
+      "008"
+     ]
     },
     {
      "code": "008",
      "line": "page 2 21",
-     "name": "Other fixed assets",
-     "how": null,
-     "report": "zero",
-     "why": "we do not do this",
-     "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "name": "Other Fixed Assets",
+     "how": "typed",
+     "unit": "cents"
     },
     {
      "code": "794",
      "line": "page 2 22",
-     "name": "NCUA share insurance capitalization deposit",
-     "how": null,
-     "report": "zero",
-     "why": "we do not do this",
-     "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "name": "NCUA Share Insurance Capitalization Deposit",
+     "how": "typed",
+     "unit": "cents"
     },
     {
      "code": "009D2",
@@ -285,7 +277,7 @@
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program never buys another business or owns part of one."
     },
     {
      "code": "779",
@@ -304,35 +296,43 @@
     {
      "code": "009A",
      "line": "page 2 23.d",
-     "name": "Accrued interest on loans and leases",
+     "name": "Accrued Interest on Loans & Leases",
      "how": "fn:accruedLoanInterest",
      "unit": "cents"
     },
     {
      "code": "009B",
      "line": "page 2 23.e",
-     "name": "Accrued interest on investments",
+     "name": "Accrued Interest on Investments",
      "how": "gl:1120",
      "unit": "cents"
     },
     {
      "code": "009C",
      "line": "page 2 23.f",
-     "name": "All other assets",
+     "name": "All Other Assets",
      "how": "fn:cuOtherAssets",
-     "unit": "cents"
+     "unit": "cents",
+     "less": [
+      "779",
+      "AS0032",
+      "794"
+     ]
     },
     {
      "code": "AS0036",
      "line": "page 2 23.g",
-     "name": "Total other assets",
+     "name": "Total Other Assets",
      "how": "fn:otherAssets",
-     "unit": "cents"
+     "unit": "cents",
+     "less": [
+      "794"
+     ]
     },
     {
      "code": "010",
      "line": "page 2 24",
-     "name": "Total assets",
+     "name": "TOTAL ASSETS",
      "how": "fn:totalAssets",
      "unit": "cents"
     }
@@ -345,26 +345,26 @@
     {
      "code": "825",
      "line": "page 3 1",
-     "name": "Accounts payable and other liabilities",
+     "name": "Accounts Payable, Accrued Interest on Borrowings, and Other Liabilities",
      "how": "fn:otherLiabilities",
      "unit": "cents"
     },
     {
      "code": "820A",
      "line": "page 3 2",
-     "name": "Accrued dividends and interest payable",
+     "name": "Accrued Dividends & Interest Payable on Shares & Deposits",
      "how": "fn:accruedDepositInterest",
      "unit": "cents"
     },
     {
      "code": "LI0003",
      "line": "page 3 3",
-     "name": "Allowance for credit losses on off-balance sheet exposures",
+     "name": "(CECL) Allowance for Credit Losses on Off-Balance Sheet Credit Exposures",
      "how": null,
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program sets nothing aside for promises off the books."
     },
     {
      "code": "860C",
@@ -376,119 +376,116 @@
     {
      "code": "013",
      "line": "page 3 5",
-     "name": "Member shares of all types",
+     "name": "Member Shares of All Types",
      "how": "fn:cuMemberShares",
      "unit": "cents"
     },
     {
      "code": "880",
      "line": "page 3 6",
-     "name": "Nonmember deposits",
+     "name": "Non-Member Deposits",
      "how": null,
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program opens accounts for members only and records no nonmember deposit."
     },
     {
      "code": "018",
      "line": "page 3 7",
-     "name": "Total shares and deposits",
+     "name": "Total Shares and Deposits",
      "how": "fn:cuTotalSharesDeposits",
      "unit": "cents"
     },
     {
      "code": "LI0069",
      "line": "page 3 8",
-     "name": "Total liabilities",
+     "name": "Total Liabilities",
      "how": "fn:totalLiabilities",
      "unit": "cents"
     },
     {
      "code": "996",
      "line": "page 3 13",
-     "name": "Noncontrolling interest in subsidiaries",
+     "name": "Noncontrolling Interest in Consolidated Subsidiaries",
      "how": null,
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program never buys another business or owns part of one."
     },
     {
      "code": "945A",
      "line": "page 3 14",
-     "name": "Unrealized gains and losses on cash flow hedges",
+     "name": "Accumulated Unrealized Net Gains (Losses) on Cash Flow Hedges",
      "how": null,
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no hedges and no other income kept outside the result."
     },
     {
      "code": "945C",
      "line": "page 3 15",
-     "name": "Unrealized losses on held-to-maturity securities",
+     "name": "Accumulated Unrealized Losses for OTTI (Due to Other Factors) on HTM Debt Securities",
      "how": null,
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no hedges and no other income kept outside the result."
     },
     {
      "code": "EQ0009",
      "line": "page 3 16",
-     "name": "Unrealized gains and losses on available-for-sale securities",
-     "how": null,
-     "report": "zero",
-     "why": "we do not do this",
-     "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "name": "Accumulated Unrealized Gains (Losses) on Available for Sale Debt Securities",
+     "how": "fn:afsGain",
+     "unit": "cents"
     },
     {
      "code": "945B",
      "line": "page 3 17",
-     "name": "Other comprehensive income",
+     "name": "Other Comprehensive Income",
      "how": null,
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no hedges and no other income kept outside the result."
     },
     {
      "code": "014",
      "line": "page 3 19",
-     "name": "Total liabilities, shares and equity",
+     "name": "TOTAL LIABILITIES, SHARES, AND EQUITY",
      "how": "fn:totalLiabilitiesAndEquity",
      "unit": "cents"
     },
     {
      "code": "940",
      "line": "page 3 9",
-     "name": "Undivided earnings",
+     "name": "Undivided Earnings",
      "how": "fn:cuUndivided",
      "unit": "cents"
     },
     {
      "code": "668",
      "line": "page 3 11",
-     "name": "Appropriation for non-conforming investments",
+     "name": "Appropriation for Non-Conforming Investments (SCU Only)",
      "how": null,
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program buys no investment that the rules do not allow."
     },
     {
      "code": "658",
      "line": "page 3 10",
-     "name": "Other reserves",
+     "name": "Other Reserves (Appropriations of Undivided Earnings)",
      "how": "fn:cuOtherReserves",
      "unit": "cents"
     },
     {
      "code": "602",
      "line": "page 3 18",
-     "name": "Net income",
+     "name": "Net Income (unless this amount is already included in Undivided Earnings)",
      "how": "fn:netIncome",
      "unit": "cents"
     },
@@ -508,72 +505,72 @@
     {
      "code": "110",
      "line": "page 4 1",
-     "name": "Interest on loans and leases",
+     "name": "Interest on Loans",
      "how": "fn:loanInterestIncome",
      "unit": "cents"
     },
     {
      "code": "119",
      "line": "page 4 2",
-     "name": "Interest refunded",
+     "name": "(Less) Interest Refunded",
      "how": null,
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no command pays loan interest back to members."
     },
     {
      "code": "120",
      "line": "page 4 3",
-     "name": "Income from investments",
+     "name": "Income from Investments (Including Interest and Dividends)",
      "how": "fn:investmentIncome",
      "unit": "cents"
     },
     {
      "code": "IS0005",
      "line": "page 4 4",
-     "name": "Other interest income",
+     "name": "Other Interest Income",
      "how": null,
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no night work or command books this kind of income."
     },
     {
      "code": "115",
      "line": "page 4 5",
-     "name": "Total interest income",
+     "name": "Total Interest Income",
      "how": "fn:totalInterestIncome",
      "unit": "cents"
     },
     {
      "code": "380",
      "line": "page 4 6",
-     "name": "Dividends on shares",
+     "name": "Dividends on Shares",
      "how": "fn:interestOnDeposits",
      "unit": "cents"
     },
     {
      "code": "381",
      "line": "page 4 7",
-     "name": "Interest on deposits (state credit unions only)",
+     "name": "Interest on Deposits (State Credit Union Only)",
      "how": null,
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program pays dividends on shares, not interest on deposits."
     },
     {
      "code": "340",
      "line": "page 4 8",
-     "name": "Interest on borrowed money",
+     "name": "Interest on Borrowed Money",
      "how": "fn:otherInterestExpense",
      "unit": "cents"
     },
     {
      "code": "350",
      "line": "page 4 9",
-     "name": "Total interest expense",
+     "name": "Total Interest Expense",
      "how": "fn:totalInterestExpense",
      "unit": "cents"
     },
@@ -587,7 +584,7 @@
     {
      "code": "300",
      "line": "page 4 11",
-     "name": "Provision for loan and lease losses",
+     "name": "Provision for Loan & Lease Losses",
      "how": "fn:provisions",
      "unit": "cents"
     },
@@ -629,19 +626,19 @@
     {
      "code": "131",
      "line": "page 5 13",
-     "name": "Fee income",
+     "name": "Fee Income",
      "how": "fn:cuFeeIncome",
      "unit": "cents"
     },
     {
      "code": "IS0020",
      "line": "page 5 14",
-     "name": "Other income",
+     "name": "Other Operating Income (Includes unconsolidated CUSO Income )",
      "how": null,
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program has no line of business or chart-of-accounts entry for this item (packages/engine/src/books.ts), so it does nothing here."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no night work or command books this kind of income."
     },
     {
      "code": "IS0046",
@@ -653,7 +650,7 @@
     {
      "code": "IS0047",
      "line": "page 5 16",
-     "name": "Gain or loss on other investments",
+     "name": "Gain (Loss) on all other Investments or change in fair value of hedged items",
      "how": "fn:realizedGains",
      "unit": "cents"
     },
@@ -695,21 +692,21 @@
     {
      "code": "440",
      "line": "page 5 22",
-     "name": "Other non-interest income",
+     "name": "Other Non-operating Income (Expense)",
      "how": "fn:cuOtherIncome",
      "unit": "cents"
     },
     {
      "code": "117",
      "line": "page 5 23",
-     "name": "Total non-interest income",
+     "name": "Total Non-Interest Income",
      "how": "fn:cuTotalNoninterestIncome",
      "unit": "cents"
     },
     {
      "code": "210",
      "line": "page 5 24",
-     "name": "Employee compensation and benefits",
+     "name": "Employee Compensation and Benefits",
      "how": "fn:salaries",
      "unit": "cents"
     },
@@ -723,14 +720,14 @@
     {
      "code": "250",
      "line": "page 5 26",
-     "name": "Office occupancy expense",
+     "name": "Office Occupancy Expense",
      "how": "fn:premisesExpense",
      "unit": "cents"
     },
     {
      "code": "260",
      "line": "page 5 27",
-     "name": "Office operations expense",
+     "name": "Office Operations Expense",
      "how": "fn:cuOperations",
      "unit": "cents"
     },
@@ -772,21 +769,29 @@
     {
      "code": "360",
      "line": "page 5 33",
-     "name": "Miscellaneous non-interest expense",
+     "name": "Miscellaneous Operating Expenses",
      "how": "fn:cuMiscExpense",
-     "unit": "cents"
+     "unit": "cents",
+     "less": [
+      "230",
+      "270",
+      "280",
+      "290",
+      "310",
+      "320"
+     ]
     },
     {
      "code": "671",
      "line": "page 5 34",
-     "name": "Total non-interest expense",
+     "name": "Total Non-Interest Expense",
      "how": "fn:cuTotalNoninterestExpense",
      "unit": "cents"
     },
     {
      "code": "661A",
      "line": "page 5 35",
-     "name": "Net income (loss)",
+     "name": "Net Income (Loss)",
      "how": "fn:cuNetIncome",
      "unit": "cents"
     },
@@ -806,14 +811,14 @@
     {
      "code": "025A1",
      "line": "A-1 14",
-     "name": "Number of loans and leases",
+     "name": "Total Number of Loans & Leases on Loan Schedule",
      "how": "fn:loanCount",
      "unit": "count"
     },
     {
      "code": "025B1",
      "line": "A-1 14",
-     "name": "Total loans and leases",
+     "name": "Total Amount of Loans & Leases on Loan Schedule",
      "how": "fn:loansListTotal",
      "unit": "cents"
     },
@@ -834,12 +839,12 @@
     {
      "code": "396",
      "line": "A-1 1",
-     "name": "Unsecured credit card loans",
+     "name": "Amount of Unsecured Credit Card Loans",
      "how": null,
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program does not make this kind of loan; the loans area has no such product."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program issues debit cards only, no credit cards."
     },
     {
      "code": "522A",
@@ -858,12 +863,12 @@
     {
      "code": "397A",
      "line": "A-1 2",
-     "name": "Payday alternative loans",
+     "name": "Amount of Payday Alternative Loans (PALs I and PALs II) (FCU Only)",
      "how": null,
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program does not make this kind of loan; the loans area has no such product."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the loan area has no payday alternative or student loan product."
     },
     {
      "code": "595A",
@@ -882,12 +887,12 @@
     {
      "code": "698A",
      "line": "A-1 3",
-     "name": "Student loans not guaranteed by the government",
+     "name": "Amount of Non-Federally Guaranteed Student Loans",
      "how": null,
      "report": "zero",
      "why": "we do not do this",
      "unit": "cents",
-     "zeroRule": "The program does not make this kind of loan; the loans area has no such product."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the loan area has no payday alternative or student loan product."
     },
     {
      "code": "522",
@@ -906,7 +911,7 @@
     {
      "code": "397",
      "line": "A-1 4",
-     "name": "All other unsecured loans and lines",
+     "name": "Amount of All Other Unsecured Loans/Lines of Credit",
      "how": "fn:cuLoansPersonal",
      "unit": "cents"
     },
@@ -927,7 +932,7 @@
     {
      "code": "385",
      "line": "A-1 5",
-     "name": "New vehicle loans",
+     "name": "Amount of New Vehicle Loans",
      "how": "fn:cuLoansNewVehicle",
      "why": "the split is not known",
      "unit": "cents"
@@ -949,7 +954,7 @@
     {
      "code": "370",
      "line": "A-1 6",
-     "name": "Used vehicle loans",
+     "name": "Amount of Used Vehicle Loans",
      "how": "fn:cuLoansUsedVehicle",
      "unit": "cents",
      "why": "the split is not known"
@@ -971,7 +976,7 @@
     {
      "code": "002",
      "line": "A-1 8",
-     "name": "All other secured non-real-estate loans",
+     "name": "Amount of Leases Receivable",
      "how": "fn:cuLoansOtherSecured",
      "why": "the split is not known",
      "unit": "cents"
@@ -1042,7 +1047,7 @@
     {
      "code": "386B",
      "line": "A-1 11",
-     "name": "All other non-commercial real estate loans",
+     "name": "Amount of All Other Real Estate Loans/Lines of Credit",
      "how": "fn:cuLoansOtherRealEstate",
      "unit": "cents"
     },
@@ -1063,7 +1068,7 @@
     {
      "code": "718A5",
      "line": "A-1 12",
-     "name": "Commercial loans secured by real estate",
+     "name": "Amount of Commercial Loans/Lines of Credit Real Estate Secured",
      "how": "fn:cuLoansCommercialRealEstate",
      "unit": "cents",
      "why": "the split is not known"
@@ -1071,7 +1076,7 @@
     {
      "code": "400P",
      "line": "A-1 13",
-     "name": "Commercial loans not secured by real estate",
+     "name": "Amount of Commercial Loans/Lines of Credit Not Real Estate Secured",
      "how": "fn:cuLoansCommercial",
      "unit": "cents"
     },
@@ -1218,7 +1223,7 @@
     {
      "code": "703A",
      "line": "A-1 9",
-     "name": "First lien loans on 1-4 family homes",
+     "name": "Amount of Total Loans/Lines of Credit Secured by 1st Lien 1-4 Family Residential Properties",
      "how": "fn:cuLoansHomeFirst",
      "unit": "cents",
      "note": "Our loan record keeps the purpose only, not what secures the loan.",
@@ -1227,7 +1232,7 @@
     {
      "code": "386A",
      "line": "A-1 10",
-     "name": "Junior lien loans on 1-4 family homes",
+     "name": "Amount of Total Loans/Lines of Credit Secured by Junior Lien 1-4 Family Residential Properties",
      "how": "fn:cuLoansHomeJunior",
      "why": "the split is not known",
      "unit": "cents"
@@ -1381,7 +1386,7 @@
     {
      "code": "053E",
      "line": "A-2 21",
-     "name": "Total number of  reportable Non-Federally Guaranteed Student Loans delinquent",
+     "name": "Total number of reportable Non-Federally Guaranteed Student Loans delinquent",
      "how": "typed",
      "unit": "count"
     },
@@ -2228,7 +2233,7 @@
     {
      "code": "DL0141",
      "line": "A-2 142",
-     "name": "Delinquent Loans by Collateral Type - 60-89 days -  Total Delinquent Loans and Leases",
+     "name": "Delinquent Loans by Collateral Type - 60-89 days - Total Delinquent Loans and Leases",
      "how": "typed",
      "unit": "cents"
     },
@@ -2256,14 +2261,14 @@
     {
      "code": "041B",
      "line": "A-2 21",
-     "name": "Total delinquent loans and leases, 30 days or more, amount",
+     "name": "Total Reportable Delinquent Loans",
      "how": "fn:lateTotalAmount",
      "unit": "cents"
     },
     {
      "code": "041A",
      "line": "A-2 21",
-     "name": "Total delinquent loans and leases, 30 days or more, number",
+     "name": "Total number of Delinquent Loans",
      "how": "fn:lateTotalCount",
      "unit": "count"
     },
@@ -2356,7 +2361,7 @@
      "line": "A-2 148",
      "name": "Net Worth Classification if credit union is a new credit union. New means credit union is less than $10 million in assets and was chartered in the last 10 years (Based upon Call Report data only. See instructions)",
      "how": "typed",
-     "unit": "count"
+     "unit": "text"
     }
    ]
   },
@@ -3413,35 +3418,35 @@
     {
      "code": "RL0027",
      "line": "A-7 27",
-     "name": "1- to 4-Family Residential Property Loans/lines of Credit Secured by Junior Lien - Number of Loans Outstanding -  Open-end - Adjustable Rate",
+     "name": "1- to 4-Family Residential Property Loans/lines of Credit Secured by Junior Lien - Number of Loans Outstanding - Open-end - Adjustable Rate",
      "how": "typed",
      "unit": "count"
     },
     {
      "code": "RL0028",
      "line": "A-7 28",
-     "name": "1- to 4-Family Residential Property Loans/lines of Credit Secured by Junior Lien - Amount of Loans Outstanding -  Open-end - Adjustable Rate",
+     "name": "1- to 4-Family Residential Property Loans/lines of Credit Secured by Junior Lien - Amount of Loans Outstanding - Open-end - Adjustable Rate",
      "how": "typed",
      "unit": "cents"
     },
     {
      "code": "RL0029",
      "line": "A-7 29",
-     "name": "1- to 4-Family Residential Property Loans/lines of Credit Secured by Junior Lien - Amount Granted YTD -  Open-end - Adjustable Rate",
+     "name": "1- to 4-Family Residential Property Loans/lines of Credit Secured by Junior Lien - Amount Granted YTD - Open-end - Adjustable Rate",
      "how": "typed",
      "unit": "cents"
     },
     {
      "code": "RL0030",
      "line": "A-7 30",
-     "name": "1- to 4-Family Residential Property Loans/lines of Credit Secured by Junior Lien - Amount of Loans Outstanding -  Total",
+     "name": "1- to 4-Family Residential Property Loans/lines of Credit Secured by Junior Lien - Amount of Loans Outstanding - Total",
      "how": "typed",
      "unit": "cents"
     },
     {
      "code": "RL0031",
      "line": "A-7 31",
-     "name": "1- to 4-Family Residential Property Loans/lines of Credit Secured by Junior Lien - Amount Granted YTD -  Total",
+     "name": "1- to 4-Family Residential Property Loans/lines of Credit Secured by Junior Lien - Amount Granted YTD - Total",
      "how": "typed",
      "unit": "cents"
     },
@@ -3532,14 +3537,14 @@
     {
      "code": "RL0044",
      "line": "A-7 44",
-     "name": "All Other (Non-commercial) Real Estate -  Amount of Loans Outstanding - Total",
+     "name": "All Other (Non-commercial) Real Estate - Amount of Loans Outstanding - Total",
      "how": "typed",
      "unit": "cents"
     },
     {
      "code": "RL0045",
      "line": "A-7 45",
-     "name": "All Other (Non-commercial) Real Estate -  Amount of Loans Granted YTD - Total",
+     "name": "All Other (Non-commercial) Real Estate - Amount of Loans Granted YTD - Total",
      "how": "typed",
      "unit": "cents"
     },
@@ -3713,7 +3718,7 @@
     {
      "code": "090H2",
      "line": "A-8 16",
-     "name": "Number of member commercial loans Secured by Owner Occupied Non-farm, Non-Residential Property  granted or purchased YTD",
+     "name": "Number of member commercial loans Secured by Owner Occupied Non-farm, Non-Residential Property granted or purchased YTD",
      "how": "typed",
      "unit": "count"
     },
@@ -3916,7 +3921,7 @@
     {
      "code": "143A4",
      "line": "A-8 45",
-     "name": "Number of purchased or participation interests in  commercial loans secured by construction and development property to nonmembers",
+     "name": "Number of purchased or participation interests in commercial loans secured by construction and development property to nonmembers",
      "how": "typed",
      "unit": "count"
     },
@@ -4175,7 +4180,7 @@
     {
      "code": "900L3",
      "line": "A-8 82",
-     "name": "Number of purchased or Participation Interest in Commercial and Industrial  loans to nonmembers",
+     "name": "Number of purchased or Participation Interest in Commercial and Industrial loans to nonmembers",
      "how": "typed",
      "unit": "count"
     },
@@ -4210,7 +4215,7 @@
     {
      "code": "400C7",
      "line": "A-8 87",
-     "name": "Outstanding balance of purchased  or participation interests in Unsecured Commercial Loans to nonmembers",
+     "name": "Outstanding balance of purchased or participation interests in Unsecured Commercial Loans to nonmembers",
      "how": "typed",
      "unit": "cents"
     },
@@ -4857,7 +4862,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0088",
@@ -4867,7 +4872,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0089",
@@ -4877,7 +4882,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0090",
@@ -4887,7 +4892,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0091",
@@ -4897,7 +4902,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0092",
@@ -4907,7 +4912,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0093",
@@ -4917,7 +4922,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0094",
@@ -4927,7 +4932,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0095",
@@ -4937,7 +4942,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0096",
@@ -4947,7 +4952,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0097",
@@ -4957,7 +4962,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0098",
@@ -4967,7 +4972,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0099",
@@ -4977,7 +4982,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0100",
@@ -4987,7 +4992,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0101",
@@ -4997,7 +5002,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0102",
@@ -5007,7 +5012,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0103",
@@ -5017,7 +5022,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0104",
@@ -5027,7 +5032,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0105",
@@ -5037,7 +5042,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0106",
@@ -5047,7 +5052,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0107",
@@ -5057,7 +5062,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0108",
@@ -5067,7 +5072,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0109",
@@ -5077,7 +5082,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     },
     {
      "code": "NV0110",
@@ -5087,7 +5092,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program holds investments only as held-to-maturity; it has no trading securities business."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: the program has no trading bonds or shares (bond.buy keeps or sells only)."
     }
    ]
   },
@@ -5308,7 +5313,7 @@
     {
      "code": "NV0141",
      "line": "B-3 31",
-     "name": "Investment Maturity Distribution - All Other Investments  - <=1 Year",
+     "name": "Investment Maturity Distribution - All Other Investments - <=1 Year",
      "how": "typed",
      "unit": "cents"
     },
@@ -5398,7 +5403,7 @@
     {
      "code": "784A",
      "line": "B-4 1",
-     "name": "Investments Not Authorized by the FCU Act or NCUA Rules and Regulations (SCU ONLY).  Exclude investments listed in Line 20 a. or b. (below).",
+     "name": "Investments Not Authorized by the FCU Act or NCUA Rules and Regulations (SCU ONLY). Exclude investments listed in Line 20 a. or b. (below).",
      "how": "typed",
      "unit": "cents"
     },
@@ -5531,7 +5536,7 @@
     {
      "code": "789G",
      "line": "B-4 20",
-     "name": "Amounts reported in Asset section of SFC to fund employee benefit plans or deferred compensation plans under Section 701.19(c) of NCUA R&R (if FCU), or similar state provisions (if SCU), not authorized under Part 703 of NCUA R&R.  - Total",
+     "name": "Amounts reported in Asset section of SFC to fund employee benefit plans or deferred compensation plans under Section 701.19(c) of NCUA R&R (if FCU), or similar state provisions (if SCU), not authorized under Part 703 of NCUA R&R. - Total",
      "how": "typed",
      "unit": "cents"
     },
@@ -6071,7 +6076,7 @@
     {
      "code": "902",
      "line": "D-2 1",
-     "name": "Share drafts, total amount",
+     "name": "Total Amount of Share Drafts",
      "how": "fn:depositTypeChecking",
      "unit": "cents"
     },
@@ -6106,7 +6111,7 @@
     {
      "code": "657",
      "line": "D-2 2",
-     "name": "Regular shares, total amount",
+     "name": "Total Amount of Regular Share Accounts",
      "how": "fn:depositTypeSavings",
      "unit": "cents"
     },
@@ -6127,7 +6132,7 @@
     {
      "code": "911",
      "line": "D-2 3",
-     "name": "Money market shares, total amount",
+     "name": "Total Amount of Money Market Shares",
      "how": "fn:cuMoneyMarketShares",
      "unit": "cents"
     },
@@ -6162,7 +6167,7 @@
     {
      "code": "908C",
      "line": "D-2 4",
-     "name": "Share certificates, total amount",
+     "name": "Total Amount of Share Certificates",
      "how": "fn:depositTypeCertificate",
      "unit": "cents"
     },
@@ -6218,7 +6223,7 @@
     {
      "code": "630",
      "line": "D-2 6",
-     "name": "All other shares, total amount",
+     "name": "Total All Other Shares",
      "how": "fn:cuOtherShares",
      "unit": "cents"
     },
@@ -6246,7 +6251,7 @@
     {
      "code": "SH0013",
      "line": "D-2 7",
-     "name": "Total shares",
+     "name": "Total Shares",
      "how": "fn:deposits",
      "unit": "cents"
     },
@@ -6337,7 +6342,7 @@
     {
      "code": "SH0018",
      "line": "D-2 9",
-     "name": "Total shares and deposits",
+     "name": "Total Shares and Deposits",
      "how": "fn:deposits",
      "unit": "cents"
     },
@@ -6430,14 +6435,14 @@
      "line": "D 54",
      "name": "Does you credit union maintain share/deposit insurance coverage other than the NCUSIF?",
      "how": "typed",
-     "unit": "count"
+     "unit": "yesno"
     },
     {
      "code": "876",
      "line": "D 55",
      "name": "Company providing share/deposit insurance coverage other than the NCUSIF",
      "how": "typed",
-     "unit": "count"
+     "unit": "text"
     },
     {
      "code": "877",
@@ -6485,7 +6490,7 @@
      "line": "E 5",
      "name": "Does the credit union plan to add any new branches or expand existing facilities in the next 12 months?",
      "how": "typed",
-     "unit": "count"
+     "unit": "yesno"
     },
     {
      "code": "928",
@@ -6592,7 +6597,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     },
     {
      "code": "DT0002",
@@ -6602,7 +6607,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     },
     {
      "code": "DT0003",
@@ -6612,7 +6617,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     },
     {
      "code": "DT0004",
@@ -6622,7 +6627,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     },
     {
      "code": "DT0005",
@@ -6632,7 +6637,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     },
     {
      "code": "DT0006",
@@ -6642,7 +6647,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     },
     {
      "code": "DT0007",
@@ -6652,7 +6657,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     },
     {
      "code": "DT0008",
@@ -6662,7 +6667,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     },
     {
      "code": "DT0009",
@@ -6672,7 +6677,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     },
     {
      "code": "DT0010",
@@ -6682,7 +6687,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     },
     {
      "code": "DT0011",
@@ -6692,7 +6697,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     },
     {
      "code": "DT0012",
@@ -6702,7 +6707,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     },
     {
      "code": "DT0013",
@@ -6712,7 +6717,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     },
     {
      "code": "DT0014",
@@ -6722,7 +6727,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     },
     {
      "code": "DT0015",
@@ -6732,7 +6737,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     },
     {
      "code": "DT0016",
@@ -6742,7 +6747,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     },
     {
      "code": "1030C",
@@ -6752,7 +6757,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     },
     {
      "code": "1030",
@@ -6762,7 +6767,7 @@
      "unit": "cents",
      "report": "zero",
      "why": "we do not do this",
-     "zeroRule": "The program has no derivative contracts: no area posts derivatives, so this business is none."
+     "zeroRule": "The books (packages/engine/src/books.ts) have no line for this and no command makes one: no area makes a derivative contract."
     }
    ]
   },
@@ -6773,7 +6778,7 @@
     {
      "code": "010A",
      "line": "G-3 1",
-     "name": "Average of daily assets over the calendar quarter",
+     "name": "Average of Daily Assets over the calendar quarter",
      "how": "fn:avgTotalAssets",
      "unit": "cents"
     },
@@ -6831,7 +6836,7 @@
      "line": "G 9",
      "name": "Select the date of adoption of ASC Topic 326 - Financial Instruments - Credit Losses (CECL)",
      "how": "typed",
-     "unit": "count"
+     "unit": "date"
     },
     {
      "code": "NW0004",
@@ -6850,7 +6855,7 @@
     {
      "code": "997",
      "line": "G-2 8",
-     "name": "Total net worth",
+     "name": "Total Net Worth",
      "how": "fn:totalEquity",
      "unit": "cents"
     },
@@ -6864,7 +6869,7 @@
     {
      "code": "998",
      "line": "G-4 1",
-     "name": "Net worth ratio",
+     "name": "Net Worth Ratio",
      "how": "fn:netWorthRatio",
      "unit": "percent"
     },
@@ -6873,7 +6878,7 @@
      "line": "G 16",
      "name": "Net Worth Classification if credit union is not new (Based upon Call Report data only. See instructions)",
      "how": "typed",
-     "unit": "count"
+     "unit": "text"
     },
     {
      "code": "RB0172",
@@ -6893,14 +6898,14 @@
      "line": "H 1",
      "name": "CCULR Election to opt into the Complex Credit Union Leverage Ratio",
      "how": "typed",
-     "unit": "count"
+     "unit": "yesno"
     },
     {
      "code": "LR0008",
      "line": "H 2",
      "name": "Complex Credit Union Leverage Ratio Grace Period Indicator",
      "how": "typed",
-     "unit": "count"
+     "unit": "yesno"
     },
     {
      "code": "LR0002",
@@ -6967,14 +6972,14 @@
     {
      "code": "RB0003",
      "line": "I 3",
-     "name": "RBC Subordinated Debt in accordance with \u00c2\u00a7702.407",
+     "name": "RBC Subordinated Debt in accordance with §702.407",
      "how": "typed",
      "unit": "cents"
     },
     {
      "code": "RB0004",
      "line": "I 4",
-     "name": "RBC Section 208 Assistance included in net worth as defined in \u00c2\u00a7702.2",
+     "name": "RBC Section 208 Assistance included in net worth as defined in §702.2",
      "how": "typed",
      "unit": "cents"
     },
@@ -7779,7 +7784,7 @@
     {
      "code": "RB0122",
      "line": "I 92",
-     "name": "RBC  Total Risk Weighted Assets On-Balance Sheet Alternative Risk Asset Amount",
+     "name": "RBC Total Risk Weighted Assets On-Balance Sheet Alternative Risk Asset Amount",
      "how": "typed",
      "unit": "cents"
     },

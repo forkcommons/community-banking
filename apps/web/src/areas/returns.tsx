@@ -3,13 +3,36 @@ import type { ReactNode } from "react";
 import { date, full } from "../api.ts";
 import { Act, Link, Load, Table, Tile, useApp, useBank } from "../parts.tsx";
 import { webArea } from "../registry.ts";
+import "./returns.css";
 import type { AreaPage } from "../registry.ts";
 
-interface QLine { code: string; schedule: string; line: string; name: string; how: string | null; why: string | null; unit: "cents" | "percent" | "count"; state: "filled" | "zero" | "unknown"; value: number | null; note?: string; zeroRule?: string; typed_by?: string | null; typed_day?: string | null }
+type Unit = "cents" | "percent" | "count" | "yesno" | "text" | "date";
+interface QEarlier { value: number | null; text: string | null; day: string; made_by: string | null }
+interface QLine { code: string; schedule: string; line: string; name: string; how: string | null; why: string | null; unit: Unit; state: "filled" | "zero" | "unknown"; value: number | null; text?: string | null; history?: QEarlier[]; note?: string; zeroRule?: string; typed_by?: string | null; typed_day?: string | null }
 interface QCheck { id: string; name: string; pass: boolean | null; text: string }
 interface QReport { form: string; title: string; source: string; period: string; day: string; schedules: { id: string; name: string }[]; lines: QLine[]; checks: QCheck[]; unplaced?: { code: string; name: string; balance: number }[]; counts: { filled: number; zero: number; unknown: number } }
-interface QuarterData { period: string; form: string; title: string; formTitle: string; preview: boolean; lastEnded: string; due: string; unit: string; officialChecks?: number; sendFormat?: { accepted: string; public: string; missing: string } | null; periods: { period: string; ended: boolean; saved: boolean; signed: boolean; version: number | null }[]; versions: { id: number; version: number; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null }[]; report: QReport; saved: boolean; id: number | null; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null; fingerprint: string }
-const val = (l: QLine): string => (l.state === "zero" ? "0 (we do not do this)" : l.how === "typed" && l.value === null ? "still to type" : l.state === "unknown" || l.value === null ? "not known" : l.unit === "cents" ? full(l.value) : l.unit === "percent" ? `${l.value}%` : l.value.toLocaleString("en-US"));
+interface QuarterData { period: string; form: string; title: string; formTitle: string; preview: boolean; lastEnded: string; due: string; unit: string; officialChecks?: number; sendFormat?: { accepted: string; public: string; missing: string } | null; periods: { period: string; ended: boolean; saved: boolean; signed: boolean; version: number | null }[]; versions: { id: number; version: number; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null }[]; report: QReport; saved: boolean; id: number | null; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null; fingerprint: string; changed?: string[] }
+const show = (unit: Unit, value: number | null, text?: string | null): string => unit === "text" ? text ?? "" : unit === "date" ? date(text) : value === null ? "" : unit === "cents" ? full(value) : unit === "percent" ? `${value}%` : unit === "yesno" ? (value ? "Yes" : "No") : value.toLocaleString("en-US");
+const empty = (l: QLine): boolean => l.value === null && !l.text;
+const val = (l: QLine): string => (l.state === "zero" ? (l.unit === "yesno" ? "No (we do not do this)" : "0 (we do not do this)") : l.how === "typed" && empty(l) ? "still to type" : l.state === "unknown" || empty(l) ? "not known" : show(l.unit, l.value, l.text));
+/** The saved value as a person would type it. */
+const inputOf = (l: QLine): string => l.text ?? (l.value === null ? "" : l.unit === "cents" ? (l.value / 100).toFixed(2) : l.unit === "yesno" ? (l.value ? "yes" : "no") : String(l.value));
+const HOW_TO: Record<Unit, string> = { cents: "an amount in dollars, like 125.50", percent: "a percent, like 4.5", count: "a count, like 3", yesno: "yes or no", text: "words", date: "a date" };
+
+/** The form always belongs to the line that is shown: it is made again when the line or its value changes. */
+function TypeLine({ period, lines }: { period: string; lines: QLine[] }): ReactNode {
+  const [code, setCode] = useState("");
+  const line = lines.find((l) => l.code === code) ?? lines[0];
+  if (!line) return <p className="note">No line that a person types matches.</p>;
+  const key = `${period} ${line.code} ${inputOf(line)}`, label = `${line.code}: ${HOW_TO[line.unit]}`;
+  return <>
+    <p><label>Line that a person types <select value={line.code} onChange={(e) => setCode(e.target.value)}>{lines.map((l) => <option key={l.code} value={l.code}>{l.code}{empty(l) ? " (still to type)" : ""}: {l.name}</option>)}</select></label></p>
+    <p className="note">{line.name}. Saved now: {empty(line) ? "nothing" : `${show(line.unit, line.value, line.text)}, by ${line.typed_by} on ${date(line.typed_day)}`}.{line.history && line.history.length > 0 && ` Before: ${line.history.map((h) => `${h.value === null && h.text === null ? "cleared" : show(line.unit, h.value, h.text)} (${h.made_by}, ${date(h.day)})`).join("; ")}.`}</p>
+    <Act key={key} type="quarter.typed" title={`Type the value of ${line.code}`} button="Save the value" fixed={{ period, code: line.code }}
+      fields={[line.unit === "yesno" ? { name: "value", label, kind: "choice", options: [["", "Choose yes or no"], ["yes", "Yes"], ["no", "No"]], value: inputOf(line) } : { name: "value", label, kind: line.unit === "date" ? "date" : "text", value: inputOf(line) }]} />
+    {!empty(line) && <Act key={`clear ${key}`} type="quarter.typed" title={`Clear the value of ${line.code}`} button="Clear the value" fixed={{ period, code: line.code, value: "" }} fields={[]} />}
+  </>;
+}
 const sourceOf = (l: QLine): string => l.how === "typed" ? (l.typed_by ? `a person types it: ${l.typed_by} on ${date(l.typed_day)}` : "a person types it") : l.how && l.how !== "fn:" && !l.how.startsWith("fn:") && !l.how.startsWith("gl:") ? l.how : l.how?.startsWith("gl:") ? `books line ${l.how.slice(3)}` : l.how?.startsWith("fn:") ? "worked out from the books" : l.why ? `${l.why}${l.zeroRule ? `. ${l.zeroRule}` : ""}` : l.state === "zero" ? `we do not do this${l.zeroRule ? `. ${l.zeroRule}` : ""}` : "not known";
 
 function Quarter({ id }: { id: string }): ReactNode {
@@ -19,9 +42,10 @@ function Quarter({ id }: { id: string }): ReactNode {
   const r = d.report, signed = d.signed_by !== null;
   const shown = r.schedules.find((s) => s.id === pick) ?? r.schedules[0];
   const search = find.trim().toLowerCase();
-  const lines = r.lines.filter((l) => shown && l.schedule === shown.id).filter((l) => !search || l.code.toLowerCase().includes(search) || l.name.toLowerCase().includes(search)).filter((l) => !todo || (l.how === "typed" && l.value === null));
+  const lines = r.lines.filter((l) => shown && l.schedule === shown.id).filter((l) => !search || l.code.toLowerCase().includes(search) || l.name.toLowerCase().includes(search)).filter((l) => !todo || (l.how === "typed" && empty(l)));
   const typedHere = r.lines.filter((l) => shown && l.schedule === shown.id && l.how === "typed");
-  const toType = typedHere.filter((l) => l.value === null);
+  const toType = typedHere.filter(empty);
+  const choices = [...toType, ...typedHere.filter((l) => !empty(l))].filter((l) => !search || l.code.toLowerCase().includes(search) || l.name.toLowerCase().includes(search));
   return <>
     <h2>Quarters</h2>
     <p>{d.periods.map((p) => p.period === d.period ? <b key={p.period}>{date(p.period)}</b> : <span key={p.period}> <Link page="quarter" id={p.period}>{date(p.period)}{p.ended ? "" : " (preview)"}</Link> </span>)}</p>
@@ -31,6 +55,7 @@ function Quarter({ id }: { id: string }): ReactNode {
     {d.preview && <p className="say wait">This is a preview for the quarter that is still running. It uses today's books. Nobody can sign it.</p>}
     {!d.preview && !d.saved && <p className="say wait">This is a draft from the books at the end of {date(d.period)}. It is not saved yet. Make the draft to keep it and sign it.</p>}
     {d.saved && (signed ? <p className="say">Version {d.versions[0]?.version ?? 1} is signed by {d.signed_by} on {date(d.signed_day)}, with {d.second_by} as the second person. It cannot change. Make an amended report to change it.</p> : <p className="say wait">Version {d.versions[0]?.version ?? 1} is a saved draft. It can change until a manager signs it with a second person.</p>)}
+    {d.changed && d.changed.length > 0 && <p className="say wait">This draft changed since it was saved: {d.changed.slice(0, 12).join(", ")}{d.changed.length > 12 ? ` and ${d.changed.length - 12} more` : ""}. Refresh the draft before anyone signs it.</p>}
     {!d.preview && <Act type="quarter.make" title={signed ? "Make an amended draft" : d.saved ? "Refresh this draft from the quarter's books" : "Make the draft"} fields={[{ name: "period", label: "Report date (quarter end)", kind: "date", value: d.period }]} />}
     {!d.preview && d.saved && !signed && d.id !== null && <Act type="quarter.sign" title="Sign this report" button="Ask to sign" fixed={{ report: d.id, fingerprint: d.fingerprint }} fields={[]} />}
     {!d.preview && d.saved && d.id !== null && <p><a href={`/api/${me.bank.id}/returns/quarter/${d.id}/draft.csv`}>Save the draft file (CSV: code, value, unit; money in {d.unit})</a></p>}
@@ -43,8 +68,7 @@ function Quarter({ id }: { id: string }): ReactNode {
       <label className="check"><input type="checkbox" checked={todo} onChange={(e) => setTodo(e.target.checked)} />Still to type</label></p>
     <p className="note">Showing {lines.length} of {r.lines.filter((l) => shown && l.schedule === shown.id).length} lines in this schedule. {typedHere.length} lines are typed by a person; {toType.length} are still to type.</p>
     {shown && <Table heads={["Code", "Line", "Name", ">Value", "Where it comes from"]} rows={lines.map((l) => [l.code, l.line, <>{l.name}{l.note ? <><br /><small>{l.note}</small></> : null}</>, val(l), sourceOf(l)])} />}
-    {!d.preview && !signed && toType.length > 0 && <Act type="quarter.typed" title="Type a value for one line of this report" fixed={{ period: d.period }}
-      fields={[{ name: "code", label: "Line that a person types", kind: "choice", options: toType.map((l) => [l.code, `${l.code} — ${l.name}`]) }, { name: "value", label: "Value: dollars for an amount (like 125.50), a percent, or a count" }]} />}
+    {!d.preview && !signed && <TypeLine period={d.period} lines={choices} />}
     {d.versions.length > 0 && <><h2>Versions of this report</h2><Table heads={["Version", "Signed", "Second person", "Amends", "File"]} rows={d.versions.map((v) => [v.version, v.signed_by ? `${v.signed_by}, ${date(v.signed_day)}` : "draft", v.second_by ?? "", v.amends ?? "", <a key={v.id} href={`/api/${me.bank.id}/returns/quarter/${v.id}/draft.csv`}>Save the CSV file (money in {d.unit})</a>])} /></>}
     <p className="note">Where a code came from: {r.source}</p>
   </>;
@@ -102,20 +126,35 @@ function Community(): ReactNode {
   </>;
 }
 
+type OForm = "Y-6" | "Y-9SP" | "Y-10";
+/** One field at a time, so an old open page cannot write over the other fields. */
+function FillField({ form, period, fields, rows }: { form: OForm; period: string; fields: { name: string; label: string; worked: boolean }[]; rows: { name?: string; value: string; source: string }[] }): ReactNode {
+  const [name, setName] = useState("");
+  const open = fields.filter((f) => !f.worked), field = open.find((f) => f.name === name) ?? open[0];
+  if (!field) return null;
+  const row = rows.find((r) => r.name === field.name), now = row?.source === "typed by staff" ? row.value : "";
+  const shape = (x: Record<string, unknown>): object => ({ form, period, values: { [field.name]: String(x["value"] ?? "") } });
+  return <div className="noprint">
+    <p><label>Item of {form} to fill <select value={field.name} onChange={(e) => setName(e.target.value)}>{open.map((f) => <option key={f.name} value={f.name}>{f.label}</option>)}</select></label></p>
+    <Act key={`${form} ${period} ${field.name} ${now}`} type="parent.fill" title={`Fill or correct this item of ${form}`} button="Save the item" shape={shape} fields={[{ name: "value", label: form === "Y-9SP" ? `${field.label} (amounts in thousands of dollars)` : field.label, value: now }]} />
+    {now && <Act key={`clear ${form} ${period} ${field.name}`} type="parent.fill" title={`Clear this item of ${form}`} button="Clear the item" shape={shape} fields={[]} />}
+  </div>;
+}
 interface ParentData {
   day: string; owner: string; example: boolean; ownerKind: string; assets: number; equity: number; income: number; underLimit: boolean | null; limit: number | null; needsAudit: boolean | null; audit: number | null; overdue: number;
   forms: { id: string; name: string; who: string; frequency: string; clock: string; next: { asOf: string; due: string; daysLeft: number } | null; items: string[]; have: string[]; itemCount?: number }[];
   numbers: { form: string; item: string; value: number; cents: boolean; note: string }[];
   notHeld: string[];
   cityBank?: boolean;
-  papers: Record<"Y-6" | "Y-9SP" | "Y-10", { title: string; period: string; draft: string; rows: { label: string; value: string; source: string; by?: string | null; day?: string | null }[]; checks?: { id: string; text: string; pass: boolean | null; detail: string }[] }>;
-  parentFields: Record<"Y-6" | "Y-9SP" | "Y-10", { name: string; label: string }[]>;
+  periods: string[];
+  papers: Record<OForm, { title: string; period: string; draft: string; basis: string; filed?: { day: string; by: string | null }; rows: { name?: string; label: string; value: string; source: string; by?: string | null; day?: string | null }[]; checks?: { id: string; text: string; pass: boolean | null; detail: string }[] }>;
+  parentFields: Record<OForm, { name: string; label: string; worked: boolean }[]>;
   events: { id: number; kind: string; label: string; name: string; day: string; due: string; note: string | null; filed: string | null; filed_by: string | null; daysLeft: number; state: string }[];
   eventKinds: [string, string][];
 }
 const EV_STATE: Record<string, string> = { filed: "Sent", overdue: "Overdue", open: "Open" };
-function Parent(): ReactNode {
-  const { data: d, error } = useBank<ParentData>("returns/parent");
+function Parent({ id }: { id: string }): ReactNode {
+  const { data: d, error } = useBank<ParentData>(`returns/parent${id ? `?period=${encodeURIComponent(id)}` : ""}`);
   if (!d) return <Load error={error} />;
   const y9 = d.forms.find((f) => f.id === "Y-9SP"), y6 = d.forms.find((f) => f.id === "Y-6");
   return <>
@@ -130,20 +169,23 @@ function Parent(): ReactNode {
     <p className="note">A top-tier holding company files FR Y-10 within 30 calendar days after one of these events. The list is from the FR Y-10 instructions.</p>
     <Table heads={["Event", "What happened", "Day", "Due", "Days left", "State", ""]} rows={d.events.map((e) => [e.label, e.name + (e.note ? ` (${e.note})` : ""), date(e.day), date(e.due), e.filed ? "" : e.daysLeft, EV_STATE[e.state] ?? e.state, e.filed ? `${e.filed_by ?? "someone"} sent it ${date(e.filed)}` : <Act key={e.id} type="parent.filed" title={`Mark event ${e.id} as sent`} fixed={{ event: e.id }} fields={[]} button="Mark as sent" />])} />
     <Act type="parent.event" title="Record a change in the owner company" fields={[{ name: "kind", label: "Kind of change", kind: "choice", options: d.eventKinds }, { name: "name", label: "What happened" }, { name: "day", label: "Day", kind: "date", value: d.day }, { name: "note", label: "Note", optional: true }]} />
-    <h2>A paper of each form to print (draft)</h2>
-    <p className="note">Each paper is marked DRAFT and is not filed. It lists every item of the form in the order of the form. The program fills what it knows; staff type the rest.</p>
-    {(["Y-6", "Y-9SP", "Y-10"] as const).map((f) => { const p = d.papers[f]; return <details key={f} open={f === "Y-6"}>
-      <summary>{p.title} ({p.period})</summary>
-      <article className="paper">
-        <p className="say wait">{p.draft}</p>
-        <h2>{p.title}</h2><p>Period: {p.period}.</p>
-        <Table heads={["Item", "What it says", "Where it came from"]} rows={p.rows.map((r) => [r.label, r.value, r.by ? `${r.source}: ${r.by} on ${date(r.day)}` : r.source])} />
-        {p.checks && p.checks.length > 0 && <><h3>Checks named in the instructions ({p.checks.length})</h3><Table heads={["Check", "Result", "What it found"]} rows={p.checks.map((c) => [c.text, c.pass === true ? "OK" : c.pass === false ? "Not OK" : "Not checked", c.detail])} /></>}
-        <p className="noprint"><button className="go" onClick={() => window.print()}>Print this draft</button></p>
-      </article>
-      <Act type="parent.fill" title={`Fill what the program does not know (${f})`} fixed={{ form: f, period: p.period }} shape={({ form, period, ...values }) => ({ form, period, values: { ...Object.fromEntries(d.parentFields[f].map((x) => [x.name, ""])), ...values } })}
-        fields={d.parentFields[f].map((x) => ({ name: x.name, label: x.label, optional: true, value: (() => { const r = p.rows.find((y) => y.label === x.label); return r?.source === "typed by staff" ? r.value : ""; })() }))} />
-    </details>; })}
+    {d.cityBank || !d.papers ? null : <>
+      <h2>A paper of each form to print (draft)</h2>
+      <p className="note">Each paper lists every item of the form in the order of the form. The program fills what it knows; staff type the rest. A paper for a period that has ended uses the books of its last day.</p>
+      <p>Period: {d.periods.map((p) => <span key={p}>{" "}<Link page="parent" id={p}>{date(p)}</Link></span>)}</p>
+      {(["Y-6", "Y-9SP", "Y-10"] as const).map((f) => { const p = d.papers[f]; return <details key={f} open={f === "Y-6"}>
+        <summary>{p.title} ({p.period})</summary>
+        <article className="paper">
+          <p className="say wait">{p.draft}</p>
+          <h2>{p.title}</h2><p>Period: {p.period}. Numbers come from {p.basis}.{f === "Y-9SP" && " Dollar amounts are in thousands."}</p>
+          <Table heads={["Item", "What it says", "Where it came from"]} rows={p.rows.map((r) => [r.label, r.value, r.by ? `${r.source}: ${r.by} on ${date(r.day)}` : r.source])} />
+          {p.checks && p.checks.length > 0 && <><h3>Checks named in the instructions ({p.checks.length})</h3><Table heads={["Check", "Result", "What it found"]} rows={p.checks.map((c) => [c.text, c.pass === true ? "OK" : c.pass === false ? "Not OK" : "Not checked", c.detail])} /></>}
+          <p className="noprint"><button className="go" onClick={() => window.print()}>Print this draft</button></p>
+        </article>
+        {!p.filed && <FillField form={f} period={p.period} fields={d.parentFields[f]} rows={p.rows} />}
+        {!p.filed && f !== "Y-10" && p.period < d.day && <Act key={`send ${f} ${p.period}`} type="parent.send" title={`Mark ${f} of ${p.period} as filed`} button="Mark as filed" fixed={{ form: f, period: p.period }} fields={[]} />}
+      </details>; })}
+    </>}
   </>;
 }
 
@@ -168,7 +210,7 @@ function Moving(): ReactNode {
     <Table heads={["File", "Our name", "Name in the old system"]} rows={d.mapping.flatMap((f) => f.columns.map((c) => [`${f.file}.csv`, c.ours, c.theirs]))} />
     <Act type="moving.map" title="Change a column name" fields={[{ name: "file", label: "File", kind: "choice", options: d.files.map((f) => [f.file, `${f.file}.csv`]) }, { name: "theirs", label: "Name in the old system" }, { name: "ours", label: "Our name (one of the columns above for that file)" }]} />
     <h2>Run the load</h2><p>Run this in the server folder. It makes a new empty database and loads the files there. Add <code>--report-to {d.bankId}</code> to show the report on this page. Add <code>--map-from {d.bankId}</code> to use the column map above.</p>
-    <pre><code>{d.sample} --report-to {d.bankId}</code></pre>
+    <pre className="returns-cmd"><code>{d.sample} --report-to {d.bankId}</code></pre>
     <h2>Last load report</h2>
     {!l ? <p>No load report yet.</p> : <>
       <p>{l.ok ? "The load worked: no row failed, the totals match and the books match." : "The load did not work cleanly. See the rows that failed and the totals below."}</p>
@@ -206,6 +248,6 @@ export default webArea({
   actions: {
     "quarter.make": "Make the quarterly report draft", "quarter.sign": "Sign the quarterly report", "quarter.typed": "Type a line of the quarterly report", "community.income": "Set a borrower's income level",
     "community.service": "Add a community service", "community.comment": "Add a public comment", "community.answer": "Answer a public comment",
-    "parent.event": "Record a change in the owner company", "parent.filed": "Mark the FR Y-10 as sent", "parent.fill": "Fill the owner company form", "moving.map": "Set an old-system column name"
+    "parent.event": "Record a change in the owner company", "parent.filed": "Mark the FR Y-10 as sent", "parent.fill": "Fill the owner company form", "parent.send": "Mark an owner company paper as filed", "moving.map": "Set an old-system column name"
   }
 });

@@ -10,12 +10,14 @@ import { overdrawn, totals, trial } from "../../ledger.ts";
 import type { Totals } from "../../ledger.ts";
 
 export type FormId = "051" | "5300";
-export type Unit = "cents" | "percent" | "count";
-export interface LineDef { code: string; line: string; name: string; how: string | null; report?: "zero"; why?: string; zeroRule?: string; unit?: Unit; note?: string }
+export type Unit = "cents" | "percent" | "count" | "yesno" | "text" | "date";
+export interface LineDef { code: string; line: string; name: string; how: string | null; report?: "zero"; why?: string; zeroRule?: string; unit?: Unit; note?: string; /** Lines a person types that this worked line must not count again. */ less?: string[] }
 export interface ScheduleDef { id: string; name: string; lines: LineDef[] }
 export interface ValidityCheck { id: string; kind: "sum" | "formula" | "equal" | "lte"; schedule: string; total?: string; left?: string; right?: string; parts?: string[]; expression?: string; text: string; source: string }
 export interface FormDef { form: FormId; title: string; source: string; note: string; schedules: ScheduleDef[]; validityChecks?: ValidityCheck[]; sendFormat?: { accepted: string; public: string; missing: string } }
-export interface LineResult { code: string; schedule: string; line: string; name: string; how: string | null; why: string | null; unit: Unit; state: "filled" | "zero" | "unknown"; value: number | null; note?: string; zeroRule?: string; typed_by?: string | null; typed_day?: Day | null }
+export interface LineResult { code: string; schedule: string; line: string; name: string; how: string | null; why: string | null; unit: Unit; state: "filled" | "zero" | "unknown"; value: number | null; /** What a line of words or a date says. */ text?: string | null; note?: string; zeroRule?: string; typed_by?: string | null; typed_day?: Day | null; history?: Earlier[] }
+export interface Earlier { value: number | null; text: string | null; day: Day; made_by: string | null }
+const numberOf = (x: number | null | undefined): number | null => x ?? null;
 export interface CheckResult { id: string; name: string; pass: boolean | null; text: string }
 export interface Unplaced { code: string; name: string; balance: Cents }
 export interface ReportData { form: FormId; title: string; source: string; period: Day; day: Day; schedules: { id: string; name: string }[]; lines: LineResult[]; checks: CheckResult[]; unplaced: Unplaced[]; counts: { filled: number; zero: number; unknown: number } }
@@ -62,6 +64,8 @@ class Calc {
   readonly t: Map<string, Cents>; readonly fl: Map<string, Cents>; readonly tot: Totals; readonly loans: LoanRow[]; readonly bought: BoughtRow[]; readonly deposits: DepositRow[];
   readonly days: Map<Day, Map<string, Cents>>; readonly unplaced: Unplaced[]; readonly glNames: Map<string, string>;
   readonly over: Cents; readonly overGov: Cents; readonly overOther: Cents; readonly overdrawnCount: number;
+  afsFair: Cents | null = 0; afsCost: Cents = 0; afsUnamort: Cents = 0; cecl = false;
+  get afsGain(): Cents | null { return this.afsFair === null ? null : this.afsFair - this.afsCost - this.afsUnamort; }
   memberCount = 0; chargeOffs: Cents = 0; recoveries: Cents = 0; chargeOffsGroup = new Map<LoanGroup, Cents>();
 
   constructor(q: Q, bank: Bank, day: Day, period: Day, t: Map<string, Cents>, fl: Map<string, Cents>, loans: LoanRow[], bought: BoughtRow[], deposits: DepositRow[], days: Map<Day, Map<string, Cents>>, unplaced: Unplaced[], glNames: Map<string, string>, over: Cents, overGov: Cents, overdrawnCount: number) {
@@ -120,16 +124,29 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   // Balance sheet (the books at the end of the report day)
   cashAndCoin: (c) => c.sum(["1000", "1006"]),
   interestBearingAtBanks: (c) => c.sum(["1005", "1008"]),
-  heldToMaturity: (c) => c.sum(["1100", "1110"]),
-  bondsHeldTotal: async (c) => add((await bondsOn(c, ["1100", "1110"])).map((x) => x.face)),
+  heldToMaturity: async (c) => c.sum(["1100", "1110"]) - c.afsCost,
+  bondsHeldTotal: async (c) => add((await bondsOn(c, ["1100", "1110"], "hold")).map((x) => x.face)),
+  // Bonds to sell: cost is what the books carry, fair value is the price on the report day.
+  afsCost: (c) => c.afsCost + c.afsUnamort,
+  afsFair: (c) => c.afsFair,
+  afsGain: (c) => c.afsGain,
+  afsUsCost: async (c) => { let n = 0; for (const b of await bondsOn(c, ["1100"], "sale")) n += b.face + await unamortized(c, b.id); return n; },
+  afsUsFair: (c) => bondFair(c, ["1100"], "sale"),
+  afsGains: async (c) => (await one<{ n: Cents }>(c.q, "select coalesce(sum(gain), 0)::bigint n from bond_trade where side = 'sell' and book = 'sale' and day >= $1 and day <= $2", [`${c.period.slice(0, 4)}-01-01`, at(c)]))!.n,
+  investmentsTotal: (c) => (c.afsFair === null ? null : c.sum(["1100", "1110"]) - c.afsCost + c.afsFair),
+  pledged: (c) => pledgedOn(c),
+  overdraftDrawn: (c) => lineDrawn(c, "overdraft"),
+  ceclFlag: (c) => (c.cecl ? 1 : 0),
+  allowanceCecl: (c) => (c.cecl ? -c.sum(["1290"]) : 0),
+  allowanceOld: (c) => (c.cecl ? 0 : -c.sum(["1290"])),
   loansHeldForInvestment: (c) => c.tot.loans,
   loansListTotal: (c) => c.listTotal() + c.over,
   allowance: (c) => -c.sum(["1290"]),
   loansNet: (c) => c.tot.loans + c.sum(["1290"]),
   premises: (c) => c.sum(["1310", "1315"]),
   oreo: (c) => c.sum(["1300"]),
-  otherAssets: (c) => c.tot.assets - (c.sum(["1000", "1006"]) + c.sum(["1005", "1008"]) + c.sum(["1100", "1110"]) + (c.tot.loans + c.sum(["1290"])) + c.sum(["1310", "1315"]) + c.sum(["1300"])),
-  totalAssets: (c) => c.tot.assets,
+  otherAssets: (c) => c.tot.assets - (c.sum(["1000", "1006"]) + c.sum(["1005", "1008"]) + c.sum(["1100", "1110"]) + (c.tot.loans + c.sum(["1290"])) + c.sum(["1310", "1315"]) + c.sum(["1300"])) - c.afsUnamort,
+  totalAssets: (c) => (c.afsGain === null ? null : c.tot.assets + c.afsGain),
   deposits: (c) => c.tot.deposits,
   borrowed: (c) => -c.sum(["2400"]),
   // RC-2 Other liabilities is everything in the debt group except deposits, accrued deposit interest and borrowings.
@@ -139,8 +156,8 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   totalLiabilities: (c) => -c.gls("2") + c.over,
   commonStock: (c) => -c.sum(["3000"]),
   retainedEarnings: (c) => c.tot.ownersMoney - (-c.sum(["3000"])),
-  totalEquity: (c) => c.tot.ownersMoney,
-  totalLiabilitiesAndEquity: (c) => -c.gls("2") + c.over + c.tot.ownersMoney,
+  totalEquity: (c) => (c.afsGain === null ? null : c.tot.ownersMoney + c.afsGain),
+  totalLiabilitiesAndEquity: (c) => (c.afsGain === null ? null : -c.gls("2") + c.over + c.tot.ownersMoney + c.afsGain),
   // Income statement (year to date up to the report day)
   loanInterestIncome: (c) => -c.flow(["4000"]),
   usBondIncome: (c) => -c.flow(["4010"]),
@@ -151,7 +168,7 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   totalInterestExpense: (c) => c.flow(["5000", "5010"]),
   netInterestIncome: (c) => -c.flow(["4000", "4010", "4020"]) - c.flow(["5000", "5010"]),
   provisions: (c) => c.flow(["5200"]),
-  realizedGains: (c) => -c.flow(["4200"]),
+  realizedGains: async (c) => -c.flow(["4200"]) - (c.bank.cfg.kind === "cu" ? 0 : (await F["afsGains"]!(c)) as number),
   accountFees: (c) => -c.flow(["4110"]),
   totalNoninterestIncome: (c) => -add([...c.fl].filter(([k]) => /^4/.test(k) && !["4000", "4010", "4020", "4200"].includes(k)).map(([, v]) => v)),
   otherNoninterestIncome: (c) => -add([...c.fl].filter(([k]) => /^4/.test(k) && !["4000", "4010", "4020", "4200", "4110"].includes(k)).map(([, v]) => v)),
@@ -212,8 +229,8 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   cuCashAndDeposits: (c) => c.sum(["1000", "1006", "1005", "1008"]),
   accruedLoanInterest: (c) => c.sum(["1220", "1230", "1245"]),
   accruedInvestment: (c) => c.sum(["1120"]),
-  cuOtherAssets: (c) => c.tot.assets - (c.sum(["1000", "1006", "1005", "1008"]) + c.sum(["1100", "1110"]) + (c.tot.loans + c.sum(["1290"])) + c.sum(["1300"]) + c.sum(["1310", "1315"]) + c.sum(["1220", "1230", "1245"]) + c.sum(["1120"])),
-  cuTotalOtherAssets: (c) => c.tot.assets - (c.sum(["1000", "1006", "1005", "1008"]) + c.sum(["1100", "1110"]) + (c.tot.loans + c.sum(["1290"])) + c.sum(["1300"]) + c.sum(["1310", "1315"])),
+  cuOtherAssets: (c) => c.tot.assets - (c.sum(["1000", "1006", "1005", "1008"]) + c.sum(["1100", "1110"]) + (c.tot.loans + c.sum(["1290"])) + c.sum(["1300"]) + c.sum(["1310", "1315"]) + c.sum(["1220", "1230", "1245"]) + c.sum(["1120"])) - c.afsUnamort,
+  cuTotalOtherAssets: (c) => c.tot.assets - (c.sum(["1000", "1006", "1005", "1008"]) + c.sum(["1100", "1110"]) + (c.tot.loans + c.sum(["1290"])) + c.sum(["1300"]) + c.sum(["1310", "1315"])) - c.afsUnamort,
   accruedDepositInterest: (c) => -c.sum(["2100"]),
   cuUndivided: (c) => c.tot.ownersMoney - -c.sum(["3000"]) - c.resultFlow(),
   cuOtherReserves: (c) => -c.sum(["3000"]),
@@ -247,9 +264,9 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   memberCount: (c) => c.memberCount,
   netWorthRatio: (c) => c.tot.assets > 0 ? r4((c.tot.ownersMoney / c.tot.assets) * 100) : null,
   // FFIEC 051 lines that the books and the account lists can fill now.
-  usBondFair: (c) => bondFair(c, ["1100"]),
-  localBondFair: (c) => bondFair(c, ["1110"]),
-  bondsFairTotal: (c) => bondFair(c, ["1100", "1110"]),
+  usBondFair: (c) => bondFair(c, ["1100"], "hold"),
+  localBondFair: (c) => bondFair(c, ["1110"], "hold"),
+  bondsFairTotal: (c) => bondFair(c, ["1100", "1110"], "hold"),
   demandDeposits: (c) => c.depositWhere((d) => d.type === "checking" && Number(d.rate) === 0),
   depositMMDA: (c) => c.depositWhere((d) => d.type === "savings" && d.template === "money-market"),
   depositOtherSavings: (c) => c.depositWhere((d) => d.type === "savings" && d.template !== "money-market"),
@@ -295,15 +312,22 @@ async function curveOf(q: Q): Promise<CurvePoint[]> {
 /** A quarter that is over is worked out from what was kept up to its last day, never from today's balances. */
 const over = (c: Calc): boolean => c.period < c.day;
 interface Held { id: string; face: Cents; rate: string; matures: Day }
-/** The bonds held on the report day, at face. */
-async function bondsOn(c: Calc, gls: string[]): Promise<Held[]> {
-  if (!over(c)) return many<Held>(c.q, "select id, amount face, rate::text rate, matures from bond where amount > 0 and gl = any($1)", [gls]);
+/** The bonds held on the report day, at face. `book` is "hold" (kept to the end) or "sale" (may be sold). */
+async function bondsOn(c: Calc, gls: string[], book: "hold" | "sale"): Promise<Held[]> {
+  if (!over(c)) return many<Held>(c.q, "select id, amount face, rate::text rate, matures from bond where amount > 0 and gl = any($1) and book = $2", [gls, book]);
   return many<Held>(c.q, `select b.id, coalesce((select t.face from bond_trade t where t.bond = b.id and t.side = 'buy' order by t.id limit 1), nullif(b.amount, 0), b.cost)::bigint face, b.rate::text rate, b.matures
-    from bond b where b.gl = any($1) and coalesce(b.bought, $2) <= $2 and b.matures > $2 and (b.sold is null or b.sold > $2)`, [gls, c.period]);
+    from bond b where b.gl = any($1) and b.book = $3 and coalesce(b.bought, $2) <= $2 and b.matures > $2 and (b.sold is null or b.sold > $2)`, [gls, c.period, book]);
+}
+/** The premium or discount of one bond that is not counted yet on the report day. It is spread in equal parts by day. */
+async function unamortized(c: Calc, bond: string): Promise<Cents> {
+  const r = await one<{ premium: Cents; unamortized: Cents; bought: Day; matures: Day }>(c.q, "select premium, unamortized, bought, matures from bond_book where bond = $1", [bond]);
+  if (!r) return 0;
+  if (!over(c)) return r.unamortized;
+  return Math.round(r.premium * Math.max(0, daysBetween(c.period, r.matures)) / Math.max(1, daysBetween(r.bought, r.matures)));
 }
 /** Fair values: today's curve for today, and for an ended quarter the price that was kept on its last day. Null when none was kept. */
-async function bondFair(c: Calc, gls: string[]): Promise<Cents | null> {
-  const rows = await bondsOn(c, gls);
+async function bondFair(c: Calc, gls: string[], book: "hold" | "sale"): Promise<Cents | null> {
+  const rows = await bondsOn(c, gls, book);
   let total = 0;
   if (over(c)) {
     for (const b of rows) {
@@ -318,6 +342,36 @@ async function bondFair(c: Calc, gls: string[]): Promise<Cents | null> {
     if (b.matures <= c.day) continue;
     const years = Math.max(0, daysBetween(c.day, b.matures)) / 365, quote = bondQuote(b.rate, curveYield(curve, years), c.day, b.matures);
     total += bondValue(b.face, quote.clean);
+  }
+  return total;
+}
+/** Bonds that protect government money or a borrowing on the report day, worked out from what happened up to that day. */
+async function pledgedOn(c: Calc): Promise<Cents | null> {
+  const day = at(c);
+  const ids = new Set((await many<{ bond: string }>(c.q, "select jsonb_array_elements_text(collateral->'bonds') bond from borrow where opened <= $1 and (closed is null or closed > $1) and jsonb_typeof(collateral->'bonds') = 'array'", [day])).map((r) => r.bond));
+  const last = await many<{ bond: string; to: string }>(c.q, "select distinct on (input->>'bond') input->>'bond' bond, input->>'to' \"to\" from command where type = 'bond.pledge' and status = 'done' and day <= $1 order by input->>'bond', coalesce(decided_at, made_at) desc", [day]);
+  for (const r of last) if (r.to !== "none") ids.add(r.bond);
+  let total = 0;
+  for (const book of ["hold", "sale"] as const) for (const b of await bondsOn(c, ["1100", "1110"], book)) {
+    if (!ids.has(b.id)) continue;
+    if (book === "hold") total += b.face;
+    else {
+      const p = over(c) ? (await one<{ value: Cents }>(c.q, "select value from bond_price where bond = $1 and day = $2", [b.id, c.period]))?.value : bondValue(b.face, bondQuote(b.rate, curveYield(await curveOf(c.q), Math.max(0, daysBetween(c.day, b.matures)) / 365), c.day, b.matures).clean);
+      if (p === undefined) return null;
+      total += p;
+    }
+  }
+  return total;
+}
+/** The part of the credit lines of one kind that is in use on the report day. */
+async function lineDrawn(c: Calc, kind: string): Promise<Cents> {
+  if (!over(c)) return add((await many<{ state: { principal?: Cents } }>(c.q, "select state from credit_line where kind = $1 and status = 'open' and state is not null", [kind])).map((r) => r.state.principal ?? 0));
+  const lines = await many<{ id: string; terms: LineTerms }>(c.q, "select id, terms from credit_line where kind = $1 and status in ('open','closed','lost') and terms->>'start' <= $2 order by id", [kind, c.period]);
+  let total = 0;
+  for (const l of lines) {
+    const events = (await many<{ day: Day; type: string; data: object }>(c.q, "select day, type, data from line_event where line = $1 and day <= $2 order by n", [l.id, c.period])).map((e) => ({ type: e.type, day: e.day, ...e.data }) as LineEvent);
+    const s = replayLine(l.terms, events, c.period);
+    if (s.status === "open") total += s.principal;
   }
   return total;
 }
@@ -455,7 +509,19 @@ async function calc(q: Q, bank: Bank, day: Day, period: Day): Promise<Calc> {
   const partLines = await many<{ amount: Cents }>(q, "select l.amount from line l join entry e on e.id = l.entry join acct a on a.id = l.acct where a.gl = '1290' and e.kind = 'part' and e.day >= $1 and e.day <= $2 and not exists (select 1 from entry u where u.undoes = e.id)", [yearStart, asOf]);
   c.chargeOffs = ownOff + add(partLines.filter((x) => x.amount > 0).map((x) => x.amount));
   c.recoveries = ownRec + add(partLines.filter((x) => x.amount < 0).map((x) => -x.amount));
+  for (const b of await bondsOn(c, ["1100", "1110"], "sale")) { c.afsCost += b.face; c.afsUnamort += await unamortized(c, b.id); }
+  c.afsFair = await bondFair(c, ["1100", "1110"], "sale");
+  // The method as it was on the report day: the last choice made by then.
+  const method = (await one<{ m: string }>(q, "select input->>'method' m from command where type = 'cecl.method' and status = 'done' and day <= $1 order by coalesce(decided_at, made_at) desc limit 1", [asOf]))?.m
+    ?? ((await one(q, "select 1 from command where type = 'cecl.method' and status = 'done' and day > $1 limit 1", [asOf])) ? "simple" : (await one<{ value: string }>(q, "select value from setting where key = 'reserve.method'"))?.value);
+  c.cecl = method === "cecl";
   return c;
+}
+/** What the books said at the end of a day that has passed, for a paper of that period. Null when that day was not closed. */
+export async function booksOn(q: Q, bank: Bank, day: Day, period: Day): Promise<{ assets: Cents; equity: Cents; income: Cents } | null> {
+  if (period < day && !(await one(q, "select 1 from day_balance where day = $1 limit 1", [period]))) return null;
+  const c = await calc(q, bank, day, period < day ? period : day), gain = c.afsGain;
+  return gain === null ? null : { assets: c.tot.assets + gain, equity: c.tot.ownersMoney + gain, income: c.resultFlow() };
 }
 
 export async function signedPrior(q: Q, form: FormId, period: Day): Promise<{ period: Day; lines: Record<string, LineResult> } | null> {
@@ -466,7 +532,7 @@ export async function signedPrior(q: Q, form: FormId, period: Day): Promise<{ pe
 }
 
 export function checksFor(form: FormId, map: Record<string, LineResult>, c: Pick<Calc, "unplaced" | "t" | "period">, prior: { period: Day; lines: Record<string, LineResult> } | null): CheckResult[] {
-  const v = (code: string): number | null => map[code]?.value ?? null;
+  const v = (code: string): number | null => numberOf(map[code]?.value);
   const out: CheckResult[] = [];
   const money = (x: number | null): string => (x === null ? "not known" : usd(x));
   const same = (id: string, name: string, left: number | null, right: number | null, word: string): void => {
@@ -496,7 +562,7 @@ export function checksFor(form: FormId, map: Record<string, LineResult>, c: Pick
     const p = prior?.lines;
     if (!p) out.push({ id: "last-quarter", name: "Last quarter agrees", pass: null, text: "No report to compare with." });
     else {
-      const priorEq = p["RCON 3210"]?.value ?? null, curEq = rc("3210"), pNi = p["RIAD 4340"]?.value ?? null, cNi = ri("4340"), pDiv = p["RIAD 4460"]?.value ?? null, cDiv = ri("4460"), pOth = p["RIAD 4415"]?.value ?? null, cOth = ri("4415");
+      const priorEq = numberOf(p["RCON 3210"]?.value), curEq = rc("3210"), pNi = numberOf(p["RIAD 4340"]?.value), cNi = ri("4340"), pDiv = numberOf(p["RIAD 4460"]?.value), cDiv = ri("4460"), pOth = numberOf(p["RIAD 4415"]?.value), cOth = ri("4415");
       if (priorEq === null) out.push({ id: "last-quarter", name: "Last quarter agrees", pass: null, text: "The last signed report has no equity line." });
       else if (prior.period.slice(0, 4) < c.period.slice(0, 4)) {
         const curStart = ri("3217");
@@ -547,8 +613,8 @@ export function checksFor(form: FormId, map: Record<string, LineResult>, c: Pick
     const p = prior?.lines;
     if (!p) out.push({ id: "last-quarter", name: "Last quarter agrees", pass: null, text: "No report to compare with." });
     else if (prior.period.slice(0, 4) === c.period.slice(0, 4) && p["997"]?.value != null && p["661A"]?.value != null && v("997") !== null && v("661A") !== null) {
-      const exp = p["997"].value! + (v("661A")! - p["661A"].value!);
-      out.push({ id: "last-quarter", name: "Last quarter agrees", pass: v("997") === exp, text: `Last signed net worth ${money(p["997"].value)} plus change in net income = ${money(exp)}; this report ${money(v("997"))}.` });
+      const was = numberOf(p["997"].value)!, exp = was + (v("661A")! - numberOf(p["661A"].value)!);
+      out.push({ id: "last-quarter", name: "Last quarter agrees", pass: v("997") === exp, text: `Last signed net worth ${money(was)} plus change in net income = ${money(exp)}; this report ${money(v("997"))}.` });
     } else out.push({ id: "last-quarter", name: "Last quarter agrees", pass: null, text: "No report to compare with for this year yet." });
     const sumV = (codes: string[]): number | null => { const xs = codes.map(v); return xs.some((x) => x === null) ? null : xs.reduce<number>((t, x) => t + x!, 0); };
     const lns = v("025B"), alw = v("719"), rest = sumV(["730A","730B","AS0013","798A","007","009A","009B","009C"]);
@@ -568,12 +634,12 @@ export function checksFor(form: FormId, map: Record<string, LineResult>, c: Pick
 }
 
 /** The published checks are data in the form file. This one small runner reads all of them. */
-function dataChecks(form: FormId, map: Record<string, LineResult>): CheckResult[] {
+export function dataChecks(form: FormId, map: Record<string, Pick<LineResult, "value" | "state">>): CheckResult[] {
   const defs = loadDefs(form).validityChecks ?? [];
   const val = (code: string): number | null => {
     const l = map[code];
-    if (!l || l.value === null || l.state === "unknown") return null;
-    return l.value;
+    if (!l || l.state === "unknown") return null;
+    return numberOf(l.value);
   };
   const calcExpr = (expr: string): number | null => {
     const parts = expr.split(/\s+([+-])\s+/);
@@ -614,19 +680,26 @@ function dataChecks(form: FormId, map: Record<string, LineResult>): CheckResult[
   });
 }
 
-export interface TypedRow { value: number; day: Day; made_by: string | null }
+export interface TypedRow extends Earlier { history: Earlier[] }
+const stored = (unit: Unit, v: string): { value: number | null; text: string | null } => (v === "" ? { value: null, text: null } : unit === "text" || unit === "date" ? { value: null, text: v } : { value: Number(v), text: null });
+/** The newest value of each typed line, with the older ones. A cleared value is null. */
 export async function loadTyped(q: Q, form: FormId, period: Day): Promise<Map<string, TypedRow>> {
-  const rows = await many<{ code: string; value: string; day: Day; made_by: string | null }>(q, "select code, value::text value, day, made_by from quarter_typed where form = $1 and period = $2", [form, period]);
-  return new Map(rows.map((r) => [r.code, { value: Number(r.value), day: r.day, made_by: r.made_by }]));
+  const units = new Map(loadDefs(form).schedules.flatMap((s) => s.lines).map((l) => [l.code, l.unit ?? "cents"]));
+  const out = new Map<string, TypedRow>();
+  for (const r of await many<{ code: string; value: string; day: Day; made_by: string | null }>(q, "select code, value, day, made_by from quarter_typed where form = $1 and period = $2 order by id", [form, period])) {
+    const old = out.get(r.code);
+    out.set(r.code, { ...stored(units.get(r.code) ?? "cents", r.value), day: r.day, made_by: r.made_by, history: old ? [{ value: old.value, text: old.text, day: old.day, made_by: old.made_by }, ...old.history] : [] });
+  }
+  return out;
+}
+/** One line that a person types, as the newest value says. */
+function typedLine<T extends object>(base: T, t: TypedRow | undefined): T & Pick<LineResult, "state" | "value" | "text" | "why" | "typed_by" | "typed_day" | "history"> {
+  const who = t ? { typed_by: t.made_by, typed_day: t.day, history: t.history } : { typed_by: null, typed_day: null, history: [] };
+  return t && (t.value !== null || t.text !== null) ? { ...base, ...who, why: null, state: "filled", value: t.value, text: t.text } : { ...base, ...who, why: "a person types it", state: "unknown", value: null, text: null };
 }
 /** A saved draft shows the typed values that were saved after it was made. A signed report never changes. */
 export function applyTyped(lines: LineResult[], typed: Map<string, TypedRow>): LineResult[] {
-  return lines.map((l) => {
-    if (l.how !== "typed") return l;
-    const t = typed.get(l.code);
-    if (!t) return { ...l, state: "unknown", value: null, why: "a person types it", typed_by: null, typed_day: null };
-    return { ...l, state: "filled", value: t.value, why: null, typed_by: t.made_by, typed_day: t.day };
-  });
+  return lines.map((l) => (l.how === "typed" ? typedLine(l, typed.get(l.code)) : l));
 }
 
 export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, period: Day): Promise<ReportData> {
@@ -634,12 +707,7 @@ export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, peri
   const typed = await loadTyped(q, form, period);
   for (const s of def.schedules) for (const l of s.lines) {
     const unit = l.unit ?? "cents", base = { code: l.code, schedule: s.id, line: l.line, name: l.name, how: l.how, unit, ...(l.note ? { note: l.note } : {}), ...(l.zeroRule ? { zeroRule: l.zeroRule } : {}) };
-    if (l.how === "typed") {
-      const t = typed.get(l.code);
-      if (t) lines.push({ ...base, why: null, state: "filled", value: t.value, typed_by: t.made_by, typed_day: t.day });
-      else lines.push({ ...base, why: "a person types it", state: "unknown", value: null });
-      continue;
-    }
+    if (l.how === "typed") { lines.push(typedLine(base, typed.get(l.code))); continue; }
     if (l.how === null) {
       if (l.report === "zero") lines.push({ ...base, why: l.why ?? "we do not do this", state: "zero", value: 0 });
       else lines.push({ ...base, why: l.why ?? "we do not have this", state: "unknown", value: null });
@@ -651,7 +719,8 @@ export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, peri
     else throw new Error(`There is no way to work out ${l.code}: ${l.how}`);
     if (v === null) lines.push({ ...base, why: l.why ?? "we do not have this", state: "unknown", value: null });
     else {
-      const val = unit === "percent" ? r4(v) : Math.round(v);
+      // What a person typed on a line of its own is not counted a second time.
+      const val = unit === "percent" ? r4(v) : Math.round(v) - add((l.less ?? []).map((x) => numberOf(typed.get(x)?.value) ?? 0));
       const why = unit === "cents" && val === 0 ? "the answer is zero today" : null;
       lines.push({ ...base, why, state: "filled", value: val });
     }
@@ -666,8 +735,8 @@ export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, peri
 /** A plain CSV draft, with its unit written on every row. Money is in whole thousands for the 051 and whole dollars for the 5300. */
 export function draftCsv(r: Pick<ReportData, "lines" | "form">): string {
   const rows = [["code", "value", "unit"], ...r.lines.map((l) => {
-    const unit = l.unit === "cents" ? (r.form === "051" ? "thousands of dollars" : "whole dollars") : l.unit === "percent" ? "percent" : "count";
-    const value = l.value === null ? "" : l.unit === "cents" ? String(r.form === "051" ? Math.round(l.value / 100_000) : Math.round(l.value / 100)) : String(l.value);
+    const unit = l.unit === "cents" ? (r.form === "051" ? "thousands of dollars" : "whole dollars") : l.unit === "yesno" ? "yes/no (1 = yes, 0 = no)" : l.unit;
+    const value = l.text ?? (l.value === null ? "" : l.unit === "cents" ? String(Math.round(l.value / (r.form === "051" ? 100_000 : 100))) : String(l.value));
     return [l.code, value, unit];
   })];
   return rows.map(csvRow).join("\r\n") + "\r\n";

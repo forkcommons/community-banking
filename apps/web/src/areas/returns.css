@@ -1,0 +1,5 @@
+/* Long commands, web addresses and schedule names must not make the page wider than the window. */
+.returns-cmd { white-space: pre-wrap; overflow-wrap: anywhere; }
+main:has(.returns-cmd) { overflow-wrap: anywhere; }
+main select { max-width: 100%; }
+main .note, main .say { overflow-wrap: anywhere; }
