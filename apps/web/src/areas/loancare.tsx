@@ -37,18 +37,18 @@ function Collect(): ReactNode {
       [x.repoStep && `repo: ${x.repoStep}`, x.legalStage && `legal: ${x.legalStage}`, x.lawyer && `lawyer: ${x.lawyer}`].filter(Boolean).join(", ") || "none",
     ])} />
     <div className="cols"><section>
-      <Act type="collect.owner" title="Give a late loan to a collector" fields={[{ name: "loan", label: "Loan" }, { name: "owner", label: "Collector", kind: "choice", options: d.staff.map((s) => [s.id, s.name]) }]} />
-      <Act type="collect.note" title="Write a note about a contact" fields={[{ name: "loan", label: "Loan" }, { name: "kind", label: "Kind", kind: "choice", options: [["call", "Call"], ["visit", "Visit"], ["letter", "Letter"], ["email", "Email"], ["other", "Other"]] }, { name: "time", label: "Time, like 09:30", value: "10:00" }, { name: "note", label: "What happened" }]} />
-      <Act type="promise.add" title="Record a promise to pay" fields={[{ name: "loan", label: "Loan" }, { name: "due", label: "Day promised", kind: "date" }, { name: "amount", label: "Amount", kind: "money" }, { name: "note", label: "Note", optional: true }]} />
-      <Act type="collect.cure" title="Send a notice of right to cure" fields={[{ name: "loan", label: "Loan" }]} />
+      <Act type="collect.owner" title="Give a late loan to a collector" fields={[{ name: "loan", label: "Loan or line number" }, { name: "owner", label: "Collector", kind: "choice", options: d.staff.map((s) => [s.id, s.name]) }]} />
+      <Act type="collect.note" title="Write a note about a contact" fields={[{ name: "loan", label: "Loan or line number" }, { name: "kind", label: "Kind", kind: "choice", options: [["call", "Call"], ["visit", "Visit"], ["letter", "Letter"], ["email", "Email"], ["other", "Other"]] }, { name: "time", label: "Time, like 09:30", value: "10:00" }, { name: "note", label: "What happened" }]} />
+      <Act type="promise.add" title="Record a promise to pay" fields={[{ name: "loan", label: "Loan or line number" }, { name: "due", label: "Day promised", kind: "date" }, { name: "amount", label: "Amount", kind: "money" }, { name: "note", label: "Note", optional: true }]} />
+      <Act type="collect.cure" title="Send a notice of right to cure" fields={[{ name: "loan", label: "Loan or line number" }]} />
       <p className="note">Colorado C.R.S. 5-5-110: after {r.cureDefault} days late, a consumer loan may get a notice of right to cure. C.R.S. 5-5-111: wait {r.cureDays} days after the notice before taking collateral or filing a lawsuit. A home loan must be more than {r.forecloseWait} days late before a foreclosure filing (12 CFR 1024.41(f), (j); small servicers are not excused from this wait).</p>
     </section><section>
       <Act type="repo.step" title="Record a repossession step" fields={[{ name: "loan", label: "Loan" }, { name: "step", label: "Step", kind: "choice", options: [["order", "Order to repossess"], ["taken", "We took the collateral"], ["notice", "Send notice of sale"], ["sale", "Sale done"]] }, { name: "payee", label: "Buyer who paid the sale money (sale only)", optional: true }, { name: "note", label: "What it is or note", optional: true }, { name: "proceeds", label: "Sale money (sale only)", kind: "money", optional: true }]} />
       <Act type="repo.surplus" title="Pay the borrower extra money from a collateral sale" fields={[{ name: "loan", label: "Loan" }]} />
       <p className="note">A home loan must be more than {r.forecloseWait} days late before a foreclosure filing or taking real estate (12 CFR 1024.41(f), (j)).</p>
       <p className="note">UCC 4-9-610: sell in a commercially reasonable way. UCC 4-9-611: send written notice of the sale. Colorado UCC 4-9-612(b): {r.repoNotice} days is timely for a business loan; consumer goods need a reasonable time.</p>
-      <Act type="collect.legal" title="Record a legal step" fields={[{ name: "loan", label: "Loan" }, { name: "stage", label: "Stage", kind: "choice", options: [["demand", "Demand letter"], ["lawsuit", "Lawsuit"], ["judgment", "Judgment"], ["garnishment", "Garnishment"], ["closed", "Closed"]] }, { name: "note", label: "Note", optional: true }]} />
-      <Act type="collect.lawyer" title="Name the lawyer" fields={[{ name: "loan", label: "Loan" }, { name: "lawyer", label: "Lawyer or firm" }]} />
+      <Act type="collect.legal" title="Record a legal step" fields={[{ name: "loan", label: "Loan or line number" }, { name: "stage", label: "Stage", kind: "choice", options: [["demand", "Demand letter"], ["lawsuit", "Lawsuit"], ["judgment", "Judgment"], ["garnishment", "Garnishment"], ["closed", "Closed"]] }, { name: "note", label: "Note", optional: true }]} />
+      <Act type="collect.lawyer" title="Name the lawyer" fields={[{ name: "loan", label: "Loan or line number" }, { name: "lawyer", label: "Lawyer or firm" }]} />
     </section></div>
     <h2>Promises to pay</h2>
     <Table heads={["Loan", "Borrower", "Made", "Due", ">Amount", "State", "Checked", "Note"]} rows={d.promises.map((p) => [<Link page="loans" id={p.loan}>{p.loan}</Link>, p.borrower, date(p.made), date(p.due), full(p.amount), p.status, p.checked ? date(p.checked) : "", p.note ?? ""])} />
@@ -93,9 +93,9 @@ function Grades(): ReactNode {
     <Table heads={["Loan", "Borrower", "For", "Grade", "Days late", "Last review", "Missing papers", "Old financial statement"]} rows={d.rows.slice(0, 150).map((x) => [<Link page="loans" id={x.loan}>{x.loan}</Link>, x.borrower, x.purpose, gradeShow(x.grade, d.plain, d.names), x.daysLate, x.gradeDay ? date(x.gradeDay) : "", x.missing || "", x.oldFinancial ? `Dated ${date(x.oldFinancial)}` : ""])} />
     {d.rows.length > 150 && <p className="note">These are the first 150 of {d.rows.length}. Open a loan to see its grade.</p>}
     <div className="cols"><section>
-      <Act type="grade.set" title="Give a loan a risk grade" fields={[{ name: "loan", label: "Loan" }, { name: "grade", label: "Grade", kind: "choice", options: gradeChoices }, { name: "reason", label: "Why" }]} />
+      <Act type="grade.set" title="Give a loan a risk grade" fields={[{ name: "loan", label: "Loan or line number" }, { name: "grade", label: "Grade", kind: "choice", options: gradeChoices }, { name: "reason", label: "Why" }]} />
       <Act type="grade.limit" title="Set the loan size that needs a yearly review" fields={[{ name: "amount", label: "Amount", kind: "money", value: (d.limit / 100).toFixed(2) }]} />
-      <Act type="paper.need" title="List a missing paper" fields={[{ name: "loan", label: "Loan" }, { name: "name", label: "Paper" }, { name: "kind", label: "Kind", kind: "choice", options: [["financial", "Financial statement"], ["tax", "Tax return"], ["insurance", "Insurance"], ["appraisal", "Appraisal"], ["other", "Other"]] }]} />
+      <Act type="paper.need" title="List a missing paper" fields={[{ name: "loan", label: "Loan or line number" }, { name: "name", label: "Paper" }, { name: "kind", label: "Kind", kind: "choice", options: [["financial", "Financial statement"], ["tax", "Tax return"], ["insurance", "Insurance"], ["appraisal", "Appraisal"], ["other", "Other"]] }]} />
       <Act type="paper.get" title="Record a paper we received" fields={[{ name: "paper", label: "Paper number", kind: "number" }, { name: "asOf", label: "Date on the paper", kind: "date", optional: true }]} />
     </section><section>
       <h2>Missing papers and old financial statements</h2>
@@ -113,8 +113,8 @@ function Grades(): ReactNode {
     <div className="cols"><section>
       <Act type="bureau.make" title="Make this month's credit report file" fields={[]} />
       <Act type="bureau.send" title="Send a file to the pretend bureau" fields={[{ name: "file", label: "File number", kind: "number" }]} />
-      <Act type="bureau.correct" title="Correct a field in the next file" fields={[{ name: "loan", label: "Loan" }, { name: "field", label: "Field", kind: "choice", options: BUREAU_FIELDS.map((f) => [f, f]) }, { name: "value", label: "Right value" }, { name: "why", label: "Why" }]} />
-      <Act type="bureau.dispute" title="Record a credit report dispute" fields={[{ name: "loan", label: "Loan" }, { name: "what", label: "What the customer says is wrong" }]} />
+      <Act type="bureau.correct" title="Correct a field in the next file" fields={[{ name: "loan", label: "Loan or line number" }, { name: "field", label: "Field", kind: "choice", options: BUREAU_FIELDS.map((f) => [f, f]) }, { name: "value", label: "Right value" }, { name: "why", label: "Why" }]} />
+      <Act type="bureau.dispute" title="Record a credit report dispute" fields={[{ name: "loan", label: "Loan or line number" }, { name: "what", label: "What the customer says is wrong" }]} />
       <Act type="bureau.resolve" title="Finish a credit report dispute" fields={[{ name: "dispute", label: "Dispute number", kind: "number" }, { name: "result", label: "What we found" }]} />
     </section><section>
       <h2>Corrections</h2>

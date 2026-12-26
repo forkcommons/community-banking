@@ -87,7 +87,7 @@ create index on complaint (day);
 create sequence tax_form_no;
 create table tax_form (id bigint primary key, year int not null, type text not null check (type in ('1099-INT','1098','1099-C','1099-DIV','1099-R','5498')), customer text not null references customer, about text not null default '', version int not null, boxes jsonb not null, letter bigint references letter, made date not null, made_by text references staff, batch text, unique (year, type, customer, about, version));
 create sequence forgiven_no;
-create table forgiven_debt (id bigint primary key, loan text not null references loan, customer text not null references customer, day date not null, amount bigint not null check (amount > 0), code text not null check (code in ('A','B','C','D','E','F','G','H')), what text not null, made_by text references staff);
+create table forgiven_debt (id bigint primary key, loan text not null references acct, customer text not null references customer, day date not null, amount bigint not null check (amount > 0), code text not null check (code in ('A','B','C','D','E','F','G','H')), what text not null, made_by text references staff);
 -- Who must have tax held back, and why.
 create sequence withhold_no;
 create table withholding (id bigint primary key, customer text not null references customer, reason text not null check (reason in ('no-number','b-first','b-second')), notice_day date not null, starts date not null, stopped date, stop_how text, letter bigint references letter);
@@ -96,4 +96,4 @@ create sequence backup_no;
 create table backup_tax (id bigint primary key, customer text not null references customer, deposit text not null references deposit, day date not null, interest bigint not null, tax bigint not null check (tax > 0), entry bigint not null references entry, paid date, paid_entry bigint references entry);
 create index on backup_tax (customer, day);
 -- Interest paid on each home loan up to the end of each year, for form 1098.
-create table home_year (loan text not null references loan, year int not null, interest bigint not null, principal bigint not null, primary key (loan, year));
+create table home_year (loan text not null references acct, year int not null, interest bigint not null, principal bigint not null, primary key (loan, year));

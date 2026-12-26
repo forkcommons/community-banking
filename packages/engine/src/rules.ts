@@ -25,6 +25,12 @@ export const RULES: readonly Rule[] = [
   r("one-borrower", BANKS, "Not too much to one borrower", "If one borrower fails, it must not sink the lender. This is a part of the owners' money.", "percent", "15", "Colorado bank rule CB101.64, which uses 12 CFR 32.3", cfr("32.3")),
   r("one-borrower", ["cu"], "Not too much to one member", "All loans to one member together. This is a part of the net worth.", "percent", "10", "12 CFR 701.21(c)(5)", cfr("701.21")),
   r("shared-borrower", ["cu"], "Shared loans to one borrower", "Our parts of loans that a partner lender runs. This is a part of the net worth.", "percent", "15", "12 CFR 701.22(b)(5)(iv)", cfr("701.22")),
+  // Money promised but not paid out yet counts in the risk test at a part of its amount. Read at law.cornell.edu on December 26, 2026.
+  r("ccf-cancelable", ["bank", "cu", "npo", "city"], "Unused line that we can stop", "An unused promise that we can stop at any time counts at this part.", "percent", "0", "12 CFR 324.33(b)(1)", "https://www.law.cornell.edu/cfr/text/12/324.33"),
+  r("ccf-short", BANKS, "Unused promise of one year or less", "A promise that we cannot stop at will, made for one year or less, counts at this part.", "percent", "20", "12 CFR 324.33(b)(2)", "https://www.law.cornell.edu/cfr/text/12/324.33"),
+  r("ccf-long", BANKS, "Unused promise of more than one year", "A promise that we cannot stop at will, made for more than one year, counts at this part.", "percent", "50", "12 CFR 324.33(b)(3)", "https://www.law.cornell.edu/cfr/text/12/324.33"),
+  r("cu-ccf-business", ["cu"], "Unused business promise", "An unused business line or building loan counts at this part.", "percent", "50", "12 CFR 702.104(c)(4)(iii)", "https://www.law.cornell.edu/cfr/text/12/702.104"),
+  r("cu-ccf-home", ["cu"], "Unused home promise", "An unused home equity line or home building loan counts at this part.", "percent", "10", "12 CFR 702.104(c)(4)(iii)", "https://www.law.cornell.edu/cfr/text/12/702.104"),
   r("top-rate", ["cu"], "Highest loan rate", "The law caps the interest that a federal credit union can charge.", "percent", "18", "12 CFR 701.21(c)(7)", cfr("701.21"), START, "2027-09-10"),
   r("top-rate", ["cu"], "Highest loan rate", "The cap goes back to the lower number if the regulator does not act again.", "percent", "15", "12 CFR 701.21(c)(7)", cfr("701.21"), "2027-09-11"),
   r("owner-loans", ["npo"], "Loans to its own owner", "The nonprofit must not use the bank as its own wallet. This is a part of the owners' money.", "percent", "10", "12 CFR 223.11", cfr("223.11")),

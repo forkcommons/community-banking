@@ -1,6 +1,7 @@
 // Tax forms: 1099-INT, 1098 and 1099-C, copies for customers, a draft file for the IRS (IRIS CSV), and held-back tax.
 import { ageAtEnd, GL, nextBusinessDay, RuleError, usd, yearOf } from "@cb/engine";
 import type { Cents, Day, LoanState, LoanTerms } from "@cb/engine";
+import { findCredit } from "../../credits.ts";
 import { z } from "zod";
 import { csvRow } from "../../cells.ts";
 import { date, def, id, money, OFFICE, text, LENDERS } from "../../define.ts";
@@ -26,13 +27,15 @@ export async function amounts(q: Q, bank: Bank, year: number): Promise<Form[]> {
   const penalty = new Map((await many<{ customer: string; n: Cents }>(q, "select e.customer, sum(-l.amount)::bigint n from entry e join line l on l.entry = e.id where e.kind = 'close' and l.acct = $3 and e.day between $1 and $2 group by e.customer", [`${year}-01-01`, `${year}-12-31`, GL.inFees])).map((r) => [r.customer, r.n]));
   const out: Form[] = (await interestFor(q, bank, year, [...held.keys()])).map((r) => ({ type: "1099-INT", customer: r.id, name: r.name, about: "", boxes: { "1": r.amount, "2": penalty.get(r.id) ?? 0, "4": held.get(r.id) ?? 0 } }));
   const limit = async (rule: string): Promise<number> => Number((await one<{ value: string }>(q, "select value from rule where id = $1 and from_day <= $2 order by from_day desc limit 1", [rule, `${year}-12-31`]))?.value ?? 60_000);
-  const homes = await many<{ loan: string; customer: string; name: string; address: string | null; terms: LoanTerms; state: LoanState; upto: Cents | null; before: Cents | null; left: Cents | null }>(q, `select l.id loan, l.customer, c.name, c.address, l.terms, l.state, y.interest upto, p.interest "before", p.principal "left"
-    from loan l join customer c on c.id = l.customer left join home_year y on y.loan = l.id and y.year = $1 left join home_year p on p.loan = l.id and p.year = $1 - 1
-    where l.purpose = 'Home' and c.kind = 'person' and l.state is not null and l.terms->>'start' <= $2 order by l.id`, [year, `${year}-12-31`]);
+  // Home loans and home equity lines of people. For a line that is new in the year, box 2 is the first money taken.
+  const homes = await many<{ loan: string; customer: string; name: string; address: string | null; terms: LoanTerms; state: LoanState; upto: Cents | null; before: Cents | null; left: Cents | null; first: Cents }>(q, `select l.id loan, l.customer, c.name, c.address, l.terms, l.state, y.interest upto, p.interest "before", p.principal "left",
+      case when l.kind = 'line' then coalesce((select (e.data->>'amount')::bigint from line_event e where e.line = l.id and e.type = 'draw' order by e.n limit 1), 0) else (l.terms->>'principal')::bigint end "first"
+    from credits l join customer c on c.id = l.customer left join home_year y on y.loan = l.id and y.year = $1 left join home_year p on p.loan = l.id and p.year = $1 - 1
+    where ((l.kind = 'loan' and l.purpose = 'Home') or l.product = 'home') and c.kind = 'person' and l.state is not null and l.terms->>'start' <= $2 order by l.id`, [year, `${year}-12-31`]);
   const min1098 = await limit("form-1098");
   for (const h of homes) {
     const paid = (h.upto ?? h.state.interestPaid) - (h.before ?? 0);
-    if (paid >= min1098) out.push({ type: "1098", customer: h.customer, name: h.name, about: h.loan, boxes: { "1": paid, "2": h.left ?? h.terms.principal, "3": h.terms.start, "8": h.address ?? "" } });
+    if (paid >= min1098) out.push({ type: "1098", customer: h.customer, name: h.name, about: h.loan, boxes: { "1": paid, "2": h.left ?? h.first, "3": h.terms.start, "8": h.address ?? "" } });
   }
   const min1099c = await limit("form-1099c");
   for (const f of await many<{ loan: string; customer: string; name: string; day: string; amount: Cents; code: string; what: string }>(q, "select f.loan, f.customer, c.name, max(f.day) \"day\", sum(f.amount)::bigint amount, min(f.code) code, min(f.what) what from forgiven_debt f join customer c on c.id = f.customer where f.day between $1 and $2 group by f.loan, f.customer, c.name order by f.loan", [`${year}-01-01`, `${year}-12-31`])) {
@@ -108,12 +111,12 @@ async function make(c: Ctx, year: number): Promise<{ made: number; corrected: nu
     const letter = await write(c, ({ es }) => {
     const title = es ? `${f.version > 1 ? "CORREGIDO " : ""}Formulario ${f.type} de ${year} (copia para usted)` : `${f.version > 1 ? "CORRECTED " : ""}Form ${f.type} for ${year} (copy for you)`;
     const body = es ? [
-      `De ${c.bank.cfg.name}, ${s.address}. Número de contribuyente del pagador: ${s.tin} (inventado).${about ? ` ${account ? "Cuenta" : "Préstamo"} ${about}.` : ""}`,
+      `De ${c.bank.cfg.name}, ${s.address}. Número de contribuyente del pagador: ${s.tin} (inventado).${about ? ` ${account ? "Cuenta" : about.startsWith("R-") ? "Línea de crédito" : "Préstamo"} ${about}.` : ""}`,
       "| Recuadro | Qué es | Cantidad |",
       ...boxText(f.type, f.boxes, true).map((r) => `| ${r.join(" | ")} |`),
       "Esta es información fiscal importante. Se envía al IRS. Esta copia es un borrador de un programa de práctica, no es un formulario oficial.",
     ] : [
-      `From ${c.bank.cfg.name}, ${s.address}. Tax number of the payer: ${s.tin} (made up).${about ? ` ${account ? "Account" : "Loan"} ${about}.` : ""}`,
+      `From ${c.bank.cfg.name}, ${s.address}. Tax number of the payer: ${s.tin} (made up).${about ? ` ${account ? "Account" : about.startsWith("R-") ? "Credit line" : "Loan"} ${about}.` : ""}`,
       "| Box | What it is | Amount |",
       ...boxText(f.type, f.boxes).map((r) => `| ${r.join(" | ")} |`),
       "This is important tax information. It goes to the IRS. This copy is a draft of a practice program, not an official form.",
@@ -179,13 +182,15 @@ export async function irisFile(q: Q, bank: Bank, year: number, type: Type, corre
 }
 
 async function forgive(c: Ctx, x: { loan: string; amount: Cents; code: string; what: string }): Promise<object> {
-  const l = await one<{ customer: string; state: LoanState | null }>(c.q, "select customer, state from loan where id = $1 for update", [x.loan]);
-  if (l?.state?.status !== "lost") throw new RuleError("Only a debt that was written off can be forgiven. Write the loan off first.");
+  await c.q.query("select 1 from loan where id = $1 for update", [x.loan]);
+  await c.q.query("select 1 from credit_line where id = $1 for update", [x.loan]);
+  const l = await findCredit(c.q, x.loan), line = l?.kind === "line";
+  if (l?.state?.status !== "lost") throw new RuleError("Only a debt that was written off can be forgiven. Write the loan or line off first.");
   const before = (await one<{ n: Cents }>(c.q, "select coalesce(sum(amount), 0)::bigint n from forgiven_debt where loan = $1", [x.loan]))!.n, most = l.state.lost - l.state.recovered - before;
-  if (x.amount > most) throw new RuleError(`At most ${usd(most)} is still owed on this loan.`);
+  if (x.amount > most) throw new RuleError(`At most ${usd(most)} is still owed on this ${line ? "credit line" : "loan"}.`);
   await c.q.query("insert into forgiven_debt (id, loan, customer, day, amount, code, what, made_by) values ($1,$2,$3,$4,$5,$6,$7,$8)", [await next(c.q, "forgiven_no"), x.loan, l.customer, c.day, x.amount, x.code, x.what, by(c)]);
   const lang = await langOf(c.q, l.customer);
-  await write(c, async ({ es }) => ({ customer: l.customer, kind: "debt-forgiven", about: x.loan, title: es ? "Perdonamos una deuda" : "We forgave a debt", body: es ? [`El ${c.day} perdonamos ${usd(x.amount)} del préstamo ${x.loan}. Ya no debe esta parte.`, `Si es ${usd(await num(c, "form-1099c"))} o más, lo informamos al IRS en el formulario 1099-C. Una deuda perdonada puede contar como ingreso en sus impuestos.`] : [`On ${c.day} we forgave ${usd(x.amount)} of loan ${x.loan}. You no longer owe this part.`, `If it is ${usd(await num(c, "form-1099c"))} or more, we report it to the IRS on form 1099-C. A forgiven debt can count as income on your taxes.`] }), lang);
+  await write(c, async ({ es }) => ({ customer: l.customer, kind: "debt-forgiven", about: x.loan, title: es ? "Perdonamos una deuda" : "We forgave a debt", body: es ? [`El ${c.day} perdonamos ${usd(x.amount)} de ${line ? "la línea de crédito" : "el préstamo"} ${x.loan}. Ya no debe esta parte.`, `Si es ${usd(await num(c, "form-1099c"))} o más, lo informamos al IRS en el formulario 1099-C. Una deuda perdonada puede contar como ingreso en sus impuestos.`] : [`On ${c.day} we forgave ${usd(x.amount)} of ${line ? "credit line" : "loan"} ${x.loan}. You no longer owe this part.`, `If it is ${usd(await num(c, "form-1099c"))} or more, we report it to the IRS on form 1099-C. A forgiven debt can count as income on your taxes.`] }), lang);
   return { loan: x.loan, forgiven: x.amount };
 }
 
@@ -240,7 +245,7 @@ export const taxCommands = {
 
 /** At the end of a year, keeps how much interest each home loan had paid, so that the next year counts only its own. */
 export async function snapshotLoans(c: Ctx): Promise<void> {
-  await c.q.query(`insert into home_year select id, $1, (state->>'interestPaid')::bigint, (state->>'principal')::bigint from loan where purpose = 'Home' and state is not null
+  await c.q.query(`insert into home_year select id, $1, (state->>'interestPaid')::bigint, (state->>'principal')::bigint from credits where ((kind = 'loan' and purpose = 'Home') or product = 'home') and state is not null
     on conflict (loan, year) do update set interest = excluded.interest, principal = excluded.principal`, [yearOf(c.day)]);
 }
 export async function taxProof(q: Q): Promise<string[]> {
