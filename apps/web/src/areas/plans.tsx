@@ -3,10 +3,11 @@ import { fairFields, fairShape } from "./origination.tsx";
 import { useReasoned } from "../pages.tsx";
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { date, full } from "../api.ts";
+import { date, full, rate } from "../api.ts";
 import { Act, Find, Link, Load, Sign, Table, Tile, useApp, useBank } from "../parts.tsx";
 import type { Field } from "../parts.tsx";
 import { webArea } from "../registry.ts";
+import { LineCare } from "./loancare.tsx";
 import { Papers, reasonFields, reasonsOf, Things } from "./origination.tsx";
 import type { Letter, Thing } from "./origination.tsx";
 
@@ -37,7 +38,7 @@ function LineList(): ReactNode {
   const [find, setFind] = useState(""), { data: d, error } = useBank<{ rows: LineRow[]; indexes: { id: string; name: string }[] }>(`lines?find=${encodeURIComponent(find)}`);
   return <><p className="note">To write a new application, open the customer on the Accounts page. Enter as a lender first.</p>
     <Find label="Find a borrower or a number" value={find} set={setFind} />
-    {d ? <Table heads={["Line", "Borrower", "Kind", "State", ">Rate", ">In use", ">Limit"]} rows={d.rows.map((l) => [<Link page="lines" id={l.id}>{l.id}</Link>, l.borrower, l.kind, lineState(l), `${Number(l.rate).toFixed(2)}%`, full(l.used), full(l.limit)])} /> : <Load error={error} />}</>;
+    {d ? <Table heads={["Line", "Borrower", "Kind", "State", ">Rate", ">In use", ">Limit"]} rows={d.rows.map((l) => [<Link page="lines" id={l.id}>{l.id}</Link>, l.borrower, l.kind, lineState(l), rate(l.rate), full(l.used), full(l.limit)])} /> : <Load error={error} />}</>;
 }
 interface Statement { from: string; closed: string; previous: number; items: { day: string; what: string; amount: number }[]; interest: number; fees: number; balance: number; average: number; rates: string[]; due: string | null; minimum: number; lateFee: number }
 interface LineData extends LineRow { coBorrower: boolean; numbers: { income: number; debts: number; value: number; houseDebt: number; payment: number; ours: number; dti: string | null; cltv: string; day: string } | null; deposit: string | null; follows: string | null; maxRate: string | null; margin: string | null; terms: { drawUntil: string; ends: string; dueDay: number }; interest: number; fees: number; payoff: number; free: number; bills: { due: string; amount: number }[]; reasons: Record<string, string> | null; statement: Statement | null; events: { n: number; day: string; type: string; data: { amount?: number; rate?: string; limit?: number; on?: boolean }; entry: number | null }[] }
@@ -106,6 +107,7 @@ function OneLine({ id }: { id: string }): ReactNode {
       <dl className="facts"><div><dt>From</dt><dd>{date(s.from)}</dd></div><div><dt>Closing date</dt><dd>{date(s.closed)}</dd></div><div><dt>Balance before</dt><dd>{full(s.previous)}</dd></div><div><dt>Interest charge</dt><dd>{full(s.interest)}</dd></div><div><dt>Fees</dt><dd>{full(s.fees)}</dd></div><div><dt>New balance</dt><dd>{full(s.balance)}</dd></div><div><dt>Annual Percentage Rate</dt><dd>{s.rates.join("%, then ")}%</dd></div><div><dt>Balance Subject to Interest Rate</dt><dd>{full(s.average)}</dd></div><div><dt>Smallest payment</dt><dd>{full(s.minimum)}{s.due ? `, due ${date(s.due)}` : ""}</dd></div><div><dt>Late fee</dt><dd>{full(s.lateFee)}</dd></div></dl>
       <Table heads={["Day", "What", ">Amount"]} rows={s.items.map((i) => [date(i.day), i.what, full(Math.abs(i.amount))])} />
       <p className="note">The balance subject to the rate is the average money in use at the end of each day. Interest is counted on each day's balance, at the yearly rate divided by 365. If something is wrong, write to the bank within 60 days.</p></section>}
+    {l.status !== "asked" && <LineCare id={id} open={open} />}
     <h2>What happened</h2><Table heads={["Day", "What", ">Amount", ""]} rows={l.events.map((e) => [date(e.day), `${EVENT[e.type]}${e.data.rate ? ` ${e.data.rate}%` : ""}${e.data.on === false ? " ended" : ""}`, e.data.amount ? full(e.data.amount) : e.data.limit ? full(e.data.limit) : "", e.entry ? <Link page="books" id={`entry-${e.entry}`}>Entry {e.entry}</Link> : ""])} />
   </>;
 }
@@ -119,8 +121,8 @@ function RatesPage(): ReactNode {
     <p className="note">All values are made up. A person types each one in, and a second person checks it.</p>
     <Act type="index.value" title="Type in a value" fields={[{ name: "index", label: "Which rate", kind: "choice", options: d.indexes.map((i) => [i.id, i.name]) }, { name: "day", label: "Day", kind: "date", value: me.day }, { name: "value", label: "Percent" }]} />
     <Act type="index.add" title="Add a public rate" fields={[{ name: "name", label: "Name" }, { name: "source", label: "Where the number comes from" }]} />
-    <h2>Loans that follow a public rate</h2><Table heads={["Loan", "Borrower", ">Rate now", ">Margin", "Next change", "Every", ">Told to borrower"]} rows={d.floats.map((f) => [<Link page="loans" id={f.loan}>{f.loan}</Link>, f.borrower, `${f.rate}%`, f.margin, date(f.nextChange), `${f.every} months`, f.pending ? `${f.pending}%` : ""])} />
-    <h2>Partners who ask for a new rate</h2><Table heads={["Number", "Lender", "Loan", ">New rate", "Our answer"]} rows={d.offers.map((o) => [o.id, lender(o.lender), o.loan, `${o.rate}%`, o.answer === null ? "Waits" : o.answer ? "Yes" : "No"])} />
+    <h2>Loans that follow a public rate</h2><Table heads={["Loan", "Borrower", ">Rate now", ">Margin", "Next change", "Every", ">Told to borrower"]} rows={d.floats.map((f) => [<Link page="loans" id={f.loan}>{f.loan}</Link>, f.borrower, f.rate === null ? "" : `${f.rate}%`, f.margin, date(f.nextChange), `${f.every} months`, f.pending ? `${f.pending}%` : ""])} />
+    <h2>Partners who ask for a new rate</h2><Table heads={["Number", "Lender", "Loan", ">New rate", "Our answer"]} rows={d.offers.map((o) => [o.id, lender(o.lender), o.loan, o.rate === null ? "" : `${o.rate}%`, o.answer === null ? "Waits" : o.answer ? "Yes" : "No"])} />
     {d.offers.filter((o) => o.answer === null).map((o) => <div key={o.id}><Act type="part.rate.answer" title={`Say yes to ${o.id}`} fixed={{ offer: o.id, yes: true }} fields={[]} button="Say yes" /><Act type="part.rate.answer" title={`Say no to ${o.id}`} fixed={{ offer: o.id, yes: false }} fields={[]} button="Say no" /></div>)}
     <h2>Lenders outside our system</h2><p>They have no computer link to us. They get letters, and money by transfer. The transfer here is pretend.</p><Table heads={["Name", "Routing number", "Account ends in"]} rows={d.outside.map((o) => [o.name, o.routing, o.account_last4])} />
     <Act type="outside.add" title="Add an outside lender" fields={[{ name: "name", label: "Name" }, { name: "routing", label: "Routing number (made up, starts with 99)" }, { name: "account", label: "Account number" }]} />

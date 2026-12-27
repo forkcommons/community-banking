@@ -157,10 +157,14 @@ function routes(app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools
   // ----- staff pages -----
   // Lists are written down, and one record of a colleague needs a reason, as on the other customer pages.
   const listed = (b: Bank, w: { id: string }, what: string): Promise<unknown> => t.log(b, w.id, "looked at a list", what);
-  t.read("online", SEE, async (b, w) => (await listed(b, w, "online banking"), {
+  t.read("online", SEE, async (b, w) => {
+      const out = (await listed(b, w, "online banking"), {
     users: await many(b.pool, "select u.id, u.customer, c.name customer_name, u.name, u.role, u.status, u.login, u.locked, u.lock_why from online_user u join customer c on c.id = u.customer order by u.status = 'closed', u.id limit 200"),
     applications: await many(b.pool, "select id, kind, name, customer, amount, state, day, loan, deposit from online_apply order by state in ('approved','declined','loan'), id desc limit 100"),
-  }));
+  });
+      await t.hide(b, w, [out.users, (x) => [x.id, x.customer], "customer_name name login lock_why"], [out.applications, (x) => [x.customer, x.deposit, x.loan], "name amount"]);
+      return out;
+    });
   t.read("online/apply/:id", SEE, async (b, w, { params, query }) => {
     const a = t.need(await one<{ customer: string | null }>(b.pool, "select id, kind, customer, name, born, address, phone, email, tax_last4, product, amount, months, purpose, from_account, sign_name, sign_day, sign_text, sign_text_en, sign_sha, state, note, loan, deposit, day, decided_by, decided from online_apply where id = $1", [t.skip(params["id"])]), "application");
     if (a.customer) await t.staffGate(b, w, [a.customer], query, `online application ${params["id"]}`);
@@ -173,8 +177,12 @@ function routes(app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools
     await t.log(b, w.id, "opened a picture of an online application", p.customer);
     return reply.type(p.type).send(p.data);
   });
-  t.read("messages", SEE, async (b, w) => (await listed(b, w, "messages of online customers"), { rows: await many(b.pool, `select u.id "user", u.name, c.id customer, c.name customer_name, m.subject, m.day, count(*) filter (where not m.from_bank and m.staff is null) over (partition by u.id) waiting
-    from online_user u join customer c on c.id = u.customer join lateral (select * from online_msg x where x."user" = u.id and x.kind = 'message' order by x.id desc limit 1) m on true order by waiting desc, m.id desc limit 100`) }));
+  t.read("messages", SEE, async (b, w) => {
+      const out = (await listed(b, w, "messages of online customers"), { rows: await many(b.pool, `select u.id "user", u.name, c.id customer, c.name customer_name, m.subject, m.day, count(*) filter (where not m.from_bank and m.staff is null) over (partition by u.id) waiting
+    from online_user u join customer c on c.id = u.customer join lateral (select * from online_msg x where x."user" = u.id and x.kind = 'message' order by x.id desc limit 1) m on true order by waiting desc, m.id desc limit 100`) });
+      await t.hide(b, w, [out.rows, (x) => [x.user, x.customer], "name customer_name subject"]);
+      return out;
+    });
   t.read("messages/:id", SEE, async (b, w, { params, query }) => {
     const u = t.need(await one<{ id: string; name: string; customer: string }>(b.pool, "select id, name, customer from online_user where id = $1", [params["id"]]), "online customer");
     await t.staffGate(b, w, [u.customer], query, `messages of ${u.id}`);

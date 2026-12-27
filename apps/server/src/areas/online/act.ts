@@ -15,6 +15,7 @@ import { dropCode, sendCode } from "./auth.ts";
 import type { Lang } from "./es.ts";
 import { bare, ROUTE_DEFAULT } from "../checks.ts";
 import { CUSTOMER_LOCK } from "../cards/index.ts";
+import { SIGN_BOTH, SIGN_WAIT } from "../checks/signing.ts";
 import { sha256 } from "../../secrets.ts";
 import { applyFor, applyInput } from "./apply.ts";
 import { consentAsk, consentOff, consentYes, marks } from "./alerts.ts";
@@ -161,8 +162,18 @@ export const ACTIONS = {
   }),
   "match.answer": act({
     input: z.strictObject({ item: z.number().int().positive(), pay: z.boolean() }),
-    run: async (e, x) => { const out = await send(e, "my.match", { item: x.item, pay: x.pay }); const short = (out as { result?: { state?: string } }).result?.state === "decision";
-      return { ...out, message: !x.pay ? "Saved. The check will go back." : short ? "Saved. There is not enough money, so the bank decides today if it pays the check." : "Saved. The check will be paid." }; },
+    run: async (e, x) => { const out = await send(e, "my.match", { item: x.item, pay: x.pay }); const r = (out as { result?: { state?: string; reason?: string } }).result;
+      const waits = r?.reason === SIGN_WAIT ? "Saved. The bank must look at the signatures on this check before it can be paid." : r?.reason === SIGN_BOTH ? "Saved. The bank must look at the signatures on this check, and there is not enough money. The bank decides today." : "Saved. There is not enough money, so the bank decides today if it pays the check.";
+      return { ...out, message: !x.pay ? "Saved. The check will go back." : r?.state === "decision" ? waits : "Saved. The check will be paid." }; },
+  }),
+  "check.list": act({
+    input: z.strictObject({ account: id, items: z.array(z.strictObject({ number: z.string().max(30), amount: z.number().int().positive(), payee: z.string().max(200) })).min(1).max(500) }), risky: () => true,
+    run: async (e, x) => {
+      if (e.u.role === "person") throw no("A list of checks is for a business account.");
+      await depositOf(e, x.account, "pay", false);
+      const out = await send(e, "my.checklist", { deposit: x.account, items: x.items });
+      return out.status === "done" ? { ...out, message: `The bank has your list of ${x.items.length} checks.` } : out;
+    },
   }),
   "checkbook": act({
     input: z.strictObject({ account: id }),

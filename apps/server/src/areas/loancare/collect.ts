@@ -12,13 +12,14 @@ import type { Q } from "../../db.ts";
 import { post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { guard } from "../../registry.ts";
-import { creditName, credits, isLine, lateDays, onHome, overdueOf, payoffOf } from "../../credits.ts";
+import { creditName, credits, isLine, lateDays, needCredit, onHome, overdueOf, payoffOf } from "../../credits.ts";
 import type { Credit } from "../../credits.ts";
 import { KIND_WORD } from "../plans/lines.ts";
-import { payLoan } from "../../work.ts";
-import { ADDRESS, GL, HUD_COUNSELOR, HUD_PHONE, PHONE, borrowerKind, consumerLoan, daysFromFirstUnpaid, homeLoan, lateCredit, lateLoan, ruleNum, usd } from "./common.ts";
+import { payClaims, REAL_PROPERTY, stopLines, thingFor, thingLeft } from "./claims.ts";
+import { ADDRESS, GL, HUD_COUNSELOR, HUD_PHONE, PHONE, borrowerKind, consumerLoan, daysFromFirstUnpaid, homeLoan, lateCredit, ruleNum, usd } from "./common.ts";
 
 const LINE_ES = { business: "Línea para negocios", home: "Línea sobre el valor de la casa", overdraft: "Línea de sobregiro" } as const;
+const spanishName = (id: string): string => `${id.startsWith("R-") ? "línea de crédito" : "préstamo"} ${id}`;
 const lineWord = (l: Credit, es = false): string => (es ? LINE_ES : KIND_WORD)[l.product as "home"];
 
 export interface CallRow {
@@ -251,14 +252,20 @@ export const collectCommands = {
   "collect.cure": def({
     title: "Send a notice of right to cure", who: LENDERS, input: z.strictObject({ loan: id }),
     run: async (c, x) => {
-      const l = await lateCredit(c, x.loan);
+      // A written-off account can still need the notice, before property is taken back for it.
+      await c.q.query("select 1 from loan where id = $1 for update", [x.loan]);
+      await c.q.query("select 1 from credit_line where id = $1 for update", [x.loan]);
+      const l = await needCredit(c.q, x.loan) as Credit & { state: NonNullable<Credit["state"]> }, lost = l.status === "lost";
+      if (!l.state || (l.status !== "active" && !lost)) throw new RuleError(`The ${creditName(l)} is not active.`);
       if ((await borrowerKind(c.q, l.customer)) !== "person" || l.product === "business") throw new RuleError("Colorado's right to cure (C.R.S. 5-5-110) is for consumers. This borrower is a business.");
       const rules = await callListRules(c);
       const minDays = ruleNum(rules, "cure-default-days", c.bank.cfg.kind, c.day, 10), cureDays = ruleNum(rules, "cure-days", c.bank.cfg.kind, c.day, 20), repeatMonths = ruleNum(rules, "cure-repeat-months", c.bank.cfg.kind, c.day, 12);
-      const late = lateDays(l);
+      const late = lost ? daysFromFirstUnpaid(l.state, c.day) : lateDays(l);
       if (late < minDays) throw new RuleError(`The borrower is not ${minDays} days late yet. C.R.S. 5-5-110 allows this notice after ${minDays} days late.`);
       // A line's bills hold its fees, so only the fees that are in no past due bill are added.
-      const amount = isLine(l) ? Math.min(payoffOf(l), overdueOf(l) + lineFeesNotDue(l.state)) : overdueOf(l) + l.state.fees;
+      // After a write-off the bills stay, and money paid since counts against them.
+      const behind = (): Cents => Math.min(l.state.lost, l.state.owed.filter((o) => o.due < c.day).reduce((n, o) => n + o.amount - o.paid, 0)) - l.state.recovered;
+      const amount = lost ? behind() : isLine(l) ? Math.min(payoffOf(l), overdueOf(l) + lineFeesNotDue(l.state)) : overdueOf(l) + l.state.fees;
       if (amount <= 0) throw new RuleError(`Nothing is unpaid on this ${isLine(l) ? "credit line" : "loan"}, so there is nothing to cure.`);
       const deadline = addDays(c.day, cureDays);
       const lang = await langOf(c.q, l.customer);
@@ -276,29 +283,34 @@ export const collectCommands = {
   }),
   "repo.step": def({
     title: "Record a repossession step", who: LENDERS,
-    input: z.strictObject({ loan: id, step: z.enum(["order", "taken", "notice", "sale"]), payee: text.optional(), note: text.optional(), proceeds: z.number().int().min(0).max(100_000_000_000).optional() }),
+    input: z.strictObject({ loan: id, step: z.enum(["order", "taken", "notice", "sale"]), payee: text.optional(), note: text.optional(), proceeds: z.number().int().min(0).max(100_000_000_000).optional(), thing: z.number().int().positive().optional() }),
     second: (_c, x) => (x.step === "sale" ? "Selling collateral needs a second person." : null),
     run: async (c, x) => {
-      const l = await lateLoan(c, x.loan);
-      const s = l.state, rules = await callListRules(c), cureDays = ruleNum(rules, "cure-days", c.bank.cfg.kind, c.day, 20);
-      const noticeDays = ruleNum(rules, "repo-notice-days", c.bank.cfg.kind, c.day, 10), forecloseWait = ruleNum(rules, "foreclose-wait-days", c.bank.cfg.kind, c.day, 120);
-      const last = await one<{ step: string; earliest_sale: Day | null; note: string | null }>(c.q, "select step, earliest_sale, note from repo_step where loan = $1 order by id desc limit 1", [l.id]);
-      if (daysLate(s, c.day) <= 0 && x.step !== "sale") throw new RuleError("This loan is not late.");
-      if (homeLoan(l.purpose) && daysLate(s, c.day) <= forecloseWait && daysLate(s, c.day) > 0)
-        throw new RuleError(`A home loan must be more than ${forecloseWait} days late before foreclosure steps (12 CFR 1024.41(f), (j)).`);
+      const l = await lateCredit(c, x.loan), line = isLine(l);
+      const what = line ? "credit line" : "loan", el = line ? "la línea de crédito" : "el préstamo", de = line ? "de la línea de crédito" : "del préstamo";
+      const s = l.state, late = (): number => (line ? lateDays(l) : daysLate(l.state, c.day)), rules = await callListRules(c), cureDays = ruleNum(rules, "cure-days", c.bank.cfg.kind, c.day, 20);
+      const noticeDays = ruleNum(rules, "repo-notice-days", c.bank.cfg.kind, c.day, 10), thing0 = x.thing;
+      const last = await one<{ step: string; earliest_sale: Day | null; note: string | null; thing: number | null }>(c.q, "select step, earliest_sale, note, thing::int thing from repo_step where loan = $1 order by id desc limit 1", [l.id]);
+      if (late() <= 0 && x.step !== "sale") throw new RuleError(`This ${what} is not late.`);
       const requireCure = async (): Promise<void> => {
-        if ((await borrowerKind(c.q, l.customer)) !== "person") return;
+        // Colorado's right to cure is for consumers: a person, and not for a business.
+        if ((await borrowerKind(c.q, l.customer)) !== "person" || l.product === "business") return;
         await cureNoticeOk(c, l.id, s, rules);
       };
       if (x.step === "order") {
         if (last && last.step !== "sale") throw new RuleError("There is a repossession step open already.");
-        await c.q.query("insert into repo_step (loan, day, step, note, by) values ($1,$2,'order',$3,$4)", [l.id, c.day, x.note ?? null, c.staff]);
+        // A house or land is never taken by these steps.
+        const thing = await thingFor(c.q, l.id, thing0, false);
+        if (thing === null && (onHome(l) || await one(c.q, "select 1 from pledge p join collateral co on co.id = p.collateral where p.loan = $1 and co.kind in ('house','land') and co.released is null", [l.id]))) throw new RuleError(REAL_PROPERTY);
+        await c.q.query("insert into repo_step (loan, day, step, note, by, thing) values ($1,$2,'order',$3,$4,$5)", [l.id, c.day, x.note ?? null, c.staff, thing]);
         return { step: "order" };
       }
       if (x.step === "taken") {
         if (last?.step !== "order") throw new RuleError("First record the order to repossess.");
         await requireCure();
-        await c.q.query("insert into repo_step (loan, day, step, note, by) values ($1,$2,'taken',$3,$4)", [l.id, c.day, x.note ?? null, c.staff]);
+        // With the collateral gone, nothing more goes out on any line that it protected.
+        await stopLines(c, l.id, last.thing);
+        await c.q.query("insert into repo_step (loan, day, step, note, by, thing) values ($1,$2,'taken',$3,$4,$5)", [l.id, c.day, x.note ?? null, c.staff, last.thing]);
         return { step: "taken" };
       }
       if (x.step === "notice") {
@@ -306,14 +318,14 @@ export const collectCommands = {
         const earliest = addDays(c.day, noticeDays);
         // Words that staff typed stay as typed.
         const lang = await langOf(c.q, l.customer);
-        const letter = await write(c, ({ T }) => { const what = last.note ?? T(`the collateral for loan ${l.id}`, `la garantía del préstamo ${l.id}`); return { customer: l.customer, about: l.id, kind: "repo-notice", title: T(`Notice of our plan to sell collateral for loan ${l.id}`, `Aviso de nuestro plan de vender la garantía del préstamo ${l.id}`), body: [
+        const letter = await write(c, ({ T }) => { const thing = last.note ?? T(`the collateral for ${T(what, de)} ${l.id}`, `la garantía ${T(what, de)} ${l.id}`); return { customer: l.customer, about: l.id, kind: "repo-notice", title: T(`Notice of our plan to sell collateral for ${T(what, de)} ${l.id}`, `Aviso de nuestro plan de vender la garantía ${T(what, de)} ${l.id}`), body: [
           `${c.bank.cfg.name}, ${ADDRESS}. Phone ${PHONE}.`,
-          T(`To ${l.borrower}: we took ${what} because loan ${l.id} is in default. Amount owed: ${usd(payoff(s))}.`, `Para ${l.borrower}: tomamos ${what} porque el préstamo ${l.id} está en incumplimiento. Cantidad que debe: ${usd(payoff(s))}.`),
-          T(`We will sell ${what} on or after ${earliest}. We will sell it in a commercially reasonable way (Colorado UCC 4-9-610).`, `Venderemos ${what} en o después del ${earliest}. Lo venderemos de una manera comercialmente razonable (Colorado UCC 4-9-610).`),
+          T(`To ${l.borrower}: we took ${thing} because ${T(what, el)} ${l.id} is in default. Amount owed: ${usd(payoffOf(l))}.`, `Para ${l.borrower}: tomamos ${thing} porque ${T(what, el)} ${l.id} está en incumplimiento. Cantidad que debe: ${usd(payoffOf(l))}.`),
+          T(`We will sell ${thing} on or after ${earliest}. We will sell it in a commercially reasonable way (Colorado UCC 4-9-610).`, `Venderemos ${thing} en o después del ${earliest}. Lo venderemos de una manera comercialmente razonable (Colorado UCC 4-9-610).`),
           T(`This is the written notice that Colorado UCC 4-9-611 requires. You may pay the amount owed and keep the property before the sale.`, `Este es el aviso por escrito que exige Colorado UCC 4-9-611. Puede pagar la cantidad que debe y quedarse con la propiedad antes de la venta.`),
           T(`We will tell you how the money from the sale was used.`, `Le diremos cómo se usó el dinero de la venta.`),
         ] }; }, lang);
-        await c.q.query("insert into repo_step (loan, day, step, earliest_sale, note, by) values ($1,$2,'notice',$3,$4,$5)", [l.id, c.day, earliest, x.note ?? null, c.staff]);
+        await c.q.query("insert into repo_step (loan, day, step, earliest_sale, note, by, thing) values ($1,$2,'notice',$3,$4,$5,$6)", [l.id, c.day, earliest, x.note ?? null, c.staff, last.thing]);
         return { step: "notice", earliest_sale: earliest, letter };
       }
       if (last?.step !== "notice") throw new RuleError("Send the notice of a sale before selling (UCC 4-9-611).");
@@ -321,21 +333,25 @@ export const collectCommands = {
       if (!x.proceeds || x.proceeds <= 0) throw new RuleError("Give the money that the sale brought.");
       if (!x.payee) throw new RuleError("Name the buyer who paid the sale money.");
       await guard(c, { what: "payee", name: x.payee, amount: x.proceeds, kind: "repo-sale", customer: l.customer });
-      const proceeds = x.proceeds, owedNow = payoff(s), surplus = Math.max(0, proceeds - owedNow);
-      const entry = await payLoan(c, l.id, Math.min(x.proceeds, owedNow), "fed", false, `Sale of repossessed collateral to ${x.payee}`);
+      const proceeds = x.proceeds;
+      // Every debt that the thing secures is paid, in the order of the written claims, before the owner gets anything.
+      const { paid, left: surplus } = await payClaims(c, l.id, last.thing, proceeds, GL.fed, (isALine) => (isALine ? "line-pay" : "loan-pay"), (_id, name) => `Sale of repossessed collateral to ${x.payee}, ${name}`);
+      const entry = paid.find((p) => p.id === l.id)?.entry ?? paid[0]?.entry ?? null;
+      await stopLines(c, l.id, last.thing);
+      await thingLeft(c, last.thing);
       if (surplus > 0) {
-        await post(c, { kind: "repo-surplus", memo: `Surplus from sale of collateral for loan ${l.id} to ${x.payee}, owed to the borrower`, customer: l.customer }, [[GL.fed, surplus], [GL.owedToBorrower, -surplus]]);
-        await addTask(c, { area: "collect", text: `Pay the ${usd(surplus)} surplus from the sale of collateral for loan ${l.id} to the borrower`, due: addDays(c.day, 10), who: "lender", page: "collect", about: `repo-surplus:${l.id}` });
+        await post(c, { kind: "repo-surplus", memo: `Surplus from sale of collateral for ${what} ${l.id} to ${x.payee}, owed to the borrower`, customer: l.customer }, [[GL.fed, surplus], [GL.owedToBorrower, -surplus]]);
+        await addTask(c, { area: "collect", text: `Pay the ${usd(surplus)} surplus from the sale of collateral for ${what} ${l.id} to the borrower`, due: addDays(c.day, 10), who: "lender", page: "collect", about: `repo-surplus:${l.id}` });
         const lang = await langOf(c.q, l.customer);
-        await write(c, ({ T, es }) => ({ customer: l.customer, about: l.id, kind: "repo-surplus", title: T(`Extra money from the sale of collateral for loan ${l.id}`, `Dinero extra de la venta de la garantía del préstamo ${l.id}`), body: [
+        await write(c, ({ T, es }) => ({ customer: l.customer, about: l.id, kind: "repo-surplus", title: T(`Extra money from the sale of collateral for ${T(what, de)} ${l.id}`, `Dinero extra de la venta de la garantía ${T(what, de)} ${l.id}`), body: [
           `${c.bank.cfg.name}`,
-          T(`The sale of the collateral for loan ${l.id} brought ${usd(proceeds)}. The loan owed ${usd(owedNow)}.`, `La venta de la garantía del préstamo ${l.id} produjo ${usd(proceeds)}. El préstamo debía ${usd(owedNow)}.`),
+          T(`The sale of the collateral for ${T(what, de)} ${l.id} brought ${usd(proceeds)}. It paid first what the thing secured: ${paid.map((p) => `${T(p.name, spanishName(p.id))} ${usd(p.amount)}`).join(", ")}.`, `La venta de la garantía ${T(what, de)} ${l.id} produjo ${usd(proceeds)}. Primero pagó lo que la cosa garantizaba: ${paid.map((p) => `${T(p.name, spanishName(p.id))} ${usd(p.amount)}`).join(", ")}.`),
           T(`The extra ${usd(surplus)} is yours. We will pay it to you.`, `El dinero extra, ${usd(surplus)}, es suyo. Se lo pagaremos.`),
           T("Questions? Call " + PHONE + ".", "¿Preguntas? Llame al " + PHONE + "."),
         ] }), lang);
       }
-      await c.q.query("insert into repo_step (loan, day, step, proceeds, surplus, note, by) values ($1,$2,'sale',$3,$4,$5,$6)", [l.id, c.day, x.proceeds, surplus, x.note ?? null, c.staff]);
-      return { step: "sale", entry, surplus };
+      await c.q.query("insert into repo_step (loan, day, step, proceeds, surplus, note, by, thing) values ($1,$2,'sale',$3,$4,$5,$6,$7)", [l.id, c.day, x.proceeds, surplus, x.note ?? null, c.staff, last.thing]);
+      return { step: "sale", entry, surplus, paid: paid.map((p) => ({ id: p.id, amount: p.amount })) };
     },
   }),
   "repo.surplus": def({
@@ -346,13 +362,13 @@ export const collectCommands = {
       const r = await one<{ id: number; surplus: Cents; surplus_paid: Cents; proceeds: Cents }>(c.q, "select id, surplus, surplus_paid, proceeds from repo_step where loan = $1 and step = 'sale' and surplus > surplus_paid order by id desc limit 1 for update", [x.loan]);
       if (!r) throw new RuleError("There is no extra money from a collateral sale to pay on this loan.");
       const amount = r.surplus - r.surplus_paid;
-      const who = (await one<{ customer: string; borrower: string }>(c.q, "select l.customer, c.name borrower from loan l join customer c on c.id = l.customer where l.id = $1", [x.loan]))!;
+      const who = await needCredit(c.q, x.loan), what = isLine(who) ? "credit line" : "loan", de = isLine(who) ? "de la línea de crédito" : "del préstamo";
       await guard(c, { what: "payee", name: who.borrower, amount, kind: "repo-surplus-paid", customer: who.customer });
-      const entry = await post(c, { kind: "repo-surplus-paid", memo: `Paid the surplus of ${usd(amount)} from the collateral sale for loan ${x.loan} to ${who.borrower}`, customer: who.customer }, [[GL.owedToBorrower, amount], [GL.bankChecks, -amount]]);
+      const entry = await post(c, { kind: "repo-surplus-paid", memo: `Paid the surplus of ${usd(amount)} from the collateral sale for ${what} ${x.loan} to ${who.borrower}`, customer: who.customer }, [[GL.owedToBorrower, amount], [GL.bankChecks, -amount]]);
       const check = await writeBankCheck(c, { amount, payee: who.borrower, entry, about: "money from a sale", customer: who.customer });
       await c.q.query("update repo_step set surplus_paid = surplus_paid + $2 where id = $1", [r.id, amount]);
       const lang = await langOf(c.q, who.customer);
-      await write(c, ({ T }) => ({ customer: who.customer, about: x.loan, kind: "repo-surplus", title: T(`Extra money from the sale of collateral for loan ${x.loan}`, `Dinero extra de la venta de la garantía del préstamo ${x.loan}`), body: [`${c.bank.cfg.name}`, T(`We paid you ${usd(amount)}, the extra money from the sale of the collateral for loan ${x.loan}.`, `Le pagamos ${usd(amount)}, el dinero extra de la venta de la garantía del préstamo ${x.loan}.`), T("Questions? Call " + PHONE + ".", "¿Preguntas? Llame al " + PHONE + ".")] }), lang);
+      await write(c, ({ T }) => ({ customer: who.customer, about: x.loan, kind: "repo-surplus", title: T(`Extra money from the sale of collateral for ${T(what, de)} ${x.loan}`, `Dinero extra de la venta de la garantía ${T(what, de)} ${x.loan}`), body: [`${c.bank.cfg.name}`, T(`We paid you ${usd(amount)}, the extra money from the sale of the collateral for ${T(what, de)} ${x.loan}.`, `Le pagamos ${usd(amount)}, el dinero extra de la venta de la garantía ${T(what, de)} ${x.loan}.`), T("Questions? Call " + PHONE + ".", "¿Preguntas? Llame al " + PHONE + ".")] }), lang);
       await finishTask(c, "collect", `repo-surplus:${x.loan}`);
       return { loan: x.loan, paid: amount, entry, check };
     },

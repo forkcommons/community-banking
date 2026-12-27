@@ -2,7 +2,7 @@
 import { AskReason, because } from "../pages.tsx";
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { date, full, newKey, toCents, useData } from "../api.ts";
+import { date, full, checkList, newKey, toCents, useData } from "../api.ts";
 import type { ApiError } from "../api.ts";
 import { Act, Load, Table, useApp, useBank } from "../parts.tsx";
 import { webArea } from "../registry.ts";
@@ -307,7 +307,7 @@ interface MatchRow { id: number; deposit: string; last4: string; check_no: strin
 function Checks(s: Screen): ReactNode {
   const { w, lang } = useW();
   const { bank, home, done } = s, mineAccounts = home.accounts.filter((a) => a.pay && a.type !== "certificate");
-  const d = useMy<{ books: { deposit: string; first_no: number; last_no: number; day: string }[]; stops: { deposit: string; check_no: string | null; end_day: string }[]; deposits: { id: number; number: string; amount: number; day: string; state: string; looked: boolean }[]; matches: MatchRow[]; matchHour: number }>(s, "checks");
+  const d = useMy<{ books: { deposit: string; first_no: number; last_no: number; day: string }[]; stops: { deposit: string; check_no: string | null; end_day: string }[]; deposits: { id: number; number: string; amount: number; day: string; state: string; looked: boolean }[]; lists: { day: string; last4: string; n: number; sent_by: string | null }[]; waiting: { last4: string; check_no: string; amount: number; why: "sign" | "both" | "money" | "other" }[]; matches: MatchRow[]; matchHour: number }>(s, "checks");
   const acct: F = { name: "account", label: w("accountWord"), kind: "choice", options: choices(mineAccounts, w, lang) };
   if (!mineAccounts.length) return <p>{w("noCheckAccount")}</p>;
   const hour = (h: number): string => `${h % 12 === 0 ? 12 : h % 12}:00 ${h < 12 ? "AM" : "PM"}`;
@@ -317,7 +317,10 @@ function Checks(s: Screen): ReactNode {
         <small>{m.payee ? w("payeeOnCheck", { payee: m.payee }) : ""}{m.warning ? ` ${m.warning}` : ""} {w("standingChoice", { choice: m.choice === "pay" ? w("standingPay") : w("standingReturn") })}</small></span>
         <span className="press"><Press bank={bank} action="match.answer" input={{ item: m.id, pay: true }} label={w("payIt")} name={w("sayYesTo", { what: w("checkNo", { number: m.check_no }), amount: full(m.amount) })} done={done} />
           <Press bank={bank} action="match.answer" input={{ item: m.id, pay: false }} label={w("sendItBack")} name={w("sayNoTo", { what: w("checkNo", { number: m.check_no }), amount: full(m.amount) })} done={done} quiet /></span></li>)}</ul></section>}
+    {d.data && d.data.waiting.length > 0 && <><h3>{w("checksWithBank")}</h3><ul className="history">{d.data.waiting.map((c, i) => <li key={i}><span>{w("checkAwaiting", { number: c.check_no, amount: full(c.amount), last4: c.last4 })}<small>{w(({ sign: "waitSign", both: "waitBoth", money: "waitMoney", other: "waitOther" } as const)[c.why])}</small></span></li>)}</ul></>}
     {home.can["picture"] && <Picture {...s} accounts={mineAccounts} />}
+    {home.role !== "person" && <CheckList {...s} accounts={mineAccounts} />}
+    {d.data && d.data.lists.length > 0 && <><h3>{w("checkListsSent")}</h3><ul className="history">{d.data.lists.map((l, i) => <li key={i}><span>{w("checkListRow", { n: l.n, last4: l.last4 })}<small>{dateIn(l.day, lang)}{l.sent_by ? `. ${l.sent_by}` : ""}</small></span></li>)}</ul></>}
     {home.can["stop"] && <Do bank={bank} action="check.stop" title={w("stopCheck")} fields={[acct, { name: "check", label: w("checkNumber") }, { name: "reason", label: w("why") }]} done={done} />}
     {home.can["checkbook"] && <Do bank={bank} action="checkbook" title={w("orderCheckbooks")} fields={[acct]} button={w("orderChecks")} done={done} />}
     {d.data && <>
@@ -326,6 +329,33 @@ function Checks(s: Screen): ReactNode {
       {d.data.stops.length > 0 && <><h3>{w("stoppedChecks")}</h3><ul className="history">{d.data.stops.map((x, i) => <li key={i}><span>{w("checkNo", { number: x.check_no ?? "" })}</span><span>{w("untilDay", { date: dateIn(x.end_day, lang) })}</span></li>)}</ul></>}
       {d.data.books.length > 0 && <><h3>{w("checkbooks")}</h3><ul className="history">{d.data.books.map((x, i) => <li key={i}><span>{w("checksRange", { first: x.first_no, last: x.last_no })}</span><span>{dateIn(x.day, lang)}</span></li>)}</ul></>}</>}
   </>;
+}
+/** A business sends the list of the checks that it wrote: one by one, or a file in the same form that the bank's staff use. */
+function CheckList({ bank, done, accounts }: Screen & { accounts: Account[] }): ReactNode {
+  const { w, lang } = useW(), fileId = useId();
+  const fields: F[] = [{ name: "account", label: w("accountWord"), kind: "choice", options: choices(accounts, w, lang) }];
+  const [v, setV] = useState<Record<string, string>>({}), [text, setText] = useState(""), [one, setOne] = useState({ number: "", amount: "", payee: "" }), [key, setKey] = useState(newKey), [say, setSay] = useState<Line | null>(null), [busy, setBusy] = useState(false), [ask, setAsk] = useState<{ phone?: string } | null>(null), [code, setCode] = useState("");
+  const change = (t: string): void => { setText(t); setKey(newKey()); setSay(null); };
+  const add = (): void => { if (!one.number.trim() || !one.amount.trim() || !one.payee.trim()) { setSay({ cls: "fail", text: w("checkListBad", { line: "" }) }); return; } change(`${text.trim() ? `${text.trim()}\n` : ""}${one.number} | ${one.amount} | ${one.payee}`); setOne({ number: "", amount: "", payee: "" }); };
+  const go = async (): Promise<void> => {
+    const got = values(fields, v, w), list = checkList(text);
+    if ("error" in got) { setSay({ cls: "fail", text: got.error }); return; }
+    if ("bad" in list || !list.items.length) { setSay({ cls: "fail", text: w("checkListBad", { line: "bad" in list ? list.bad : "" }) }); return; }
+    setBusy(true);
+    const r = await send(bank, "do/check.list", { key, input: { ...got.input, items: list.items }, ...(code ? { code } : {}) }, w);
+    setBusy(false); setCode("");
+    if (r.status === 403 && r.data["again"]) { setAsk({ phone: r.data["phone"] ?? ask?.phone }); setSay({ cls: code ? "fail" : "wait", text: r.data["error"] }); return; }
+    if (r.status !== 200) { setSay({ cls: "fail", text: r.data["error"] ?? w("didNotWork") }); if (r.status > 0 && r.status < 500) setKey(newKey()); return; }
+    setSay({ cls: "", text: r.data["message"] ?? w("done") }); setText(""); setAsk(null); setKey(newKey()); done();
+  };
+  return <details className="act"><summary>{w("checkListSend")}</summary><form onSubmit={(e) => { e.preventDefault(); if (!busy) void go(); }}>
+    <Fields fields={fields} v={v} set={(n, x) => { setV({ ...v, [n]: x }); setKey(newKey()); setSay(null); }} />
+    {([["number", "checkNumber"], ["amount", "checkAmount"], ["payee", "checkListPayee"]] as const).map(([name, word]) => <label key={name}>{w(word)}<input value={one[name]} onChange={(e) => setOne({ ...one, [name]: e.target.value })} /></label>)}
+    <button type="button" className="link" onClick={add}>{w("checkListAdd")}</button>
+    <label htmlFor={fileId} className="wide">{w("checkListFile")}</label><input id={fileId} type="file" accept=".txt,.csv,text/plain,text/csv" onChange={(e) => { void e.target.files?.[0]?.text().then(change); }} />
+    <label className="wide">{w("checkListLines")}<textarea rows={4} value={text} onChange={(e) => change(e.target.value)} style={{ width: "100%" }} /></label>
+    {ask && <CodeAsk phone={ask.phone} code={code} set={setCode} />}
+    <button className="go" disabled={busy}>{busy ? w("sending") : w("checkListSend")}</button><Say say={say} /></form></details>;
 }
 function Picture({ bank, done, accounts }: Screen & { accounts: Account[] }): ReactNode {
   const { w, lang } = useW();

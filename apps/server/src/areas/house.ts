@@ -50,7 +50,19 @@ const DEFAULT_KEEP: { kind: string; years: number | null; months: number | null;
   { kind: "Loan files", years: 5, months: null, from: "From the day the loan ends", source: "Our setting, the same 5 years as 31 CFR 1010.430(d)", url: "https://www.ecfr.gov/current/title-31/section-1010.430" },
   { kind: "Board papers", years: 10, months: null, from: "From the day the paper was added", source: "Our setting", url: "https://www.ecfr.gov/current/title-31/section-1010.430" },
   { kind: "Other letters and papers", years: 5, months: null, from: "From the day it was made", source: "Our setting, the same 5 years as 31 CFR 1010.430(d)", url: "https://www.ecfr.gov/current/title-31/section-1010.430" },
+  { kind: "Transfer files", years: 5, months: null, from: "From the day of the file", source: "Our setting, the same 5 years as 31 CFR 1010.430(d). 12 CFR 1005.13(b) asks 2 years", url: "https://www.ecfr.gov/current/title-31/section-1010.430" },
+  { kind: "Check files", years: 7, months: null, from: "From the day of the file", source: "Our setting, as long as copies of checks (UCC 4-406(b)). 12 CFR 229.21(g) asks 2 years for proof of compliance", url: "https://www.law.cornell.edu/cfr/text/12/229.21" },
+  { kind: "Credit bureau files", years: 5, months: null, from: "From the day of the file", source: "Our setting. 12 CFR 1022 appendix E III(c) asks for a reasonable time and gives no number", url: "https://www.law.cornell.edu/cfr/text/12/appendix-E_to_part_1022" },
+  { kind: "Unclaimed property reports", years: 10, months: null, from: "From the day the money was paid over", source: "Our setting. The state law was not read", url: "https://www.ecfr.gov/current/title-31/section-1010.430" },
+  { kind: "Report files", years: 5, months: null, from: "From the day of the report", source: "Our setting, the same 5 years as 31 CFR 1010.430(d)", url: "https://www.ecfr.gov/current/title-31/section-1010.430" },
   { kind: "Supplier safety reports (SOC)", years: 5, months: null, from: "From the later of the report day or the contract end", source: "Our setting, the same 5 years as 31 CFR 1010.430(d)", url: "https://www.ecfr.gov/current/title-31/section-1010.430" },
+];
+/** Each kind of stored file: how it is emptied, and how an empty one is known. */
+const STORED: [table: string, empty: string, still: string][] = [
+  ["ach_file", "content = 'deleted'", "content <> 'deleted'"], ["check_file", "content = 'deleted'", "content <> 'deleted'"],
+  ["bureau_file", "content = 'deleted'", "content <> 'deleted' and status = 'sent'"], ["unclaimed_report", "content = 'deleted'", "content <> 'deleted' and paid is not null"],
+  ["quarter_report", "lines = '[]', checks = '[]'", "lines <> '[]'"], ["cecl_paper", "text = 'deleted'", "text <> 'deleted'"],
+  ["parent_filed", `emptied = $1, paper = paper || '{"rows": [], "checks": []}'`, "paper->'rows' <> '[]'"],
 ];
 const DEFAULT_SET = [
   { key: "look_threshold", value: "20", what: "Looks by one person in 24 hours that raise a signal" },
@@ -542,8 +554,11 @@ export default area({
         // Money is never in these rows: the books are not touched.
         const letters = await many<{ id: number; kind: string; customer: string | null; day: Day; sent: Day; keep_until: Day }>(c.q,
           "select id, kind, customer, day, sent, keep_until from letter where sent is not null and keep_until < $1 and title <> 'deleted' and letter_due(about, customer, kind, keep_until) < $1 order by id for update", [c.day]);
-        const purge = (await one<{ id: number }>(c.q, "insert into house_purge (day, papers, paper_from, paper_to, logs, log_from, log_to, made_by, letters, forms) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id",
-          [c.day, papers.length, paperDays[0] ?? null, paperDays.at(-1) ?? null, logs.n, logs.from_day, logs.to_day, c.staff, letters.length, forms.length]))!.id;
+        // Stored files and reports past their day are emptied. The row stays.
+        let files = 0;
+        for (const [table, empty, still] of STORED) files += (await c.q.query(`update ${table} set ${empty} where keep_until < $1 and ${still}`, [c.day])).rowCount ?? 0;
+        const purge = (await one<{ id: number }>(c.q, "insert into house_purge (day, papers, paper_from, paper_to, logs, log_from, log_to, made_by, letters, forms, files) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id",
+          [c.day, papers.length, paperDays[0] ?? null, paperDays.at(-1) ?? null, logs.n, logs.from_day, logs.to_day, c.staff, letters.length, forms.length, files]))!.id;
         for (const l of letters) await c.q.query("insert into house_purge_letter (purge, letter, kind, customer, day, sent, keep_until) values ($1,$2,$3,$4,$5,$6,$7)", [purge, l.id, l.kind, l.customer, l.day, l.sent, l.keep_until]);
         const gone = letters.map((l) => l.id);
         if (gone.length) {
@@ -553,7 +568,7 @@ export default area({
           // The command that wrote a letter holds the same words. Who, when and which kind stay.
           await c.q.query(`update command set input = input || '{"title": "deleted", "text": "deleted"}' where type = 'letter.write' and status = 'done' and (result->>'letter')::bigint = any($1::bigint[])`, [gone]);
         }
-        return { papers: papers.length, letters: letters.length, logs: logs.n, forms: forms.length };
+        return { papers: papers.length, letters: letters.length, logs: logs.n, forms: forms.length, files };
       },
     }),
     "concern.answer": def({
@@ -694,7 +709,7 @@ export default area({
       const day = await t.today(b);
       const keep = await many<{ kind: string; years: number | null; months: number | null; from_event: string; source: string; url: string }>(b.pool, "select kind, years, months, from_event, source, url from house_keep order by kind");
       const holds = await many<{ id: number; why: string; scope: string; from_day: Day; released: Day | null; made_by: string; made_by_name: string }>(b.pool, "select h.id, h.why, h.scope, h.from_day, h.released, h.made_by, s.name made_by_name from house_hold h join staff s on s.id = h.made_by order by h.id desc");
-      const purges = await many<{ id: number; day: Day; papers: number; paper_from: Day | null; paper_to: Day | null; logs: number; log_from: Day | null; log_to: Day | null; made_by: string; made_by_name: string; letters: number; forms: number }>(b.pool, "select p.id, p.day, p.papers, p.letters, p.forms, p.paper_from, p.paper_to, p.logs, p.log_from, p.log_to, p.made_by, s.name made_by_name from house_purge p join staff s on s.id = p.made_by order by p.id desc limit 50");
+      const purges = await many<{ id: number; day: Day; papers: number; paper_from: Day | null; paper_to: Day | null; logs: number; log_from: Day | null; log_to: Day | null; made_by: string; made_by_name: string; letters: number; forms: number; files: number }>(b.pool, "select p.id, p.day, p.papers, p.letters, p.forms, p.files, p.paper_from, p.paper_to, p.logs, p.log_from, p.log_to, p.made_by, s.name made_by_name from house_purge p join staff s on s.id = p.made_by order by p.id desc limit 50");
       const docs = await many<{ id: number; customer: string | null; about: string | null; name: string; day: Day; type: string; size: number; sha256: string; keep_until: Day | null; made_by: string | null; deleted: boolean }>(b.pool, "select id, customer, about, name, day, type, size, sha256, keep_until, made_by, (name = 'deleted') deleted from document order by id desc limit 200");
       const documents = NAMED.includes(w.role) ? docs : docs.map((d) => ({ ...d, customer: null, about: null, name: d.deleted ? "deleted" : "a paper" }));
       const counts = await one<{ entries: number; lines: number; days: number }>(b.pool, "select (select count(*) from entry)::int entries, (select count(*) from line)::int lines, (select count(*) from day_balance)::int days");

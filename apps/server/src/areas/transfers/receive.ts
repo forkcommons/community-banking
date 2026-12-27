@@ -12,6 +12,7 @@ import { kindStop } from "../products/guard.ts";
 import { stopped } from "../checks.ts";
 import { attempt } from "./common.ts";
 import { park } from "./wait.ts";
+import { answerIn } from "./dishonor.ts";
 
 const ACCOUNT = /^[0-9A-Za-z-]{1,17}$/;
 const NEED: Record<string, ("routing" | "account" | "code")[]> = { C01: ["account"], C02: ["routing"], C03: ["routing", "account"], C05: ["code"], C06: ["account", "code"], C07: ["routing", "account", "code"] };
@@ -27,12 +28,13 @@ export async function receiveAch(c: Ctx, content: string): Promise<object> {
   if (!file) throw new RuleError("This file was loaded before. Nothing was posted twice.");
   // Lock every account in the file first. Then nobody can empty or close one between our look and our entry.
   const traces = all.flatMap((x) => x.e.returns?.trace ?? []);
+  await c.q.query("select 1 from acct where id in (select l.acct from ach_item i join line l on l.entry = i.entry and l.acct like 'A-%' where i.trace = any($1) or i.answers = any($1)) order by id for update", [traces]);
   await c.q.query("select 1 from acct where id in (select id from deposit where number = any($1) union select deposit from transfer where trace = any($2) union select deposit from ach_pull where trace = any($2)) order by id for update", [all.map((x) => x.e.account), traces]);
   let done = 0, refused = 0, waiting = 0, n = 0;
   for (const { e, b } of all) {
     n++;
     // The item is written first, because a return or a notice that we make points at it.
-    await c.q.query("insert into ach_item (file, n, trace, code, account, name, amount, result, company, secc, note) values ($1,$2,$3,$4,$5,$6,$7,'new',$8,$9,$10)", [file.id, n, e.trace, e.code, e.account, e.name, e.amount, b.company, b.kind, e.notes?.join(" ") ?? null]);
+    await c.q.query("insert into ach_item (file, n, trace, code, account, name, amount, result, company, secc, note, got, answers) values ($1,$2,$3,$4,$5,$6,$7,'new',$8,$9,$10,$11,$12)", [file.id, n, e.trace, e.code, e.account, e.name, e.amount, b.company, b.kind, e.notes?.join(" ") ?? null, e.returns?.reason ?? null, e.returns?.trace ?? null]);
     const tried = await attempt(c, () => one_(c, file.id, n, e, b));
     const r: Result = tried.ok ? tried.value : { result: "needs a person", why: tried.why };
     // Money that cannot be placed yet waits in the unclear line, so it is never lost.
@@ -53,7 +55,7 @@ interface Result { result: string; entry?: number; why?: string }
 async function one_(c: Ctx, file: number, n: number, e: AchEntry, b: AchBatch): Promise<Result> {
   if (e.bad) return { result: "needs a person", why: e.bad };
   if (e.change) return noticeIn(c, file, n, e);
-  if (e.returns) return returnIn(c, file, n, e);
+  if (e.returns) return /^R[67]/.test(e.returns.reason) ? answerIn(c, file, n, e) : returnIn(c, file, n, e);
   if (e.routing !== c.bank.cfg.routing) return { result: "R13" };
   let d = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [e.account]), account = false;
   if (!d) {

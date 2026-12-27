@@ -1,4 +1,5 @@
 // Cash: branches, teller drawers, the vault, cash orders, bank checks, night drops, machines and safe boxes.
+import type { Hide } from "../limits.ts";
 import { addDays, addMonths, GL, RuleError, ruleOn } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
 import { noteChange, otherOwner, overToday } from "../limits.ts";
@@ -148,6 +149,15 @@ export default area({
         const bid = `BR-${String(n).padStart(2, "0")}`;
         await c.q.query("insert into branch (id, name, address) values ($1,$2,$3)", [bid, x.name, x.address ?? null]);
         return { branch: bid };
+      },
+    }),
+    "branch.head": def({
+      title: "Choose the head office", who: BOSSES, input: z.strictObject({ branch: branchId }),
+      run: async (c, x) => {
+        if (!(await one(c.q, "select 1 from branch where id = $1", [x.branch]))) throw new RuleError(`There is no branch ${x.branch}.`);
+        await c.q.query("update branch set head = false where head");
+        await c.q.query("update branch set head = true where id = $1", [x.branch]);
+        return { branch: x.branch };
       },
     }),
     "branch.staff": def({
@@ -860,19 +870,21 @@ export default area({
         const rows = await many<{ branch: string; dept: string; code: string; name: string; amount: Cents }>(q, `select coalesce(br.name, 'Whole bank') branch, coalesce(d.dept, 'No department') dept, g.code, g.name,
             sum(case when g.grp in ('asset','cost') then l.amount else -l.amount end)::bigint amount
           from entry e join line l on l.entry = e.id join acct a on a.id = l.acct join gl g on g.code = a.gl
-            left join branch br on br.id = e.branch left join entry_dept d on d.entry = e.id
+            left join deposit_branch db on db.deposit = l.acct left join loan_branch lb on lb.acct = l.acct
+            left join branch br on br.id = coalesce(e.branch, db.branch, lb.branch, head_office()) left join entry_dept d on d.entry = e.id
           where e.day between $1 and $2 group by 1, 2, 3, 4 having sum(l.amount) <> 0 order by 1, 2, 3`, [from, to]);
-        return { title: "The books by branch and by department", note: "What changed on each line of the books from the first day to the last day. Start before the bank opened to see the totals. An entry belongs to the branch where staff made it. Night work and online banking go to the home branch of the account. The rest is for the whole bank.", heads: ["Branch", "Department", "Line", "Name", "$Change"], rows: rows.map((r) => [r.branch, r.dept, r.code, r.name, r.amount]) };
+        return { title: "The books by branch and by department", note: "What changed on each line of the books from the first day to the last day. Start before the bank opened to see the totals. An entry belongs to the branch where staff made it. Night work and online banking go to the home branch of the account, and the bank's own books to the head office.", heads: ["Branch", "Department", "Line", "Name", "$Change"], rows: rows.map((r) => [r.branch, r.dept, r.code, r.name, r.amount]) };
       },
     },
     "branch-money": {
       title: "Money moved for each branch",
       run: async (q, bank, from, to) => {
-        const rows = await many<{ branch: string; name: string; entries: number; moved: Cents }>(q, `select coalesce(e.branch, 'Whole bank') branch, coalesce(br.name, 'Whole bank') name, count(distinct e.id)::int entries,
+        const rows = await many<{ branch: string; name: string; entries: number; moved: Cents }>(q, `select coalesce(br.id, 'Whole bank') branch, coalesce(br.name, 'Whole bank') name, count(distinct e.id)::int entries,
             coalesce(sum(case when l.amount > 0 then l.amount else 0 end), 0)::bigint moved
-          from entry e join line l on l.entry = e.id left join branch br on br.id = e.branch
+          from entry e join line l on l.entry = e.id left join deposit_branch db on db.deposit = l.acct left join loan_branch lb on lb.acct = l.acct
+            left join branch br on br.id = coalesce(e.branch, db.branch, lb.branch, head_office())
           where e.day between $1 and $2 group by 1, 2 order by 1`, [from, to]);
-        return { title: "Money moved for each branch", note: "Each entry keeps the branch where staff made it. Night work and online banking go to the home branch of the account. Entries about no one account are for the whole bank. One side of each entry is the money moved.", heads: ["Branch", "Name", "Entries", "$Money moved"], rows: rows.map((r) => [r.branch, r.name, r.entries, r.moved]) };
+        return { title: "Money moved for each branch", note: "Each entry keeps the branch where staff made it. Night work and online banking go to the home branch of the account, and the bank's own books to the head office. One side of each entry is the money moved. A night entry over several branches counts in each, so the counts can add to more than the number of entries.", heads: ["Branch", "Name", "Entries that touch this branch", "$Money moved"], rows: rows.map((r) => [r.branch, r.name, r.entries, r.moved]) };
       },
     },
   },
@@ -890,9 +902,11 @@ export default area({
       const day = await t.today(b);
       const branch = await one<{ branch: string; name: string }>(b.pool, "select sb.branch, br.name from staff_branch sb join branch br on br.id = sb.branch where sb.staff = $1", [w.id]);
       const drawer = await one<{ id: string; limit_cents: Cents; session: number; open_total: Cents }>(b.pool, "select d.id, d.limit_cents, s.id session, s.open_total from drawer d join drawer_session s on s.drawer = d.id and s.status = 'open' where d.teller = $1", [w.id]);
-      const receipts = await many(b.pool, `select r.id, r.day, r.at, r.what, r.amount, r.last4, r.holds, br.name branch_name, st.name teller_name
+      const receipts = await many(b.pool, `select r.id, r.customer, r.day, r.at, r.what, r.amount, r.last4, r.holds, br.name branch_name, st.name teller_name
         from receipt r left join branch br on br.id = r.branch join staff st on st.id = r.teller order by r.id desc limit 50`);
-      return { day, bank: b.cfg.name, branch: branch ?? null, drawer: drawer ?? null, receipts };
+      const out = { day, bank: b.cfg.name, branch: branch ?? null, drawer: drawer ?? null, receipts };
+      await t.hide(b, w, [out.receipts, (x) => [x.customer], "amount last4 holds"]);
+      return out;
     });
     t.read("window/receipt/:id", VIEWERS, async (b, w, { params, query }) => {
       const id = Number(params["id"]);
@@ -904,7 +918,7 @@ export default area({
       await t.log(b, w.id, "looked at a receipt", String(id));
       return { ...r, bank: b.cfg.name };
     });
-    t.read("cash", VIEWERS, async (b) => {
+    t.read("cash", VIEWERS, async (b, w) => {
       const day = await t.today(b);
       const branches = await many(b.pool, "select id, name, address from branch order by id");
       const drawers = await many(b.pool, `select d.id, d.branch, br.name branch_name, d.teller, st.name teller_name, d.limit_cents, a.balance,
@@ -938,9 +952,11 @@ export default area({
           left join staff so on so.id = n.opened_by left join staff ss on ss.id = n.second_by order by n.id desc limit 40`);
       const settings = await many(b.pool, "select name, cents from cash_setting order by name");
       const staff = await many(b.pool, `select s.id, s.name, s.role, sb.branch, br.name branch_name from staff s left join staff_branch sb on sb.staff = s.id left join branch br on br.id = sb.branch where s.role <> 'system' order by s.id`);
-      return { day, bank: b.cfg.name, branches, drawers, sessions, vault, vaultLimit, countPending, countDone, moves, orders, cases, machines, machineLoads, machineCounts, drops, settings, staff };
+      const out = { day, bank: b.cfg.name, branches, drawers, sessions, vault, vaultLimit, countPending, countDone, moves, orders, cases, machines, machineLoads, machineCounts, drops, settings, staff };
+      await t.hide(b, w, [out.drops, (x) => [x.customer, x.deposit], "customer_name last4 declared counted difference note"]);
+      return out;
     });
-    t.read("bank-checks", VIEWERS, async (b) => {
+    t.read("bank-checks", VIEWERS, async (b, w) => {
       const day = await t.today(b);
       const cols = `bc.number, bc.kind, bc.day, bc.amount, bc.payee, bc.buyer, bc.buyer_name, bc.from_account, right(d.number, 4) last4, bc.status, bc.paid_day, bc.void_day, bc.void_why, bc.lost_day, bc.wait_until, bc.unclaimed_day, br.name branch_name, st.name teller_name`;
       const from = "from bank_check bc left join deposit d on d.id = bc.from_account left join branch br on br.id = bc.branch left join staff st on st.id = bc.teller";
@@ -949,7 +965,9 @@ export default area({
       const unclaimed = await many(b.pool, `select ${cols} ${from} where bc.status = 'unclaimed' order by bc.number`);
       const log = await many(b.pool, `select l.id, l.day, l.buyer, l.name, l.address, l.born, l.id_kind, l.id_last4, l.checks, l.total, l.made_by, s.name made_name
         from instrument_log l left join staff s on s.id = l.made_by order by l.id desc limit 100`);
-      return { day, bank: b.cfg.name, unpaid, all, unclaimed, log };
+      const out = { day, bank: b.cfg.name, unpaid, all, unclaimed, log };
+      await t.hide(b, w, [out.unpaid, (x) => [x.buyer, x.from_account], "buyer_name payee amount last4"], [out.all, (x) => [x.buyer, x.from_account], "buyer_name payee amount last4"], [out.unclaimed, (x) => [x.buyer, x.from_account], "buyer_name payee amount last4"], [out.log, (x) => [x.buyer], "name address born id_kind id_last4 total"]);
+      return out;
     });
     t.read("bank-checks/:number", VIEWERS, async (b, w, { params, query }) => {
       const number = params["number"] ?? "";
@@ -960,7 +978,7 @@ export default area({
       await t.log(b, w.id, "looked at a bank check", number);
       return { ...bc, bank: b.cfg.name };
     });
-    t.read("boxes", VIEWERS, async (b) => {
+    t.read("boxes", VIEWERS, async (b, w) => {
       const day = await t.today(b);
       const branches = await many(b.pool, "select id, name from branch order by id");
       const boxes = await many(b.pool, `select b.id, b.branch, br.name branch_name, b.size, b.rent, b.status, b.renter, c.name renter_name, b.rent_through, b.keys,
@@ -974,11 +992,13 @@ export default area({
         from box_payment p join deposit d on d.id = p.deposit join staff s on s.id = p.staff order by p.id desc limit 50`);
       const drills = await many(b.pool, `select d.id, d.box, d.status, d.asked_day, d.asked_by, s.name asked_name, d.reason, d.steps, d.done_day
         from box_drill d join staff s on s.id = d.asked_by order by d.id desc limit 30`);
-      return {
+      const out = {
         day, bank: b.cfg.name, branches,
         boxes: boxes.map((x) => ({ ...x, late: x["status"] === "rented" && (x["rent_through"] === null || String(x["rent_through"]) < day) })),
         opens, payments, drills,
       };
+      await t.hide(b, w, [out.boxes, (x) => [x.renter, x.id], "renter_name"], [out.opens, (x) => [x.box], "visitor signature note"], [out.payments, (x) => [x.box, x.deposit], "amount late_fee last4"], [out.drills, (x) => [x.box], "reason steps"], ...out.boxes.map((x): Hide => [(x as unknown as { joint: { id: string; name: string }[] }).joint, (o) => [o.id], "name"]));
+      return out;
     });
   },
 

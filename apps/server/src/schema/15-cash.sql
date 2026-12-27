@@ -3,8 +3,12 @@
 create table branch (
   id text primary key,
   name text not null,
-  address text
+  address text,
+  -- The head office keeps the bank's own books. Until someone chooses one, it is the first branch.
+  head boolean not null default false
 );
+create unique index one_head_office on branch (head) where head;
+create function head_office() returns text language sql stable as $$ select id from branch order by head desc, id limit 1 $$;
 create table staff_branch (
   staff text primary key references staff,
   branch text not null references branch
@@ -30,14 +34,19 @@ create function loan_home() returns trigger language plpgsql as $$ begin
   return new;
 end $$;
 create trigger loan_in_branch after insert on loan for each row execute function loan_home();
--- The home branch that an entry gets from its accounts. Money going out names the branch first.
--- A bulk entry over many accounts of different branches is about no one account, so it gets none.
+-- The home branch that an entry gets from its accounts. Money going from one account to another names the branch that it left.
+-- The bank's own books belong to the head office. A bulk entry over accounts of several branches gets none here: the reports
+-- give each of its lines the branch of its account, and the rest of the lines to the head office.
 create function home_branch(accts text[], amounts bigint[]) returns text language sql stable as $$
   with h as (select x.a, x.v, coalesce(d.branch, l.branch) b from unnest(accts, amounts) x(a, v) left join deposit_branch d on d.deposit = x.a left join loan_branch l on l.acct = x.a)
-  select case when count(*) <= 2 or count(distinct b) = 1 then (array_agg(b order by v desc, a))[1] end from h where b is not null
+  select case
+    when count(distinct b) = 0 then head_office()
+    when count(distinct b) = 1 then max(b)
+    when count(b) = 2 and min(v) filter (where b is not null) < 0 and max(v) filter (where b is not null) > 0 then (array_agg(b order by v desc, a) filter (where b is not null))[1]
+  end from h
 $$;
 -- Each entry keeps the branch where it was made: the branch of the person who asked. The night work and online banking keep the
--- home branch of the account, which post() gives. An entry that is left without a branch belongs to the whole bank.
+-- home branch of the account, which post() gives.
 alter table entry add column branch text;
 create function entry_branch() returns trigger language plpgsql as $$ begin
   new.branch := coalesce((select sb.branch from command c join staff_branch sb on sb.staff = c.made_by where c.key = new.command and c.type <> 'day.close'), new.branch);

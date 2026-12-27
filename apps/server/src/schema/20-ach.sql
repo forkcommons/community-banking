@@ -6,6 +6,8 @@ alter table transfer
   add column source text not null default 'person' check (source in ('person','repeat','payroll')), add column ref bigint, add column sent_day date;
 -- What a received entry said, and what we did with it later.
 alter table ach_item add column company text, add column secc text, add column note text, add column returned text, add column wait_item text, add column wait_note text;
+-- For a return that came to us: its code, and the trace number of the transfer that it answers.
+alter table ach_item add column got text, add column answers text;
 
 create table ach_repeat (
   id bigint generated always as identity primary key, deposit text not null references deposit, name text not null, routing text not null, account text not null, code int not null,
@@ -42,7 +44,9 @@ create table first_pull (
   auth bigint primary key references ach_auth, amount bigint not null check (amount > 0), pull bigint references ach_pull, ended date
 );
 -- Entries that we send back.
-create table ach_back (id bigint generated always as identity primary key, file bigint not null, n int not null, reason text not null, day date not null, sent bigint references ach_file, statement bigint references document, foreign key (file, n) references ach_item);
+create table ach_back (id bigint generated always as identity primary key, file bigint not null, n int not null, reason text not null, day date not null, sent bigint references ach_file, statement bigint references document,
+  -- The entry that moved the money when we queued it, so that a refusal of it can turn it around.
+  entry bigint references entry, foreign key (file, n) references ach_item);
 -- Notices of change. 'out' is one that we send. 'in' is one that came to us.
 create table ach_noc (
   id bigint generated always as identity primary key, way text not null check (way in ('in','out')), file bigint not null, n int not null, change text not null, data text not null,

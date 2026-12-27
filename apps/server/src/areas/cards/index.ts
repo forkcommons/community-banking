@@ -1,4 +1,5 @@
 // Debit cards, card payments, card error cases, and the link to a partner's credit cards.
+import type { Hide } from "../../limits.ts";
 import { langOf, write } from "../letters/core.ts";
 import { add, addBusinessDays, addDays, addMonths, cardNumber, daysBetween, GL, isBusinessDay, monthStart, RuleError, ruleOn, usd } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
@@ -48,11 +49,11 @@ const getDispute = async (c: Ctx, dispute: string): Promise<DisputeRow> => {
 };
 
 /** Orders a card at the pretend maker and writes the letter to the customer. */
-async function orderCard(c: Ctx, x: { deposit: { id: string; number: string; customer: string }; limits: TopRow; replaces?: string; replaceWhy?: "lost" | "damaged" | "endsSoon" }): Promise<{ id: string; letter: number }> {
+async function orderCard(c: Ctx, x: { deposit: { id: string; number: string; customer: string }; limits: TopRow; holder?: number | null; replaces?: string; replaceWhy?: "lost" | "damaged" | "endsSoon" }): Promise<{ id: string; letter: number }> {
   const n = (await one<{ n: number }>(c.q, "select nextval('card_no') n"))!.n, cardId = `K-${String(n).padStart(5, "0")}`;
   const number = cardNumber(n), last4 = number.slice(-4), ends = addMonths(c.day, 48);
-  await c.q.query("insert into card (id, number_secret, last4, deposit, status, ordered, ends, replaces, replace_why, limit_atm, limit_shop, limit_online) values ($1,$2,$3,$4,'ordered',$5,$6,$7,$8,$9,$10,$11)",
-    [cardId, hide(number), last4, x.deposit.id, c.day, ends, x.replaces ?? null, x.replaceWhy ?? null, x.limits.atm, x.limits.shop, x.limits.online]);
+  await c.q.query("insert into card (id, number_secret, last4, deposit, status, ordered, ends, replaces, replace_why, limit_atm, limit_shop, limit_online, holder) values ($1,$2,$3,$4,'ordered',$5,$6,$7,$8,$9,$10,$11,coalesce($12, (select holder from card where id = $7)))",
+    [cardId, hide(number), last4, x.deposit.id, c.day, ends, x.replaces ?? null, x.replaceWhy ?? null, x.limits.atm, x.limits.shop, x.limits.online, x.holder ?? null]);
   const lang = await langOf(c.q, x.deposit.customer);
   const letter = await write(c, ({ es }) => ({
     customer: x.deposit.customer, about: cardId, kind: "card", title: es ? "Su nueva tarjeta de débito está en camino" : "Your new debit card is on the way",
@@ -118,14 +119,17 @@ export default area({
   secrets: { card: { number_secret: "card_number" } },
   commands: {
     "card.issue": def({
-      title: "Order a debit card", who: TELLERS, input: z.strictObject({ deposit: id }),
+      title: "Order a debit card", who: TELLERS, input: z.strictObject({ deposit: id, holder: z.number().int().positive().optional() }),
       run: async (c, x) => {
         if (c.bank.cfg.kind === "city") throw new RuleError("The city bank does not offer debit cards.");
         const d = await getDeposit(c, x.deposit);
         if (d.type === "certificate") throw new RuleError("A certificate cannot have a debit card. Choose a checking or savings account.");
         if (await one(c.q, "select 1 from cust_account where deposit = $1 and together", [d.id])) throw new RuleError("The owners of this account must act together. A debit card cannot be made for an account like this.");
         if (await one(c.q, "select 1 from card where deposit = $1 and status in ('ordered','active','locked')", [d.id])) throw new RuleError("This account has a card already. Replace it or close it first.");
-        const top = await getTop(c.q), r = await orderCard(c, { deposit: d, limits: { atm: Math.min(30_000, top.atm), shop: Math.min(100_000, top.shop), online: Math.min(50_000, top.online) } });
+        // On a business account the card is for one signer, and that signer's limit holds for the card too.
+        const signers = (await many<{ id: number }>(c.q, "select id from signer where deposit = $1 and active order by id", [d.id])).map((s) => s.id);
+        if (x.holder !== undefined && !signers.includes(x.holder)) throw new RuleError("That person does not sign for this account.");
+        const top = await getTop(c.q), r = await orderCard(c, { deposit: d, holder: x.holder ?? (signers.length === 1 ? signers[0]! : null), limits: { atm: Math.min(30_000, top.atm), shop: Math.min(100_000, top.shop), online: Math.min(50_000, top.online) } });
         return { card: r.id, letter: r.letter };
       },
     }),
@@ -585,17 +589,21 @@ export default area({
       const returns = await many(b.pool, "select r.id, r.card, r.auth, r.deposit, r.day, r.amount, r.why, r.entry, r.settled from card_return r where ($1 = '' or r.deposit = $1) and ($2 = '' or exists (select 1 from deposit d where d.id = r.deposit and d.customer = $2)) order by r.id desc limit 60", [deposit, customer]);
       const top = await getTop(b.pool);
       const matches = await many(b.pool, "select day, items, ours, net, diffs, note, resolved, resolution from card_match order by day desc limit 30");
-      const net = await many(b.pool, "select id, day, ref, kind, amount, merchant from card_net_txn order by id desc limit 60");
+      const net = await many(b.pool, "select n.id, n.day, n.ref, n.kind, n.amount, n.merchant, coalesce((select a.deposit from card_auth a where 'auth-' || a.id = n.ref), (select r.deposit from card_return r where 'ret-' || r.id = n.ref)) deposit from card_net_txn n order by n.id desc limit 60");
       const credit = await many(b.pool, `select a.id, a.customer, c.name, a.partner, a.status, a.asked, a.decided, a.why, a.limit_amount "limit", a.share_percent "sharePercent", m.month, m.balance, m.income, m.share
           from card_credit_app a join customer c on c.id = a.customer left join lateral (select * from card_credit_month m where m.app = a.id order by m.month desc limit 1) m on true
           where ($1 = '' or exists (select 1 from deposit d where d.customer = a.customer and d.id = $1)) and ($2 = '' or a.customer = $2) order by a.id desc`, [deposit, customer]);
-      return { cards, auths, returns, top, matches, net, credit, pretend: b.cfg.demo, network: NETWORK_NAME };
+      const out = { cards, auths, returns, top, matches, net, credit, pretend: b.cfg.demo, network: NETWORK_NAME };
+      await t.hide(b, w, [out.cards, (x) => [x.id, x.deposit, x.customer], "holder account_no last4 limitAtm limitShop limitOnline lock_why replace_why"], [out.auths, (x) => [x.deposit, x.card], "last4 place merchant amount final fee left reason"], [out.returns, (x) => [x.deposit, x.card], "amount why"], [out.net, (x) => [x.deposit], "amount merchant"], [out.credit, (x) => [x.customer, x.id], "name limit sharePercent why balance income share asked"]);
+      return out;
     });
     t.read("card-disputes", SEE, async (b, w) => {
       const day = await t.today(b);
       const rows = await many<DisputeRow & { last4: string; holder: string }>(b.pool, `select d.*, k.last4, c.name holder from card_dispute d join card k on k.id = d.card join customer c on c.id = d.customer order by d.id desc limit 200`, []);
       const items = await many<{ dispute: string; auth: number; day: Day; merchant: string; kind: string; amount: Cents; final: Cents | null; fee: Cents; claim: Cents }>(b.pool, "select i.dispute, i.auth, a.day, a.merchant, a.kind, a.amount, a.final, a.fee, i.amount claim from card_dispute_item i join card_auth a on a.id = i.auth order by i.dispute desc, i.auth", []);
-      return { day, rows: rows.map((x) => ({ ...x, items: items.filter((i) => i.dispute === x.id), overdue: x.state !== "closed" && (x.state === "provisional" ? x.long_due < day : x.due < day) })) };
+      const out = { day, rows: rows.map((x) => ({ ...x, items: items.filter((i) => i.dispute === x.id), overdue: x.state !== "closed" && (x.state === "provisional" ? x.long_due < day : x.due < day) })) };
+      await t.hide(b, w, [out.rows, (x) => [x.customer, x.id], "holder last4 why amount credited withheld"], ...out.rows.map((x): Hide => [x.items, () => [x.customer], "merchant amount final fee claim"]));
+      return out;
     });
   },
   practice: {

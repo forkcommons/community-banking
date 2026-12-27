@@ -82,24 +82,28 @@ function reads(t: Tools): void {
     await t.log(b, w.id, "looked at accounts below zero");
     const rows = await many<{ since: Day; id: string }>(b.pool, "select d.id, c.name holder, a.balance owed, d.od_limit, coalesce(o.since, $1) since from deposit d join acct a on a.id = d.id join customer c on c.id = d.customer left join overdrawn o on o.deposit = d.id where d.status = 'open' and a.balance > 0 order by o.since nulls last, d.id", [day]);
     const picked = "select o.*, c.name holder from ach_decision o join deposit d on d.id = o.deposit join customer c on c.id = d.customer";
-    return {
+    const out = {
       limit, rows: rows.map((r) => ({ ...r, days: daysBetween(r.since, day) })),
       losses: await many(b.pool, "select l.id, l.deposit, c.name holder, l.day, l.amount, l.recovered from od_loss l join deposit d on d.id = l.deposit join customer c on c.id = d.customer order by l.id desc limit 100"),
       waiting: await many(b.pool, `${picked} where o.state = 'waiting' order by o.id`),
       recent: await many(b.pool, `${picked} where o.state in ('paid','returned') order by o.id desc limit 40`),
     };
+    await t.hide(b, w, [out.rows, (x) => [x.id], "holder owed od_limit"], [out.losses, (x) => [x.deposit], "holder amount recovered"], [out.waiting, (x) => [x.deposit], "holder name company what amount account reason fee"], [out.recent, (x) => [x.deposit], "holder name company what amount account reason fee"]);
+    return out;
   });
 
   t.read("sleeping", SEE, async (b, w) => {
     const day = await t.today(b), win = await sleeping.windows(b.pool, b.cfg.kind, day);
     await t.log(b, w.id, "looked at sleeping accounts");
     const found = await sleeping.candidates(b.pool, b.cfg.kind, day);
-    return {
+    const out = {
       months: sleeping.SLEEP_MONTHS, year: sleeping.reportYear(day),
       asleep: await many(b.pool, `select s.deposit, s.marked, c.name holder, -a.balance balance, x.last_day from sleeping s join deposit d on d.id = s.deposit join customer c on c.id = d.customer join acct a on a.id = d.id join (${sleeping.LAST.replace("$1", "$1::text[]")}) x on x.id = d.id order by s.marked, s.deposit limit 200`, [sleeping.NOT_THE_CUSTOMER]),
       unclaimed: found.map((x) => ({ deposit: x.deposit, holder: x.holder, kind: x.product_name, balance: x.balance, last: x.last_day, abandoned: x.abandoned, notice: x.notice, ready: sleeping.ready(x, day, win) })),
       reports: await many(b.pool, "select id, year, day, items, amount, paid from unclaimed_report order by id desc"),
     };
+    await t.hide(b, w, [out.asleep, (x) => [x.deposit], "holder balance"], [out.unclaimed, (x) => [x.deposit], "holder balance"]);
+    return out;
   });
   t.read("unclaimed/:id/file", ["manager", "operations", "auditor"], async (b, w, { params }, reply) => {
     const id = Number(params["id"]);

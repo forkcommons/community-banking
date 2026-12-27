@@ -105,6 +105,10 @@ begin
   elsif r.state = 'approved' then
     -- The account: the one made with the yes, or the first one of this kind that was opened for the person after it.
     v_deposit := coalesce(r.deposit, (select id from deposit where customer = r.customer and product = r.product and opened >= r.decided order by opened, id limit 1));
+    -- No money ever came, so there is no account: 25 months from the notice. A later account is looked at again each night.
+    if v_deposit is null then
+      return (select (r.decided + make_interval(years => coalesce(k.years, 0), months => coalesce(k.months, 0)))::date from house_keep k where k.kind = 'Consumer loan applications (ECOA)');
+    end if;
     select status, closed into v_status, v_from from deposit where id = v_deposit;
     if v_status is distinct from 'closed' then return null; end if;
     v_kinds := array['Other letters and papers', 'Customer identification records'];

@@ -138,6 +138,7 @@ export const WATCHED: Record<string, Watch> = {
   "app.require": { what: "rule of the house", id: () => "loans", read: settingValue("underwriting", "numbers before a yes") },
   "escrow.item": { what: "escrow bill", id: (x) => String(x["escrow"]), plan: async (_c, x) => [["what", null, x["what"]], ["payee", null, x["payee"]], ["amount", null, show("amount", x["amount"])], ["due", null, x["due"]]] },
   "escrow.item.edit": escrowBill, "escrow.item.end": escrowBill,
+  "branch.head": { what: "head office", id: () => "bank", read: (c) => row(c, "select jsonb_build_object('branch', head_office()) r") },
   "branch.staff": { what: "branch of a staff member", id: (x) => String(x["staff"]), read: (c, x) => row(c, "select jsonb_build_object('branch', branch) r from staff_branch where staff = $1", x["staff"]) },
   "branch.customer": { what: "home branch", id: (x) => String(x["customer"]), read: (c, x) => row(c, "select jsonb_build_object('branch', branch) r from customer_branch where customer = $1", x["customer"]) },
   "branch.account": { what: "home branch", id: (x) => String(x["deposit"]), read: (c, x) => row(c, "select jsonb_build_object('branch', branch) r from deposit_branch where deposit = $1", x["deposit"]) },

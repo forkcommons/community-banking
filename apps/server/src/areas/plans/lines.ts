@@ -23,6 +23,7 @@ import { creditLine } from "../products/moves.ts";
 import { atNo, fileOf, floodReady, releaseDeposits } from "../origination/core.ts";
 import { heldEnough, tooLittleCover } from "../origination/core.ts";
 import { BREACH } from "../origination/math.ts";
+import { thingGone } from "../loancare/claims.ts";
 import { insidersOn, mayApprove, noPeer, overToday, reasonAndBoard } from "../../limits.ts";
 import { applicationPaper, asApplication, consumerHome, consumerOverdraft, dropClaim, homeOwners, lastDayOf, limitPaper, mayDraw, notAfterDeath, openingPapers, rightsOf, startLineFile, startRight } from "./linepapers.ts";
 import { finishTask } from "../../shared.ts";
@@ -253,6 +254,17 @@ async function followIndex(c: Ctx, l: LineRow): Promise<void> {
   if (rate !== l.state!.rate) await move(c, l, { type: "rate", day: l.state!.day, rate }, GL.fed, { kind: "loan-change", memo: `New rate, line ${l.id}` });
 }
 
+/** Stops or allows new borrowing and tells the borrower. A home line needs this notice (12 CFR 1026.9(c)(1)(iii)). */
+export async function freezeLine(c: Ctx, l: LineRow, on: boolean, reason: string): Promise<void> {
+  await move(c, l, { type: "freeze", day: state(l).day, on }, GL.fed, { kind: "loan-change", memo: `Line ${l.id}` });
+  const lang = await langOf(c.q, l.customer);
+  await write(c, ({ es }) => {
+    const title = on ? (es ? `No se puede tomar más dinero de la línea ${l.id}` : `No new borrowing on line ${l.id}`) : es ? `Puede volver a tomar dinero de la línea ${l.id}` : `You can borrow again on line ${l.id}`;
+    const said = on ? (es ? `Desde el ${c.day} usted no puede tomar más dinero de la línea. La razón: ${reason} Usted sigue pagando lo que debe.` : `From ${c.day} you cannot take more money from the line. The reason: ${reason} You still pay back what you owe.`) : es ? `Desde el ${c.day} usted puede volver a tomar dinero de la línea, hasta su límite.` : `From ${c.day} you can take money from the line again, up to its limit.`;
+    return { customer: l.customer, kind: "line", about: l.id, title, body: [said] };
+  }, lang);
+}
+
 /** Reasons that the law allows for stopping or cutting a home equity line. 12 CFR 1026.40(f)(3)(vi). */
 export const HOME_REASONS: Record<string, string> = {
   value: "The value of the home fell far below the value used for the line.",
@@ -396,14 +408,10 @@ export const lineCommands: Commands = {
     second: (_c, x) => (x.on ? null : "Allowing new borrowing again needs a second person."),
     run: async (c, x) => {
       const l = await getLine(c, x.line), s = state(l), reason = x.on ? why(l, x.reason) : "";
+      // A line whose security was taken or sold stays frozen for good.
+      if (!x.on && await thingGone(c.q, l.id)) throw new RuleError("What protected this line was taken or sold. It stays frozen.");
       if (!x.on) mustPass(await testLoan(c, { customer: l.customer, ownPart: s.limit, rate: s.rate, id: l.id }));
-      await move(c, l, { type: "freeze", day: s.day, on: x.on }, GL.fed, { kind: "loan-change", memo: `Line ${l.id}` });
-      const lang = await langOf(c.q, l.customer);
-      await write(c, ({ es }) => {
-      const title = x.on ? (es ? `No se puede tomar más dinero de la línea ${l.id}` : `No new borrowing on line ${l.id}`) : es ? `Puede volver a tomar dinero de la línea ${l.id}` : `You can borrow again on line ${l.id}`;
-      const said = x.on ? (es ? `Desde el ${c.day} usted no puede tomar más dinero de la línea. La razón: ${reason} Usted sigue pagando lo que debe.` : `From ${c.day} you cannot take more money from the line. The reason: ${reason} You still pay back what you owe.`) : es ? `Desde el ${c.day} usted puede volver a tomar dinero de la línea, hasta su límite.` : `From ${c.day} you can take money from the line again, up to its limit.`;
-      return { customer: l.customer, kind: "line", about: l.id, title, body: [said] };
-      }, lang);
+      await freezeLine(c, l, x.on, reason);
       return { line: l.id };
     },
   }),
@@ -516,7 +524,7 @@ export const lineCommands: Commands = {
     },
   }),
   "line.waive": def({
-    title: "Take off a late fee on a line", who: LENDERS, input: z.strictObject({ line: id, amount: amountIn }), second: (c, x) => giveBackSecond(c, x.amount),
+    title: "Take off a late fee on a line", who: LENDERS, input: z.strictObject({ line: id, amount: amountIn }), second: async (c, x) => (await giveBackSecond(c, x.amount)) ?? overToday(c, "waive", x.amount, "in late fees taken off"),
     run: async (c, x) => { const l = await getLine(c, x.line); return { line: l.id, entry: await move(c, l, { type: "waive", day: state(l).day, amount: x.amount }, GL.fed, { kind: "loan-change", memo: `Late fee taken off, line ${l.id}` }) }; },
   }),
   "line.close": def({

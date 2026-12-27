@@ -183,7 +183,8 @@ export async function neededBy(q: Q, type: string, x: Record<string, unknown>): 
   }
   if (type === "line.draw" && x["to"] === "cash") return { what: "cash", amount };
   if (type === "transfer.send") return { what: "transfer", amount };
-  if (type === "loan.waive") return { what: "waive", amount };
+  if (type === "loan.waive" || type === "line.waive") return { what: "waive", amount };
+  if (type === "fee.back") return { what: "waive", amount: (await one<{ amount: Cents }>(q, "select amount from fee_taken where id = $1", [x["fee"]]))?.amount ?? 0 };
   if (type === "move" || type === "loan.pay" || type === "line.pay" || type === "deposit.open") return { what: "move", amount };
   if (type === "loan.fund" && x["to"] === "cash") return { what: "cash", amount: (await one<{ n: Cents }>(q, "select (terms->>'principal')::bigint n from loan where id = $1", [x["loan"]]))?.n ?? 0 };
   if (type === "part.answer") { const b = await one<{ id: string; borrower: string; amount: Cents }>(q, "select id, borrower, amount from bought where id = $1", [x["part"]]); return b ? { what: "loan", amount: await boughtTotal(q, b) } : null; }
@@ -201,6 +202,40 @@ export async function ownInFile(q: Q, staff: string, content: string): Promise<b
 
 /** The customer records of staff, with everyone that counts together with them. */
 export const staffAccounts = async (q: Q): Promise<{ id: string; name: string }[]> => many(q, "select c.id, c.name from customer c where coalesce(c.linked_to, c.id) in (select coalesce(k.linked_to, k.id) from staff s join customer k on k.id = s.customer)");
+/** What a teller or lender reads in place of a colleague's name and words. */
+export const STAFF_NAME = "Staff account";
+/** One list: its rows, the record numbers of a row (customer, account, loan, line, card), and the names of the fields to replace. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type Hide = [rows: readonly any[], who: (row: any) => unknown[], blank: string];
+/** Which of these record numbers belong to a colleague: by the staff link, as joint owner, or as co-borrower. */
+export async function theirNumbers(q: Q, numbers: string[]): Promise<Set<string>> {
+  const by = (table: string, key = "id", owner = "customer"): string => `select ${key}::text from ${table}, s where ${owner} = any(s.ids)`;
+  const sql = [
+    "select unnest(ids) from s", "select id from d", "select number from d",
+    ...["loan", "credit_line", "escrow", "taken", "dispute", "complaint", "card_dispute", "card_credit_app", "pay_payee", "pay_plan", "pay_wire", "pay_instant", "pay_payment", "online_user"].map((t) => by(t)),
+    by("app_party", "loan"), by("box", "id", "renter"), by("box_renter", "box"),
+    "select id from card where deposit in (select id from d)", "select number from bank_check where from_account in (select id from d)", by("bank_check", "number", "buyer"),
+    "select r.id from rate_offer r join loan l on l.id = r.loan, s where l.customer = any(s.ids)",
+  ].join(" union all ");
+  return new Set((await many<{ n: string }>(q, `with s as (select coalesce(array_agg(c.id), '{}') ids from customer c where coalesce(c.linked_to, c.id) in (select coalesce(k.linked_to, k.id) from staff st join customer k on k.id = st.customer)),
+    d as (select d.id, d.number from deposit d, s where d.customer = any(s.ids) or d.id in (select o.deposit from deposit_owner o where o.customer = any(s.ids)))
+    select n from unnest($1::text[]) n where n in (${sql})`, [numbers])).map((r) => r.n));
+}
+/** Replaces the named fields in the rows of colleagues: names and words say "Staff account", amounts and rates are empty. One query for all the lists. */
+export async function hideRows(q: Q, lists: Hide[]): Promise<void> {
+  const of = (who: Hide[1], row: unknown): string[] => who(row).flat().filter((n) => n !== null && n !== undefined && n !== "").map(String);
+  const numbers = [...new Set(lists.flatMap(([rows, who]) => rows.flatMap((r) => of(who, r))))];
+  if (!numbers.length) return;
+  const theirs = await theirNumbers(q, numbers);
+  for (const [rows, who, blank] of lists) for (const row of rows) {
+    if (!of(who, row).some((n) => theirs.has(n))) continue;
+    for (const f of blank.split(" ")) {
+      const v = row[f];
+      if (v === null || v === undefined || v === "" || typeof v === "boolean") continue;
+      row[f] = typeof v === "string" && !/^-?\d+(\.\d+)?%?$/.test(v) ? STAFF_NAME : null;
+    }
+  }
+}
 /** Every table whose own number is written like X-00012, with the customers it belongs to. $2 is the list of numbers in the input. */
 const OWNED_BY_NUMBER = [
   "select unnest($2::text[])",
@@ -240,7 +275,10 @@ const OWNED_BY_FIELD: Record<string, string> = {
 /** Stops a person from working on their own money. It looks for every number in the input that belongs to a customer. */
 export async function notOwn(q: Q, staff: string, input: unknown, type = ""): Promise<void> {
   const mine = await one<{ root: string }>(q, "select coalesce(k.linked_to, k.id) root from staff s join customer k on k.id = s.customer where s.id = $1", [staff]);
-  if (!mine) return;
+  if (mine && await touches(q, [mine.root], input, type)) throw new RuleError("This is your own money, or money that counts together with it. Another person must do this.");
+}
+/** True when a command's input names a thing that belongs to one of these customers, or to a record that counts together with them. */
+export async function touches(q: Q, roots: string[], input: unknown, type = ""): Promise<boolean> {
   const ids: string[] = [], accounts: string[] = [], numbers = new Map<string, number[]>(), inFile: [number, number][] = [];
   const walk = (x: unknown, key = ""): void => {
     if (typeof x === "string") {
@@ -257,13 +295,13 @@ export async function notOwn(q: Q, staff: string, input: unknown, type = ""): Pr
     }
   };
   walk(input);
-  const own = async (sql: string, list: unknown[]): Promise<boolean> => !!(await one(q, `select 1 from customer c where coalesce(c.linked_to, c.id) = $2 and c.id in (${sql}) limit 1`, [list, mine.root]));
+  const own = async (sql: string, list: unknown[]): Promise<boolean> => !!(await one(q, `select 1 from customer c where coalesce(c.linked_to, c.id) = any($2) and c.id in (${sql}) limit 1`, [list, roots]));
   let hit = false;
-  if (ids.length) hit = !!(await one(q, `select 1 from customer c where coalesce(c.linked_to, c.id) = $1 and c.id in (${OWNED_BY_NUMBER.join(" union ")}) limit 1`, [mine.root, ids]));
+  if (ids.length) hit = !!(await one(q, `select 1 from customer c where coalesce(c.linked_to, c.id) = any($1) and c.id in (${OWNED_BY_NUMBER.join(" union ")}) limit 1`, [roots, ids]));
   for (const [sql, list] of numbers) hit ||= await own(sql, list);
   if (accounts.length) hit ||= await own(`${owners("select id from deposit where number = any($1)")} union select buyer from bank_check where number = any($1) union ${owners("select from_account from bank_check where number = any($1)")}`, accounts);
-  for (const [file, n] of inFile) hit ||= !!(await one(q, `select 1 from customer c where coalesce(c.linked_to, c.id) = $1 and c.id in (${owners("select d.id from ach_item i join deposit d on d.number = i.account where i.file = $2 and i.n = $3")}) limit 1`, [mine.root, file, n]));
-  if (hit) throw new RuleError("This is your own money, or money that counts together with it. Another person must do this.");
+  for (const [file, n] of inFile) hit ||= !!(await one(q, `select 1 from customer c where coalesce(c.linked_to, c.id) = any($1) and c.id in (${owners("select d.id from ach_item i join deposit d on d.number = i.account where i.file = $2 and i.n = $3")}) limit 1`, [roots, file, n]));
+  return hit;
 }
 
 /** One lock for a customer's out-money checks and one for the bank's Fed account. Always in this order. */

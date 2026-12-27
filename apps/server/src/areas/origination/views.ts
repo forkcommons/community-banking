@@ -1,4 +1,5 @@
 // What the screens read, and the fair-treatment figures. The answers about groups are read only here, never by a decision.
+import { theirNumbers } from "../../limits.ts";
 import { RuleError, ruleOn, usd, yearOf } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
 import { loadRules, many, one } from "../../db.ts";
@@ -46,7 +47,7 @@ async function collateralList(b: Bank, loan?: string): Promise<object[]> {
   return out;
 }
 
-export function fairReads({ read, log, today, need, staffGate }: Tools): void {
+export function fairReads({ read, log, today, need, staffGate, hide, hidden }: Tools): void {
   read("loan-file/:id", SEE, async (b, w, { params, query }) => {
     const l = need(await one<Open & { customer: string }>(b.pool, `${OPEN.replace("select l.id,", "select l.customer, l.id,")} where l.id = $1`, [params["id"]]), "loan");
     await staffGate(b, w, [l.customer, ...(await many<{ customer: string }>(b.pool, "select customer from app_party where loan = $1", [l.id])).map((x) => x.customer)], query, `loan file ${l.id}`);
@@ -78,9 +79,13 @@ export function fairReads({ read, log, today, need, staffGate }: Tools): void {
       const f = await fileOf(b.pool, l.id), clock = await one<{ text: string; due: Day }>(b.pool, "select text, due from task where area = 'origination' and done is null and about like '%' || $1 and due is not null order by due limit 1", [l.id]);
       out.push({ id: l.id, status: l.status, borrower: l.borrower, purpose: l.purpose, amount: l.amount, asked: l.asked, score: w.role === "teller" ? null : f?.score ?? null, missing: await missing(b, l, f), outcome: f?.outcome ?? null, clock: clock ?? null });
     }
-    return { day: await today(b), rows: out };
+    const shown = { day: await today(b), rows: out };
+    await hide(b, w, [shown.rows, (x) => [x.id], "borrower purpose amount score outcome clock"]);
+    return shown;
   });
-  read("collateral", SEE, async (b, w) => { await log(b, w.id, "looked at what protects the loans"); return { day: await today(b), rows: await collateralList(b) }; });
+  read("collateral", SEE, async (b, w) => { await log(b, w.id, "looked at what protects the loans"); const out = { day: await today(b), rows: await collateralList(b) };
+      await hide(b, w, [out.rows, (x) => [x.owner, x.deposit, x.loans], "owner_name what value owed ltv claim_no insured_by insured building"]);
+      return out; });
   read("fair", FAIR, async (b, w) => {
     await log(b, w.id, "looked at the fair-treatment figures");
     return { groups: await fairGroups(b.pool), test: await reportTest(b), small: SMALL };
@@ -95,11 +100,14 @@ export function fairReads({ read, log, today, need, staffGate }: Tools): void {
     const { day, year } = await hmdaYear(b, query);
     await log(b, w.id, "looked at home loan data", String(year));
     const r = await buildHmda(b.pool, b, day, `${year}-01-01`, `${year}-12-31`, FAIR.includes(w.role));
+    // The loan number, what was done, when and why stay. The rest of a colleague's row is hidden.
+    await hide(b, w, [r.rows, (x) => [x[0]], r.heads.map((_, i) => i).slice(4).join(" ")]);
     return { day, year, from: r.from, to: r.to, heads: r.heads, rows: r.rows, checks: r.checks, partial: r.partial, setup: r.setup, counts: r.counts };
   });
   read("hmda/file", HMDA, async (b, w, { query }, reply) => {
     const { day, year } = await hmdaYear(b, query);
     const f = await hmdaFileText(b.pool, b, day, `${year}-01-01`, `${year}-12-31`, FAIR.includes(w.role));
+    if ((await theirNumbers(b.pool, f.report.lines.map((l) => l.row.id))).size) await staffGate(b, w, await hidden(b, w), query, `home loan data file ${year}`);
     await log(b, w.id, "took the home loan data file", String(year));
     return reply.type("text/plain").header("content-disposition", `attachment; filename="hmda-lar-${year}-draft.txt"`).send(f.text);
   });

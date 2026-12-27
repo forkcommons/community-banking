@@ -1,6 +1,6 @@
 // Screens for loan care: late loans, risk grades and reviews, property taken back, and the loan panel.
 import type { ReactNode } from "react";
-import { useReasoned } from "../pages.tsx";
+import { SaveFile, useReasoned } from "../pages.tsx";
 import { date, full } from "../api.ts";
 import { Act, Link, Load, Table, Tile, useApp, useBank } from "../parts.tsx";
 import { webArea } from "../registry.ts";
@@ -44,8 +44,8 @@ function Collect(): ReactNode {
       <Act type="collect.cure" title="Send a notice of right to cure" fields={[{ name: "loan", label: "Loan or line number" }]} />
       <p className="note">Colorado C.R.S. 5-5-110: after {r.cureDefault} days late, a consumer loan may get a notice of right to cure. C.R.S. 5-5-111: wait {r.cureDays} days after the notice before taking collateral or filing a lawsuit. A home loan must be more than {r.forecloseWait} days late before a foreclosure filing (12 CFR 1024.41(f), (j); small servicers are not excused from this wait).</p>
     </section><section>
-      <Act type="repo.step" title="Record a repossession step" fields={[{ name: "loan", label: "Loan" }, { name: "step", label: "Step", kind: "choice", options: [["order", "Order to repossess"], ["taken", "We took the collateral"], ["notice", "Send notice of sale"], ["sale", "Sale done"]] }, { name: "payee", label: "Buyer who paid the sale money (sale only)", optional: true }, { name: "note", label: "What it is or note", optional: true }, { name: "proceeds", label: "Sale money (sale only)", kind: "money", optional: true }]} />
-      <Act type="repo.surplus" title="Pay the borrower extra money from a collateral sale" fields={[{ name: "loan", label: "Loan" }]} />
+      <Act type="repo.step" title="Record a repossession step" fields={[{ name: "loan", label: "Loan or line number" }, { name: "step", label: "Step", kind: "choice", options: [["order", "Order to repossess"], ["taken", "We took the collateral"], ["notice", "Send notice of sale"], ["sale", "Sale done"]] }, { name: "thing", label: "Thing number, if more than one protects it", kind: "number", optional: true }, { name: "payee", label: "Buyer who paid the sale money (sale only)", optional: true }, { name: "note", label: "What it is or note", optional: true }, { name: "proceeds", label: "Sale money (sale only)", kind: "money", optional: true }]} />
+      <Act type="repo.surplus" title="Pay the borrower extra money from a collateral sale" fields={[{ name: "loan", label: "Loan or line number" }]} />
       <p className="note">A home loan must be more than {r.forecloseWait} days late before a foreclosure filing or taking real estate (12 CFR 1024.41(f), (j)).</p>
       <p className="note">UCC 4-9-610: sell in a commercially reasonable way. UCC 4-9-611: send written notice of the sale. Colorado UCC 4-9-612(b): {r.repoNotice} days is timely for a business loan; consumer goods need a reasonable time.</p>
       <Act type="collect.legal" title="Record a legal step" fields={[{ name: "loan", label: "Loan or line number" }, { name: "stage", label: "Stage", kind: "choice", options: [["demand", "Demand letter"], ["lawsuit", "Lawsuit"], ["judgment", "Judgment"], ["garnishment", "Garnishment"], ["closed", "Closed"]] }, { name: "note", label: "Note", optional: true }]} />
@@ -108,11 +108,11 @@ function Grades(): ReactNode {
     </section></div>
     <h2>Modifications to borrowers in financial trouble</h2>
     <p className="note">Since 2023 (ASU 2022-02), a loan changed for a borrower in financial trouble keeps this mark. The report “Modifications to borrowers in financial trouble” shows how each loan pays for 12 months.</p>
-    <Table heads={["Old loan", "New loan", "Borrower", "Day", "Rate before", "Rate after", "Months added", "Skipped", ">Forgiven"]} rows={d.help.map((h) => [<Link page="loans" id={h.old_loan}>{h.old_loan}</Link>, <Link page="loans" id={h.new_loan}>{h.new_loan}</Link>, h.borrower, date(h.day), `${h.rate_before}%`, `${h.rate_after}%`, h.extend_months, h.skip_payments, full(h.forgiven)])} />
+    <Table heads={["Old loan", "New loan", "Borrower", "Day", "Rate before", "Rate after", "Months added", "Skipped", ">Forgiven"]} rows={d.help.map((h) => [<Link page="loans" id={h.old_loan}>{h.old_loan}</Link>, <Link page="loans" id={h.new_loan}>{h.new_loan}</Link>, h.borrower, date(h.day), h.rate_before === null ? "" : `${h.rate_before}%`, h.rate_after === null ? "" : `${h.rate_after}%`, h.extend_months, h.skip_payments, full(h.forgiven)])} />
     <h2>Credit bureau files</h2>
     <p className="say wait">Pretend form: this is not the Metro 2 format. Metro 2 is a paid standard. The field names come from public CFPB and CDIA descriptions. No real credit bureau is connected.</p>
     <p className="note">A file is made at each month end from our own loan records. Corrections change the next file. A dispute must be answered within 30 days (15 USC 1681s-2). A written notice goes to the customer within 30 days after we report negative information (15 USC 1681s-2(a)(7)).</p>
-    <Table heads={["File", "Month", "Day", ">Accounts", "State", "Ack", "Download"]} rows={d.bureau.files.map((f) => [f.id, f.month, date(f.day), f.items, f.status, f.ack ?? "", ["manager", "operations", "auditor", "lender", "compliance"].includes(app.me.role) ? <a href={`/api/${app.me.bank.id}/loancare/bureau-files/${f.id}`}>Save the file</a> : ""])} />
+    <Table heads={["File", "Month", "Day", ">Accounts", "State", "Ack", "Download"]} rows={d.bureau.files.map((f) => [f.id, f.month, date(f.day), f.items, f.status, f.ack ?? "", ["manager", "operations", "auditor", "lender", "compliance"].includes(app.me.role) ? <SaveFile href={`/api/${app.me.bank.id}/loancare/bureau-files/${f.id}`} name={`credit-report-${f.month}.txt`}>Save the file</SaveFile> : ""])} />
     <div className="cols"><section>
       <Act type="bureau.make" title="Make this month's credit report file" fields={[]} />
       <Act type="bureau.send" title="Send a file to the pretend bureau" fields={[{ name: "file", label: "File number", kind: "number" }]} />
@@ -144,7 +144,7 @@ function Taken(): ReactNode {
     <p className="note">Real estate: 12 USC 29 lets a national bank hold real estate 5 years, plus up to 5 more with approval; Colorado lets state banks hold it 15 years (C.R.S. 11-105-401(1)(b)). We warn at {d.rules.realYears} years. Other property must be sold within {d.rules.otherYears} years (C.R.S. 11-105-401(1)(c)).</p>
     <Table heads={["Property", "Loan", "Borrower", "What", "Kind", "Taken", "Sell by", ">Value at start", ">Book now", ">Owed to borrower", ">Surplus paid", ">Ledger balance", "State", "Sold", ">Price", ">Gain or loss"]} rows={d.rows.map((t) => [t.id, <Num id={t.loan} />, t.borrower, t.what, t.kind === "real_estate" ? "real estate" : "other", date(t.taken), date(t.limit_date), full(t.value_start), full(t.book), full(t.surplus), full(t.surplus_paid), full(t.balance), t.status, t.sold ? date(t.sold) : "", t.sold_price !== null ? full(t.sold_price) : "", t.gain !== null ? full(t.gain) : ""])} />
     <div className="cols"><section>
-      <Act type="taken.take" title="Take back property for a lost or late loan" fields={[{ name: "loan", label: "Loan" }, { name: "kind", label: "Kind", kind: "choice", options: [["real_estate", "Real estate"], ["other", "Other property"]] }, { name: "what", label: "What it is" }, { name: "value", label: "Fair value", kind: "money" }, { name: "costToSell", label: "Cost to sell", kind: "money", value: "0.00" }, { name: "why", label: "Why", optional: true }]} />
+      <Act type="taken.take" title="Take back property for a lost or late loan" fields={[{ name: "loan", label: "Loan or line number" }, { name: "collateral", label: "Thing number, if more than one protects it", kind: "number", optional: true }, { name: "kind", label: "Kind", kind: "choice", options: [["real_estate", "Real estate"], ["other", "Other property"]] }, { name: "what", label: "What it is" }, { name: "value", label: "Fair value", kind: "money" }, { name: "costToSell", label: "Cost to sell", kind: "money", value: "0.00" }, { name: "why", label: "Why", optional: true }]} />
       <Act type="taken.cost" title="Pay a cost on the property" fields={[{ name: "property", label: "Property, like P-00001" }, { name: "payee", label: "Who is paid" }, { name: "amount", label: "Amount", kind: "money" }, { name: "what", label: "What it was for" }]} />
       <Act type="taken.value" title="Write down the property to a lower value" fields={[{ name: "property", label: "Property, like P-00001" }, { name: "value", label: "New value", kind: "money" }, { name: "why", label: "Why" }]} />
     </section><section>
@@ -179,16 +179,9 @@ interface PanelData {
 }
 const GRADE_PLAIN_WEB: Record<number, string> = { 1: "Strongest", 2: "Strong", 3: "Good", 4: "Watch", 5: "Watch closely", 6: "Poor", 7: "Very poor", 8: "Lost" };
 const GRADE_NAME_WEB: Record<number, string> = { 1: "Strong", 2: "Good", 3: "Satisfactory", 4: "Watch", 5: "Special mention", 6: "Substandard", 7: "Doubtful", 8: "Loss" };
-function LoanCare({ id }: { id: string }): ReactNode {
-  const { data: d, ask } = useReasoned<PanelData>(`loancare/loan/${id}`, id);
-  if (!d) return ask;
-  const e = d.escrow, active = d.loan.status === "active", gradeChoices: [string, string][] = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => [String(n), `${n} — ${GRADE_PLAIN_WEB[n]} (${GRADE_NAME_WEB[n]})`]);
+function Contacts({ id, what, active, contacts }: { id: string; what: string; active: boolean; contacts: PanelData["contacts"] }): ReactNode {
+  const d = { contacts };
   return <>
-    <h2>Bills and statements</h2>
-    <p className="note">This loan makes a bill {d.billDays} days before each payment is due. Home loans get the parts of a 12 CFR 1026.41 periodic statement; a small servicer is excused and the letter says so. At the end of the year a statement shows the interest paid. A payoff letter adds the interest for each day to a later date.</p>
-    <Table heads={["Due", "Bill made", ">Amount", "Letter"]} rows={d.bills.map((b) => [date(b.due), date(b.day), full(b.amount), `#${b.letter}`])} />
-    {active && <><Act type="bill.set" title="Set when this loan's bill is made" fixed={{ loan: id }} fields={[{ name: "days", label: "Days before the due day", kind: "number", value: String(d.billDays) }]} /><Act type="loan.payoffLetter" title="Write a payoff letter for a later day" fixed={{ loan: id }} fields={[{ name: "on", label: "Payoff day", kind: "date" }]} /></>}
-    <details><summary>Letters for this loan ({d.letters.length})</summary><Letters letters={d.letters} /></details>
     <h2>Collections and contacts</h2>
     <p className="note">{d.contacts.kase?.owner ? `Collector: ${d.contacts.kase.owner}. ` : "No collector yet. "}{d.contacts.kase?.lawyer ? `Lawyer: ${d.contacts.kase.lawyer}. ` : ""}{d.contacts.kase?.legal_stage ? `Legal stage: ${d.contacts.kase.legal_stage}.` : ""}</p>
     <Table heads={["Day", "Time", "Kind", "Note", "By", "Warning"]} rows={d.contacts.notes.map((n) => [date(n.day), n.time ?? "", n.kind, n.note, n.by, n.warning ?? ""])} />
@@ -197,19 +190,44 @@ function LoanCare({ id }: { id: string }): ReactNode {
     {d.contacts.repos.length > 0 && <Table heads={["Day", "Step", "Sale on or after", ">Sale money", "Note"]} rows={d.contacts.repos.map((x) => [date(x.day), x.step, x.earliest_sale ? date(x.earliest_sale) : "", x.proceeds !== null ? full(x.proceeds) : "", x.note ?? ""])} />}
     {d.contacts.legal.length > 0 && <Table heads={["Day", "Legal stage", "Note"]} rows={d.contacts.legal.map((x) => [date(x.day), x.stage, x.note ?? ""])} />}
     {active && <div className="cols"><section>
-      <Act type="collect.owner" title="Give this loan to a collector" fixed={{ loan: id }} fields={[{ name: "owner", label: "Collector sign-in name, like demo-lender" }]} />
+      <Act type="collect.owner" title={`Give this ${what} to a collector`} fixed={{ loan: id }} fields={[{ name: "owner", label: "Collector sign-in name, like demo-lender" }]} />
       <Act type="collect.note" title="Write a note about a contact" fixed={{ loan: id }} fields={[{ name: "kind", label: "Kind", kind: "choice", options: [["call", "Call"], ["visit", "Visit"], ["letter", "Letter"], ["email", "Email"], ["other", "Other"]] }, { name: "time", label: "Time, like 09:30", value: "10:00" }, { name: "note", label: "What happened" }]} />
       <Act type="promise.add" title="Record a promise to pay" fixed={{ loan: id }} fields={[{ name: "due", label: "Day promised", kind: "date" }, { name: "amount", label: "Amount", kind: "money" }, { name: "note", label: "Note", optional: true }]} />
       <Act type="collect.cure" title="Send a notice of right to cure (Colorado)" fixed={{ loan: id }} fields={[]} />
     </section><section>
-      <Act type="repo.step" title="Record a repossession step" fixed={{ loan: id }} fields={[{ name: "step", label: "Step", kind: "choice", options: [["order", "Order to repossess"], ["taken", "We took the collateral"], ["notice", "Send notice of sale"], ["sale", "Sale done"]] }, { name: "payee", label: "Buyer who paid the sale money (sale only)", optional: true }, { name: "note", label: "What it is or note", optional: true }, { name: "proceeds", label: "Sale money (sale only)", kind: "money", optional: true }]} /><Act type="repo.surplus" title="Pay the borrower extra money from a collateral sale" fixed={{ loan: id }} fields={[]} />
+      <Act type="repo.step" title="Record a repossession step" fixed={{ loan: id }} fields={[{ name: "step", label: "Step", kind: "choice", options: [["order", "Order to repossess"], ["taken", "We took the collateral"], ["notice", "Send notice of sale"], ["sale", "Sale done"]] }, { name: "thing", label: "Thing number, if more than one protects it", kind: "number", optional: true }, { name: "payee", label: "Buyer who paid the sale money (sale only)", optional: true }, { name: "note", label: "What it is or note", optional: true }, { name: "proceeds", label: "Sale money (sale only)", kind: "money", optional: true }]} /><Act type="repo.surplus" title="Pay the borrower extra money from a collateral sale" fixed={{ loan: id }} fields={[]} />
       <Act type="collect.legal" title="Record a legal step" fixed={{ loan: id }} fields={[{ name: "stage", label: "Stage", kind: "choice", options: [["demand", "Demand letter"], ["lawsuit", "Lawsuit"], ["judgment", "Judgment"], ["garnishment", "Garnishment"], ["closed", "Closed"]] }, { name: "note", label: "Note", optional: true }]} />
       <Act type="collect.lawyer" title="Name the lawyer" fixed={{ loan: id }} fields={[{ name: "lawyer", label: "Lawyer or firm" }]} />
     </section></div>}
+  </>;
+}
+function Grade({ id, what, grade }: { id: string; what: string; grade: Pick<PanelData["grade"], "current" | "history"> }): ReactNode {
+  const d = { grade }, gradeChoices: [string, string][] = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => [String(n), `${n} — ${GRADE_PLAIN_WEB[n]} (${GRADE_NAME_WEB[n]})`]);
+  return <>
     <h2>Risk grade</h2>
-    <p>{d.grade.current ? `${d.grade.current.grade}: ${GRADE_PLAIN_WEB[d.grade.current.grade]} (${GRADE_NAME_WEB[d.grade.current.grade]}). ${d.grade.current.reason}. Given ${date(d.grade.current.day)} by ${d.grade.current.by}.` : "This loan has no grade yet."}</p>
+    <p>{d.grade.current ? `${d.grade.current.grade}: ${GRADE_PLAIN_WEB[d.grade.current.grade]} (${GRADE_NAME_WEB[d.grade.current.grade]}). ${d.grade.current.reason}. Given ${date(d.grade.current.day)} by ${d.grade.current.by}.` : `This ${what} has no grade yet.`}</p>
     <Table heads={["Day", "Grade", "Reason", "By"]} rows={d.grade.history.map((g) => [date(g.day), `${g.grade}: ${GRADE_PLAIN_WEB[g.grade]}`, g.reason, g.by])} />
-    <Act type="grade.set" title="Give this loan a risk grade" fixed={{ loan: id }} fields={[{ name: "grade", label: "Grade", kind: "choice", options: gradeChoices }, { name: "reason", label: "Why" }]} />
+    <Act type="grade.set" title={`Give this ${what} a risk grade`} fixed={{ loan: id }} fields={[{ name: "grade", label: "Grade", kind: "choice", options: gradeChoices }, { name: "reason", label: "Why" }]} />
+  </>;
+}
+/** The same contacts, steps and grade on the screen of a credit line. */
+export function LineCare({ id, open }: { id: string; open: boolean }): ReactNode {
+  const { data: d, ask } = useReasoned<Pick<PanelData, "contacts" | "grade">>(`loancare/line/${id}`, id);
+  if (!d) return ask;
+  return <><Contacts id={id} what="line" active={open} contacts={d.contacts} /><Grade id={id} what="line" grade={d.grade} /></>;
+}
+function LoanCare({ id }: { id: string }): ReactNode {
+  const { data: d, ask } = useReasoned<PanelData>(`loancare/loan/${id}`, id);
+  if (!d) return ask;
+  const e = d.escrow, active = d.loan.status === "active";
+  return <>
+    <h2>Bills and statements</h2>
+    <p className="note">This loan makes a bill {d.billDays} days before each payment is due. Home loans get the parts of a 12 CFR 1026.41 periodic statement; a small servicer is excused and the letter says so. At the end of the year a statement shows the interest paid. A payoff letter adds the interest for each day to a later date.</p>
+    <Table heads={["Due", "Bill made", ">Amount", "Letter"]} rows={d.bills.map((b) => [date(b.due), date(b.day), full(b.amount), `#${b.letter}`])} />
+    {active && <><Act type="bill.set" title="Set when this loan's bill is made" fixed={{ loan: id }} fields={[{ name: "days", label: "Days before the due day", kind: "number", value: String(d.billDays) }]} /><Act type="loan.payoffLetter" title="Write a payoff letter for a later day" fixed={{ loan: id }} fields={[{ name: "on", label: "Payoff day", kind: "date" }]} /></>}
+    <details><summary>Letters for this loan ({d.letters.length})</summary><Letters letters={d.letters} /></details>
+    <Contacts id={id} what="loan" active={active} contacts={d.contacts} />
+    <Grade id={id} what="loan" grade={d.grade} />
     <h3>Papers</h3>
     <Table heads={["#", "Paper", "Kind", "Date on paper", "Missing", "Got"]} rows={d.grade.papers.map((p) => [p.id, p.name, p.kind, p.as_of ? date(p.as_of) : "", p.missing ? "yes" : "", p.got ? date(p.got) : ""])} />
     <div className="cols"><section><Act type="paper.need" title="List a missing paper" fixed={{ loan: id }} fields={[{ name: "name", label: "Paper" }, { name: "kind", label: "Kind", kind: "choice", options: [["financial", "Financial statement"], ["tax", "Tax return"], ["insurance", "Insurance"], ["appraisal", "Appraisal"], ["other", "Other"]] }]} /></section>

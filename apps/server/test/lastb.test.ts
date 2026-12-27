@@ -702,6 +702,7 @@ test("credit lines that are late are in the late lines of both reports", async (
       const line = (await ok<{ line: string }>(x, "lender", "line.ask", ask)).line;
       await ok(x, "boss", "line.decide", { line, yes: true });
       if ((ask as { kind: string }).kind === "home") await houseAndPapers(x, line, "2026-12-24");
+      else await papersDone(x, line);
       await ok(x, "teller", "line.draw", { line, amount, to: into });
     };
     await use({ customer: who, kind: "home", purpose: "Repairs", limit: 1_000_000, index, margin: "0.5", maxRate: "12", months: 120, drawMonths: 60 }, 300_000, acct);

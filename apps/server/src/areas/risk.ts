@@ -6,7 +6,7 @@ import { BOSSES, date, def, id, longText, money, rate, text } from "../define.ts
 import type { Role } from "../define.ts";
 import { loadRules, many, one } from "../db.ts";
 import type { Bank, Q } from "../db.ts";
-import { balance, post, totals, trial } from "../ledger.ts";
+import { balance, post, taxHeld, totals, trial } from "../ledger.ts";
 import type { Ctx } from "../ledger.ts";
 import { AREAS, area } from "../registry.ts";
 import { addTask, finishTask } from "../shared.ts";
@@ -14,7 +14,7 @@ import { sectorName } from "../naics.ts";
 import { standing } from "../standing.ts";
 import { guaranteed } from "../loans.ts";
 import { usd } from "../work.ts";
-import { credits, isLine, lateDays, linePlan, ownPrincipal, promised, riskPurpose } from "../credits.ts";
+import { approvedNotPaid, credits, isLine, lateDays, linePlan, ownPrincipal, promised, riskPurpose } from "../credits.ts";
 import { homePlaces } from "./returns/form.ts";
 import type { Promised } from "../credits.ts";
 
@@ -167,7 +167,8 @@ export async function ceclNow(q: Q, bank: Bank, day: Day): Promise<{ total: Cent
   // Money that we promised and cannot take back (ASC 326-20-30-11): the part that we expect to be taken. The bank types it.
   // Until it does, the conversion factor of the capital test stands in, and the screen says so.
   for (const o of await offBalance(q, bank, day)) {
-    const typed = o.what === "line" ? draw.value.lines : draw.value.building;
+    // A loan that has a yes is paid out in full, so all of it is expected.
+    const typed = o.what === "line" ? draw.value.lines : o.what === "building" ? draw.value.building : 100;
     const amount = typed === null || o.cancelable ? o.amount : Math.round((o.unused * typed) / 100);
     if (amount <= 0) continue;
     loans.push({ id: `${o.id} unused`, group: groupFor(o.purpose, groups), principal: amount, daysLate: 0, matures: o.matures, warmYears: Math.max(0, daysBetween(day, o.matures) / 365) / 2 });
@@ -207,7 +208,39 @@ function runoffByDay(nmd: readonly Nmd[], day: Day, assume: CashAssume, mult: nu
   }
   return out;
 }
-async function cashFlows(x: CtxCash, assume: CashAssume): Promise<{ base: Flow[]; nmd: Nmd[]; certs: Flow[]; loans: Flow[]; bonds: Flow[]; transfers: Flow[]; borrows: Flow[] }> {
+/** Money that we already owe or said yes to, each once: loans that wait for payout, supplier bills not paid, pay of the staff, and tax held from pay. */
+async function owedFlows({ q, day }: CtxCash): Promise<Flow[]> {
+  const out: Flow[] = [], end = addDays(day, 365), next = addDays(day, 1), from = (d: Day): Day => (d > next ? d : next);
+  for (const w of await approvedNotPaid(q)) if (w.terms?.plan?.kind !== "build") out.push({ day: next, what: `Loan ${w.id}: approved, not paid out yet`, amount: w.amount, kind: "payout" });
+  for (const b of await many<{ id: string; name: string; amount: Cents; due: Day }>(q, "select b.id, v.name, b.amount, b.due from bill b join vendor v on v.id = b.vendor where b.paid is null and b.due <= $1 order by b.due, b.id", [end])) out.push({ day: from(b.due), what: `Bill ${b.id}: ${b.name}`, amount: b.amount, kind: "bill" });
+  // A check that is not cashed yet is money that still goes out.
+  for (const b of await many<{ id: string; name: string; amount: Cents }>(q, "select b.id, v.name, b.amount from bill b join vendor v on v.id = b.vendor where b.how = 'check' and b.cashed is null order by b.id")) out.push({ day: next, what: `Check for bill ${b.id}: ${b.name}`, amount: b.amount, kind: "bill" });
+  // A building loan goes out by its budget over its building months, at the share that the bank typed.
+  const share = (await latest(q, "draw", DRAW_ASSUME)).value.building ?? 100;
+  for (const p of await promised(q)) {
+    if (p.what !== "building") continue;
+    const n = p.build!, total = Math.round((p.unused * share) / 100), step = Math.round(total / n);
+    for (let k = 1; k <= n; k++) { const due = addMonths(day, k), amount = k === n ? total - step * (n - 1) : step; if (due <= end && amount > 0) out.push({ day: due, what: `Building loan ${p.id}: planned payout ${k} of ${n}`, amount, kind: "draw" }); }
+  }
+  // Pay goes out twice a month. A half month that was paid is not counted; one that waits for a second person counts with its own amount.
+  const paid = new Set((await many<{ period: string }>(q, "select period from payroll")).map((r) => r.period));
+  const asked = new Map((await many<{ period: string; total: Cents }>(q, "select period, total from payrun_request")).map((r) => [r.period, r.total]));
+  const usual = add((await many<{ yearly: Cents }>(q, "select yearly from payee_staff")).map((p) => Math.round(p.yearly / 24)));
+  const half = (month: Day, n: 1 | 2): { period: string; payday: Day } => ({ period: `${month.slice(0, 7)}-${n}`, payday: n === 1 ? `${month.slice(0, 7)}-15` : addDays(addMonths(`${month.slice(0, 7)}-01`, 1, 1), -1) });
+  const halves = Array.from({ length: 14 }, (_, k) => addMonths(`${day.slice(0, 7)}-01`, k - 1, 1)).flatMap((m) => [half(m, 1), half(m, 2)]);
+  const now = halves.findIndex((h) => h.period === `${day.slice(0, 7)}-${Number(day.slice(8, 10)) <= 15 ? 1 : 2}`);
+  halves.forEach((h, i) => {
+    // The half month before this one can still be paid. It counts if it waits for a yes, or if the bank paid pay here before it and left it out.
+    const before = i === now - 1 && (asked.has(h.period) || [...paid].some((p) => p < h.period));
+    if ((i < now && !before) || h.payday > end || paid.has(h.period)) return;
+    const amount = asked.get(h.period) ?? usual;
+    if (amount > 0) out.push({ day: from(h.payday), what: `Payroll ${h.period}`, amount, kind: "payroll" });
+  });
+  const held = (await taxHeld(q)).pay;
+  if (held > 0) out.push({ day: next, what: "Tax held from pay, not sent yet", amount: held, kind: "payroll" });
+  return out;
+}
+async function cashFlows(x: CtxCash, assume: CashAssume): Promise<{ base: Flow[]; nmd: Nmd[]; certs: Flow[]; loans: Flow[]; bonds: Flow[]; transfers: Flow[]; borrows: Flow[]; owed: Flow[] }> {
   const { q, day } = x, end = addDays(day, 365), loans: Flow[] = [], bonds: Flow[] = [], transfers: Flow[] = [], certs: Flow[] = [], borrows: Flow[] = [];
   for (const l of await many<{ id: string; state: LoanState; weights: number[] }>(q, "select l.id, l.state || jsonb_build_object('owed', l.owed) state, l.weights from loan l where l.status = 'active'")) {
     for (const o of l.state.owed) { const due = o.amount - o.paid; if (due > 0 && o.due >= day && o.due <= end) loans.push({ day: o.due, what: `Loan ${l.id} payment`, amount: split(due, l.weights)[0]!, kind: "loan" }); }
@@ -237,7 +270,7 @@ async function cashFlows(x: CtxCash, assume: CashAssume): Promise<{ base: Flow[]
   for (const t of await many<{ id: number; amount: Cents; status: string; effective: Day | null }>(q, "select id, amount, status, effective from transfer where status in ('waiting','sent') order by id")) transfers.push({ day: t.status === "sent" && t.effective ? t.effective : addBusinessDays(day, 1), what: `Transfer ${t.id} to another bank`, amount: t.amount, kind: "transfer" });
   for (const c of await many<{ id: string; amount: Cents; matures: Day }>(q, "select d.id, -a.balance::bigint amount, d.matures from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type = 'certificate' and d.matures between $1 and $2 order by d.matures", [day, end])) certs.push({ day: c.matures, what: `Certificate ${c.id} ends`, amount: c.amount, kind: "cert" });
   const nmd = await many<Nmd>(q, "select p.id, p.name, p.type, sum(-a.balance)::bigint amount from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type <> 'certificate' group by p.id, p.name, p.type order by p.type, p.id");
-  return { base: runoffByDay(nmd, day, assume, 1), nmd, certs, loans, bonds, transfers, borrows };
+  return { base: runoffByDay(nmd, day, assume, 1), nmd, certs, loans, bonds, transfers, borrows, owed: await owedFlows(x) };
 }
 
 // ---- Owners' money full test (M1) and concentration (M7). ----
@@ -282,17 +315,21 @@ export interface OffRow { id: string; what: Promised["what"]; purpose: string; u
 export async function offBalance(q: Q, bank: Bank, day: Day): Promise<OffRow[]> {
   const rules = await loadRules(q, bank.cfg.kind), pct = (id: string): number => Number(ruleOn(rules, id, bank.cfg.kind, day)?.value ?? 100);
   const out: OffRow[] = [], all = await credits(q), places = await homePlaces(q);
+  const waiting = await approvedNotPaid(q);
   for (const p of await promised(q)) {
     // A line whose agreement lets us refuse more money at any time counts as one that can be cancelled.
     // Other lines and building loans are promises.
-    const x = all.find((c) => c.id === p.id)!, purpose = riskPurpose(p.what === "line" ? { kind: "line", product: p.product, purpose: p.purpose, person: p.person } : { kind: "loan", product: "term", purpose: p.purpose });
+    const w = waiting.find((c) => c.id === p.id), x = all.find((c) => c.id === p.id)!;
+    // Our part of a partner's loan that is not paid yet keeps its own end day, and the years left set short or long.
+    const months = w && !w.terms ? Math.ceil(daysBetween(day, w.matures!) / (365 / 12)) : p.months;
+    const purpose = riskPurpose(p.what === "line" ? { kind: "line", product: p.product, purpose: p.purpose, person: p.person } : { kind: "loan", product: "term", purpose: p.purpose });
     const home = exposureClass(purpose, 0) === "loan_residential";
     let factor: number;
     const cls = houseClass(exposureClass(purpose, 0), p.id, places);
     if (p.cancelable) factor = pct("ccf-cancelable");
     else if (bank.cfg.kind === "cu") factor = home ? pct("cu-ccf-home") : p.person && loanPurpose(purpose) !== "commercial" ? pct("cu-ccf-consumer") : pct("cu-ccf-business");
-    else factor = p.months > 12 ? pct("ccf-long") : pct("ccf-short");
-    out.push({ id: p.id, what: p.what, purpose, unused: p.unused, factor, amount: Math.round((p.unused * factor) / 100), cls, matures: p.what === "line" ? x.terms.ends : maturity(x.terms), cancelable: p.cancelable });
+    else factor = months > 12 ? pct("ccf-long") : pct("ccf-short");
+    out.push({ id: p.id, what: p.what, purpose, unused: p.unused, factor, amount: Math.round((p.unused * factor) / 100), cls, matures: w ? (w.terms ? maturity(w.terms) : w.matures!) : p.what === "line" ? x.terms.ends : maturity(x.terms), cancelable: p.cancelable });
   }
   return out;
 }
@@ -322,7 +359,7 @@ async function spreadCalc(q: Q, bank: Bank, day: Day): Promise<object> {
     if (!root) continue;
     const x = bMap.get(root.id) ?? { name: root.name, amount: 0 }; x.amount += p.unused; bMap.set(root.id, x);
   }
-  const largestBorrowers = [...bMap.values()].sort((a, b) => b.amount - a.amount).slice(0, 10).map((x) => { const pct = capital > 0 ? (x.amount / capital) * 100 : 0; return { ...x, pct, limitPct: onePct, limitCents: Math.floor((capital * onePct) / 100), status: against(pct, onePct, "max") }; });
+  const largestBorrowers = [...bMap].map(([root, x]) => ({ root, ...x })).sort((a, b) => b.amount - a.amount).slice(0, 10).map((x) => { const pct = capital > 0 ? (x.amount / capital) * 100 : 0; return { ...x, pct, limitPct: onePct, limitCents: Math.floor((capital * onePct) / 100), status: against(pct, onePct, "max") }; });
   const dep = await many<{ root: string; name: string; amount: Cents }>(q, "select coalesce(c.linked_to, c.id) root, coalesce(r.name, c.name) name, sum(-a.balance)::bigint amount from deposit d join acct a on a.id = d.id join customer c on c.id = d.customer left join customer r on r.id = c.linked_to where d.status = 'open' group by 1, 2 order by 3 desc limit 10");
   const largestDepositors = dep.map((d) => { const share = s.deposits > 0 ? (d.amount / s.deposits) * 100 : 0; return { ...d, share, limit: lim.topDepositor, status: against(share, lim.topDepositor, "max") }; });
   // Full owners' money test.
@@ -334,7 +371,7 @@ async function spreadCalc(q: Q, bank: Bank, day: Day): Promise<object> {
     const kind = bank.cfg.kind, rwa = riskWeightedAssets(weighed, BANK_WEIGHTS), allowance = Math.max(0, -(t.get(GL.reserve) ?? 0)), ratios = capitalRatios(capital, rwa, allowance);
     const val = (rid: string, fallback: string): number => Number(ruleOn(rules, rid, kind, day)?.value ?? fallback);
     const minCet1 = val("min-cet1", "4.5"), minT1 = val("min-tier1", "6"), minTot = val("min-total", "8"), buf = val("capital-buffer", "2.5");
-    full = { applies: "full", rwa, capital, allowance, exposures: expo, offBalance: off, ratios, mins: { cet1: minCet1, tier1: minT1, total: minTot }, withBuffer: { cet1: minCet1 + buf, tier1: minT1 + buf, total: minTot + buf }, status: { cet1: against(ratios.cet1, minCet1 + buf, "min"), tier1: against(ratios.tier1, minT1 + buf, "min"), total: against(ratios.total, minTot + buf, "min") } };
+    full = { applies: "full", rwa, capital, allowance, exposures: [...expo.reduce((m, x) => m.set(x.cls, (m.get(x.cls) ?? 0) + x.amount), new Map<ExposureClass, Cents>())].map(([cls, amount]) => ({ cls, amount })), offBalance: off, ratios, mins: { cet1: minCet1, tier1: minT1, total: minTot }, withBuffer: { cet1: minCet1 + buf, tier1: minT1 + buf, total: minTot + buf }, status: { cet1: against(ratios.cet1, minCet1 + buf, "min"), tier1: against(ratios.tier1, minT1 + buf, "min"), total: against(ratios.total, minTot + buf, "min") } };
   } else if (bank.cfg.kind === "cu") {
     const nwRule = ruleOn(rules, "capital", "cu", day), nwLimit = Number(nwRule?.value ?? 7), nw = s.assets > 0 ? (capital / s.assets) * 100 : 100;
     const complex = Number(ruleOn(rules, "cu-complex", "cu", day)?.value ?? 50000000000), applies = s.assets > complex;
@@ -564,7 +601,7 @@ export default area({
     }),
   },
   reads: (t) => {
-    t.read("bonds", SEES, async (b) => {
+    t.read("bonds", SEES, async (b, w) => {
       const q = b.pool, day = await t.today(b), curve = await dbCurve(q), rows = await many<BondRow>(q, "select * from bond where amount > 0 order by matures, id");
       const bonds = rows.map((x) => { const price = priceOf(curve, x.rate, x.matures, day), v = bondText(x, price); return { id: x.id, issuer: x.issuer, what: x.what, gl: x.gl, amount: x.amount, cost: x.cost > 0 ? x.cost : x.amount, rate: x.rate, matures: x.matures, book: x.book, pledged: x.pledged, bought: x.bought, valued: x.valued, storedPrice: x.price, price, value: v.value, gain: v.gain }; });
       const prices = await many(q, "select bp.bond, bp.day, bp.price, bp.value, bp.gain, b.issuer, b.what from bond_price bp join bond b on b.id = bp.bond order by bp.day desc, bp.bond limit 60");
@@ -575,9 +612,11 @@ export default area({
       const cover = await publicCover(q, b, day);
       const safeRows = bonds.filter((x) => x.gl === GL.safeBonds && (!x.pledged || x.pledged === "public"));
       const safeTotal = safeRows.reduce((n, x) => n + x.amount, 0), pledgedPublic = safeRows.filter((x) => x.pledged === "public").reduce((n, x) => n + x.amount, 0);
-      return { day, curve, bonds, prices, trades, lines: lines.map((l) => ({ ...l, available: Math.max(0, l.limit_amount - l.used) })), borrows, loans, public: { need: cover?.need ?? 0, pledged: pledgedPublic, safeTotal, rule: cover ? { cite: cover.cite, url: cover.url, value: cover.value } : null }, pretend: "The Federal Home Loan Bank and the Federal Reserve are pretend. No message goes to them." };
+      const out = { day, curve, bonds, prices, trades, lines: lines.map((l) => ({ ...l, available: Math.max(0, l.limit_amount - l.used) })), borrows, loans, public: { need: cover?.need ?? 0, pledged: pledgedPublic, safeTotal, rule: cover ? { cite: cover.cite, url: cover.url, value: cover.value } : null }, pretend: "The Federal Home Loan Bank and the Federal Reserve are pretend. No message goes to them." };
+      await t.hide(b, w, [out.loans, (x) => [x.id], "borrower principal"]);
+      return out;
     });
-    t.read("cash-plan", SEES, async (b) => {
+    t.read("cash-plan", SEES, async (b, w) => {
       const q = b.pool, day = await t.today(b), rules = await loadRules(q, b.cfg.kind), trial_ = await trial(q), s = totals(trial_), curve = await dbCurve(q);
       const cashMeta = await latest(q, "cash", CASH_ASSUME), cash = cashMeta.value, lim = (await latest(q, "limits", LIMITS)).value;
       const insLimit = Number(ruleOn(rules, "insured-limit", b.cfg.kind, day)?.value ?? 25000000);
@@ -592,7 +631,8 @@ export default area({
       const unusedNow = await promised(q), rate = (id: string, fallback: number): number => Number(ruleOn(rules, id, b.cfg.kind, day)?.value ?? fallback);
       const retail = rate("draw-retail", 100), business = rate("draw-business", 100);
       const public_ = (p: Promised): number => (p.cancelable ? 0 : p.person ? retail : business);
-      const draws = (pct: (p: Promised) => number): Flow[] => unusedNow.map((p) => ({ day: addDays(day, 15), what: `${p.what === "line" ? "Credit line" : "Building loan"} ${p.id}: money taken`, amount: Math.round((p.unused * pct(p)) / 100), kind: "draw" })).filter((f) => f.amount > 0);
+      // Approved loans and building loans are counted out below (cashFlows), so they are not drawn a second time here.
+      const draws = (pct: (p: Promised) => number): Flow[] => unusedNow.filter((p) => p.what === "line").map((p) => ({ day: addDays(day, 15), what: `Credit line ${p.id}: money taken`, amount: Math.round((p.unused * pct(p)) / 100), kind: "draw" })).filter((f) => f.amount > 0);
       const publicNote = `borrowers take ${retail}% of what we still promised to people and ${business}% of what we promised to businesses and groups, and nothing on lines that we can stop (12 CFR 50.32(e)(1), a rule for large banks that we use only as a public yardstick)`;
       const severe = cash.severeDraw, severeDraws = severe === null ? public_ : (): number => severe;
       const severeNote = severe === null ? `the bank has not typed its own severe number, so the same rates as in the moderate time are used: ${publicNote}` : `borrowers take ${severe}% of all that we still promised them (the bank's own guess)`;
@@ -630,7 +670,7 @@ export default area({
       }
       const lineTotal = add(lineAvailability.map((x) => x.available));
       const SC = [
-        { name: "Base", note: "Normal days: deposits leave at the base rate, every loan pays, lines work in full.", mult: 1, miss: 0, linePct: 100, haircut: 0, draw: (): number => 0 },
+        { name: "Base", note: "Normal days: deposits leave at the base rate, every loan pays, lines work in full. Building loans pay out by their budget over their building months, in every case: the share that the bank typed for building loans, or all of it.", mult: 1, miss: 0, linePct: 100, haircut: 0, draw: (): number => 0 },
         { name: "Moderate bad time", note: `Deposits leave ${cash.moderateMult} times faster, ${cash.moderateMiss}% of loan payments do not come, ${100 - cash.moderateLine}% of the credit lines are shut, bonds sell ${cash.moderateHaircut}% lower, ${publicNote}.`, mult: cash.moderateMult, miss: cash.moderateMiss, linePct: cash.moderateLine, haircut: cash.moderateHaircut, draw: public_ },
         { name: "Severe bad time", note: `Deposits leave ${cash.severeMult} times faster, ${cash.severeMiss}% of loan payments do not come, ${100 - cash.severeLine}% of the credit lines are shut, bonds sell ${cash.severeHaircut}% lower, ${severeNote}.`, mult: cash.severeMult, miss: cash.severeMiss, linePct: cash.severeLine, haircut: cash.severeHaircut, draw: severeDraws },
       ];
@@ -642,7 +682,7 @@ export default area({
       let baseBuckets: ReturnType<typeof buckets> | null = null;
       for (const sc of SC) {
         const inflow: Flow[] = [...flows.loans.map((f) => ({ ...f, amount: Math.round(f.amount * (1 - sc.miss / 100)) })), ...flows.bonds];
-        const outflows: Flow[] = [...flows.transfers, ...flows.borrows, ...flows.certs.map((f) => ({ ...f, amount: Math.round(f.amount * Math.min(100, cash.certAtMaturity * sc.mult) / 100) })), ...runoffByDay(flows.nmd, day, cash, sc.mult), ...draws(sc.draw)];
+        const outflows: Flow[] = [...flows.transfers, ...flows.borrows, ...flows.certs.map((f) => ({ ...f, amount: Math.round(f.amount * Math.min(100, cash.certAtMaturity * sc.mult) / 100) })), ...runoffByDay(flows.nmd, day, cash, sc.mult), ...draws(sc.draw), ...flows.owed];
         const all = [...inflow, ...outflows], bk = buckets(all);
         if (sc.name === "Base") baseBuckets = bk;
         const totalIn = add(inflow.map((f) => f.amount)), totalOut = add(outflows.map((f) => f.amount)), netNeed = Math.max(0, totalOut - totalIn);
@@ -662,17 +702,19 @@ export default area({
       const liq = bal("1000") + bal("1005") + bal("1008") + unpledgedValue, baseNet30 = (baseBuckets?.days.out ?? 0) + (baseBuckets?.weeks.out ?? 0) - (baseBuckets?.days.in ?? 0) - (baseBuckets?.weeks.in ?? 0);
       const savedContacts = await many<{ id: number; role: string; name: string; phone: string; sort: number }>(q, "select id, role, name, phone, sort from risk_contact order by sort, id");
       const contacts = [...DEFAULT_CONTACTS.map((d, i) => savedContacts.find((s) => s.role === d.role) ?? { id: i + 1, ...d }), ...savedContacts.filter((s) => !DEFAULT_CONTACTS.some((d) => d.role === s.role))].sort((a, b) => a.sort - b.sort || a.id - b.id);
-      const upcoming = [...flows.loans, ...flows.bonds, ...flows.borrows, ...flows.transfers, ...flows.certs.map((f) => ({ ...f, amount: Math.round((f.amount * cash.certAtMaturity) / 100) })), ...flows.base].sort((x, y) => (x.day < y.day ? -1 : x.day > y.day ? 1 : 0)).slice(0, 30);
+      const upcoming = [...flows.owed, ...flows.loans, ...flows.bonds, ...flows.borrows, ...flows.transfers, ...flows.certs.map((f) => ({ ...f, amount: Math.round((f.amount * cash.certAtMaturity) / 100) })), ...flows.base].sort((x, y) => (x.day < y.day ? -1 : x.day > y.day ? 1 : 0)).slice(0, 30);
       const insRule = ruleOn(rules, "insured-limit", b.cfg.kind, day);
-      return {
+      const out = {
         day, assumptions: cashMeta, limits: lim, uninsured: { total: uninsuredSum, limit: insLimit, customers: depos.filter((d) => d.uninsured > 0).length }, insuredRule: insRule ? { cite: insRule.cite, url: insRule.url } : null,
         customers: depos.slice(0, 10).map((d) => ({ id: d.id, name: d.name, kind: d.kind, amount: d.amount, insured: d.insured, uninsured: d.uninsured, share: s.deposits > 0 ? (d.amount / s.deposits) * 100 : 0 })),
         scenarios, upcoming,
         ratios: { liquid: liq, totalAssets: s.assets, liquidPct: s.assets > 0 ? (liq / s.assets) * 100 : 0, deposits: s.deposits, loans: s.loans, loanToDeposit: s.deposits > 0 ? (s.loans / s.deposits) * 100 : 0, uninsuredPct: s.deposits > 0 ? (uninsuredSum / s.deposits) * 100 : 0, uninsuredStatus: against(s.deposits > 0 ? (uninsuredSum / s.deposits) * 100 : 0, lim.uninsured, "max"), coverage30: baseNet30 > 0 ? liq / baseNet30 : 0 },
         contacts, steps: STEPS, pretend: "The Federal Home Loan Bank is pretend. No message goes to it.",
       };
+      await t.hide(b, w, [out.customers, (x) => [x.id], "name amount insured uninsured share"], [out.upcoming, (x) => x.what.match(/[A-Z]{1,3}-\d+/g) ?? [], "amount"]);
+      return out;
     });
-    t.read("rates-what-if", SEES, async (b) => {
+    t.read("rates-what-if", SEES, async (b, w) => {
       const q = b.pool, day = await t.today(b), curve = await dbCurve(q), trial_ = await trial(q), assume = await latest(q, "rate", RATE_DEFAULTS as RateAssumptions), lim = await latest(q, "limits", LIMITS);
       const items: RateItem[] = [];
       for (const l of await many<{ id: string; purpose: string; terms: LoanTerms; state: LoanState; weights: number[] }>(q, "select l.id, l.purpose, l.terms, l.state || jsonb_build_object('owed', l.owed) state, l.weights from loan l where l.status = 'active'")) {
@@ -701,16 +743,22 @@ export default area({
       });
       const nevRaw = run(NEV_TEST.shock, "once", 12), nev = b.cfg.kind === "cu" ? { ratio: nevRaw.nevRatio, baseRatio: nevRaw.baseNevRatio, sensitivity: nevRaw.nevSensitivity, classification: nevClass(nevRaw.nevRatio, nevRaw.nevSensitivity), shock: NEV_TEST.shock, limits: NEV_TEST, ratioStatus: against(nevRaw.nevRatio, lim.value.nevRatio, "min"), sensitivityStatus: against(nevRaw.nevSensitivity, lim.value.nevSensitivity, "max") } : null;
       const repricing = items.filter((x) => x.kind !== "fed" && x.kind !== "cash").map((x) => ({ kind: x.kind, name: x.name ?? "", group: x.group ?? "", balance: x.balance, rate: x.rate, matures: x.matures ?? null, when: x.matures ?? null })).sort((a, bb) => (a.matures === bb.matures ? 0 : a.matures === null ? 1 : bb.matures === null ? -1 : a.matures < bb.matures ? -1 : 1));
-      return { day, curve, assumptions: assume, limits: lim, items: items.length, base: { income12: base12.incomeBase, income24: base24.incomeBase, eve: base12.eveBase }, rows, nev, repricing };
+      const out = { day, curve, assumptions: assume, limits: lim, items: items.length, base: { income12: base12.incomeBase, income24: base24.incomeBase, eve: base12.eveBase }, rows, nev, repricing };
+      await t.hide(b, w, [out.repricing, (x) => [x.name], "balance rate group"]);
+      return out;
     });
-    t.read("loss-money", SEES, async (b) => {
+    t.read("loss-money", SEES, async (b, w) => {
       const q = b.pool, day = await t.today(b), r = await ceclNow(q, b, day), method = (await one<{ value: string }>(q, "select value from setting where key = 'reserve.method'"))?.value ?? "simple";
       const papers = await many<{ id: string; quarter: string; day: Day; text: string; total: Cents; simple_total: Cents; reserve_now: Cents; made_by: string | null; signed: Day | null; signed_by: string | null }>(q, "select * from cecl_paper order by day desc, id desc limit 20");
-      return { day, quarter: quarterOf(day), method, total: r.total, simple: r.simple, reserveNow: r.reserveNow, rows: r.rows, byGroup: r.byGroup, groups: r.groups.map((g) => ({ ...g, saved: r.saved.get(g.id) ?? null })), assume: r.assume, draw: r.draw, drawNote: drawNote(r.draw.value), papers };
+      const out = { day, quarter: quarterOf(day), method, total: r.total, simple: r.simple, reserveNow: r.reserveNow, rows: r.rows, byGroup: r.byGroup, groups: r.groups.map((g) => ({ ...g, saved: r.saved.get(g.id) ?? null })), assume: r.assume, draw: r.draw, drawNote: drawNote(r.draw.value), papers };
+      await t.hide(b, w, [out.rows, (x) => [x.loan], "principal years annualRate allowance"]);
+      return out;
     });
-    t.read("spread", SEES, async (b) => {
+    t.read("spread", SEES, async (b, w) => {
       const q = b.pool, day = await t.today(b), lim = await latest(q, "limits", LIMITS), data = await spreadCalc(q, b, day);
-      return { day, ...data, limits: lim };
+      const out = { day, ...data as { largestBorrowers: { root: string }[]; largestDepositors: { root: string }[] }, limits: lim };
+      await t.hide(b, w, [out.largestBorrowers, (x) => [x.root], "name amount pct limitCents"], [out.largestDepositors, (x) => [x.root], "name amount share"]);
+      return out;
     });
   },
   reports: {
@@ -721,16 +769,16 @@ export default area({
     "concentration": { title: "Too much of one thing", who: SEES, run: async (q, bank, _from, to) => {
       const d = await spreadCalc(q, bank, to) as unknown as { purposes: { name: string; amount: Cents; share: number; status: string }[]; kinds: { name: string; amount: Cents; share: number; status: string }[]; industry: { name: string; amount: Cents; share: number; status: string }[]; places: { name: string; amount: Cents; share: number; status: string }[]; cre: { applicable: boolean; construction: Cents; creTotal: Cents; constructionPct: number; crePct: number; constructionLimit: number; totalLimit: number; constructionStatus: string | null; totalStatus: string | null }; largestBorrowers: { name: string; amount: Cents; pct: number; limitPct: number; status: string }[]; largestDepositors: { name: string; amount: Cents; share: number; limit: number; status: string }[] };
       const word = (s: string | null): string => (s === "fail" ? "Over" : s === "watch" ? "Look" : s === "pass" ? "OK" : s === "none" ? "No limit" : "Not for this kind");
-      const rows: (string | number)[][] = [];
+      const rows: (string | number)[][] = [], of: string[][] = [];
       for (const x of d.purposes) rows.push(["By purpose", x.name, x.amount, `${x.share.toFixed(1)}%`, word(x.status)]);
       for (const x of d.kinds) rows.push(["By kind of borrower", x.name, x.amount, `${x.share.toFixed(1)}%`, word(x.status)]);
       for (const x of d.industry) rows.push(["By kind of business (NAICS)", x.name, x.amount, `${x.share.toFixed(1)}% of business loans`, word(x.status)]);
       for (const x of d.places) rows.push(["By place", x.name, x.amount, `${x.share.toFixed(1)}%`, word(x.status)]);
       rows.push(["Building and land loans", "Against owners' money", d.cre.construction, `${d.cre.constructionPct.toFixed(1)}%`, word(d.cre.constructionStatus)]);
       rows.push(["All CRE loans", "Against owners' money", d.cre.creTotal, `${d.cre.crePct.toFixed(1)}%`, word(d.cre.totalStatus)]);
-      for (const x of d.largestBorrowers) rows.push(["Largest borrower (with linked)", x.name, x.amount, `${x.pct.toFixed(1)}%`, word(x.status)]);
-      for (const x of d.largestDepositors) rows.push(["Largest depositor", x.name, x.amount, `${x.share.toFixed(1)}%`, word(x.status)]);
-      return { title: "Too much of one thing", note: "Colours come from the board limits. The 2006 interagency guidance calls building and land development loans at 100% of total risk-based capital, and all commercial real estate loans at 300% of total capital with 50% growth in 36 months, a concentration. It counts building and land loans, multifamily loans, and nonfarm nonresidential loans paid from rental income. It does not count owner-occupied or farm loans. Our data does not go back 36 months. Source: 71 FR 74580 (Dec. 12, 2006), FDIC FIL-104-2006.", heads: ["What", "Name", "$Amount", "Share", "Limit test"], rows };
+      for (const x of d.largestBorrowers) of[rows.length] = [(x as unknown as { root: string }).root], rows.push(["Largest borrower (with linked)", x.name, x.amount, `${x.pct.toFixed(1)}%`, word(x.status)]);
+      for (const x of d.largestDepositors) of[rows.length] = [(x as unknown as { root: string }).root], rows.push(["Largest depositor", x.name, x.amount, `${x.share.toFixed(1)}%`, word(x.status)]);
+      return { own: { of, blank: "1 2 3" }, title: "Too much of one thing", note: "Colours come from the board limits. The 2006 interagency guidance calls building and land development loans at 100% of total risk-based capital, and all commercial real estate loans at 300% of total capital with 50% growth in 36 months, a concentration. It counts building and land loans, multifamily loans, and nonfarm nonresidential loans paid from rental income. It does not count owner-occupied or farm loans. Our data does not go back 36 months. Source: 71 FR 74580 (Dec. 12, 2006), FDIC FIL-104-2006.", heads: ["What", "Name", "$Amount", "Share", "Limit test"], rows };
     } },
   },
   night: async (c, n) => {
