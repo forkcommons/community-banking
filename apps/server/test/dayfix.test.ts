@@ -641,7 +641,11 @@ test("review 2/3: a yes on a check that needs a look says so, staff see it, and 
 test("review 4: a short check that also needs a look is looked at first, then goes the normal way for money, with its fee", async () => {
   const h = await holder(b, "Short Pair", 1_000);
   await together(b, h.acct);
-  await file(b, "office", ["21001", h.no, 900_000], ["21002", h.no, 800_000], ["21003", h.no, 700_000], ["21004", h.no, 500]);
+  await file(b, "office", ["21001", h.no, 900_000], ["21002", h.no, 800_000], ["21003", h.no, 700_000]);
+  // Its own account, so that the fees above do not leave it short.
+  const rich = await holder(b, "Full Pair", 1_000);
+  await together(b, rich.acct);
+  await file(b, "office", ["21004", rich.no, 500]);
   const [looked, nobody, wrong_, fine] = [await onUs(b, "21001"), await onUs(b, "21002"), await onUs(b, "21003"), await onUs(b, "21004")];
   assert.match(looked.reason, /signatures.*not enough money/);
   assert.ok((await left(b, looked.id)).doc, "a short check that needs a look has a picture");
