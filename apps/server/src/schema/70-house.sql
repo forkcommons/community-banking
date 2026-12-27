@@ -106,7 +106,7 @@ create table house_purge (
   id bigint generated always as identity primary key,
   day date not null, papers int not null, paper_from date, paper_to date,
   logs int not null, log_from date, log_to date, made_by text not null references staff,
-  letters int not null default 0, forms int not null default 0
+  letters int not null default 0, forms int not null default 0, files int not null default 0
 );
 -- One line for each letter whose words were deleted: what kind it was, whose it was, and its dates. Never the words.
 create table house_purge_letter (

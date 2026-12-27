@@ -132,29 +132,39 @@ export default area({
     }),
   },
   reads: (t) => {
-    t.read("wires", SEE, async (b) => {
+    t.read("wires", SEE, async (b, w) => {
       const today = await t.today(b), rules = await loadRules(b.pool, b.cfg.kind);
-      return {
+      const out = {
         cutoff: WIRE_CUTOFF, fee: WIRE_FEE, limit: b.cfg.tellerLimit, sanctions: SANCTIONS_NAMES,
         recordAt: Number(ruleOn(rules, "wire-record", b.cfg.kind, today)?.value ?? 300000),
         keepYears: Number(ruleOn(rules, "wire-keep", b.cfg.kind, today)?.value ?? 5),
         wires: await many<WireRow & { customer_name: string | null }>(b.pool, `select ${WIRE_COLS}, c.name customer_name from pay_wire w left join customer c on c.id = w.customer order by w.day desc, w.id desc limit 80`),
         open: await many<WireRow & { customer_name: string | null }>(b.pool, `select ${WIRE_COLS}, c.name customer_name from pay_wire w left join customer c on c.id = w.customer where ${WIRE_OPEN} order by w.day, w.id`),
       };
+      await t.hide(b, w, [out.wires, (x) => [x.customer, x.deposit], "sender sender_address receiver receiver_address customer_name account_last4 amount fee reason called_number stopped_why"], [out.open, (x) => [x.customer, x.deposit], "sender sender_address receiver receiver_address customer_name account_last4 amount fee reason called_number stopped_why"]);
+      return out;
     });
-    t.read("instant", SEE, async (b) => ({
+    t.read("instant", SEE, async (b, w) => {
+      const out = {
       limits: { each: INSTANT_MAX, day: INSTANT_DAY_MAX }, fed: await balance(b.pool, GL.fed),
       instant: await many<InstantRow & { customer_name: string }>(b.pool, `select ${INSTANT_COLS}, c.name customer_name from pay_instant i join customer c on c.id = i.customer order by i.day desc, i.id desc limit 100`),
       open: await many<InstantRow & { customer_name: string }>(b.pool, `select ${INSTANT_COLS}, c.name customer_name from pay_instant i join customer c on c.id = i.customer where ${INSTANT_OPEN} order by i.day, i.id`),
-    }));
-    t.read("bill-pay", SEE, async (b) => ({
+    };
+      await t.hide(b, w, [out.instant, (x) => [x.customer, x.deposit], "name customer_name account_last4 amount answer"], [out.open, (x) => [x.customer, x.deposit], "name customer_name account_last4 amount answer"]);
+      return out;
+    });
+    t.read("bill-pay", SEE, async (b, w) => {
+      const out = {
       cutoff: WIRE_CUTOFF, limits: { each: PAY_MAX, day: PAY_DAY_MAX }, tellerLimit: b.cfg.tellerLimit, newPayee: await newPayeeLimit(b.pool),
       payees: await many<PayeeRow & { customer_name: string }>(b.pool, "select p.id, p.customer, p.name, p.address, p.routing, right(p.account, 4) account_last4, p.type, p.check_name, p.status, p.stopped_why, p.day, p.made_by, c.name customer_name from pay_payee p join customer c on c.id = p.customer order by p.id"),
       plans: await many<PlanRow & { customer_name: string; payee_name: string }>(b.pool, "select r.*, c.name customer_name, y.name payee_name from pay_plan r join customer c on c.id = r.customer join pay_payee y on y.id = r.payee order by r.id"),
       payments: await many<PaymentRow & { customer_name: string; payee_name: string }>(b.pool, "select p.*, c.name customer_name, y.name payee_name from pay_payment p join customer c on c.id = p.customer join pay_payee y on y.id = p.payee order by p.day desc, p.id desc limit 100"),
       open: await many<PaymentRow & { customer_name: string; payee_name: string }>(b.pool, `select p.*, c.name customer_name, y.name payee_name from pay_payment p join customer c on c.id = p.customer join pay_payee y on y.id = p.payee where ${PAY_OPEN} order by p.day, p.id`),
-    }));
-    t.read("payments", SEE, async (b) => {
+    };
+      await t.hide(b, w, [out.payees, (x) => [x.customer, x.id], "name address account_last4 customer_name check_name stopped_why"], [out.plans, (x) => [x.customer, x.deposit], "amount customer_name payee_name"], [out.payments, (x) => [x.customer, x.deposit], "customer_name payee_name amount why check_text"], [out.open, (x) => [x.customer, x.deposit], "customer_name payee_name amount why check_text"]);
+      return out;
+    });
+    t.read("payments", SEE, async (b, w) => {
       const wires = await many<WireRow & { customer_name: string | null }>(b.pool, `select ${WIRE_COLS}, c.name customer_name from pay_wire w left join customer c on c.id = w.customer order by w.day desc, w.id desc limit 100`);
       const openWires = await many<WireRow & { customer_name: string | null }>(b.pool, `select ${WIRE_COLS}, c.name customer_name from pay_wire w left join customer c on c.id = w.customer where ${WIRE_OPEN} order by w.day, w.id`);
       const inst = await many<InstantRow & { customer_name: string }>(b.pool, `select ${INSTANT_COLS}, c.name customer_name from pay_instant i join customer c on c.id = i.customer order by i.day desc, i.id desc limit 100`);
@@ -167,7 +177,9 @@ export default area({
       const rows = [...new Map([...wires.map(wireRow), ...openWires.map(wireRow), ...inst.map(instRow), ...openInst.map(instRow), ...pays.map(payRow), ...openPays.map(payRow)].map((r) => [`${r.kind}:${r.id}`, r])).values()]
         .sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.id < b.id ? 1 : -1));
       const tasks = await many<{ text: string; due: Day | null; who: Role; page: string; about: string | null }>(b.pool, "select text, due, who, page, about from task where area = 'payments' and done is null order by due nulls last, id");
-      return { rows, tasks, problems: openWires.length + openInst.length + openPays.length };
+      const out = { rows, tasks, problems: openWires.length + openInst.length + openPays.length };
+      await t.hide(b, w, [out.rows, (x) => [x.customer], "customerName name amount problem"], [out.tasks, (x) => [x.about], "text"]);
+      return out;
     });
   },
   reports: {

@@ -968,13 +968,14 @@ export default area({
   },
   reads: (t) => {
     const SEE: Role[] = ["teller", "lender", "manager", "operations", "compliance", "auditor"];
-    t.read("checks", SEE, async (b, _w, { query }) => {
+    t.read("checks", SEE, async (b, w, { query }) => {
       const day = await t.today(b), s = await settingOf(b.pool), find = t.like(query["find"]), skip = t.skip(query["skip"]);
-      return {
+      const out = {
         day, setting: s,
         deposits: await many(b.pool, `select i.id, i.day, i.deposit, c.name holder, i.number, i.amount, i.kind, i.state, i.entry, i.hold_until, i.reason, i.returned, i.return_reason, i.fee, i.picture, i.front_doc, i.back_doc, i.reviewed, i.redeposit_of, i.redeposited, d.number account_no
           from check_item i join customer c on c.id = i.customer join deposit d on d.id = i.deposit
-          where (c.name ilike $1 or i.number ilike $1 or i.deposit ilike $1 or i.id::text = $2) order by i.id desc limit ${t.PAGE} offset $3`, [find, (query["find"] ?? "").trim(), skip]),
+          where (c.name ilike $1 or i.number ilike $1 or i.deposit ilike $1 or i.id::text = $2)
+            and ($2 = '' or lower(i.deposit) = lower($2) or d.number = $2 or i.id::text = $2 or not (d.customer = any($4) or exists (select 1 from deposit_owner o where o.deposit = d.id and o.customer = any($4)))) order by i.id desc limit ${t.PAGE} offset $3`, [find, (query["find"] ?? "").trim(), skip, await t.hidden(b, w)]),
         total: (await one<{ n: number }>(b.pool, "select count(*) n from check_item"))!.n,
         onUs: await many(b.pool, "select * from on_us order by id desc limit 60"),
         waiting: await many(b.pool, `select o.*, ${LOOK_SQL} "look" from on_us o where state in ('decision', 'match') order by id`),
@@ -982,20 +983,30 @@ export default area({
         checkbooks: await many(b.pool, "select cb.*, c.name holder from checkbook cb join customer c on c.id = cb.customer order by cb.id desc limit 50"),
         pictures: await many(b.pool, "select i.id, i.day, i.deposit, c.name holder, i.number, i.amount, i.state, i.front_doc, i.back_doc, i.reviewed, i.reviewed_by from check_item i join customer c on c.id = i.customer where i.picture order by i.reviewed nulls first, i.id desc limit 40"),
       };
+      await t.hide(b, w, [out.deposits, (x) => [x.deposit, x.account_no], "holder number account_no amount fee reason return_reason"], [out.onUs, (x) => [x.deposit, x.account], "account payee amount reason warning check_no"], [out.waiting, (x) => [x.deposit, x.account], "account payee amount reason warning check_no"], [out.unclear, (x) => [x.about], "memo amount balance"], [out.checkbooks, (x) => [x.customer, x.deposit], "holder"], [out.pictures, (x) => [x.deposit], "holder number amount"]);
+      return out;
     });
-    t.read("checks-back", SEE, async (b) => ({
+    t.read("checks-back", SEE, async (b, w) => {
+      const out = {
       returned: await many(b.pool, `select i.id, i.day, i.deposit, c.name holder, i.number, i.amount, i.kind, i.state, i.returned, i.return_reason, i.fee, i.sent_day, i.fed_day
         from check_item i join customer c on c.id = i.customer where i.state in ('sent', 'cleared', 'returned') order by (i.state = 'returned') desc, i.id desc limit 80`),
       stops: await many(b.pool, "select s.*, c.name holder from check_stop s join deposit d on d.id = s.deposit join customer c on c.id = d.customer order by (s.cancelled is null) desc, s.id desc limit 80"),
-      tasks: await many(b.pool, "select id, text, due, done from task where area = 'checks' order by (done is null) desc, due nulls last, id desc limit 40"),
-    }));
-    t.read("checks-match", SEE, async (b) => ({
+      tasks: await many(b.pool, "select id, text, due, done, about from task where area = 'checks' order by (done is null) desc, due nulls last, id desc limit 40"),
+    };
+      await t.hide(b, w, [out.returned, (x) => [x.deposit], "holder number amount fee return_reason"], [out.stops, (x) => [x.deposit], "holder check_no check_from check_to company company_id amount reason"], [out.tasks, (x) => [x.about], "text"]); for (const x of out.tasks) delete x["about"];
+      return out;
+    });
+    t.read("checks-match", SEE, async (b, w) => {
+      const out = {
       lists: await many(b.pool, "select m.id, m.day, m.deposit, c.name holder, jsonb_array_length(m.items) n, m.made_by, m.sent_by from check_match m join customer c on c.id = m.customer order by m.id desc limit 30"),
       waiting: await many(b.pool, `select o.*, c.name holder, ${LOOK_SQL} "look" from on_us o left join deposit d on d.id = o.deposit left join customer c on c.id = d.customer where o.state in ('decision', 'match') order by o.id`),
       choices: await many(b.pool, "select deposit, choice from check_choice order by deposit"),
       setting: await settingOf(b.pool),
       recent: await many(b.pool, "select o.*, c.name holder from on_us o left join deposit d on d.id = o.deposit left join customer c on c.id = d.customer where o.state in ('paid', 'returned') order by o.id desc limit 40"),
-    }));
+    };
+      await t.hide(b, w, [out.lists, (x) => [x.deposit], "holder items n"], [out.waiting, (x) => [x.deposit, x.account], "holder account payee amount reason warning check_no"], [out.recent, (x) => [x.deposit, x.account], "holder account payee amount reason warning check_no"], [out.choices, (x) => [x.deposit], "choice"]);
+      return out;
+    });
     t.read("check-docs/:id", SEE, async (b, w, { params, query }, reply) => {
       const d = t.need(await one<{ type: string; data: Buffer; about: string; customers: string[] }>(b.pool, `select doc.type, doc.data, coalesce(doc.about, '') about, array[doc.customer] customers from document doc
         where doc.id = $1 and doc.name <> 'deleted' and (exists (select 1 from check_item i where i.front_doc = doc.id or i.back_doc = doc.id) or exists (select 1 from on_us o where o.doc = doc.id))`, [t.skip(params["id"])]), "document");
@@ -1012,13 +1023,15 @@ export default area({
       }
       await t.log(b, w.id, "looked at a list", deposit ? `paid checks of ${deposit}` : "paid checks");
       const where = "o.state = 'paid' and o.deposit is not null and ($1 = '' or o.deposit = $1)", show = day ?? (deposit ? null : (await one<{ day: Day | null }>(b.pool, `select max(o.day) "day" from on_us o where ${where}`, [deposit]))!.day);
-      return {
+      const out = {
         day: show, deposit,
         days: await many(b.pool, `select o.day, count(*)::int n, sum(o.amount)::bigint amount from on_us o where ${where} group by o.day order by o.day desc`, [deposit]),
         rows: await many(b.pool, `select o.id, o.day, o.check_no, o.amount, o.payee, o.deposit, c.name holder, o.doc, i.back_doc from on_us o join deposit d on d.id = o.deposit join customer c on c.id = d.customer left join check_item i on i.id = o.check_item
           where ${where} and ($2::date is null or o.day = $2) order by o.id desc limit ${t.PAGE} offset $3`, [deposit, show, t.skip(query["skip"])]),
         total: (await one<{ n: number }>(b.pool, `select count(*)::int n from on_us o where ${where} and ($2::date is null or o.day = $2)`, [deposit, show]))!.n,
       };
+      await t.hide(b, w, [out.rows, (x) => [x.deposit], "holder amount payee check_no"]);
+      return out;
     });
     // The picture files that we made for other banks.
     const FILES: Role[] = ["manager", "operations", "auditor"];
@@ -1123,9 +1136,9 @@ export default area({
     return { checksSent, checksCollected, checksPaidInside: paidInside, checksReturned: back, checksDefaulted: defaulted };
   },
   todo: async (q, day) => {
-    const out: { text: string; page: string; id?: string; bad?: boolean; who?: Role[] }[] = [];
+    const out: { text: string; page: string; id?: string; bad?: boolean; who?: Role[]; of?: string }[] = [];
     for (const w of await many<{ id: number; check_no: string; account: string; amount: Cents; state: string }>(q, "select id, check_no, account, amount, state from on_us where state in ('decision', 'match') order by id"))
-      out.push({ text: `${w.state === "match" ? "Say yes or no to matched check" : "Decide on check"} ${w.check_no} of ${usd(w.amount)} from account ${w.account}. No answer today sends it back.`, page: w.state === "match" ? "checks-match" : "checks", id: String(w.id), bad: true, who: ["operations", "manager", "auditor"] });
+      out.push({ text: `${w.state === "match" ? "Say yes or no to matched check" : "Decide on check"} ${w.check_no} of ${usd(w.amount)} from account ${w.account}. No answer today sends it back.`, of: w.account, page: w.state === "match" ? "checks-match" : "checks", id: String(w.id), bad: true, who: ["operations", "manager", "auditor"] });
     const pic = await one<{ n: number }>(q, "select count(*) n from check_item where picture and reviewed is null");
     if (pic?.n) out.push({ text: `Review ${pic.n} picture ${pic.n === 1 ? "deposit" : "deposits"}.`, page: "checks", who: ["teller", "operations", "manager", "auditor"] });
     const un = await one<{ n: number }>(q, "select count(*) n from unclear where side = 'out' and cleared is null");

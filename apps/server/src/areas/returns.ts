@@ -185,7 +185,11 @@ export default area({
       await t.log(b, w.id, "took a quarterly draft file", r.params["id"]!);
       return reply.type("application/xml").header("content-disposition", `attachment; filename="quarterly-draft-${t.skip(r.params["id"])}-STAND-IN-RSSD.xbrl"`).send(out);
     });
-    t.read("returns/community", [...SEE], async (b) => communityRead(b.pool, b, await t.today(b)));
+    t.read("returns/community", [...SEE], async (b, w) => {
+      const out = await communityRead(b.pool, b, await t.today(b)) as { small: { rows: object[] } };
+      await t.hide(b, w, [out.small.rows, (x) => [x.id, x.customer], "owed original purpose"]);
+      return out;
+    });
     t.read("returns/parent", [...BOARD], async (b, w, r) => {
       // FR Y-6 shows the names of shareholders and insiders, so the look is written down.
       await t.log(b, w.id, "looked at a list", "owner company forms");

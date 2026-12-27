@@ -1,7 +1,7 @@
 import { Decline } from "./areas/origination.tsx";
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { ApiError, call, date, full, newKey, pct, short, useData } from "./api.ts";
+import { ApiError, call, date, full, newKey, pct, rate, short, useData } from "./api.ts";
 import type { Outcome } from "./api.ts";
 import { Act, Bars, Decide, Find, ICON, Link, Load, More, Table, Tile, useApp, useBank } from "./parts.tsx";
 import type { Field } from "./parts.tsx";
@@ -101,7 +101,7 @@ function LoanList({ late: start }: { late: boolean }): ReactNode {
   const [find, setFind] = useState(""), [skip, setSkip] = useState(0), [late, setLate] = useState(start), { data: d, error } = useBank<{ rows: LoanLine[]; total: number }>(`loans?find=${encodeURIComponent(find)}&skip=${skip}${late ? "&late=1" : ""}`);
   return <><p className="note">To write a new application, open the customer on the Accounts page. Enter as a lender first.</p>
     <Find label="Find a borrower, a number or a purpose" value={find} set={(v) => { setFind(v); setSkip(0); }} /><label className="check"><input type="checkbox" checked={late} onChange={(e) => { setLate(e.target.checked); setSkip(0); }} />Only late loans</label>
-    {d ? <><Table heads={["Loan", "Borrower", "For", "State", ">Rate", ">Still owed"]} rows={d.rows.map((l) => [<Link page="loans" id={l.id}>{l.id}</Link>, l.borrower, l.purpose + (l.shared ? ", shared" : ""), loanState(l), `${Number(l.rate).toFixed(2)}%`, full(l.owed)])} /><More skip={skip} total={d.total} set={setSkip} /></> : <Load error={error} />}</>;
+    {d ? <><Table heads={["Loan", "Borrower", "For", "State", ">Rate", ">Still owed"]} rows={d.rows.map((l) => [<Link page="loans" id={l.id}>{l.id}</Link>, l.borrower, l.purpose + (l.shared ? ", shared" : ""), loanState(l), rate(l.rate), full(l.owed)])} /><More skip={skip} total={d.total} set={setSkip} /></> : <Load error={error} />}</>;
 }
 const COLOR = ["s1", "s2", "s3", "s4"];
 const Share = ({ parts }: { parts: { name: string; amount: number; status?: string }[] }): ReactNode => { const all = parts.reduce((t, p) => t + p.amount, 0); return <><div className="sharebar" aria-hidden="true">{parts.map((p, i) => <i key={i} className={COLOR[i]} style={{ flex: p.amount }} />)}</div><ul className="legend">{parts.map((p, i) => <li key={i}><i className={COLOR[i]} />{p.name}<b>{short(p.amount)}, {pct(p.amount / all, 0)}{p.status === "asked" ? ", not answered yet" : p.status === "declined" ? ", said no" : ""}</b></li>)}</ul></>; };
@@ -150,7 +150,7 @@ export function Approvals(): ReactNode {
   return <>{none && <section><p>Nothing waits. Good.</p></section>}
     {!app.me.decides.length && !none && <p className="say wait">Enter as a manager to answer.</p>}
     <div className="stack">{d.staff.map((s) => <section key={s.id}><h2>New staff member</h2><p>{s.name} ({s.id}) wants to start as {s.role}. {s.made_by} added this person.</p>{app.me.can.includes("staff.start") && <Link page="staff">Open the staff page</Link>}</section>)}{d.waiting.map((w) => <section key={w.key}><h2>{ACTION[w.type] ?? w.type}</h2><p>{w.detail ?? sayInput(w.input)}</p><p className="note">{w.name} asked for this. {w.why}</p>{app.me.decides.includes(w.type) && (w.made_by === app.me.id ? <p className="note">You asked for this, so another person must answer.</p> : <Decide yes={() => post(`commands/${w.key}/decide`, { yes: true })} no={() => post(`commands/${w.key}/decide`, { yes: false })} />)}</section>)}
-      {d.loans.map((l) => <section key={l.id}><h2>Loan for {l.borrower}</h2><p>{l.purpose}, {full(l.amount)} at {Number(l.rate).toFixed(2)}%{l.shared ? `. Our part is ${full(l.ownPart)}` : ""}. <Link page="loans" id={l.id}>Open {l.id}</Link></p><Checks checks={l.checks} />{boss && <><Act type="loan.decide" title="Say yes" button="Say yes" fixed={{ loan: l.id, yes: true }} fields={[{ name: "why", label: "Why", optional: true }]} /><Decline loan={l.id} /></>}</section>)}
+      {d.loans.map((l) => <section key={l.id}><h2>Loan for {l.borrower}</h2><p>{l.purpose}, {full(l.amount)} at {rate(l.rate)}{l.shared ? `. Our part is ${full(l.ownPart)}` : ""}. <Link page="loans" id={l.id}>Open {l.id}</Link></p><Checks checks={l.checks} />{boss && <><Act type="loan.decide" title="Say yes" button="Say yes" fixed={{ loan: l.id, yes: true }} fields={[{ name: "why", label: "Why", optional: true }]} /><Decline loan={l.id} /></>}</section>)}
       {d.offers.map((o) => <section key={o.id}><h2>{o.leadName} offers us a part of a loan</h2><p>{o.borrower}, {o.purpose}. The whole loan is {full(o.whole)}. Our part would be {full(o.amount)}, at {Number(o.rate).toFixed(2)}%.</p><Checks checks={o.checks} />{boss && <Decide yes={() => cmd("part.answer", { part: o.id, yes: true })} no={() => cmd("part.answer", { part: o.id, yes: false })} />}</section>)}</div>
     <h2>Everything that people did</h2>{a.data ? <Table heads={["Bank day", "What", "Who", "Second person", "What happened"]} rows={a.data.rows.map((x) => [date(x.day), ACTION[x.type] ?? x.type, x.made_by, x.decided_by ?? "", <>{ST[x.status]}{x.error && <><br /><small>{x.error}</small></>}</>])} /> : <Load error={a.error} />}<p className="note">These are the last 50. No screen can change this list.</p></>;
 }
@@ -222,6 +222,18 @@ export function useReasoned<T>(path: string, id: string): { data: T | null; erro
 export function AskReason({ error, set }: { error: ApiError | null; set: (why: string) => void }): ReactNode {
   if (!error || !error.message.startsWith("Staff account")) return <Load error={error} />;
   return <><h2>Staff account</h2><p className="say wait">{error.message}</p><form className="login" onSubmit={(e) => { e.preventDefault(); set(String(new FormData(e.currentTarget).get("why") ?? "")); }}><label>Why do you need to open it?<input name="why" minLength={5} required /></label><button className="go">Open it</button></form></>;
+}
+/** Saves a file from the server. Where it holds a colleague's account, a teller or lender is asked for the reason first. */
+export function SaveFile({ href, name, children }: { href: string; name: string; children: ReactNode }): ReactNode {
+  const [error, setError] = useState<ApiError | null>(null);
+  const save = (why: string): void => {
+    void fetch(`${href}${why ? `${href.includes("?") ? "&" : "?"}reason=${encodeURIComponent(why)}` : ""}`).then(async (r) => {
+      if (!r.ok) { setError(new ApiError(r.status, ((await r.json().catch(() => ({}))) as { error?: string }).error ?? "Something went wrong.")); return; }
+      const a = document.createElement("a"), url = URL.createObjectURL(await r.blob());
+      a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url); setError(null);
+    }, () => setError(new ApiError(0, "The server did not answer. Try again.")));
+  };
+  return <><button className="link" onClick={() => save("")}>{children}</button>{error && <AskReason error={error} set={save} />}</>;
 }
 export function Staff(): ReactNode {
   const app = useApp(), { data: d, error } = useBank<{ id: string; name: string; role: string; off: string | null; fresh: boolean; waits: boolean; branch: string | null }[]>("staff"), [code, setCode] = useState(""), branches = useBank<{ id: string; name: string }[]>("branches");

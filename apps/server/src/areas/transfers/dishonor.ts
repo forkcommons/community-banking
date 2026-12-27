@@ -123,7 +123,9 @@ export async function answerIn(c: Ctx, file: number, n: number, e: AchEntry): Pr
 }
 
 /** What waits for an answer on the page of returns. */
-export async function dishonorReads(q: Q): Promise<object> {
-  const list = (where: string): Promise<object[]> => many(q, `select i.file, i.n, i.name, i.amount, i.got reason, f.day from ach_item i join ach_file f on f.id = i.file where i.returned is null and i.amount > 0 and ${where} order by i.file desc, i.n limit 50`);
+interface RefuseRow { [field: string]: unknown; acct_no: string }
+// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
+export async function dishonorReads(q: Q) {
+  const list = (where: string): Promise<RefuseRow[]> => many<RefuseRow>(q, `select i.account acct_no, i.file, i.n, i.name, i.amount, i.got reason, f.day from ach_item i join ach_file f on f.id = i.file where i.returned is null and i.amount > 0 and ${where} order by i.file desc, i.n limit 50`);
   return { dishonorReasons: DISHONOR_REASONS, contestReasons: CONTEST_REASONS, toDishonor: await list("i.got ~ '^R[0-5]' and (i.wait_item is not null or i.result in ('posted','return used'))"), toContest: await list("i.got ~ '^R6' and i.wait_item is null and i.result in ('posted','return used')") };
 }

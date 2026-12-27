@@ -1,5 +1,5 @@
 // Lending papers: the loan desk, what protects the loans, fair treatment, home loan data, and the panel on the loan page.
-import { useReasoned } from "../pages.tsx";
+import { SaveFile, useReasoned } from "../pages.tsx";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { date, full } from "../api.ts";
@@ -47,7 +47,7 @@ export const Decline = ({ loan }: { loan: string }): ReactNode => <Act type="loa
 export interface Thing { id: number; kind: string; what: string; owner_name: string; value: number; valued: string; valued_by: string; owed: number; ltv: string; limit: number; loans: string[]; insured_by: string | null; insured_until: string | null; insured: number | null; claim_no: string | null; claim_until: string | null; flood_zone: string | null; flood_told: string | null; forced: string | null; released: string | null }
 const insurance = (t: Thing): string => (t.insured_until ? `${t.insured_by}, ${full(t.insured ?? 0)}, ends ${date(t.insured_until)}${t.forced ? " (we bought it)" : ""}` : "None");
 export function Things({ rows }: { rows: Thing[] }): ReactNode {
-  return <Table heads={["No.", "What", "Owner", ">Value", ">Owed", ">Loan to value", "Insurance", "Our claim", "Flood map (pretend)", "Loans"]} rows={rows.map((t) => [t.id, `${t.what}${t.released ? " (released)" : ""}`, t.owner_name, full(t.value), full(t.owed), `${t.ltv}% of at most ${t.limit}%`, insurance(t), t.claim_no ? `${t.claim_no}${t.claim_until ? `, ends ${date(t.claim_until)}` : ""}` : "None", t.flood_zone === "AE" ? "Flood zone" : t.flood_zone ? "Not a flood zone" : "No building", <>{t.loans.map((l) => <Link key={l} page={l.startsWith("R-") ? "lines" : "loans"} id={l}>{l}</Link>)}</>])} />;
+  return <Table heads={["No.", "What", "Owner", ">Value", ">Owed", ">Loan to value", "Insurance", "Our claim", "Flood map (pretend)", "Loans"]} rows={rows.map((t) => [t.id, `${t.what}${t.released ? " (released)" : ""}`, t.owner_name, full(t.value), full(t.owed), t.ltv === null ? "" : `${t.ltv}% of at most ${t.limit}%`, insurance(t), t.claim_no ? `${t.claim_no}${t.claim_until ? `, ends ${date(t.claim_until)}` : ""}` : "None", t.flood_zone === "AE" ? "Flood zone" : t.flood_zone ? "Not a flood zone" : "No building", <>{t.loans.map((l) => <Link key={l} page={l.startsWith("R-") ? "lines" : "loans"} id={l}>{l}</Link>)}</>])} />;
 }
 const ThingActions = (): ReactNode => <>
   <Act type="col.insure" title="Write down new insurance" fields={[{ name: "collateral", label: "Number of the thing", kind: "number" }, { name: "by", label: "Insurer" }, { name: "until", label: "Ends on", kind: "date" }, { name: "amount", label: "Amount covered", kind: "money" }]} />
@@ -131,7 +131,7 @@ function Hmda(): ReactNode {
   const tri = (name: string, label: string): Field => ({ name, label, kind: "choice", options: [["", "No change"], ["yes", "Yes"], ["no", "No"]], optional: true });
   return <>
     <label className="find">Year<input type="number" value={year} onChange={(e) => setYear(e.target.value)} /></label>
-    <p><a href={`/api/${me.bank.id}/hmda/file?year=${d.year}`}>Save the home loan data file (pipe layout, draft)</a></p>
+    <p><SaveFile href={`/api/${me.bank.id}/hmda/file?year=${d.year}`} name={`hmda-lar-${d.year}-draft.txt`}>Save the home loan data file (pipe layout, draft)</SaveFile></p>
     <div className="tiles"><Tile label="Rows in the year" value={String(d.counts.lines)} /><Tile label="With a final action" value={String(d.counts.filed)} /><Tile label="Still missing a field" value={String(d.counts.missing)} /><Tile label="Small lender part-exemption" value={d.partial.applies ? "May apply" : "Does not apply"} note="12 CFR 1003.3(d)" /></div>
     <p>{d.partial.note} Closed-end home loans made in the two years before: {d.partial.closed.join(" and ")} (limit {d.partial.limitClosed}). Open-end lines: {d.partial.open.join(" and ")} (limit {d.partial.limitOpen}). <a href={d.partial.url} target="_blank" rel="noopener noreferrer">{d.partial.cite}</a></p>
     <h2>Checks</h2>

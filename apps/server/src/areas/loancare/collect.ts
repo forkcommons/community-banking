@@ -19,6 +19,7 @@ import { payClaims, REAL_PROPERTY, stopLines, thingFor, thingLeft } from "./clai
 import { ADDRESS, GL, HUD_COUNSELOR, HUD_PHONE, PHONE, borrowerKind, consumerLoan, daysFromFirstUnpaid, homeLoan, lateCredit, ruleNum, usd } from "./common.ts";
 
 const LINE_ES = { business: "Línea para negocios", home: "Línea sobre el valor de la casa", overdraft: "Línea de sobregiro" } as const;
+const spanishName = (id: string): string => `${id.startsWith("R-") ? "línea de crédito" : "préstamo"} ${id}`;
 const lineWord = (l: Credit, es = false): string => (es ? LINE_ES : KIND_WORD)[l.product as "home"];
 
 export interface CallRow {
@@ -317,9 +318,9 @@ export const collectCommands = {
         const earliest = addDays(c.day, noticeDays);
         // Words that staff typed stay as typed.
         const lang = await langOf(c.q, l.customer);
-        const letter = await write(c, ({ T }) => { const thing = last.note ?? T(`the collateral for ${what} ${l.id}`, `la garantía ${de} ${l.id}`); return { customer: l.customer, about: l.id, kind: "repo-notice", title: T(`Notice of our plan to sell collateral for ${what} ${l.id}`, `Aviso de nuestro plan de vender la garantía ${de} ${l.id}`), body: [
+        const letter = await write(c, ({ T }) => { const thing = last.note ?? T(`the collateral for ${T(what, de)} ${l.id}`, `la garantía ${T(what, de)} ${l.id}`); return { customer: l.customer, about: l.id, kind: "repo-notice", title: T(`Notice of our plan to sell collateral for ${T(what, de)} ${l.id}`, `Aviso de nuestro plan de vender la garantía ${T(what, de)} ${l.id}`), body: [
           `${c.bank.cfg.name}, ${ADDRESS}. Phone ${PHONE}.`,
-          T(`To ${l.borrower}: we took ${thing} because ${what} ${l.id} is in default. Amount owed: ${usd(payoffOf(l))}.`, `Para ${l.borrower}: tomamos ${thing} porque ${el} ${l.id} está en incumplimiento. Cantidad que debe: ${usd(payoffOf(l))}.`),
+          T(`To ${l.borrower}: we took ${thing} because ${T(what, el)} ${l.id} is in default. Amount owed: ${usd(payoffOf(l))}.`, `Para ${l.borrower}: tomamos ${thing} porque ${T(what, el)} ${l.id} está en incumplimiento. Cantidad que debe: ${usd(payoffOf(l))}.`),
           T(`We will sell ${thing} on or after ${earliest}. We will sell it in a commercially reasonable way (Colorado UCC 4-9-610).`, `Venderemos ${thing} en o después del ${earliest}. Lo venderemos de una manera comercialmente razonable (Colorado UCC 4-9-610).`),
           T(`This is the written notice that Colorado UCC 4-9-611 requires. You may pay the amount owed and keep the property before the sale.`, `Este es el aviso por escrito que exige Colorado UCC 4-9-611. Puede pagar la cantidad que debe y quedarse con la propiedad antes de la venta.`),
           T(`We will tell you how the money from the sale was used.`, `Le diremos cómo se usó el dinero de la venta.`),
@@ -342,9 +343,9 @@ export const collectCommands = {
         await post(c, { kind: "repo-surplus", memo: `Surplus from sale of collateral for ${what} ${l.id} to ${x.payee}, owed to the borrower`, customer: l.customer }, [[GL.fed, surplus], [GL.owedToBorrower, -surplus]]);
         await addTask(c, { area: "collect", text: `Pay the ${usd(surplus)} surplus from the sale of collateral for ${what} ${l.id} to the borrower`, due: addDays(c.day, 10), who: "lender", page: "collect", about: `repo-surplus:${l.id}` });
         const lang = await langOf(c.q, l.customer);
-        await write(c, ({ T, es }) => ({ customer: l.customer, about: l.id, kind: "repo-surplus", title: T(`Extra money from the sale of collateral for ${what} ${l.id}`, `Dinero extra de la venta de la garantía ${de} ${l.id}`), body: [
+        await write(c, ({ T, es }) => ({ customer: l.customer, about: l.id, kind: "repo-surplus", title: T(`Extra money from the sale of collateral for ${T(what, de)} ${l.id}`, `Dinero extra de la venta de la garantía ${T(what, de)} ${l.id}`), body: [
           `${c.bank.cfg.name}`,
-          T(`The sale of the collateral for ${what} ${l.id} brought ${usd(proceeds)}. It paid first what the thing secured: ${paid.map((p) => `${p.name} ${usd(p.amount)}`).join(", ")}.`, `La venta de la garantía ${de} ${l.id} produjo ${usd(proceeds)}. Primero pagó lo que la cosa garantizaba: ${paid.map((p) => `${p.id.startsWith("R-") ? "línea de crédito" : "préstamo"} ${p.id} ${usd(p.amount)}`).join(", ")}.`),
+          T(`The sale of the collateral for ${T(what, de)} ${l.id} brought ${usd(proceeds)}. It paid first what the thing secured: ${paid.map((p) => `${T(p.name, spanishName(p.id))} ${usd(p.amount)}`).join(", ")}.`, `La venta de la garantía ${T(what, de)} ${l.id} produjo ${usd(proceeds)}. Primero pagó lo que la cosa garantizaba: ${paid.map((p) => `${T(p.name, spanishName(p.id))} ${usd(p.amount)}`).join(", ")}.`),
           T(`The extra ${usd(surplus)} is yours. We will pay it to you.`, `El dinero extra, ${usd(surplus)}, es suyo. Se lo pagaremos.`),
           T("Questions? Call " + PHONE + ".", "¿Preguntas? Llame al " + PHONE + "."),
         ] }), lang);
@@ -367,7 +368,7 @@ export const collectCommands = {
       const check = await writeBankCheck(c, { amount, payee: who.borrower, entry, about: "money from a sale", customer: who.customer });
       await c.q.query("update repo_step set surplus_paid = surplus_paid + $2 where id = $1", [r.id, amount]);
       const lang = await langOf(c.q, who.customer);
-      await write(c, ({ T }) => ({ customer: who.customer, about: x.loan, kind: "repo-surplus", title: T(`Extra money from the sale of collateral for ${what} ${x.loan}`, `Dinero extra de la venta de la garantía ${de} ${x.loan}`), body: [`${c.bank.cfg.name}`, T(`We paid you ${usd(amount)}, the extra money from the sale of the collateral for ${what} ${x.loan}.`, `Le pagamos ${usd(amount)}, el dinero extra de la venta de la garantía ${de} ${x.loan}.`), T("Questions? Call " + PHONE + ".", "¿Preguntas? Llame al " + PHONE + ".")] }), lang);
+      await write(c, ({ T }) => ({ customer: who.customer, about: x.loan, kind: "repo-surplus", title: T(`Extra money from the sale of collateral for ${T(what, de)} ${x.loan}`, `Dinero extra de la venta de la garantía ${T(what, de)} ${x.loan}`), body: [`${c.bank.cfg.name}`, T(`We paid you ${usd(amount)}, the extra money from the sale of the collateral for ${T(what, de)} ${x.loan}.`, `Le pagamos ${usd(amount)}, el dinero extra de la venta de la garantía ${T(what, de)} ${x.loan}.`), T("Questions? Call " + PHONE + ".", "¿Preguntas? Llame al " + PHONE + ".")] }), lang);
       await finishTask(c, "collect", `repo-surplus:${x.loan}`);
       return { loan: x.loan, paid: amount, entry, check };
     },

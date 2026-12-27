@@ -93,9 +93,9 @@ export const takenCommands = {
         await c.q.query("insert into taken_move (property, day, kind, acct, amount, entry, memo) values ($1,$2,'surplus',$3,$3,$4,$5)", [id, c.day, surplus, surplusEntry, "Value above the debts it secured, owed to the borrower"]);
         await addTask(c, { area: "taken", text: `Pay the ${usd(surplus)} surplus from property ${id} to the borrower`, due: addDays(c.day, 10), who: "lender", page: "taken", about: `surplus:${id}` });
         const lang = await langOf(c.q, l.customer);
-        await write(c, ({ T, es }) => ({ customer: l.customer, about: l.id, kind: "taken-surplus", title: T(`Property ${id} is worth more than ${l.en} ${l.id}`, `La propiedad ${id} vale más que ${l.es} ${l.id}`), body: [
+        await write(c, ({ T, es }) => ({ customer: l.customer, about: l.id, kind: "taken-surplus", title: T(`Property ${id} is worth more than ${T(l.en, l.es)} ${l.id}`, `La propiedad ${id} vale más que ${T(l.en, l.es)} ${l.id}`), body: [
           `${c.bank.cfg.name}`,
-          T(`We took back ${x.what} for ${l.en} ${l.id}. It is worth ${usd(book)}, which is ${usd(surplus)} more than the debts it secured.`, `Recuperamos ${x.what} por ${l.es} ${l.id}. Vale ${usd(book)}, que es ${usd(surplus)} más que las deudas que garantizaba.`),
+          T(`We took back ${x.what} for ${T(l.en, l.es)} ${l.id}. It is worth ${usd(book)}, which is ${usd(surplus)} more than the debts it secured.`, `Recuperamos ${x.what} por ${T(l.en, l.es)} ${l.id}. Vale ${usd(book)}, que es ${usd(surplus)} más que las deudas que garantizaba.`),
           T(`The extra ${usd(surplus)} is yours. We will pay it to you.`, `El dinero extra, ${usd(surplus)}, es suyo. Se lo pagaremos.`),
         ] }), lang);
       }

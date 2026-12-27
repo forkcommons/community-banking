@@ -6,7 +6,8 @@ import type { Bank, Q } from "./db.ts";
 import type { Role } from "./define.ts";
 import { overdrawn, totals, trial } from "./ledger.ts";
 
-export interface Report { title: string; note: string; heads: string[]; rows: (string | number | null)[][] }
+/** `own` says whose record each row is (in the order of the rows), and which columns to hide from a teller or lender when it is a colleague's. */
+export interface Report { title: string; note: string; heads: string[]; rows: (string | number | null)[][]; own?: { of: string[][]; blank: string } }
 /** Names of money columns start with "$". Their numbers are in cents. */
 /** `who` is for reports that show customers. */
 const NAMES: Role[] = ["manager", "operations", "compliance", "auditor"];
@@ -32,7 +33,7 @@ export const REPORTS: Record<string, { title: string; who?: Role[]; run: (q: Q, 
   } },
   "late-loans": { title: "Late loans", who: [...NAMES, "lender"], run: async (q) => {
     const rows = await many<{ id: string; borrower: string; state: LoanState }>(q, "select l.id, c.name borrower, l.state || jsonb_build_object('owed', l.owed) state from loan l join customer c on c.id = l.customer where l.status = 'active' order by l.id");
-    return { title: "Late loans", note: "A loan stops counting its interest as income when it is 90 days late.", heads: ["Loan", "Borrower", "Days late", "$Full payoff", "$Unpaid interest", "$Late fees", "Interest counts"], rows: rows.map((l) => ({ l, n: daysLate(l.state) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n).map(({ l, n }) => [l.id, l.borrower, n, payoff(l.state), interestDue(l.state), l.state.fees, l.state.stopped ? "No" : "Yes"]) };
+    return { title: "Late loans", note: "A loan stops counting its interest as income when it is 90 days late.", own: { of: rows.map((r) => [r.id]), blank: "1 3 4 5" }, heads: ["Loan", "Borrower", "Days late", "$Full payoff", "$Unpaid interest", "$Late fees", "Interest counts"], rows: rows.map((l) => ({ l, n: daysLate(l.state) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n).map(({ l, n }) => [l.id, l.borrower, n, payoff(l.state), interestDue(l.state), l.state.fees, l.state.stopped ? "No" : "Yes"]) };
   } },
   "large-cash": { title: "Large cash", who: NAMES, run: async (q, bank, from, to) => {
     const rules = await loadRules(q, bank.cfg.kind), rows: Report["rows"] = [];

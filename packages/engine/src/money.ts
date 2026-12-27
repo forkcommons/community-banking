@@ -35,4 +35,4 @@ export function split(total: Cents, weights: readonly number[]): Cents[] {
   return parts.map((p) => (p === 0 ? 0 : p * sign));
 }
 
-export const usd = (c: Cents): string => (c < 0 ? "-" : "") + "$" + (Math.abs(c) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const usd = (c: Cents): string => c === null ? "" : (c < 0 ? "-" : "") + "$" + (Math.abs(c) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });

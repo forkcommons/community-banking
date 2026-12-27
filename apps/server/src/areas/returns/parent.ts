@@ -288,12 +288,13 @@ export async function parentRead(q: Q, bank: Bank, day: Day, want?: string): Pro
   const first = (await one<{ d: Day | null }>(q, "select min(day) d from day_balance"))?.d ?? null;
   const next = [y6?.asOf, y9?.asOf].filter((x): x is Day => !!x);
   const ends = first ? Array.from({ length: Number(day.slice(0, 4)) - Number(first.slice(0, 4)) + 1 }, (_, i) => Number(first.slice(0, 4)) + i).flatMap((y) => [`${y}-06-30`, `${y}-12-31`]).filter((p) => p >= first && p < day) : [];
-  const periods = [...new Set([...ends, ...next])].sort();
+  const filed = (await many<{ p: Day }>(q, "select distinct period p from parent_filed")).map((x) => x.p);
+  const periods = [...new Set([...filed, ...ends, ...next])].sort();
   const picked = want && periods.includes(want) ? want : null;
   const y6p = picked?.endsWith("-12-31") ? picked : y6?.asOf ?? `${day.slice(0, 4)}-12-31`, y9p = picked ?? y9?.asOf ?? `${day.slice(0, 4)}-12-31`, y10e = events.find((e) => `E${e.id}` === want), y10p = y10e ? `E${y10e.id}` : day.slice(0, 4);
   const paper = async (form: ParentFormId, period: string): Promise<Paper> => {
-    const kept = form === "Y-10" && !period.startsWith("E") ? undefined : await one<{ day: Day; made_by: string | null; paper: Paper }>(q, "select day, made_by, paper from parent_filed where form = $1 and period = $2", [form, period]);
-    return kept ? { ...kept.paper, draft: `Marked as filed on ${kept.day}. It does not change. All names and numbers in this prototype are made up.`, filed: { day: kept.day, by: kept.made_by } } : paperOf(q, bank, day, form, period, y10e && form === "Y-10" ? [y10e] : events);
+    const kept = form === "Y-10" && !period.startsWith("E") ? undefined : await one<{ day: Day; made_by: string | null; emptied: Day | null; paper: Paper }>(q, "select day, made_by, emptied, paper from parent_filed where form = $1 and period = $2", [form, period]);
+    return kept ? { ...kept.paper, draft: kept.emptied ? `Marked as filed on ${kept.day}. Its words were deleted on ${kept.emptied}, after its keep time.` : `Marked as filed on ${kept.day}. It does not change. All names and numbers in this prototype are made up.`, filed: { day: kept.day, by: kept.made_by } } : paperOf(q, bank, day, form, period, y10e && form === "Y-10" ? [y10e] : events);
   };
   const papers: Record<ParentFormId, Paper> = { "Y-6": await paper("Y-6", y6p), "Y-9SP": await paper("Y-9SP", y9p), "Y-10": await paper("Y-10", y10p) };
   const checks = { "Y-6": papers["Y-6"].checks ?? [], "Y-9SP": papers["Y-9SP"].checks ?? [], "Y-10": papers["Y-10"].checks ?? [] };

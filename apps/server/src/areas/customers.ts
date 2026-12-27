@@ -1,5 +1,6 @@
 // Customers: identity, company owners, joint owners, people who act for others, deposit insurance,
 // freezes and court orders, notes, links, papers and the history at other banks.
+import type { Hide } from "../limits.ts";
 import { addMonths, RuleError } from "@cb/engine";
 import type { Cents } from "@cb/engine";
 import type { Day } from "@cb/engine";
@@ -167,15 +168,21 @@ export default area({
         many(b.pool, "select distinct on (f.customer) f.customer, c.name, f.remarks, f.day from cust_fraud f join customer c on c.id = f.customer where f.found and f.decided is null order by f.customer, f.id desc limit 100"),
         many(b.pool, "select x.customer, c.name, x.why from cust_doubt x join customer c on c.id = x.customer order by x.day, x.customer limit 100"),
       ]);
-      return { on: await identityOn({ q: b.pool as never }), waiting, unchecked, decide, doubts };
+      const out = { on: await identityOn({ q: b.pool as never }), waiting, unchecked, decide, doubts };
+      await t.hide(b, w, [out.waiting, (x) => [x.customer], "name why"], [out.unchecked, (x) => [x.id], "name"], [out.decide, (x) => [x.customer], "name remarks"], [out.doubts, (x) => [x.customer], "name why"]);
+      return out;
     });
     t.read("cust/blocks", SEE, async (b, w) => {
       await t.log(b, w.id, "looked at frozen accounts and court orders");
       const open = await many<OrderRow>(b.pool, `${ORDERS} where o.status = 'open' order by o.id desc limit 200`), closed = await many<OrderRow>(b.pool, `${ORDERS} where o.status <> 'open' order by o.ended desc, o.id desc limit 30`);
       const deaths = await many(b.pool, "select x.customer, c.name, x.died, (select jsonb_agg(jsonb_build_object('id', n.id, 'text', n.text, 'done', n.done) order by n.id) from cust_need n where n.customer = x.customer) needs, (select jsonb_agg(d.id order by d.id) from deposit d where d.customer = x.customer and d.status = 'open') accounts from cust_death x join customer c on c.id = x.customer where x.settled is null order by x.day desc, x.customer limit 100");
-      return { open: open.map((o) => veil(o, w.role)), closed: closed.map((o) => veil(o, w.role)), deaths, lifters: LIFTERS };
+      const out = { open: open.map((o) => veil(o, w.role)), closed: closed.map((o) => veil(o, w.role)), deaths, lifters: LIFTERS };
+      await t.hide(b, w, [out.open, (x) => [x.customer, x.deposit], "name holder why source reference amount benefits protected held"], [out.closed, (x) => [x.customer, x.deposit], "name holder why source reference amount benefits protected held ended_why"], [out.deaths, (x) => [x.customer], "name"], ...out.deaths.map((d): Hide => [(d["needs"] as { text: string }[] | null) ?? [], () => [d["customer"]], "text"]));
+      return out;
     });
-    t.read("cust/insurance", SEE, async (b, w) => { await t.log(b, w.id, "looked at deposit insurance"); return allOver(b.pool, b); });
+    t.read("cust/insurance", SEE, async (b, w) => { await t.log(b, w.id, "looked at deposit insurance"); const out = await allOver(b.pool, b);
+      await t.hide(b, w, [out.rows, (x) => [x.customer], "name total over groups"]);
+      return out; });
     t.read("cust/papers", SEE, async (b, w, { query }) => {
       const about = query["about"] ?? "";
       await t.staffGate(b, w, (await many<{ c: string }>(b.pool, "select $1::text c union select customer from deposit where id = $1 union select customer from deposit_owner where deposit = $1 union select customer from loan where id = $1", [about])).map((x) => x.c), query, `papers of ${about}`);
