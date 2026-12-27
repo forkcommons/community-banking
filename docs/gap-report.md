@@ -1,6 +1,6 @@
 # Gap report: what we have, and what a real bank still needs
 
-December 26, 2026. Code checked: commit `{{COMMIT}}`.
+December 26, 2026. Code checked: commit `b46f9ef`.
 
 ## The short answer
 
@@ -335,7 +335,7 @@ Guide: FDIC manual [6.1](https://www.fdic.gov/risk-management-manual-examination
 
 | # | What a bank needs | What we have | Still needs | State | When |
 |---|---|---|---|---|---|
-| N1 | Quarterly report (Call Report or 5300) | Make a draft 051 or 5300 quarterly report, run the official checks that are held, sign with two people and get files. | Nothing | ✅ Have | 1 First |
+| N1 | Quarterly report (Call Report or 5300) | Make a draft 051 or 5300 quarterly report. The program fills the lines that it knows from the books (about 170 of 1,379 on the 051). A person types the rest. Run the official checks that are held, sign with two people and get files. | Nothing | ✅ Have | 1 First |
 | N2 | Interest tax form (1099-INT) | Make 1099-INT forms and a draft file, with early penalty and corrections. | Nothing | ✅ Have | 1 First |
 | N3 | Other tax forms | Make 1098, 1099-C, 1099-R and 5498 forms and draft files. | Nothing | ✅ Have | 2 Year one |
 | N4 | Hold back tax (24%) | Hold back 24% when there is no good tax number, send the letters and pay the tax over. | Nothing | ✅ Have | 1 First |
@@ -450,6 +450,7 @@ These pages were collected in December 2026. I did not open each one a second ti
 - **The networks are pretend:** cards, ACH, wires, instant payments, the Fed, credit bureaus, sanctions, military, flood and fraud lists, and the offices that get reports.
 - **Spanish** was not checked by a translator.
 - **Screens** were not tested with a real screen reader.
+- **Quarterly report lines.** Our program works out about 170 of the 1,379 lines of the 051 report from the books, and about 90 of the 1,113 lines of the 5300. Another 42 and 61 are zero, because the bank does not do that thing. A person must type the rest, often a zero. The page says "not known" until then.
 - **Quarterly report checks.** 1,613 of 3,615 official 051 checks are not run. The list, with the reason for each, is in [data/call-report-051-checks-not-held.csv](../data/call-report-051-checks-not-held.csv).
 - **The XBRL file** of the 051 was not checked by an official tool. It can be made for only two quarters (September and December 2026), with a stand-in bank number.
 - **The 5300 upload format** is not public, so the program does not make that file.
