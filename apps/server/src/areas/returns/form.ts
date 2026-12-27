@@ -791,6 +791,10 @@ export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, peri
     }
     // Facts about the bank and the report itself, as words.
     if (l.how.startsWith("bank:")) {
+      if (l.how === "bank:cert") {
+        lines.push({ ...base, why: "a made-up stand-in, not a real FDIC certificate number", state: "filled", value: await certOf(q), text: null });
+        continue;
+      }
       about ??= await hmdaSetup(q, bank);
       const text = ({ form: `FFIEC${form}`, period, name: bank.cfg.name, city: about.city, state: about.state, zip: about.zip, lei: about.lei.toUpperCase() } as Record<string, string>)[l.how.slice(5)]!;
       lines.push({ ...base, why: null, state: "filled", value: null, text });
@@ -818,6 +822,11 @@ export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, peri
 }
 
 export interface Charter { charter: "FCU" | "FISCU" | "NFICU"; lowIncome: boolean }
+/** The FDIC certificate number on the cover. Every bank here is made up, so until one is recorded the draft carries a stand-in, and says so. */
+export const STAND_IN_CERT = 999999;
+export async function certOf(q: Q): Promise<number> {
+  return (await one<{ value: number }>(q, "select value from setting where key = 'fdic.cert'"))?.value ?? STAND_IN_CERT;
+}
 /** The kind of charter of a credit union, as a person recorded it. */
 export async function charterOf(q: Q): Promise<Charter | null> {
   return (await one<{ value: Charter }>(q, "select value from setting where key = 'cu.charter'"))?.value ?? null;

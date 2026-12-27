@@ -653,7 +653,7 @@ test("actions that move no paper money do not ask for a drawer; a cash loan paym
   await ok(b, "boss", "entry.undo", { entry: mv.entry, why: "Wrong account" });
   await closeT1();
 
-  await ok(b, "lender", "loan.rate", { loan: L, rate: "6.4" });
+  await ok(b, "lender", "loan.rate", { loan: L, rate: "5.4" });
   const n = (await one<{ n: number }>(b.pool, "select n from loan_event where loan = $1 and type = 'rate' order by n desc limit 1", [L]))!.n;
   await ok(b, "boss", "loan.undo", { loan: L, n, why: "Wrong rate" });
 

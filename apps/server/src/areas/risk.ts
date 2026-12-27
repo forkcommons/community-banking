@@ -1,5 +1,5 @@
 // Risk: bonds, cash plan, what-if rates, borrowing, money for bad loans (CECL), concentration and the full owners' money test.
-import { add, addBusinessDays, addDays, addMonths, against, BANK_WEIGHTS, bondQuote, bondValue, capitalRatios, ceclCalc, checkAll, creClass, loanPurpose, CU_WEIGHTS, curveYield, daysBetween, daysLate, dec, exposureClass, GL, isBusinessDay, isMonthEnd, maturity, MADE_UP_CURVE, NEV_TEST, nevClass, nightInterest, RATE_DEFAULTS, rateWhatIf, riskWeightedAssets, RuleError, ruleOn, schedule, split, toCents, warmYears, yearOf } from "@cb/engine";
+import { add, addBusinessDays, addDays, addMonths, against, BANK_WEIGHTS, bondQuote, bondValue, capitalRatios, ceclCalc, checkAll, creClass, loanPurpose, CU_WEIGHTS, curveYield, daysBetween, daysLate, dec, exposureClass, GL, isBusinessDay, isMonthEnd, maturity, MADE_UP_CURVE, NEV_TEST, nevClass, nightInterest, RATE_DEFAULTS, rateTests, riskWeightedAssets, RuleError, ruleOn, schedule, split, toCents, warmYears, yearOf } from "@cb/engine";
 import type { Cents, CeclGroup, CurvePoint, Day, ExposureClass, LoanState, LoanTerms, RateAssumptions, RateItem } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, date, def, id, longText, money, rate, text } from "../define.ts";
@@ -215,6 +215,8 @@ async function owedFlows({ q, day }: CtxCash): Promise<Flow[]> {
   for (const b of await many<{ id: string; name: string; amount: Cents; due: Day }>(q, "select b.id, v.name, b.amount, b.due from bill b join vendor v on v.id = b.vendor where b.paid is null and b.due <= $1 order by b.due, b.id", [end])) out.push({ day: from(b.due), what: `Bill ${b.id}: ${b.name}`, amount: b.amount, kind: "bill" });
   // A check that is not cashed yet is money that still goes out.
   for (const b of await many<{ id: string; name: string; amount: Cents }>(q, "select b.id, v.name, b.amount from bill b join vendor v on v.id = b.vendor where b.how = 'check' and b.cashed is null order by b.id")) out.push({ day: next, what: `Check for bill ${b.id}: ${b.name}`, amount: b.amount, kind: "bill" });
+  // A bank check or money order that we sold and that is not paid yet is money that still goes out, on the same day.
+  for (const b of await many<{ number: string; kind: string; amount: Cents }>(q, "select number, kind, amount from bank_check where status = 'issued' order by number")) out.push({ day: next, what: `${b.kind === "money_order" ? "Money order" : "Bank check"} ${b.number}: sold, not cashed yet`, amount: b.amount, kind: "bill" });
   // A building loan goes out by its budget over its building months, at the share that the bank typed.
   const share = (await latest(q, "draw", DRAW_ASSUME)).value.building ?? 100;
   for (const p of await promised(q)) {
@@ -734,7 +736,7 @@ export default area({
       const fed = Math.max(0, trial_.get(GL.fed) ?? 0), cash = Math.max(0, trial_.get(GL.cash) ?? 0);
       if (fed > 0) items.push({ kind: "fed", balance: fed, rate: "0", name: "Money at the Federal Reserve", group: "Federal Reserve" });
       if (cash > 0) items.push({ kind: "cash", balance: cash, rate: "0", name: "Cash in the vault and drawers", group: "Vault" });
-      const run = (shock: number, mode: "once" | "slow", months: 12 | 24) => rateWhatIf({ day, shock, mode, months, curve, assumptions: assume.value, items });
+      const run = rateTests({ day, curve, assumptions: assume.value, items });
       const base12 = run(0, "once", 12), base24 = run(0, "once", 24);
       const rows = [-4, -3, -2, -1, 1, 2, 3, 4].map((shock) => {
         const r12 = run(shock, "once", 12), r24 = run(shock, "once", 24), s12 = run(shock, "slow", 12), s24 = run(shock, "slow", 24);
@@ -891,6 +893,9 @@ export default area({
           if (line && bond) await k.act("demo-manager", "borrow.take", { line: line.id, amount: 1_000_000, bonds: [bond.id], matures: addMonths(day, 12) }, false);
         }
       }
+      // Government deposits grow, so the bank buys safe bonds before the law's cover is too small.
+      const cover = isBusinessDay(day) ? await publicCover(q, b, day) : null;
+      if (cover && cover.need > 0 && cover.safeBonds - cover.need < 200_000_000 && await balance(q, GL.fed) > 320_000_000) await k.act("demo-manager", "bond.buy", { issuer: "US Treasury", what: "Treasury note (practice)", safe: true, amount: 200_000_000, rate: "4", matures: `${yearOf(day) + 3}-06-30`, book: "hold" }, false);
       if (isBusinessDay(day) && dice.next() < 0.06) await k.act("demo-manager", "bond.buy", { issuer: "Prairie Water District", what: "Pipe repair bond (practice)", safe: false, amount: 5_000_000, rate: "4.25", matures: `${yearOf(day) + 5}-06-30`, book: dice.next() < 0.5 ? "hold" : "sale" }, false);
       if (isMonthEnd(day) && [3, 6, 9, 12].includes(Number(day.slice(5, 7)))) {
         await k.act("demo-manager", "cecl.paper", {}, false);

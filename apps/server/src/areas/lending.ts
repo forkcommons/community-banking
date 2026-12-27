@@ -126,6 +126,8 @@ export default area({ id: "lending", commands: {
       if (top && Number(x.rate) > Number(top.value)) throw new RuleError(`The law does not allow this. The highest rate is ${top.value}%.`);
       const l = await getLoan(c, x.loan);
       await mustKeepCap(c, l.id, x.rate);
+      // A signed fixed-rate note can only go down here (or come back up to its own rate). A higher rate needs a new note that the borrower signs.
+      if (Number(x.rate) > Number(l.terms.rate) && (await one(c.q, "select 1 from app_file where loan = $1 and signed is not null", [l.id]))) throw new RuleError(`The signed note says ${Number(l.terms.rate)}%. A higher rate needs a new note that the borrower signs. Make a new loan instead: start a "Loan application", then record its signed note.`);
       if ((await insidersOn(c, l.customer, l.id)).length) {
         // The new rate must pass the same test as the first one.
         const terms = (await testLoan(c, { customer: l.customer, ownPart: 0, rate: x.rate, id: l.id, rateOnly: true })).filter((f) => f.id === "insider-terms");
