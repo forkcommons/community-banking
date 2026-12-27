@@ -53,8 +53,15 @@ export function linePlan(x: Credit): { due: Day; principal: Cents; amount: Cents
   return out;
 }
 
-export interface Promised { id: string; what: "line" | "building"; product: Credit["product"]; customer: string; borrower: string; person: boolean; purpose: string; unused: Cents; months: number; cancelable: boolean }
-/** Money that we said we would still pay out: the unused part of open lines, and building loans that are not all paid out. */
+export interface Promised { id: string; what: "line" | "building" | "approved"; product: Credit["product"]; customer: string; borrower: string; person: boolean; purpose: string; unused: Cents; months: number; cancelable: boolean }
+/** A loan that has a yes and is not paid out yet: our own, or our part of a partner's loan (`terms` is then empty). */
+export interface Waiting { id: string; customer: string; borrower: string; person: boolean; purpose: string; amount: Cents; terms: LoanTerms | null; matures: Day | null }
+export async function approvedNotPaid(q: Q): Promise<Waiting[]> {
+  return many<Waiting>(q, `select l.id, l.customer, c.name borrower, c.kind = 'person' person, l.purpose, l.own_part amount, l.terms, null::date matures from loan l join customer c on c.id = l.customer where l.status = 'approved'
+    union all select b.id, coalesce(c.id, ''), b.borrower, coalesce(c.kind = 'person', false), b.purpose, b.amount, null, b.matures from bought b left join lateral (select id, kind from customer where lower(name) = lower(b.borrower) order by id limit 1) c on true where b.status = 'accepted'
+    order by 1`);
+}
+/** Money that we said we would still pay out: approved loans that wait for payout, the unused part of open lines, and building loans that are not all paid out. */
 export async function promised(q: Q): Promise<Promised[]> {
   const out: Promised[] = [];
   for (const x of await credits(q)) {
@@ -68,5 +75,7 @@ export async function promised(q: Q): Promise<Promised[]> {
     }
     if (unused > 0) out.push({ id: x.id, what: isLine(x) ? "line" : "building", product: x.product, customer: x.customer, borrower: x.borrower, person: x.person, purpose: x.purpose, unused, months: term, cancelable: isLine(x) && x.may_refuse });
   }
+  // A yes that is not paid out yet is a commitment too (12 CFR 324.2). Its term is that of the loan.
+  for (const w of await approvedNotPaid(q)) out.push({ id: w.id, what: "approved", product: "term", customer: w.customer, borrower: w.borrower, person: w.person, purpose: w.purpose, unused: w.amount, months: w.terms?.count ?? 13, cancelable: false });
   return out;
 }

@@ -6,7 +6,7 @@ import { BOSSES, date, def, id, longText, money, rate, text } from "../define.ts
 import type { Role } from "../define.ts";
 import { loadRules, many, one } from "../db.ts";
 import type { Bank, Q } from "../db.ts";
-import { balance, post, totals, trial } from "../ledger.ts";
+import { balance, post, taxHeld, totals, trial } from "../ledger.ts";
 import type { Ctx } from "../ledger.ts";
 import { AREAS, area } from "../registry.ts";
 import { addTask, finishTask } from "../shared.ts";
@@ -14,7 +14,7 @@ import { sectorName } from "../naics.ts";
 import { standing } from "../standing.ts";
 import { guaranteed } from "../loans.ts";
 import { usd } from "../work.ts";
-import { credits, isLine, lateDays, linePlan, ownPrincipal, promised, riskPurpose } from "../credits.ts";
+import { approvedNotPaid, credits, isLine, lateDays, linePlan, ownPrincipal, promised, riskPurpose } from "../credits.ts";
 import { homePlaces } from "./returns/form.ts";
 import type { Promised } from "../credits.ts";
 
@@ -167,7 +167,8 @@ export async function ceclNow(q: Q, bank: Bank, day: Day): Promise<{ total: Cent
   // Money that we promised and cannot take back (ASC 326-20-30-11): the part that we expect to be taken. The bank types it.
   // Until it does, the conversion factor of the capital test stands in, and the screen says so.
   for (const o of await offBalance(q, bank, day)) {
-    const typed = o.what === "line" ? draw.value.lines : draw.value.building;
+    // A loan that has a yes is paid out in full, so all of it is expected.
+    const typed = o.what === "line" ? draw.value.lines : o.what === "building" ? draw.value.building : 100;
     const amount = typed === null || o.cancelable ? o.amount : Math.round((o.unused * typed) / 100);
     if (amount <= 0) continue;
     loans.push({ id: `${o.id} unused`, group: groupFor(o.purpose, groups), principal: amount, daysLate: 0, matures: o.matures, warmYears: Math.max(0, daysBetween(day, o.matures) / 365) / 2 });
@@ -207,7 +208,30 @@ function runoffByDay(nmd: readonly Nmd[], day: Day, assume: CashAssume, mult: nu
   }
   return out;
 }
-async function cashFlows(x: CtxCash, assume: CashAssume): Promise<{ base: Flow[]; nmd: Nmd[]; certs: Flow[]; loans: Flow[]; bonds: Flow[]; transfers: Flow[]; borrows: Flow[] }> {
+/** Money that we already owe or said yes to, each once: loans that wait for payout, supplier bills not paid, pay of the staff, and tax held from pay. */
+async function owedFlows({ q, day }: CtxCash): Promise<Flow[]> {
+  const out: Flow[] = [], end = addDays(day, 365), next = addDays(day, 1), from = (d: Day): Day => (d > next ? d : next);
+  for (const w of await approvedNotPaid(q)) out.push({ day: next, what: `Loan ${w.id}: approved, not paid out yet`, amount: w.amount, kind: "payout" });
+  for (const b of await many<{ id: string; name: string; amount: Cents; due: Day }>(q, "select b.id, v.name, b.amount, b.due from bill b join vendor v on v.id = b.vendor where b.paid is null and b.due <= $1 order by b.due, b.id", [end])) out.push({ day: from(b.due), what: `Bill ${b.id}: ${b.name}`, amount: b.amount, kind: "bill" });
+  // Pay goes out twice a month. A half month that was paid is not counted; one that waits for a second person counts with its own amount.
+  const paid = new Set((await many<{ period: string }>(q, "select period from payroll")).map((r) => r.period));
+  const asked = new Map((await many<{ period: string; total: Cents }>(q, "select period, total from payrun_request")).map((r) => [r.period, r.total]));
+  const usual = add((await many<{ yearly: Cents }>(q, "select yearly from payee_staff")).map((p) => Math.round(p.yearly / 24)));
+  const half = (month: Day, n: 1 | 2): { period: string; payday: Day } => ({ period: `${month.slice(0, 7)}-${n}`, payday: n === 1 ? `${month.slice(0, 7)}-15` : addDays(addMonths(`${month.slice(0, 7)}-01`, 1, 1), -1) });
+  const halves = Array.from({ length: 14 }, (_, k) => addMonths(`${day.slice(0, 7)}-01`, k - 1, 1)).flatMap((m) => [half(m, 1), half(m, 2)]);
+  const now = halves.findIndex((h) => h.period === `${day.slice(0, 7)}-${Number(day.slice(8, 10)) <= 15 ? 1 : 2}`);
+  halves.forEach((h, i) => {
+    // The half month before this one can still be paid. It counts if it waits for a yes, or if the bank paid pay here before it and left it out.
+    const before = i === now - 1 && (asked.has(h.period) || [...paid].some((p) => p < h.period));
+    if ((i < now && !before) || h.payday > end || paid.has(h.period)) return;
+    const amount = asked.get(h.period) ?? usual;
+    if (amount > 0) out.push({ day: from(h.payday), what: `Payroll ${h.period}`, amount, kind: "payroll" });
+  });
+  const held = (await taxHeld(q)).pay;
+  if (held > 0) out.push({ day: next, what: "Tax held from pay, not sent yet", amount: held, kind: "payroll" });
+  return out;
+}
+async function cashFlows(x: CtxCash, assume: CashAssume): Promise<{ base: Flow[]; nmd: Nmd[]; certs: Flow[]; loans: Flow[]; bonds: Flow[]; transfers: Flow[]; borrows: Flow[]; owed: Flow[] }> {
   const { q, day } = x, end = addDays(day, 365), loans: Flow[] = [], bonds: Flow[] = [], transfers: Flow[] = [], certs: Flow[] = [], borrows: Flow[] = [];
   for (const l of await many<{ id: string; state: LoanState; weights: number[] }>(q, "select l.id, l.state || jsonb_build_object('owed', l.owed) state, l.weights from loan l where l.status = 'active'")) {
     for (const o of l.state.owed) { const due = o.amount - o.paid; if (due > 0 && o.due >= day && o.due <= end) loans.push({ day: o.due, what: `Loan ${l.id} payment`, amount: split(due, l.weights)[0]!, kind: "loan" }); }
@@ -237,7 +261,7 @@ async function cashFlows(x: CtxCash, assume: CashAssume): Promise<{ base: Flow[]
   for (const t of await many<{ id: number; amount: Cents; status: string; effective: Day | null }>(q, "select id, amount, status, effective from transfer where status in ('waiting','sent') order by id")) transfers.push({ day: t.status === "sent" && t.effective ? t.effective : addBusinessDays(day, 1), what: `Transfer ${t.id} to another bank`, amount: t.amount, kind: "transfer" });
   for (const c of await many<{ id: string; amount: Cents; matures: Day }>(q, "select d.id, -a.balance::bigint amount, d.matures from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type = 'certificate' and d.matures between $1 and $2 order by d.matures", [day, end])) certs.push({ day: c.matures, what: `Certificate ${c.id} ends`, amount: c.amount, kind: "cert" });
   const nmd = await many<Nmd>(q, "select p.id, p.name, p.type, sum(-a.balance)::bigint amount from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type <> 'certificate' group by p.id, p.name, p.type order by p.type, p.id");
-  return { base: runoffByDay(nmd, day, assume, 1), nmd, certs, loans, bonds, transfers, borrows };
+  return { base: runoffByDay(nmd, day, assume, 1), nmd, certs, loans, bonds, transfers, borrows, owed: await owedFlows(x) };
 }
 
 // ---- Owners' money full test (M1) and concentration (M7). ----
@@ -282,17 +306,21 @@ export interface OffRow { id: string; what: Promised["what"]; purpose: string; u
 export async function offBalance(q: Q, bank: Bank, day: Day): Promise<OffRow[]> {
   const rules = await loadRules(q, bank.cfg.kind), pct = (id: string): number => Number(ruleOn(rules, id, bank.cfg.kind, day)?.value ?? 100);
   const out: OffRow[] = [], all = await credits(q), places = await homePlaces(q);
+  const waiting = await approvedNotPaid(q);
   for (const p of await promised(q)) {
     // A line whose agreement lets us refuse more money at any time counts as one that can be cancelled.
     // Other lines and building loans are promises.
-    const x = all.find((c) => c.id === p.id)!, purpose = riskPurpose(p.what === "line" ? { kind: "line", product: p.product, purpose: p.purpose, person: p.person } : { kind: "loan", product: "term", purpose: p.purpose });
+    const w = p.what === "approved" ? waiting.find((c) => c.id === p.id)! : undefined, x = all.find((c) => c.id === p.id)!;
+    // Our part of a partner's loan that is not paid yet keeps its own end day, and the years left set short or long.
+    const months = w && !w.terms ? Math.ceil(daysBetween(day, w.matures!) / (365 / 12)) : p.months;
+    const purpose = riskPurpose(p.what === "line" ? { kind: "line", product: p.product, purpose: p.purpose, person: p.person } : { kind: "loan", product: "term", purpose: p.purpose });
     const home = exposureClass(purpose, 0) === "loan_residential";
     let factor: number;
     const cls = houseClass(exposureClass(purpose, 0), p.id, places);
     if (p.cancelable) factor = pct("ccf-cancelable");
     else if (bank.cfg.kind === "cu") factor = home ? pct("cu-ccf-home") : p.person && loanPurpose(purpose) !== "commercial" ? pct("cu-ccf-consumer") : pct("cu-ccf-business");
-    else factor = p.months > 12 ? pct("ccf-long") : pct("ccf-short");
-    out.push({ id: p.id, what: p.what, purpose, unused: p.unused, factor, amount: Math.round((p.unused * factor) / 100), cls, matures: p.what === "line" ? x.terms.ends : maturity(x.terms), cancelable: p.cancelable });
+    else factor = months > 12 ? pct("ccf-long") : pct("ccf-short");
+    out.push({ id: p.id, what: p.what, purpose, unused: p.unused, factor, amount: Math.round((p.unused * factor) / 100), cls, matures: w ? (w.terms ? maturity(w.terms) : w.matures!) : p.what === "line" ? x.terms.ends : maturity(x.terms), cancelable: p.cancelable });
   }
   return out;
 }
@@ -592,7 +620,8 @@ export default area({
       const unusedNow = await promised(q), rate = (id: string, fallback: number): number => Number(ruleOn(rules, id, b.cfg.kind, day)?.value ?? fallback);
       const retail = rate("draw-retail", 100), business = rate("draw-business", 100);
       const public_ = (p: Promised): number => (p.cancelable ? 0 : p.person ? retail : business);
-      const draws = (pct: (p: Promised) => number): Flow[] => unusedNow.map((p) => ({ day: addDays(day, 15), what: `${p.what === "line" ? "Credit line" : "Building loan"} ${p.id}: money taken`, amount: Math.round((p.unused * pct(p)) / 100), kind: "draw" })).filter((f) => f.amount > 0);
+      // Approved loans are already counted out in full below (cashFlows), so they are not drawn a second time here.
+      const draws = (pct: (p: Promised) => number): Flow[] => unusedNow.filter((p) => p.what !== "approved").map((p) => ({ day: addDays(day, 15), what: `${p.what === "line" ? "Credit line" : "Building loan"} ${p.id}: money taken`, amount: Math.round((p.unused * pct(p)) / 100), kind: "draw" })).filter((f) => f.amount > 0);
       const publicNote = `borrowers take ${retail}% of what we still promised to people and ${business}% of what we promised to businesses and groups, and nothing on lines that we can stop (12 CFR 50.32(e)(1), a rule for large banks that we use only as a public yardstick)`;
       const severe = cash.severeDraw, severeDraws = severe === null ? public_ : (): number => severe;
       const severeNote = severe === null ? `the bank has not typed its own severe number, so the same rates as in the moderate time are used: ${publicNote}` : `borrowers take ${severe}% of all that we still promised them (the bank's own guess)`;
@@ -642,7 +671,7 @@ export default area({
       let baseBuckets: ReturnType<typeof buckets> | null = null;
       for (const sc of SC) {
         const inflow: Flow[] = [...flows.loans.map((f) => ({ ...f, amount: Math.round(f.amount * (1 - sc.miss / 100)) })), ...flows.bonds];
-        const outflows: Flow[] = [...flows.transfers, ...flows.borrows, ...flows.certs.map((f) => ({ ...f, amount: Math.round(f.amount * Math.min(100, cash.certAtMaturity * sc.mult) / 100) })), ...runoffByDay(flows.nmd, day, cash, sc.mult), ...draws(sc.draw)];
+        const outflows: Flow[] = [...flows.transfers, ...flows.borrows, ...flows.certs.map((f) => ({ ...f, amount: Math.round(f.amount * Math.min(100, cash.certAtMaturity * sc.mult) / 100) })), ...runoffByDay(flows.nmd, day, cash, sc.mult), ...draws(sc.draw), ...flows.owed];
         const all = [...inflow, ...outflows], bk = buckets(all);
         if (sc.name === "Base") baseBuckets = bk;
         const totalIn = add(inflow.map((f) => f.amount)), totalOut = add(outflows.map((f) => f.amount)), netNeed = Math.max(0, totalOut - totalIn);
@@ -662,7 +691,7 @@ export default area({
       const liq = bal("1000") + bal("1005") + bal("1008") + unpledgedValue, baseNet30 = (baseBuckets?.days.out ?? 0) + (baseBuckets?.weeks.out ?? 0) - (baseBuckets?.days.in ?? 0) - (baseBuckets?.weeks.in ?? 0);
       const savedContacts = await many<{ id: number; role: string; name: string; phone: string; sort: number }>(q, "select id, role, name, phone, sort from risk_contact order by sort, id");
       const contacts = [...DEFAULT_CONTACTS.map((d, i) => savedContacts.find((s) => s.role === d.role) ?? { id: i + 1, ...d }), ...savedContacts.filter((s) => !DEFAULT_CONTACTS.some((d) => d.role === s.role))].sort((a, b) => a.sort - b.sort || a.id - b.id);
-      const upcoming = [...flows.loans, ...flows.bonds, ...flows.borrows, ...flows.transfers, ...flows.certs.map((f) => ({ ...f, amount: Math.round((f.amount * cash.certAtMaturity) / 100) })), ...flows.base].sort((x, y) => (x.day < y.day ? -1 : x.day > y.day ? 1 : 0)).slice(0, 30);
+      const upcoming = [...flows.owed, ...flows.loans, ...flows.bonds, ...flows.borrows, ...flows.transfers, ...flows.certs.map((f) => ({ ...f, amount: Math.round((f.amount * cash.certAtMaturity) / 100) })), ...flows.base].sort((x, y) => (x.day < y.day ? -1 : x.day > y.day ? 1 : 0)).slice(0, 30);
       const insRule = ruleOn(rules, "insured-limit", b.cfg.kind, day);
       return {
         day, assumptions: cashMeta, limits: lim, uninsured: { total: uninsuredSum, limit: insLimit, customers: depos.filter((d) => d.uninsured > 0).length }, insuredRule: insRule ? { cite: insRule.cite, url: insRule.url } : null,

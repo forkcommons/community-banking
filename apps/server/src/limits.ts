@@ -183,7 +183,7 @@ export async function neededBy(q: Q, type: string, x: Record<string, unknown>): 
   }
   if (type === "line.draw" && x["to"] === "cash") return { what: "cash", amount };
   if (type === "transfer.send") return { what: "transfer", amount };
-  if (type === "loan.waive") return { what: "waive", amount };
+  if (type === "loan.waive" || type === "line.waive") return { what: "waive", amount };
   if (type === "move" || type === "loan.pay" || type === "line.pay" || type === "deposit.open") return { what: "move", amount };
   if (type === "loan.fund" && x["to"] === "cash") return { what: "cash", amount: (await one<{ n: Cents }>(q, "select (terms->>'principal')::bigint n from loan where id = $1", [x["loan"]]))?.n ?? 0 };
   if (type === "part.answer") { const b = await one<{ id: string; borrower: string; amount: Cents }>(q, "select id, borrower, amount from bought where id = $1", [x["part"]]); return b ? { what: "loan", amount: await boughtTotal(q, b) } : null; }
