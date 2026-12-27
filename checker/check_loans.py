@@ -339,6 +339,7 @@ class Line:
     def __post_init__(self) -> None:
         self.today, self.limit = date.fromisoformat(self.t["start"]), int(self.t["limit"])
         self.rate, self.bills = Fraction(self.t["rate"]), []
+        self.billed_fees: list[int] = []  # for each bill: the fees in it that are not paid
 
     def payoff(self) -> int:
         return self.principal + cents(self.interest) + self.fees
@@ -371,7 +372,10 @@ class Line:
             need = min(everything, small)
         new = need - sum(b.amount - b.paid for b in self.bills)
         if new > 0:
+            # Fees that no older bill asks for are in this bill.
+            fees = max(0, self.fees - sum(self.billed_fees))
             self.bills.append(Bill(self.today.replace(day=self.t["dueDay"]), new))
+            self.billed_fees.append(min(new, fees))
 
     def pay(self, money: int) -> None:
         if self.status == "lost":
@@ -388,13 +392,29 @@ class Line:
         for b in self.bills:
             x = min(money, b.amount - b.paid)
             b.paid, money = b.paid + x, money - x
+        self.fees_leave(fees)
         self.settle()
+
+    def fees_leave(self, money: int) -> None:
+        """Paid fees are no longer in the bills, oldest first. A bill never holds more fees than it still asks for."""
+        for i, b in enumerate(self.bills):
+            gone = min(money, self.billed_fees[i])
+            money -= gone
+            self.billed_fees[i] = min(self.billed_fees[i] - gone, b.amount - b.paid)
+
+    def fees_given_back(self, money: int) -> None:
+        """The bills ask for less, oldest first, so that nobody is late because of a fee that was given back."""
+        self.fees -= money
+        for i, b in enumerate(self.bills):
+            less = min(money, self.billed_fees[i], b.amount - b.paid)
+            b.amount, self.billed_fees[i], money = b.amount - less, self.billed_fees[i] - less, money - less
 
     def settle(self) -> None:
         if self.principal == 0 and cents(self.interest) == 0 and self.fees == 0:
             self.interest, self.stopped = Fraction(0), False
             for b in self.bills:
                 b.amount = b.paid
+            self.billed_fees = [0] * len(self.bills)
 
     def event(self, e: dict[str, Any]) -> None:
         match e["type"]:
@@ -409,7 +429,7 @@ class Line:
             case "freeze":
                 self.frozen = e["on"]
             case "waive":
-                self.fees -= e["amount"]
+                self.fees_given_back(e["amount"])
                 self.settle()
             case "close":
                 self.status = "closed"
