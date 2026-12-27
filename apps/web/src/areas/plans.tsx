@@ -7,6 +7,7 @@ import { date, full } from "../api.ts";
 import { Act, Find, Link, Load, Table, Tile, useApp, useBank } from "../parts.tsx";
 import type { Field } from "../parts.tsx";
 import { webArea } from "../registry.ts";
+import { LineCare } from "./loancare.tsx";
 import { Papers, reasonFields, reasonsOf, Things } from "./origination.tsx";
 import type { Letter, Thing } from "./origination.tsx";
 
@@ -105,6 +106,7 @@ function OneLine({ id }: { id: string }): ReactNode {
       <dl className="facts"><div><dt>From</dt><dd>{date(s.from)}</dd></div><div><dt>Closing date</dt><dd>{date(s.closed)}</dd></div><div><dt>Balance before</dt><dd>{full(s.previous)}</dd></div><div><dt>Interest charge</dt><dd>{full(s.interest)}</dd></div><div><dt>Fees</dt><dd>{full(s.fees)}</dd></div><div><dt>New balance</dt><dd>{full(s.balance)}</dd></div><div><dt>Annual Percentage Rate</dt><dd>{s.rates.join("%, then ")}%</dd></div><div><dt>Balance Subject to Interest Rate</dt><dd>{full(s.average)}</dd></div><div><dt>Smallest payment</dt><dd>{full(s.minimum)}{s.due ? `, due ${date(s.due)}` : ""}</dd></div><div><dt>Late fee</dt><dd>{full(s.lateFee)}</dd></div></dl>
       <Table heads={["Day", "What", ">Amount"]} rows={s.items.map((i) => [date(i.day), i.what, full(Math.abs(i.amount))])} />
       <p className="note">The balance subject to the rate is the average money in use at the end of each day. Interest is counted on each day's balance, at the yearly rate divided by 365. If something is wrong, write to the bank within 60 days.</p></section>}
+    {l.status !== "asked" && <LineCare id={id} open={open} />}
     <h2>What happened</h2><Table heads={["Day", "What", ">Amount", ""]} rows={l.events.map((e) => [date(e.day), `${EVENT[e.type]}${e.data.rate ? ` ${e.data.rate}%` : ""}${e.data.on === false ? " ended" : ""}`, e.data.amount ? full(e.data.amount) : e.data.limit ? full(e.data.limit) : "", e.entry ? <Link page="books" id={`entry-${e.entry}`}>Entry {e.entry}</Link> : ""])} />
   </>;
 }
