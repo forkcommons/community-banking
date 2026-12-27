@@ -41,7 +41,7 @@ create table cure_notice (
 );
 create table repo_step (
   id bigint generated always as identity primary key, loan text not null references acct, day date not null,
-  step text not null check (step in ('order','taken','notice','sale')), earliest_sale date, proceeds bigint, surplus bigint not null default 0, surplus_paid bigint not null default 0, note text, by text
+  step text not null check (step in ('order','taken','notice','sale')), earliest_sale date, thing bigint references collateral, proceeds bigint, surplus bigint not null default 0, surplus_paid bigint not null default 0, note text, by text
 );
 create table legal_step (
   id bigint generated always as identity primary key, loan text not null references acct, day date not null,
@@ -87,7 +87,7 @@ create table bureau_dispute (
 
 -- I12: property we took back
 create table taken (
-  id text primary key references acct, loan text not null references acct, customer text not null references customer,
+  id text primary key references acct, loan text not null references acct, customer text not null references customer, thing bigint references collateral,
   kind text not null check (kind in ('real_estate','other')), what text not null, taken date not null,
   value_start bigint not null check (value_start > 0), book bigint not null check (book >= 0),
   status text not null default 'held' check (status in ('held','sold')), sold date, sold_price bigint, gain bigint,

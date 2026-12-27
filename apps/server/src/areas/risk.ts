@@ -211,8 +211,17 @@ function runoffByDay(nmd: readonly Nmd[], day: Day, assume: CashAssume, mult: nu
 /** Money that we already owe or said yes to, each once: loans that wait for payout, supplier bills not paid, pay of the staff, and tax held from pay. */
 async function owedFlows({ q, day }: CtxCash): Promise<Flow[]> {
   const out: Flow[] = [], end = addDays(day, 365), next = addDays(day, 1), from = (d: Day): Day => (d > next ? d : next);
-  for (const w of await approvedNotPaid(q)) out.push({ day: next, what: `Loan ${w.id}: approved, not paid out yet`, amount: w.amount, kind: "payout" });
+  for (const w of await approvedNotPaid(q)) if (w.terms?.plan?.kind !== "build") out.push({ day: next, what: `Loan ${w.id}: approved, not paid out yet`, amount: w.amount, kind: "payout" });
   for (const b of await many<{ id: string; name: string; amount: Cents; due: Day }>(q, "select b.id, v.name, b.amount, b.due from bill b join vendor v on v.id = b.vendor where b.paid is null and b.due <= $1 order by b.due, b.id", [end])) out.push({ day: from(b.due), what: `Bill ${b.id}: ${b.name}`, amount: b.amount, kind: "bill" });
+  // A check that is not cashed yet is money that still goes out.
+  for (const b of await many<{ id: string; name: string; amount: Cents }>(q, "select b.id, v.name, b.amount from bill b join vendor v on v.id = b.vendor where b.how = 'check' and b.cashed is null order by b.id")) out.push({ day: next, what: `Check for bill ${b.id}: ${b.name}`, amount: b.amount, kind: "bill" });
+  // A building loan goes out by its budget over its building months, at the share that the bank typed.
+  const share = (await latest(q, "draw", DRAW_ASSUME)).value.building ?? 100;
+  for (const p of await promised(q)) {
+    if (p.what !== "building") continue;
+    const n = p.build!, total = Math.round((p.unused * share) / 100), step = Math.round(total / n);
+    for (let k = 1; k <= n; k++) { const due = addMonths(day, k), amount = k === n ? total - step * (n - 1) : step; if (due <= end && amount > 0) out.push({ day: due, what: `Building loan ${p.id}: planned payout ${k} of ${n}`, amount, kind: "draw" }); }
+  }
   // Pay goes out twice a month. A half month that was paid is not counted; one that waits for a second person counts with its own amount.
   const paid = new Set((await many<{ period: string }>(q, "select period from payroll")).map((r) => r.period));
   const asked = new Map((await many<{ period: string; total: Cents }>(q, "select period, total from payrun_request")).map((r) => [r.period, r.total]));
@@ -310,7 +319,7 @@ export async function offBalance(q: Q, bank: Bank, day: Day): Promise<OffRow[]> 
   for (const p of await promised(q)) {
     // A line whose agreement lets us refuse more money at any time counts as one that can be cancelled.
     // Other lines and building loans are promises.
-    const w = p.what === "approved" ? waiting.find((c) => c.id === p.id)! : undefined, x = all.find((c) => c.id === p.id)!;
+    const w = waiting.find((c) => c.id === p.id), x = all.find((c) => c.id === p.id)!;
     // Our part of a partner's loan that is not paid yet keeps its own end day, and the years left set short or long.
     const months = w && !w.terms ? Math.ceil(daysBetween(day, w.matures!) / (365 / 12)) : p.months;
     const purpose = riskPurpose(p.what === "line" ? { kind: "line", product: p.product, purpose: p.purpose, person: p.person } : { kind: "loan", product: "term", purpose: p.purpose });
@@ -620,8 +629,8 @@ export default area({
       const unusedNow = await promised(q), rate = (id: string, fallback: number): number => Number(ruleOn(rules, id, b.cfg.kind, day)?.value ?? fallback);
       const retail = rate("draw-retail", 100), business = rate("draw-business", 100);
       const public_ = (p: Promised): number => (p.cancelable ? 0 : p.person ? retail : business);
-      // Approved loans are already counted out in full below (cashFlows), so they are not drawn a second time here.
-      const draws = (pct: (p: Promised) => number): Flow[] => unusedNow.filter((p) => p.what !== "approved").map((p) => ({ day: addDays(day, 15), what: `${p.what === "line" ? "Credit line" : "Building loan"} ${p.id}: money taken`, amount: Math.round((p.unused * pct(p)) / 100), kind: "draw" })).filter((f) => f.amount > 0);
+      // Approved loans and building loans are counted out below (cashFlows), so they are not drawn a second time here.
+      const draws = (pct: (p: Promised) => number): Flow[] => unusedNow.filter((p) => p.what === "line").map((p) => ({ day: addDays(day, 15), what: `Credit line ${p.id}: money taken`, amount: Math.round((p.unused * pct(p)) / 100), kind: "draw" })).filter((f) => f.amount > 0);
       const publicNote = `borrowers take ${retail}% of what we still promised to people and ${business}% of what we promised to businesses and groups, and nothing on lines that we can stop (12 CFR 50.32(e)(1), a rule for large banks that we use only as a public yardstick)`;
       const severe = cash.severeDraw, severeDraws = severe === null ? public_ : (): number => severe;
       const severeNote = severe === null ? `the bank has not typed its own severe number, so the same rates as in the moderate time are used: ${publicNote}` : `borrowers take ${severe}% of all that we still promised them (the bank's own guess)`;
@@ -659,7 +668,7 @@ export default area({
       }
       const lineTotal = add(lineAvailability.map((x) => x.available));
       const SC = [
-        { name: "Base", note: "Normal days: deposits leave at the base rate, every loan pays, lines work in full.", mult: 1, miss: 0, linePct: 100, haircut: 0, draw: (): number => 0 },
+        { name: "Base", note: "Normal days: deposits leave at the base rate, every loan pays, lines work in full. Building loans pay out by their budget over their building months, in every case: the share that the bank typed for building loans, or all of it.", mult: 1, miss: 0, linePct: 100, haircut: 0, draw: (): number => 0 },
         { name: "Moderate bad time", note: `Deposits leave ${cash.moderateMult} times faster, ${cash.moderateMiss}% of loan payments do not come, ${100 - cash.moderateLine}% of the credit lines are shut, bonds sell ${cash.moderateHaircut}% lower, ${publicNote}.`, mult: cash.moderateMult, miss: cash.moderateMiss, linePct: cash.moderateLine, haircut: cash.moderateHaircut, draw: public_ },
         { name: "Severe bad time", note: `Deposits leave ${cash.severeMult} times faster, ${cash.severeMiss}% of loan payments do not come, ${100 - cash.severeLine}% of the credit lines are shut, bonds sell ${cash.severeHaircut}% lower, ${severeNote}.`, mult: cash.severeMult, miss: cash.severeMiss, linePct: cash.severeLine, haircut: cash.severeHaircut, draw: severeDraws },
       ];

@@ -15,7 +15,8 @@ import type { Q } from "../../db.ts";
 import type { Ctx } from "../../ledger.ts";
 import { post } from "../../ledger.ts";
 import { guard } from "../../registry.ts";
-import { getLoan, moveLoan } from "../../loans.ts";
+import { getLoan } from "../../loans.ts";
+import { payClaims, stopLines, thingFor, thingLeft } from "./claims.ts";
 import { change, no } from "../../work.ts";
 import { consumerLoan, daysFromFirstUnpaid, homeLoan, ruleNum } from "./common.ts";
 import { cureNoticeOk } from "./collect.ts";
@@ -30,7 +31,7 @@ const heldRow = async (c: Ctx, id: string): Promise<TakenRow> => {
 const propId = z.string().regex(/^P-\d{5}$/, "A property number looks like P-00001.");
 
 /** A written-off loan or line that property is taken back for. */
-interface Lost { id: string; customer: string; en: "loan" | "credit line"; es: string; owedStill: Cents; recover: (amount: Cents, account: string, memo: string) => Promise<number | null> }
+interface Lost { id: string; customer: string; en: "loan" | "credit line"; es: string }
 const oneTake = async (c: Ctx, id: string, word: "loan" | "line"): Promise<void> => {
   if (await one(c.q, "select 1 from taken where loan = $1 and status = 'held'", [id])) throw new RuleError(`This ${word} already has property taken back that is still held.`);
 };
@@ -49,10 +50,7 @@ async function lostLoan(c: Ctx, id: string, rules: readonly Rule[]): Promise<Los
     if (firstDue) await cureNoticeOk(c, l0.id, l0.state, rules);
   }
   if (late) await change(c, l0.id, { type: "lose", day: c.day }, "Write-off to take the property back");
-  const l = await getLoan(c, id);
-  if (!l.state) throw new RuleError("This loan was never paid out.");
-  const s = l.state;
-  return { id: l.id, customer: l.customer, en: "loan", es: "el préstamo", owedStill: Math.max(0, s.lost - s.recovered), recover: (amount, account, memo) => moveLoan(c, l, { ...s, recovered: s.recovered + amount }, account, { kind: "taken", memo }) };
+  return { id: l0.id, customer: l0.customer, en: "loan", es: "el préstamo" };
 }
 /** The same for a credit line. The 120 days are only for closed-end home loans (12 CFR 1024.31); Colorado's right to cure is for consumers. */
 async function lostLine(c: Ctx, id: string, rules: readonly Rule[]): Promise<Lost> {
@@ -63,17 +61,17 @@ async function lostLine(c: Ctx, id: string, rules: readonly Rule[]): Promise<Los
   if (!(l.status === "lost" || late)) throw new RuleError("Only a lost or late line can give property back.");
   if (l.person && l.kind !== "business" && l.state.owed.some((o) => o.paid < o.amount)) await cureNoticeOk(c, l.id, l.state, rules);
   if (late) await move(c, l, { type: "lose", day: l.state.day }, GL.fed, { kind: "loan-change", memo: `Line ${l.id} written off to take the property back` });
-  const forgiven = (await one<{ n: Cents }>(c.q, "select coalesce(sum(amount), 0)::bigint n from forgiven_debt where loan = $1", [l.id]))!.n;
-  return { id: l.id, customer: l.customer, en: "credit line", es: "la línea de crédito", owedStill: Math.max(0, l.state!.lost - l.state!.recovered - forgiven), recover: (amount, account, memo) => move(c, l, { type: "pay", day: l.state!.day, amount }, account, { kind: "taken", memo }) };
+  return { id: l.id, customer: l.customer, en: "credit line", es: "la línea de crédito" };
 }
 
 export const takenCommands = {
   "taken.take": def({
     title: "Take back property for a lost or late loan", who: LENDERS,
-    input: z.strictObject({ loan: z.string().regex(/^[LR]-\d{4,10}$/, "Write a loan number like L-00001 or a line number like R-00001."), kind: z.enum(["real_estate", "other"]), what: text, value: money, costToSell: z.number().int().min(0).max(100_000_000_000).default(0), why: text.optional() }),
+    input: z.strictObject({ loan: z.string().regex(/^[LR]-\d{4,10}$/, "Write a loan number like L-00001 or a line number like R-00001."), kind: z.enum(["real_estate", "other"]), what: text, value: money, collateral: z.number().int().positive().optional(), costToSell: z.number().int().min(0).max(100_000_000_000).default(0), why: text.optional() }),
     second: () => "Taking property back needs a second person.",
     run: async (c, x) => {
       const rules = await loadRules(c.q, c.bank.cfg.kind);
+      const thing = await thingFor(c.q, x.loan, x.collateral, x.kind === "real_estate");
       const l = x.loan.startsWith("R-") ? await lostLine(c, x.loan, rules) : await lostLoan(c, x.loan, rules);
       const book = x.value - x.costToSell;
       if (book <= 0) throw new RuleError("The fair value less the cost to sell must be more than zero.");
@@ -81,22 +79,23 @@ export const takenCommands = {
       const limit = addMonths(c.day, years * 12, dayOfMonth(c.day));
       const n = (await one<{ n: number }>(c.q, "select nextval('property_no') n"))!.n, id = no(n, "P", 5);
       await c.q.query("insert into acct (id, gl) values ($1,$2)", [id, GL.takenBack]);
-      // The value counts as recovery up to what was written off. The rest is a debt to the borrower, not profit.
-      const remaining = l.owedStill, recovery = Math.min(book, remaining), surplus = book - recovery;
-      await c.q.query("insert into taken (id, loan, customer, kind, what, taken, value_start, book, surplus, limit_date, by) values ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10)", [id, l.id, l.customer, x.kind, x.what, c.day, book, surplus, limit, c.staff]);
-      let loanEntry: number | null = null, surplusEntry: number | null = null;
-      if (recovery > 0) {
-        loanEntry = await l.recover(recovery, id, `Property ${id} taken back for ${l.en} ${l.id}: ${usd(recovery)} recovered of the written-off ${l.en}`);
-        await c.q.query("insert into taken_move (property, day, kind, acct, amount, entry, memo) values ($1,$2,'start',$3,$3,$4,$5)", [id, c.day, recovery, loanEntry, `Recovery of ${l.en} ${l.id} up to the amount written off`]);
-      }
+      await c.q.query("insert into taken (id, loan, customer, thing, kind, what, taken, value_start, book, limit_date, by) values ($1,$2,$3,$4,$5,$6,$7,$8,$8,$9,$10)", [id, l.id, l.customer, thing, x.kind, x.what, c.day, book, limit, c.staff]);
+      // The value pays every debt that the thing secures, in the order of the written claims. The rest is a debt to the owner, not profit.
+      const { paid, left: surplus } = await payClaims(c, l.id, thing, book, id, () => "taken", (_one, name, lost) => (lost ? `Property ${id} taken back: recovery of the written-off ${name}` : `Property ${id} taken back: payment on ${name}, which it also secured`));
+      await c.q.query("update taken set surplus = $2 where id = $1", [id, surplus]);
+      for (const p of paid) await c.q.query("insert into taken_move (property, day, kind, acct, amount, entry, memo) values ($1,$2,'start',$3,$3,$4,$5)", [id, c.day, p.amount, p.entry, `Paid ${p.name} from the value of the property`]);
+      const recovery = paid.find((p) => p.id === l.id)?.amount ?? 0, loanEntry = paid[0]?.entry ?? null;
+      let surplusEntry: number | null = null;
+      await stopLines(c, l.id, thing);
+      await thingLeft(c, thing);
       if (surplus > 0) {
-        surplusEntry = await post(c, { kind: "taken-surplus", memo: `Property ${id} is worth ${usd(surplus)} more than ${l.en} ${l.id} was written off for. Owed to the borrower.` }, [[id, surplus], [GL.owedToBorrower, -surplus]]);
-        await c.q.query("insert into taken_move (property, day, kind, acct, amount, entry, memo) values ($1,$2,'surplus',$3,$3,$4,$5)", [id, c.day, surplus, surplusEntry, "Value above the amount written off, owed to the borrower"]);
+        surplusEntry = await post(c, { kind: "taken-surplus", memo: `Property ${id} is worth ${usd(surplus)} more than what it secured for ${l.en} ${l.id}. Owed to the borrower.` }, [[id, surplus], [GL.owedToBorrower, -surplus]]);
+        await c.q.query("insert into taken_move (property, day, kind, acct, amount, entry, memo) values ($1,$2,'surplus',$3,$3,$4,$5)", [id, c.day, surplus, surplusEntry, "Value above the debts it secured, owed to the borrower"]);
         await addTask(c, { area: "taken", text: `Pay the ${usd(surplus)} surplus from property ${id} to the borrower`, due: addDays(c.day, 10), who: "lender", page: "taken", about: `surplus:${id}` });
         const lang = await langOf(c.q, l.customer);
         await write(c, ({ T, es }) => ({ customer: l.customer, about: l.id, kind: "taken-surplus", title: T(`Property ${id} is worth more than ${l.en} ${l.id}`, `La propiedad ${id} vale más que ${l.es} ${l.id}`), body: [
           `${c.bank.cfg.name}`,
-          T(`We took back ${x.what} for ${l.en} ${l.id}. It is worth ${usd(book)}, which is ${usd(surplus)} more than the amount written off.`, `Recuperamos ${x.what} por ${l.es} ${l.id}. Vale ${usd(book)}, que es ${usd(surplus)} más que la cantidad dada de baja.`),
+          T(`We took back ${x.what} for ${l.en} ${l.id}. It is worth ${usd(book)}, which is ${usd(surplus)} more than the debts it secured.`, `Recuperamos ${x.what} por ${l.es} ${l.id}. Vale ${usd(book)}, que es ${usd(surplus)} más que las deudas que garantizaba.`),
           T(`The extra ${usd(surplus)} is yours. We will pay it to you.`, `El dinero extra, ${usd(surplus)}, es suyo. Se lo pagaremos.`),
         ] }), lang);
       }
@@ -180,8 +179,8 @@ export const takenCommands = {
       await c.q.query("update taken set surplus_paid = surplus_paid + $2 where id = $1", [t.id, amount]);
       await c.q.query("insert into taken_move (property, day, kind, acct, amount, entry, memo) values ($1,$2,'surplus-paid',0,$3,$4,$5)", [t.id, c.day, amount, entry, "Surplus paid to the borrower"]);
       await finishTask(c, "taken", `surplus:${t.id}`);
-      const lang = await langOf(c.q, t.customer);
-      await write(c, ({ T }) => ({ customer: t.customer, about: t.loan, kind: "taken-surplus", title: T(`Surplus from property ${t.id} paid`, `Pagamos el excedente de la propiedad ${t.id}`), body: [`${c.bank.cfg.name}`, T(`We paid you ${usd(amount)}, the extra value from property ${t.id} taken back for loan ${t.loan}.`, `Le pagamos ${usd(amount)}, el valor extra de la propiedad ${t.id} que recuperamos por el préstamo ${t.loan}.`)] }), lang);
+      const lang = await langOf(c.q, t.customer), line = t.loan.startsWith("R-");
+      await write(c, ({ T }) => ({ customer: t.customer, about: t.loan, kind: "taken-surplus", title: T(`Surplus from property ${t.id} paid`, `Pagamos el excedente de la propiedad ${t.id}`), body: [`${c.bank.cfg.name}`, T(`We paid you ${usd(amount)}, the extra value from property ${t.id} taken back for ${line ? "credit line" : "loan"} ${t.loan}.`, `Le pagamos ${usd(amount)}, el valor extra de la propiedad ${t.id} que recuperamos por ${line ? "la línea de crédito" : "el préstamo"} ${t.loan}.`)] }), lang);
       return { property: t.id, paid: amount, entry, check };
     },
   }),

@@ -14,8 +14,8 @@ import type { Ctx } from "../../ledger.ts";
 import { guard } from "../../registry.ts";
 import { creditName, credits, isLine, lateDays, needCredit, onHome, overdueOf, payoffOf } from "../../credits.ts";
 import type { Credit } from "../../credits.ts";
-import { freezeLine, getLine, KIND_WORD, move } from "../plans/lines.ts";
-import { payLoan } from "../../work.ts";
+import { KIND_WORD } from "../plans/lines.ts";
+import { payClaims, REAL_PROPERTY, stopLines, thingFor, thingLeft } from "./claims.ts";
 import { ADDRESS, GL, HUD_COUNSELOR, HUD_PHONE, PHONE, borrowerKind, consumerLoan, daysFromFirstUnpaid, homeLoan, lateCredit, ruleNum, usd } from "./common.ts";
 
 const LINE_ES = { business: "Línea para negocios", home: "Línea sobre el valor de la casa", overdraft: "Línea de sobregiro" } as const;
@@ -251,14 +251,20 @@ export const collectCommands = {
   "collect.cure": def({
     title: "Send a notice of right to cure", who: LENDERS, input: z.strictObject({ loan: id }),
     run: async (c, x) => {
-      const l = await lateCredit(c, x.loan);
+      // A written-off account can still need the notice, before property is taken back for it.
+      await c.q.query("select 1 from loan where id = $1 for update", [x.loan]);
+      await c.q.query("select 1 from credit_line where id = $1 for update", [x.loan]);
+      const l = await needCredit(c.q, x.loan) as Credit & { state: NonNullable<Credit["state"]> }, lost = l.status === "lost";
+      if (!l.state || (l.status !== "active" && !lost)) throw new RuleError(`The ${creditName(l)} is not active.`);
       if ((await borrowerKind(c.q, l.customer)) !== "person" || l.product === "business") throw new RuleError("Colorado's right to cure (C.R.S. 5-5-110) is for consumers. This borrower is a business.");
       const rules = await callListRules(c);
       const minDays = ruleNum(rules, "cure-default-days", c.bank.cfg.kind, c.day, 10), cureDays = ruleNum(rules, "cure-days", c.bank.cfg.kind, c.day, 20), repeatMonths = ruleNum(rules, "cure-repeat-months", c.bank.cfg.kind, c.day, 12);
-      const late = lateDays(l);
+      const late = lost ? daysFromFirstUnpaid(l.state, c.day) : lateDays(l);
       if (late < minDays) throw new RuleError(`The borrower is not ${minDays} days late yet. C.R.S. 5-5-110 allows this notice after ${minDays} days late.`);
       // A line's bills hold its fees, so only the fees that are in no past due bill are added.
-      const amount = isLine(l) ? Math.min(payoffOf(l), overdueOf(l) + lineFeesNotDue(l.state)) : overdueOf(l) + l.state.fees;
+      // After a write-off the bills stay, and money paid since counts against them.
+      const behind = (): Cents => Math.min(l.state.lost, l.state.owed.filter((o) => o.due < c.day).reduce((n, o) => n + o.amount - o.paid, 0)) - l.state.recovered;
+      const amount = lost ? behind() : isLine(l) ? Math.min(payoffOf(l), overdueOf(l) + lineFeesNotDue(l.state)) : overdueOf(l) + l.state.fees;
       if (amount <= 0) throw new RuleError(`Nothing is unpaid on this ${isLine(l) ? "credit line" : "loan"}, so there is nothing to cure.`);
       const deadline = addDays(c.day, cureDays);
       const lang = await langOf(c.q, l.customer);
@@ -276,18 +282,15 @@ export const collectCommands = {
   }),
   "repo.step": def({
     title: "Record a repossession step", who: LENDERS,
-    input: z.strictObject({ loan: id, step: z.enum(["order", "taken", "notice", "sale"]), payee: text.optional(), note: text.optional(), proceeds: z.number().int().min(0).max(100_000_000_000).optional() }),
+    input: z.strictObject({ loan: id, step: z.enum(["order", "taken", "notice", "sale"]), payee: text.optional(), note: text.optional(), proceeds: z.number().int().min(0).max(100_000_000_000).optional(), thing: z.number().int().positive().optional() }),
     second: (_c, x) => (x.step === "sale" ? "Selling collateral needs a second person." : null),
     run: async (c, x) => {
       const l = await lateCredit(c, x.loan), line = isLine(l);
       const what = line ? "credit line" : "loan", el = line ? "la línea de crédito" : "el préstamo", de = line ? "de la línea de crédito" : "del préstamo";
       const s = l.state, late = (): number => (line ? lateDays(l) : daysLate(l.state, c.day)), rules = await callListRules(c), cureDays = ruleNum(rules, "cure-days", c.bank.cfg.kind, c.day, 20);
-      const noticeDays = ruleNum(rules, "repo-notice-days", c.bank.cfg.kind, c.day, 10), forecloseWait = ruleNum(rules, "foreclose-wait-days", c.bank.cfg.kind, c.day, 120);
-      const last = await one<{ step: string; earliest_sale: Day | null; note: string | null }>(c.q, "select step, earliest_sale, note from repo_step where loan = $1 order by id desc limit 1", [l.id]);
+      const noticeDays = ruleNum(rules, "repo-notice-days", c.bank.cfg.kind, c.day, 10), thing0 = x.thing;
+      const last = await one<{ step: string; earliest_sale: Day | null; note: string | null; thing: number | null }>(c.q, "select step, earliest_sale, note, thing::int thing from repo_step where loan = $1 order by id desc limit 1", [l.id]);
       if (late() <= 0 && x.step !== "sale") throw new RuleError(`This ${what} is not late.`);
-      // The 120 days are for closed-end home loans. A home equity line is open-end credit (12 CFR 1024.31).
-      if (!line && homeLoan(l.purpose) && late() <= forecloseWait && late() > 0)
-        throw new RuleError(`A home loan must be more than ${forecloseWait} days late before foreclosure steps (12 CFR 1024.41(f), (j)).`);
       const requireCure = async (): Promise<void> => {
         // Colorado's right to cure is for consumers: a person, and not for a business.
         if ((await borrowerKind(c.q, l.customer)) !== "person" || l.product === "business") return;
@@ -295,18 +298,18 @@ export const collectCommands = {
       };
       if (x.step === "order") {
         if (last && last.step !== "sale") throw new RuleError("There is a repossession step open already.");
-        await c.q.query("insert into repo_step (loan, day, step, note, by) values ($1,$2,'order',$3,$4)", [l.id, c.day, x.note ?? null, c.staff]);
+        // A house or land is never taken by these steps.
+        const thing = await thingFor(c.q, l.id, thing0, false);
+        if (thing === null && (onHome(l) || await one(c.q, "select 1 from pledge p join collateral co on co.id = p.collateral where p.loan = $1 and co.kind in ('house','land') and co.released is null", [l.id]))) throw new RuleError(REAL_PROPERTY);
+        await c.q.query("insert into repo_step (loan, day, step, note, by, thing) values ($1,$2,'order',$3,$4,$5)", [l.id, c.day, x.note ?? null, c.staff, thing]);
         return { step: "order" };
       }
       if (x.step === "taken") {
         if (last?.step !== "order") throw new RuleError("First record the order to repossess.");
         await requireCure();
-        // With the collateral gone, nothing more goes out on the line.
-        if (line) {
-          const row = await getLine(c, l.id);
-          if (!row.state!.frozen) await freezeLine(c, row, true, (await langOf(c.q, l.customer)) === "es" ? "Tomamos la garantía de la línea." : "We took what protects the line.");
-        }
-        await c.q.query("insert into repo_step (loan, day, step, note, by) values ($1,$2,'taken',$3,$4)", [l.id, c.day, x.note ?? null, c.staff]);
+        // With the collateral gone, nothing more goes out on any line that it protected.
+        await stopLines(c, l.id, last.thing);
+        await c.q.query("insert into repo_step (loan, day, step, note, by, thing) values ($1,$2,'taken',$3,$4,$5)", [l.id, c.day, x.note ?? null, c.staff, last.thing]);
         return { step: "taken" };
       }
       if (x.step === "notice") {
@@ -321,7 +324,7 @@ export const collectCommands = {
           T(`This is the written notice that Colorado UCC 4-9-611 requires. You may pay the amount owed and keep the property before the sale.`, `Este es el aviso por escrito que exige Colorado UCC 4-9-611. Puede pagar la cantidad que debe y quedarse con la propiedad antes de la venta.`),
           T(`We will tell you how the money from the sale was used.`, `Le diremos cómo se usó el dinero de la venta.`),
         ] }; }, lang);
-        await c.q.query("insert into repo_step (loan, day, step, earliest_sale, note, by) values ($1,$2,'notice',$3,$4,$5)", [l.id, c.day, earliest, x.note ?? null, c.staff]);
+        await c.q.query("insert into repo_step (loan, day, step, earliest_sale, note, by, thing) values ($1,$2,'notice',$3,$4,$5,$6)", [l.id, c.day, earliest, x.note ?? null, c.staff, last.thing]);
         return { step: "notice", earliest_sale: earliest, letter };
       }
       if (last?.step !== "notice") throw new RuleError("Send the notice of a sale before selling (UCC 4-9-611).");
@@ -329,26 +332,25 @@ export const collectCommands = {
       if (!x.proceeds || x.proceeds <= 0) throw new RuleError("Give the money that the sale brought.");
       if (!x.payee) throw new RuleError("Name the buyer who paid the sale money.");
       await guard(c, { what: "payee", name: x.payee, amount: x.proceeds, kind: "repo-sale", customer: l.customer });
-      const proceeds = x.proceeds, owedNow = payoffOf(l), surplus = Math.max(0, proceeds - owedNow), paid = Math.min(proceeds, owedNow);
-      let entry: number | null = null;
-      if (!line) entry = await payLoan(c, l.id, paid, "fed", false, `Sale of repossessed collateral to ${x.payee}`);
-      else if (paid > 0) {
-        const row = await getLine(c, l.id);
-        entry = await move(c, row, { type: "pay", day: row.state!.day, amount: paid }, GL.fed, { kind: "line-pay", memo: `Sale of repossessed collateral to ${x.payee}, credit line ${l.id}` });
-      }
+      const proceeds = x.proceeds;
+      // Every debt that the thing secures is paid, in the order of the written claims, before the owner gets anything.
+      const { paid, left: surplus } = await payClaims(c, l.id, last.thing, proceeds, GL.fed, (isALine) => (isALine ? "line-pay" : "loan-pay"), (_id, name) => `Sale of repossessed collateral to ${x.payee}, ${name}`);
+      const entry = paid.find((p) => p.id === l.id)?.entry ?? paid[0]?.entry ?? null;
+      await stopLines(c, l.id, last.thing);
+      await thingLeft(c, last.thing);
       if (surplus > 0) {
         await post(c, { kind: "repo-surplus", memo: `Surplus from sale of collateral for ${what} ${l.id} to ${x.payee}, owed to the borrower`, customer: l.customer }, [[GL.fed, surplus], [GL.owedToBorrower, -surplus]]);
         await addTask(c, { area: "collect", text: `Pay the ${usd(surplus)} surplus from the sale of collateral for ${what} ${l.id} to the borrower`, due: addDays(c.day, 10), who: "lender", page: "collect", about: `repo-surplus:${l.id}` });
         const lang = await langOf(c.q, l.customer);
         await write(c, ({ T, es }) => ({ customer: l.customer, about: l.id, kind: "repo-surplus", title: T(`Extra money from the sale of collateral for ${what} ${l.id}`, `Dinero extra de la venta de la garantía ${de} ${l.id}`), body: [
           `${c.bank.cfg.name}`,
-          T(`The sale of the collateral for ${what} ${l.id} brought ${usd(proceeds)}. The ${what} owed ${usd(owedNow)}.`, `La venta de la garantía ${de} ${l.id} produjo ${usd(proceeds)}. Se debían ${usd(owedNow)}.`),
+          T(`The sale of the collateral for ${what} ${l.id} brought ${usd(proceeds)}. It paid first what the thing secured: ${paid.map((p) => `${p.name} ${usd(p.amount)}`).join(", ")}.`, `La venta de la garantía ${de} ${l.id} produjo ${usd(proceeds)}. Primero pagó lo que la cosa garantizaba: ${paid.map((p) => `${p.id.startsWith("R-") ? "línea de crédito" : "préstamo"} ${p.id} ${usd(p.amount)}`).join(", ")}.`),
           T(`The extra ${usd(surplus)} is yours. We will pay it to you.`, `El dinero extra, ${usd(surplus)}, es suyo. Se lo pagaremos.`),
           T("Questions? Call " + PHONE + ".", "¿Preguntas? Llame al " + PHONE + "."),
         ] }), lang);
       }
-      await c.q.query("insert into repo_step (loan, day, step, proceeds, surplus, note, by) values ($1,$2,'sale',$3,$4,$5,$6)", [l.id, c.day, x.proceeds, surplus, x.note ?? null, c.staff]);
-      return { step: "sale", entry, surplus };
+      await c.q.query("insert into repo_step (loan, day, step, proceeds, surplus, note, by, thing) values ($1,$2,'sale',$3,$4,$5,$6,$7)", [l.id, c.day, x.proceeds, surplus, x.note ?? null, c.staff, last.thing]);
+      return { step: "sale", entry, surplus, paid: paid.map((p) => ({ id: p.id, amount: p.amount })) };
     },
   }),
   "repo.surplus": def({

@@ -23,6 +23,7 @@ import { creditLine } from "../products/moves.ts";
 import { atNo, fileOf, floodReady, releaseDeposits } from "../origination/core.ts";
 import { heldEnough, tooLittleCover } from "../origination/core.ts";
 import { BREACH } from "../origination/math.ts";
+import { thingGone } from "../loancare/claims.ts";
 import { insidersOn, mayApprove, noPeer, overToday, reasonAndBoard } from "../../limits.ts";
 import { applicationPaper, asApplication, consumerHome, dropClaim, homeOwners, lastDayOf, mayDraw, notAfterDeath, openingPapers, rightsOf, startLineFile, startRight } from "./linepapers.ts";
 import { finishTask } from "../../shared.ts";
@@ -378,6 +379,8 @@ export const lineCommands: Commands = {
     second: (_c, x) => (x.on ? null : "Allowing new borrowing again needs a second person."),
     run: async (c, x) => {
       const l = await getLine(c, x.line), s = state(l), reason = x.on ? why(l, x.reason) : "";
+      // A line whose security was taken or sold stays frozen for good.
+      if (!x.on && await thingGone(c.q, l.id)) throw new RuleError("What protected this line was taken or sold. It stays frozen.");
       if (!x.on) mustPass(await testLoan(c, { customer: l.customer, ownPart: s.limit, rate: s.rate, id: l.id }));
       await freezeLine(c, l, x.on, reason);
       return { line: l.id };

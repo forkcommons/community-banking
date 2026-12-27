@@ -53,7 +53,7 @@ export function linePlan(x: Credit): { due: Day; principal: Cents; amount: Cents
   return out;
 }
 
-export interface Promised { id: string; what: "line" | "building" | "approved"; product: Credit["product"]; customer: string; borrower: string; person: boolean; purpose: string; unused: Cents; months: number; cancelable: boolean }
+export interface Promised { id: string; what: "line" | "building" | "approved"; product: Credit["product"]; customer: string; borrower: string; person: boolean; purpose: string; unused: Cents; months: number; cancelable: boolean; /** A building loan: the months of building that are left. */ build?: number }
 /** A loan that has a yes and is not paid out yet: our own, or our part of a partner's loan (`terms` is then empty). */
 export interface Waiting { id: string; customer: string; borrower: string; person: boolean; purpose: string; amount: Cents; terms: LoanTerms | null; matures: Day | null }
 export async function approvedNotPaid(q: Q): Promise<Waiting[]> {
@@ -66,16 +66,18 @@ export async function promised(q: Q): Promise<Promised[]> {
   const out: Promised[] = [];
   for (const x of await credits(q)) {
     const s = x.state!, t = x.terms, months = (from: Day, to: Day): number => (Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(to.slice(5, 7)) - Number(from.slice(5, 7));
-    let unused = 0, term = 0;
+    let unused = 0, term = 0, build: number | undefined;
     if (isLine(x)) {
       if (s.frozen || s.day >= t.drawUntil) continue;
       unused = Math.max(0, s.limit - s.principal); term = months(t.start, t.drawUntil);
     } else if (t.plan?.kind === "build" && s.day < (s.owed.filter((o) => (o as { io?: boolean }).io).map((o) => o.due).sort().at(-1) ?? "")) {
       unused = t.principal - (s as LoanState & { lent: Cents }).lent; term = t.count;
+      build = Math.max(1, months(s.day, s.owed.filter((o) => (o as { io?: boolean }).io).map((o) => o.due).sort().at(-1)!));
     }
-    if (unused > 0) out.push({ id: x.id, what: isLine(x) ? "line" : "building", product: x.product, customer: x.customer, borrower: x.borrower, person: x.person, purpose: x.purpose, unused, months: term, cancelable: isLine(x) && x.may_refuse });
+    if (unused > 0) out.push({ id: x.id, what: isLine(x) ? "line" : "building", product: x.product, customer: x.customer, borrower: x.borrower, person: x.person, purpose: x.purpose, unused, months: term, cancelable: isLine(x) && x.may_refuse, ...(build ? { build } : {}) });
   }
   // A yes that is not paid out yet is a commitment too (12 CFR 324.2). Its term is that of the loan.
-  for (const w of await approvedNotPaid(q)) out.push({ id: w.id, what: "approved", product: "term", customer: w.customer, borrower: w.borrower, person: w.person, purpose: w.purpose, unused: w.amount, months: w.terms?.count ?? 13, cancelable: false });
+  // A building loan keeps its plan: it goes out in steps, not all at once.
+  for (const w of await approvedNotPaid(q)) out.push({ id: w.id, what: w.terms?.plan?.kind === "build" ? "building" : "approved", ...(w.terms?.plan?.kind === "build" ? { build: w.terms.plan.months } : {}), product: "term", customer: w.customer, borrower: w.borrower, person: w.person, purpose: w.purpose, unused: w.amount, months: w.terms?.count ?? 13, cancelable: false });
   return out;
 }
