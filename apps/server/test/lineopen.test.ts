@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { addMonths } from "@cb/engine";
+import { NO_SLIP_KINDS, ONE_PERSON_KINDS, SLIP_KINDS } from "../src/areas/customers.ts";
 import { many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import { floodZone } from "../src/areas/origination/math.ts";
@@ -308,6 +309,89 @@ test("co-borrowers and guarantors count for insider and own-money rules; an insi
     const other = await ask(b, big, { kind: "business", limit: 100_000, rate: "8", months: 24, lateFee: 5000 });
     await ok(b, "boss", "line.decide", { line: other, yes: true });
     await ok(b, "lender", "line.rate", { line: I, rate: "9.5" });
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+/** The kinds of entry that the source writes: in a note with a memo, or given to `into` and the night's `night`. */
+function entryKinds(): Set<string> {
+  const found = new Set<string>(), walk = (dir: string): void => {
+    for (const f of readdirSync(dir, { withFileTypes: true })) {
+      if (f.isDirectory()) { walk(join(dir, f.name)); continue; }
+      if (!f.name.endsWith(".ts")) continue;
+      const s = readFileSync(join(dir, f.name), "utf8");
+      for (const m of s.matchAll(/\bkind: ([^{}\n]*?), memo\b/g)) for (const q of m[1]!.replace(/[=!]== "[^"]*"/g, "").matchAll(/"([a-z][a-z0-9-]*)"/g)) found.add(q[1]!);
+      for (const m of s.matchAll(/\b(?:into|night)\(c, [^\n]*?, "([a-z]+(?:-[a-z]+)*)",/g)) found.add(m[1]!);
+    }
+  };
+  walk(join(import.meta.dirname, "../src"));
+  return found;
+}
+test("every kind of entry is sorted: a slip, never from a together account, or no slip", () => {
+  const all = [...SLIP_KINDS, ...ONE_PERSON_KINDS, ...NO_SLIP_KINDS], kinds = entryKinds();
+  assert.ok(kinds.size > 110, `the search finds the kinds (${kinds.size})`);
+  assert.deepEqual([...kinds].filter((k) => !all.includes(k)).sort(), [], "sort each new kind in areas/customers.ts");
+  assert.deepEqual(all.filter((k, i) => all.indexOf(k) !== i), [], "a kind is in one list only");
+});
+
+test("an account whose owners act together does not pay a line without their slip", async () => {
+  const b = await bank("lineopen_slip", "bank", "2026-10-05");
+  try {
+    const who = await customer(b, "Tom Together", "person", { taxId: "900171717" }), mate = await customer(b, "Tia Together"), acct = await open(b, who, "checking", 300_000);
+    await ok(b, "teller", "deposit.owner", { deposit: acct, customer: mate, role: "joint" });
+    await ok(b, "teller", "account.rights", { deposit: acct, rights: "together" });
+    const R = await ask(b, who, { kind: "business", limit: 1_000_000, rate: "8", months: 12 });
+    await ok(b, "boss", "line.decide", { line: R, yes: true });
+    await ok(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct });
+    await refused(b, "teller", "line.pay", { line: R, amount: 50_000, from: acct }, /act together/);
+    await ok(b, "teller", "account.signed", { deposit: acct, amount: 50_000 });
+    await ok(b, "teller", "line.pay", { line: R, amount: 50_000, from: acct });
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+test("a reported death stops draws; cash from a line has the daily limit and a second person", async () => {
+  const b = await bank("lineopen_death", "bank", "2026-10-05");
+  try {
+    const who = await customer(b, "Dee Parted", "person", { taxId: "900181818" }), mate = await customer(b, "Live Mate"), acct = await open(b, who, "checking", 100_000);
+    const R = await ask(b, who, { kind: "business", limit: 2_000_000, rate: "8", months: 12 }), J = await ask(b, mate, { kind: "business", limit: 100_000, rate: "8", months: 12 });
+    await ok(b, "lender", "app.party.add", { loan: J, customer: who, role: "co", share: 50 });
+    await ok(b, "boss", "line.decide", { line: R, yes: true });
+    await ok(b, "boss", "line.decide", { line: J, yes: true });
+    // The teller limit is $5,000 a day, for cash from accounts and lines together.
+    await ok(b, "teller", "cash.out", { deposit: acct, amount: 50_000 });
+    const big = await act(b, "teller", "line.draw", { line: R, amount: 480_000, to: "cash" });
+    assert.equal(big.status, "waiting");
+    await answer(b, "boss", big.key);
+    assert.equal((await one<{ n: number }>(b.pool, "select (state->>'principal')::bigint n from credit_line where id = $1", [R]))!.n, 480_000);
+    await ok(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct });
+    await ok(b, "teller", "death.report", { customer: who, died: "2026-10-01" });
+    await refused(b, "teller", "line.draw", { line: R, amount: 100, to: "cash" }, /has died/);
+    await refused(b, "teller", "line.draw", { line: J, amount: 100, to: "cash" }, /has died/);
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+test("a canceled home line is not reported to the bureau, shows in the change list, and line papers are loan files", async () => {
+  const b = await bank("lineopen_after", "bank", "2026-10-05");
+  try {
+    const who = await customer(b, "Carl Cancel", "person", { taxId: "900191919", address: "4 River Road, Vista Verde" });
+    await open(b, who, "checking", 100_000);
+    const R = await ask(b, who, { kind: "home", limit: 1_000_000, index: await index(b), maxRate: "12" });
+    await ok(b, "boss", "line.decide", { line: R, yes: true });
+    await ok(b, "lender", "line.cancel", { line: R, why: "Changed my mind" });
+    assert.ok(await one(b.pool, "select 1 from change where id = $1 and field = 'status' and new = 'closed'", [R]), "the cancel is on the daily change list");
+    const file = (await ok<{ file: number }>(b, "office", "bureau.make", {})).file;
+    assert.equal((await one<{ content: string }>(b.pool, "select content from bureau_file where id = $1", [file]))!.content.includes(R), false);
+    // A line that was refused: the letter's copy is a loan file, not an identity paper, and it keeps its own date.
+    const N = await ask(b, who, { kind: "business", limit: 1_000_000, rate: "8", months: 12 });
+    await ok(b, "boss", "line.decide", { line: N, yes: false, why: "Too new" });
+    assert.equal((await one<{ is: boolean }>(b.pool, "select identity_paper($1, $2) \"is\"", [N, who]))!.is, false);
+    // Loan files: the time of that kind, counted from the day the line was refused.
+    const lineDate = (await one<{ d: string }>(b.pool, "select keep_date($1, $2, null, '2026-10-05')::text d", [N, who]))!.d;
+    assert.equal(lineDate, (await one<{ d: string }>(b.pool, "select ((select decided from credit_line where id = $1) + make_interval(years => coalesce(years, 0), months => coalesce(months, 0)))::date::text d from house_keep where kind = 'Loan files'", [N]))!.d);
+    const truth = (await one<{ d: string }>(b.pool, "select keep_date(null, $1, 'truth-in-lending', '2026-10-05')::text d", [who]))!.d;
+    assert.equal((await one<{ d: string }>(b.pool, "select keep_date($1, $2, 'line-opening', '2026-10-05')::text d", [N, who]))!.d, truth);
     await clean(b);
   } finally { await b.pool.end(); }
 });
