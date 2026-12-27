@@ -48,7 +48,7 @@ test("a home equity line: ask, people, house, flood, numbers, yes, sign, wait, d
     await give(b, R, "line-application");
     await refused(b, "lender", "papers.sign", { loan: R }, /costs of the line first/);
     await give(b, R, "line-opening");
-    await ok(b, "lender", "papers.sign", { loan: R });
+    await ok(b, "lender", "papers.sign", { loan: R, signers: [who, mate] });
     await refused(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct }, /notice of the right to cancel/);
     await give(b, R, "right-to-cancel");
     await refused(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct }, /still cancel until the end of 2026-10-08/);
@@ -187,7 +187,8 @@ const DRY = ((): string => { for (let i = 1; ; i++) if (floodZone(`House at ${i}
 const status = async (b: Bank, line: string): Promise<{ status: string; limit: number }> => (await one<{ status: string; limit: number }>(b.pool, "select status, (state->>'limit')::bigint \"limit\" from credit_line where id = $1", [line]))!;
 const signed = async (b: Bank, line: string): Promise<void> => {
   await give(b, line, "line-application"); await give(b, line, "line-opening");
-  await ok(b, "lender", "papers.sign", { loan: line });
+  const signers = (await many<{ customer: string }>(b.pool, "select customer from credit_line where id = $1 union select customer from app_party where loan = $1", [line])).map((x) => x.customer);
+  await ok(b, "lender", "papers.sign", { loan: line, signers });
 };
 
 test("a higher limit waits for the signature, has its own time and can be canceled alone; a house added later has its own time", async () => {
@@ -472,6 +473,130 @@ test("a business loan and a business line pay out only on the signed note or agr
     await ok(b, "lender", "papers.sign", { loan: R });
     await papersDone(b, L); await ok(b, "lender", "loan.fund", { loan: L, to: acct });
     await papersDone(b, R); await ok(b, "teller", "line.draw", { line: R, amount: 5_000, to: acct });
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+const signedRow = async (b: Bank, id: string): Promise<{ signed: string | null; signed_limit: number | null; signed_by: string[] | null }> => (await one<{ signed: string | null; signed_limit: number | null; signed_by: string[] | null }>(b.pool, "select signed, signed_limit, signed_by from app_file where loan = $1", [id]))!;
+
+test("a higher limit needs a signed change of the agreement, and every borrower must sign by name", async () => {
+  const b = await bank("lineopen_raise", "bank", "2026-10-05");
+  try {
+    const who = await customer(b, "Raise Works", "business"), mate = await customer(b, "Mara Mate", "person", { taxId: "900444001" }), acct = await open(b, who, "checking", 100_000);
+    const R = await ask(b, who, { kind: "business", limit: 100_000, rate: "9", months: 24 });
+    await ok(b, "lender", "app.party.add", { loan: R, customer: mate, role: "co", share: 50 });
+    await ok(b, "boss", "line.decide", { line: R, yes: true });
+    const first = (await letter(b, R, "line-agreement")).body;
+    assert.match(first, /Borrower: Raise Works\. Signature/);
+    assert.match(first, /Borrower: Mara Mate\. Signature/);
+    assert.match(first, /after our own review of the line/);
+    await refused(b, "lender", "papers.sign", { loan: R }, /Not all signed means not signed/);
+    await refused(b, "lender", "papers.sign", { loan: R, signers: [who] }, /Mara Mate has not signed/);
+    assert.equal((await signedRow(b, R)).signed, null);
+    await refused(b, "teller", "line.draw", { line: R, amount: 100, to: acct }, /not signed/);
+    await ok(b, "lender", "papers.sign", { loan: R, signers: [who, mate] });
+    assert.deepEqual((await signedRow(b, R)).signed_by, [who, mate]);
+    await ok(b, "teller", "line.draw", { line: R, amount: 50_000, to: acct });
+    await ok(b, "lender", "line.limit", { line: R, limit: 1_000_000 });
+    assert.match((await letter(b, R, "line-agreement")).body, /limit goes up from \$1,000\.00 to \$10,000\.00/);
+    await refused(b, "teller", "line.draw", { line: R, amount: 60_000, to: acct }, /change is not signed yet/);
+    await ok(b, "teller", "line.draw", { line: R, amount: 50_000, to: acct });
+    await refused(b, "lender", "papers.sign", { loan: R, signers: [mate] }, /has not signed/);
+    await ok(b, "lender", "papers.sign", { loan: R, signers: [who, mate] });
+    await ok(b, "teller", "line.draw", { line: R, amount: 800_000, to: acct });
+    await refused(b, "lender", "papers.sign", { loan: R, signers: [who, mate] }, /signed before/);
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+test("new terms and a moving rate need a new signature, and the note says the rate, the days and the fee", async () => {
+  const b = await bank("lineopen_note", "bank", "2026-10-05");
+  try {
+    const who = await customer(b, "Note Works", "business"), acct = await open(b, who, "checking", 100_000);
+    const ask1 = async (more: object): Promise<string> => (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: who, purpose: "Shop", amount: 500_000, rate: "6", count: 24, dueDay: 1, ...more })).loan;
+    const L = await ask1({ basis: "actual/360", fee: 12_500 });
+    await ok(b, "boss", "loan.decide", { loan: L, yes: true });
+    const note = (await letter(b, L, "note")).body;
+    assert.match(note, /fixed rate/);
+    assert.match(note, /1\/360 of a year's interest/);
+    assert.match(note, /A fee of \$125\.00 is taken/);
+    await ok(b, "lender", "papers.sign", { loan: L });
+    const idx = await index(b);
+    await ok(b, "lender", "loan.float", { loan: L, index: idx, margin: "1", firstChange: addMonths(await dayOf(b), 12), every: 12, capLife: "5" });
+    const moved = (await letter(b, L, "note")).body;
+    assert.match(moved, /This rate moves/);
+    assert.match(moved, /"Home rate" plus a margin of 1 points/);
+    assert.equal((await signedRow(b, L)).signed, null);
+    await refused(b, "lender", "loan.fund", { loan: L, to: acct }, /signed/);
+    await ok(b, "lender", "papers.sign", { loan: L });
+    await ok(b, "lender", "loan.fund", { loan: L, to: acct });
+
+    const N = (await ok<{ newLoan: string }>(b, "lender", "help.terms", { loan: L, extendMonths: 12 })).newLoan;
+    assert.equal((await signedRow(b, N)).signed, null, "the old signature is not copied");
+    assert.match((await letter(b, N, "note")).body, new RegExp(`Loan ${N}`));
+    await ok(b, "lender", "papers.sign", { loan: N });
+    assert.ok((await signedRow(b, N)).signed);
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+test("a line opened before gets its papers by a command; the papers follow the bill; mailed papers wait; the practice words are right", async () => {
+  const b = await bank("lineopen_old", "bank", "2026-10-05");
+  try {
+    const who = await customer(b, "Olga Old", "person", { taxId: "900444002", born: "1970-01-01" }), acct = await open(b, who, "checking", 100_000);
+    const O = await ask(b, who, { kind: "overdraft", limit: 100_000, rate: "14", months: 24, drawMonths: 12, deposit: acct });
+    await ok(b, "boss", "line.decide", { line: O, yes: true });
+    const paper = (await letter(b, O, "line-opening")).body;
+    assert.match(paper, /From 2027-10-\d\d on, no more money can be taken/);
+    const last = Number(/the last payment is \$([\d,.]+)\./.exec(paper)![1]!.replaceAll(",", ""));
+    assert.ok(last < 1_500, `paid down over the months left, not one large payment: ${last}`);
+    assert.match((await letter(b, O, "line-agreement")).body, /Olga Old may take up to \$1,000\.00 .* and promises to pay/);
+    // A line from before this paper: no agreement letter at all.
+    await b.pool.query("update letter set kind = 'old-paper' where about = $1", [O]);
+    await refused(b, "lender", "papers.sign", { loan: O }, /Make the papers of this line first/);
+    await ok(b, "lender", "line.papers", { line: O });
+    await refused(b, "lender", "line.papers", { line: O }, /made already/);
+    await give(b, O, "line-opening");
+    await ok(b, "lender", "papers.sign", { loan: O });
+    await ok(b, "teller", "line.draw", { line: O, amount: 50_000, to: acct });
+
+    const col = await customer(b, "Mail Holm", "person", { taxId: "900444003", born: "1970-01-01" }), idx = await index(b);
+    const H = await ask(b, col, { kind: "home", limit: 2_000_000, index: idx, margin: "0.5", maxRate: "12" });
+    await ok(b, "lender", "col.add", { loan: H, ...house(DRY) });
+    await ok(b, "lender", "line.numbers", { line: H, income: 900_000, debts: 40_000, propertyValue: 30_000_000 });
+    await ok(b, "boss", "line.decide", { line: H, yes: true });
+    assert.match((await letter(b, H, "line-agreement")).body, /only for these reasons/);
+    const app = await letter(b, H, "line-application");
+    await ok(b, "lender", "papers.give", { letter: app.id, way: "mail" });
+    await give(b, H, "line-opening");
+    await refused(b, "lender", "papers.sign", { loan: H }, /were mailed/);
+    await until(b, "2026-10-09");
+    await ok(b, "lender", "papers.sign", { loan: H });
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+test("a higher rate on a person's overdraft line starts 45 days after the notice went out; a lower one starts at once", async () => {
+  const b = await bank("lineopen_rate", "bank", "2026-10-05");
+  try {
+    const who = await customer(b, "Rita Rate", "person", { taxId: "900444004", born: "1970-01-01" }), acct = await open(b, who, "checking", 100_000);
+    const O = await ask(b, who, { kind: "overdraft", limit: 100_000, rate: "14", months: 24, deposit: acct });
+    await ok(b, "boss", "line.decide", { line: O, yes: true });
+    await papersDone(b, O);
+    const rate = async (): Promise<number> => Number((await one<{ rate: string }>(b.pool, "select state->>'rate' rate from credit_line where id = $1", [O]))!.rate);
+    await ok(b, "lender", "line.rate", { line: O, rate: "18" });
+    assert.equal(await rate(), 14);
+    const notice = await letter(b, O, "line-rate-notice");
+    assert.match(notice.body, /today: 14\.00% \| new: 18\.00%/);
+    assert.match(notice.body, /45 days after/);
+    await until(b, "2026-10-08");
+    await ok(b, "office", "letter.send", { letter: notice.id, way: "mail" });
+    await until(b, "2026-11-21");
+    assert.equal(await rate(), 14, "44 days after it went out");
+    await until(b, "2026-11-22");
+    assert.equal(await rate(), 18);
+    await ok(b, "lender", "line.rate", { line: O, rate: "12" });
+    assert.equal(await rate(), 12);
     await clean(b);
   } finally { await b.pool.end(); }
 });

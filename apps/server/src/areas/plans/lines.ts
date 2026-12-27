@@ -1,5 +1,5 @@
 // Credit lines: borrow, pay back, borrow again, with a bill each month.
-import { langOf, write } from "../letters/core.ts";
+import { langOf, write, writeBy } from "../letters/core.ts";
 import { add, addDays, addMonths, advanceLine, applyLine, apply, dayOfMonth, GL, lineDaysLate, lineFree, lineInterest, linePayoff, linePosting, movedRate, openLine, payoff, replayLine, RuleError, ruleOn, usd as money } from "@cb/engine";
 import type { Cents, Day, LineEvent, LineState, LineTerms, LoanEvent, Posting } from "@cb/engine";
 import { z } from "zod";
@@ -10,7 +10,7 @@ import type { Q } from "../../db.ts";
 import { available, cashOf, getDeposit, post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { activeLoan, addEvent, moveLoan, mustPass, testLoan } from "../../loans.ts";
-import { addLetter, blockOn } from "../../shared.ts";
+import { addLetter, addTask, blockOn } from "../../shared.ts";
 import { isMember, no, payLoan, source } from "../../work.ts";
 import { latestValue } from "./rates.ts";
 import { writeBankCheck } from "../cash/helpers.ts";
@@ -24,10 +24,10 @@ import { atNo, fileOf, floodReady, releaseDeposits } from "../origination/core.t
 import { heldEnough, tooLittleCover } from "../origination/core.ts";
 import { BREACH } from "../origination/math.ts";
 import { insidersOn, mayApprove, noPeer, overToday, reasonAndBoard } from "../../limits.ts";
-import { applicationPaper, asApplication, consumerHome, dropClaim, homeOwners, lastDayOf, mayDraw, notAfterDeath, openingPapers, rightsOf, startLineFile, startRight } from "./linepapers.ts";
+import { applicationPaper, asApplication, consumerHome, consumerOverdraft, dropClaim, homeOwners, lastDayOf, limitPaper, mayDraw, notAfterDeath, openingPapers, rightsOf, startLineFile, startRight } from "./linepapers.ts";
 import { finishTask } from "../../shared.ts";
 
-export interface LineRow { id: string; customer: string; borrower: string; person: boolean; kind: "business" | "home" | "overdraft"; purpose: string; status: string; terms: LineTerms; state: LineState | null; idx: string | null; margin: string | null; max_rate: string | null; deposit: string | null; asked_by: string | null; asked: Day; checks: unknown }
+export interface LineRow { id: string; customer: string; borrower: string; person: boolean; kind: "business" | "home" | "overdraft"; purpose: string; status: string; terms: LineTerms; state: LineState | null; idx: string | null; margin: string | null; max_rate: string | null; deposit: string | null; asked_by: string | null; asked: Day; checks: unknown; next_rate: { rate: string; letter: number } | null }
 export const LINE = "select l.*, c.name borrower, c.kind = 'person' person from credit_line l join customer c on c.id = l.customer";
 export const KIND_WORD = { business: "Business line", home: "Home equity line", overdraft: "Overdraft line" } as const;
 export async function getLine(c: Ctx, line: string): Promise<LineRow> {
@@ -206,6 +206,7 @@ export async function nightOnLines(c: Ctx, next: Day): Promise<number> {
     for (const [a, v] of own(linePosting(l.state, s, GL.fed), l.id)) all.set(a, (all.get(a) ?? 0) + v);
     await save(c, l, s);
   }
+  for (const l of lines) if (l.status === "open" && l.next_rate) await noticedRate(c, l);
   const p = [...all].filter(([, v]) => v !== 0);
   if (p.length) await post(c, { kind: "loan-interest", memo: "One night of credit line interest and late fees" }, p);
   if (dayOfMonth(next) === 1) for (const l of lines) if (l.status === "open") {
@@ -214,6 +215,34 @@ export async function nightOnLines(c: Ctx, next: Day): Promise<number> {
   }
   return lines.filter((l) => l.status === "open" && lineDaysLate(l.state!) > 0).length;
 }
+/** How long before a higher rate the written notice goes out (12 CFR 1026.9(c)(2)(i)(A)). */
+const NOTICE_DAYS = 45;
+/** The written notice of a higher rate, with what 12 CFR 1026.9(c)(2)(iv)(A) asks for. */
+async function rateNotice(c: Ctx, l: LineRow, rate: string): Promise<number> {
+  const was = `${Number(state(l).rate).toFixed(2)}%`, next = `${Number(rate).toFixed(2)}%`, lang = await langOf(c.q, l.customer);
+  return writeBy(c, ({ es }) => ({ customer: l.customer, about: l.id, kind: "line-rate-notice", title: es ? "Aviso de cambio de su línea de sobregiro" : "Notice of a change to your overdraft line", body: es ? [
+    `Estamos haciendo un cambio en su cuenta: la línea de sobregiro ${l.id}.`,
+    `RESUMEN DEL CAMBIO\nTasa de Porcentaje Anual (APR) para Adelantos | hoy: ${was} | nueva: ${next}`,
+    `Fecha en que empieza: ${NOTICE_DAYS} días después del día en que este aviso se le entrega o se envía por correo. Hasta entonces vale la tasa de hoy.`,
+    "La tasa nueva vale desde ese día para todo el dinero en uso: el que ya tomó y el que tome después. Ningún saldo mantiene la tasa de hoy después de ese día. Los días de antes se cuentan con la tasa de hoy.",
+    "Las demás condiciones no cambian. Vea su contrato de línea de crédito y el papel con los costos de la línea. Si no quiere la tasa nueva, puede pagar lo que debe y pedir que se cierre la línea.",
+  ] : [
+    `We are making a change to your account: overdraft line ${l.id}.`,
+    `SUMMARY OF THE CHANGE\nAnnual Percentage Rate (APR) for Advances | today: ${was} | new: ${next}`,
+    `Day it starts: ${NOTICE_DAYS} days after the day this notice is handed to you or mailed. Until then today's rate holds.`,
+    "The new rate applies from that day to all money in use: what you took already and what you take later. No balance keeps today's rate after that day. The days before are counted at today's rate.",
+    "No other term changes. See your credit line agreement and the paper with the costs of the line. If you do not want the new rate, you may pay what you owe and ask us to close the line.",
+  ] }), c.day, "Send the notice of the higher rate of an overdraft line", lang);
+}
+/** Starts a higher rate that was noticed, 45 days or more after the notice went out. */
+async function noticedRate(c: Ctx, l: LineRow): Promise<void> {
+  const sent = (await one<{ sent: Day | null }>(c.q, "select sent from letter where id = $1", [l.next_rate!.letter]))?.sent;
+  if (!sent || l.state!.day < addDays(sent, NOTICE_DAYS)) return;
+  const military = await lineCap(c, l.id), rate = military !== null && Number(l.next_rate!.rate) > Number(military) ? String(military) : l.next_rate!.rate;
+  await c.q.query("update credit_line set next_rate = null where id = $1", [l.id]);
+  if (Number(rate) > Number(l.state!.rate)) await move(c, l, { type: "rate", day: l.state!.day, rate }, GL.fed, { kind: "loan-change", memo: `New rate, line ${l.id}` });
+}
+
 /** A line that follows a public rate gets the new rate on the first of each month. */
 async function followIndex(c: Ctx, l: LineRow): Promise<void> {
   const value = await latestValue(c.q, l.idx!, l.state!.day);
@@ -396,9 +425,15 @@ export const lineCommands: Commands = {
         await floodReady(c, l.id, x.limit - s.limit);
         await coveredEnough(c, l.id, x.limit, x.exception);
       }
+      const signedTo = (await fileOf(c.q, l.id))?.signed_limit ?? null;
       const was = s.limit, reason = x.limit < was ? why(l, x.reason) : "";
       await move(c, l, { type: "limit", day: s.day, limit: x.limit }, GL.fed, { kind: "loan-change", memo: `Line ${l.id}` });
       if (x.limit > was) await startRight(c, l, "raise", { limit: x.limit, limitFrom: was });
+      // More than was signed for needs a signed paper first. A limit inside what was signed leaves nothing to sign.
+      if (signedTo !== null && x.limit > signedTo) {
+        await limitPaper(c, l, signedTo, x.limit);
+        await addTask(c, { area: "origination", text: "Get the change of the credit line agreement signed", who: "lender", page: "lines", about: `line-agreement-${l.id}` });
+      } else if (signedTo !== null) await finishTask(c, "origination", `line-agreement-${l.id}`);
       const lang = await langOf(c.q, l.customer);
       await write(c, ({ es }) => ({ customer: l.customer, kind: "line", about: l.id, title: es ? `Nuevo límite de la línea ${l.id}` : `New limit for line ${l.id}`, body: [es ? `Desde el ${c.day} el límite es ${money(x.limit)}. ${reason}` : `From ${c.day} the limit is ${money(x.limit)}. ${reason}`] }), lang);
       return { line: l.id };
@@ -416,7 +451,30 @@ export const lineCommands: Commands = {
       const military = await lineCap(c, l.id);
       if (military !== null && Number(x.rate) > Number(military)) throw new RuleError(`The law does not allow this. This borrower is protected for military service, so the rate can be at most ${military}% (50 USC 3937).`);
       await militaryLine(c, l.customer, l.kind, l.deposit, x.rate, l.id);
+      // A person's overdraft line: a higher rate waits until 45 days after the written notice went out (12 CFR 1026.9(c)(2)). A lower rate starts at once.
+      if (l.next_rate) await finishTask(c, "letters", `letter:${l.next_rate.letter}`);
+      if (consumerOverdraft(l) && Number(x.rate) > Number(s.rate)) {
+        const letter = await rateNotice(c, l, x.rate);
+        await c.q.query("update credit_line set next_rate = $2 where id = $1", [l.id, JSON.stringify({ rate: x.rate, letter })]);
+        return { line: l.id, letter };
+      }
+      await c.q.query("update credit_line set next_rate = null where id = $1", [l.id]);
       await move(c, l, { type: "rate", day: s.day, rate: x.rate }, GL.fed, { kind: "loan-change", memo: `New rate, line ${l.id}` });
+      return { line: l.id };
+    },
+  }),
+  "line.papers": def({
+    title: "Make the papers of a line that has none to sign", who: LENDERS, input: z.strictObject({ line: id }),
+    run: async (c, x) => {
+      const l = await getLine(c, x.line), s = state(l);
+      if (l.status !== "open") throw new RuleError("Only an open credit line has papers to sign.");
+      if ((await fileOf(c.q, l.id))?.signed) throw new RuleError("It was signed before.");
+      if (await one(c.q, "select 1 from letter where about = $1 and kind = 'line-agreement' limit 1", [l.id])) throw new RuleError("The papers of this line were made already.");
+      await c.q.query("insert into app_file (loan, asked, use) values ($1, $2, $3) on conflict (loan) do nothing", [l.id, l.asked, l.kind === "home" ? "home-equity" : l.kind === "business" ? "business" : "personal"]);
+      // The papers say what the line is today.
+      const now: LineRow = { ...l, terms: { ...l.terms, limit: s.limit, rate: s.rate } };
+      if (consumerHome(now) && !(await one(c.q, "select 1 from letter where about = $1 and kind = 'line-application' limit 1", [l.id]))) await applicationPaper(c, now);
+      await openingPapers(c, now);
       return { line: l.id };
     },
   }),
@@ -449,6 +507,8 @@ export const lineCommands: Commands = {
       if (!r) throw new RuleError("The time to cancel has ended. Close the line or change its limit instead.");
       // Only what is new is canceled: the higher limit goes back, or the new claim on a home ends. No reason of ours is written.
       if (r.what === "raise" && s.limit > r.limit_from!) await move(c, l, { type: "limit", day: s.day, limit: r.limit_from! }, GL.fed, { kind: "loan-change", memo: `Higher limit of line ${l.id} canceled by the borrower` });
+      // A signature for the canceled higher limit does not count for a later raise.
+      if (r.what === "raise") { await c.q.query("update app_file set signed_limit = least(signed_limit, $2) where loan = $1", [l.id, r.limit_from]); await finishTask(c, "origination", `line-agreement-${l.id}`); }
       if (r.what === "house") await dropClaim(c, r.collateral!, l.id);
       await done(r.n);
       if (open.length === 1) await tasks(["right-to-cancel"]);

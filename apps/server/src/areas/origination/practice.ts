@@ -1,4 +1,5 @@
 // What the lending area shows at a practice institution. All people, houses and numbers are made up.
+import { onPaper } from "./core.ts";
 import { addDays, addMonths } from "@cb/engine";
 import { many, one } from "../../db.ts";
 import type { PracticeKit } from "../../registry.ts";
@@ -72,7 +73,7 @@ export const practice = {
       await give(k, l.id);
       // The home purchase waits, so that a visitor can sign and pay it out.
       if ((await one(q, "select 1 from app_file where loan = $1 and use = 'buy-home' and asked = (select min(asked) from app_file)", [l.id]))) continue;
-      if (!l.signed) await k.act("demo-lender", "papers.sign", { loan: l.id }, false);
+      if (!l.signed) await k.act("demo-lender", "papers.sign", { loan: l.id, signers: await onPaper(k.b.pool, l.id) }, false);
       const d = await one<{ id: string }>(q, "select id from deposit where customer = $1 and status = 'open' order by id limit 1", [l.customer]);
       // Money goes out some days after the signing, when the time to cancel is over.
       if (d && l.signed && l.signed <= addDays(k.day, -5)) {

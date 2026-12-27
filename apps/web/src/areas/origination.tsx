@@ -3,7 +3,7 @@ import { useReasoned } from "../pages.tsx";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { date, full } from "../api.ts";
-import { Act, Link, Load, Table, Tile, useApp, useBank } from "../parts.tsx";
+import { Act, Link, Load, Sign, Table, Tile, useApp, useBank } from "../parts.tsx";
 import type { Field } from "../parts.tsx";
 import { webArea } from "../registry.ts";
 
@@ -59,7 +59,7 @@ const ThingActions = (): ReactNode => <>
 
 export interface Letter { id: number; kind: string; title: string; body: string; day: string; sent: string | null; way: string | null }
 interface LoanFile {
-  loan: string; status: string; kind: string; missing: string[]; reasons: string[]; clocks: { text: string; due: string | null }[]; parties: { customer: string; name: string; role: string; share: string; spouse: boolean; joint: boolean }[]; letters: Letter[]; things: Thing[];
+  loan: string; customer: string; toSign: boolean; status: string; kind: string; missing: string[]; reasons: string[]; clocks: { text: string; due: string | null }[]; parties: { customer: string; name: string; role: string; share: string; spouse: boolean; joint: boolean }[]; letters: Letter[]; things: Thing[];
   file: null | { use: string | null; score: number | null; dti: string | null; dscr: string | null; mapr: string | null; military: boolean; summary: string | null; exceptions: { what: string; why: string }[]; warnings: string[]; income: number | null; debts: number | null; signed: string | null };
 }
 export function Papers({ letters }: { letters: Letter[] }): ReactNode {
@@ -92,7 +92,7 @@ function Panel({ id }: { id: string }): ReactNode {
     {asked && <><Decline loan={id} />
       <Act type="app.counter" title="Offer other terms" fixed={L} fields={[{ name: "amount", label: "Amount we can lend", kind: "money" }, { name: "rate", label: "Rate, percent" }, { name: "count", label: "Number of monthly payments", kind: "number" }, ...reasonFields, { name: "why", label: "Other reason, in your own words", optional: true }]} shape={reasonsOf} />
       <Act type="app.incomplete" title="Ask for missing papers" fixed={L} fields={[{ name: "days", label: "Days to answer, 10 to 60", kind: "number", value: "30" }, ...checks(Object.keys(PAPERS), "n_")]} shape={(x) => ({ ...rest(x, "n_"), need: picked(x, "n_") })} /></>}
-    {d.status === "approved" && !f?.signed && <Act type="papers.sign" title="The note is signed" fixed={L} fields={[]} button="Record the signing" />}
+    {d.toSign && <Sign loan={id} borrower={d.customer} others={d.parties} title="The note is signed" />}
     {d.status === "approved" && <Act type="papers.again" title="Work out the cost papers again for the payout date" fixed={L} fields={[]} button="Work them out" />}
     {(f?.use === "buy-home" || f?.use === "refinance-home" || f?.use === "home-equity") && <Act type="fair.answers" title="Fair-treatment questions (the person who decides does not see the answers)" fixed={L} shape={(x) => fairShape(x, d.parties.some((p) => p.role === "co"))} fields={fairFields(d.parties.some((p) => p.role === "co"))} />}
     {d.status === "active" && person && <Act type="loan.service-rate" title="Lower the rate to 6 percent for military service" fixed={L} fields={[{ name: "from", label: "First day of service", kind: "date" }]} />}

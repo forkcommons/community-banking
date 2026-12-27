@@ -4,7 +4,7 @@ import { useReasoned } from "../pages.tsx";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { date, full } from "../api.ts";
-import { Act, Find, Link, Load, Table, Tile, useApp, useBank } from "../parts.tsx";
+import { Act, Find, Link, Load, Sign, Table, Tile, useApp, useBank } from "../parts.tsx";
 import type { Field } from "../parts.tsx";
 import { webArea } from "../registry.ts";
 import { Papers, reasonFields, reasonsOf, Things } from "./origination.tsx";
@@ -50,7 +50,7 @@ function Votes({ id, limit }: { id: string; limit: number }): ReactNode {
   return <><h3>Votes</h3><p>Committee yes: {l.votes.join(", ") || "none yet"}. {l.board ? `${l.board} ${l.boardDone ? "The board said yes." : "The board did not say yes yet."}` : "The board need not vote."} A limit of {full(limit)} counts in full.</p>
     <Act type="loan.vote" title="Vote yes in the committee" fixed={{ loan: id }} fields={[]} button="Vote yes" /><Act type="board.yes" title="Say yes for the board" fixed={{ about: id }} fields={[]} button="Board says yes" /></>;
 }
-interface PaperData { person: boolean; score: number | null; signed: string | null; toDo: string | null; reasons: string[]; clocks: { text: string; due: string | null }[]; parties: { customer: string; name: string; role: string; share: string; score: number | null }[]; letters: Letter[]; things: Thing[] }
+interface PaperData { customer: string; noPapers: boolean; toSign: boolean; person: boolean; score: number | null; signed: string | null; toDo: string | null; reasons: string[]; clocks: { text: string; due: string | null }[]; parties: { customer: string; name: string; role: string; share: string; score: number | null }[]; letters: Letter[]; things: Thing[] }
 /** The people, the house or other things, the papers and what still stops a draw. */
 function LinePapers({ id, home, status, limit }: { id: string; home: boolean; status: string; limit: number }): ReactNode {
   const { data: d, error, ask } = useReasoned<PaperData>(`line-papers/${id}`, id);
@@ -68,7 +68,8 @@ function LinePapers({ id, home, status, limit }: { id: string; home: boolean; st
     {(asked || open) && <Act type="col.add" title="Add a house, car, business things or other thing" fixed={L} fields={[{ name: "kind", label: "Kind", kind: "choice", options: [["house", "House"], ["land", "Land"], ["car", "Car"], ["machine", "Machine"], ["stock", "Goods in stock"], ["deposit", "Money in an account here"]] }, { name: "what", label: "What it is, with the address for a building" }, { name: "value", label: "Value", kind: "money" }, { name: "valuedBy", label: "Who valued it" }, { name: "claimNo", label: "Filing number of our claim", optional: true }, { name: "building", label: "Value of the building on it (0 if none; you must answer for a house or land)", kind: "money", optional: true }, { name: "insuredBy", label: "Insurer", optional: true }, { name: "insuredUntil", label: "Insurance ends", kind: "date", optional: true }, { name: "insured", label: "Amount covered", kind: "money", optional: true }, { name: "deposit", label: "Account number, for a deposit", optional: true }, { name: "owner", label: "Owner, if not the borrower", optional: true }]} />}
     {d.things.length > 0 && <p className="note">To change insurance, value or our claim, or to release it, open the page “What protects our loans”.</p>}
     <h3>Papers</h3>{d.letters.length ? <Papers letters={d.letters} /> : <p>No papers yet.</p>}
-    {open && !d.signed && <Act type="papers.sign" title="The agreement is signed" fixed={L} fields={[]} button="Record the signing" />}
+    {d.noPapers && <Act type="line.papers" title="Make the papers of this line" fixed={{ line: id }} fields={[]} button="Make the papers" />}
+    {d.toSign && <Sign loan={id} borrower={d.customer} others={d.parties} title={d.signed ? "The change of the agreement is signed" : "The agreement is signed"} />}
     {open && home && d.person && <Act type="line.cancel" title="A borrower or owner cancels in the time to cancel" fixed={{ line: id }} fields={[{ name: "why", label: "What they wrote" }, { name: "by", label: "Customer number of who canceled, if not the borrower", optional: true }]} />}
     {open && <Act type="board.yes" title="The board says yes again (an insider's yes lasts 14 months)" fixed={{ about: id }} fields={[]} button="Board says yes again" />}
     {open && <><p className="note">A higher limit than {full(limit)} is new lending. If it is above a person's limit or the amount where the board votes, they vote on it first, with the new limit.</p>
@@ -175,7 +176,7 @@ export default webArea({
     { id: "rates", group: "Lending", name: "Rates that move", asks: "Which loans change their rate, and when?", view: RatesPage, who: ["teller", "lender", "manager", "operations", "compliance", "auditor"],
       explain: () => ({ what: "Some loans follow a public rate. When it moves, the loan's rate and payment move too, inside set limits.", why: "The borrower must be told in time. For a home loan the law says when: 210 to 240 days before the first new payment for the first change, and 60 to 120 days for each change that moves the payment.", go: "Type in a new value of the public rate. A second person checks it.", words: [["Index", "The public rate that a loan follows."], ["Margin", "The points that the lender adds to the public rate."], ["Cap", "A limit on how far the rate can move."], ["Floor", "The lowest the rate can go."]] }) },
   ],
-  actions: {
+  actions: { "line.papers": "Make the papers of a line",
     "line.cancel": "Borrower or owner cancels in the time to cancel", "line.ask": "Application for a credit line", "line.decide": "Yes or no to a credit line", "line.draw": "Money from a credit line", "line.pay": "Payment on a credit line", "line.freeze": "Stop or allow borrowing", "line.limit": "New limit for a line", "line.rate": "New rate for a line", "line.waive": "Late fee taken off a line", "line.close": "Close a credit line", "line.lose": "Write off a credit line", "line.resume": "Count interest again on a line",
     "index.add": "New public rate", "index.value": "Value of a public rate", "loan.float": "Rate follows a public rate", "outside.add": "New outside lender", "part.outside": "Answer of an outside lender", "loan.sell": "Offer a part of a loan", "loan.sell.close": "Finish a sale", "loan.sell.cancel": "Take back an offer to sell", "loan.rate.ask": "Ask for a new rate on a shared loan", "part.rate.answer": "Answer a wish for a new rate",
     "build.budget": "Building budget", "build.inspect": "Building inspection", "build.draw": "Building step paid out", "loan.guarantee": "Government promise", "gov.first-fee": "First guarantee fee", "gov.send": "Monthly government report",

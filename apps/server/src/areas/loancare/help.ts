@@ -16,7 +16,8 @@ import { activeLoan, addEvent, firstDueFor, LOAN, moveLoan } from "../../loans.t
 import type { LoanRow } from "../../loans.ts";
 import { aprOf, nextNo, no } from "../../work.ts";
 import type { Report } from "../../reports.ts";
-import { capRate, mustKeepCap } from "../origination/core.ts";
+import { borrower, capRate, mustKeepCap } from "../origination/core.ts";
+import { writeNote } from "../origination/papers.ts";
 import { loanEvents } from "./bills.ts";
 
 export interface TermChange { rate?: string; extendMonths?: number; skipPayments?: number; forgive?: Cents; note?: string }
@@ -85,7 +86,9 @@ export async function newTerms(c: Ctx, loan: string, change: TermChange): Promis
   // The old loan keeps its file as a record of the first application. A change of terms is not a new application.
   await c.q.query("update pledge set loan = $2 where loan = $1", [l.id, newId]);
   await c.q.query("insert into app_party (loan, customer, role, share, benefit, common, spouse, joint, added, score) select $2, customer, role, share, benefit, common, spouse, joint, added, score from app_party where loan = $1", [l.id, newId]);
-  await c.q.query("insert into app_file select (jsonb_populate_record(null::app_file, to_jsonb(f) || jsonb_build_object('loan', $2::text))).* from app_file f where f.loan = $1", [l.id, newId]);
+  // The old signature is not copied: the new terms need a signed note of their own.
+  const copied = await c.q.query("insert into app_file select (jsonb_populate_record(null::app_file, to_jsonb(f) || jsonb_build_object('loan', $2::text, 'signed', null, 'signed_by', null, 'signed_limit', null))).* from app_file f where f.loan = $1", [l.id, newId]);
+  if (!copied.rowCount) await c.q.query("insert into app_file (loan, asked) values ($1, $2)", [newId, c.day]);
   await c.q.query("insert into app_fair select $2, ethnicity, race, sex, marital, age, day, races, taken, seen, co, detail from app_fair where loan = $1", [l.id, newId]);
   await c.q.query("update document set about = $2 where about = $1", [l.id, newId]);
   await c.q.query("update loan_paper set loan = $2 where loan = $1", [l.id, newId]);
@@ -121,6 +124,8 @@ export async function newTerms(c: Ctx, loan: string, change: TermChange): Promis
     ...(wasStopped ? [T("This loan was 90 days or more late, so we did not count its interest as income. The new loan keeps that mark until you catch up and we count interest again.", "Este préstamo tenía 90 días o más de atraso, así que no contamos su interés como ingreso. El nuevo préstamo mantiene esa marca hasta que se ponga al día y volvamos a contar el interés.")] : []),
     T("If you have questions, call us or write to us.", "Si tiene preguntas, llámenos o escríbanos."),
   ] }), lang);
+  await writeNote(c, newRow, await borrower(c, l.customer));
+  await addTask(c, { area: "origination", text: "Get the note of the new terms signed and record it", who: "lender", page: "loans", about: `note-${newId}` });
   return { loan: l.id, newLoan: newId, principal: terms.principal, forgiven: forgive, rate, firstDue, count: terms.count, monthly };
 }
 

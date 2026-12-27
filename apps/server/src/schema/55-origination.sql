@@ -5,7 +5,7 @@ create table app_file (
   income bigint, debts bigint, business_cash bigint, payment bigint, add_ons bigint not null default 0,
   score int, dti numeric, dscr numeric, mapr numeric, military boolean not null default false,
   summary text, exceptions jsonb not null default '[]', papers jsonb not null default '[]', warnings jsonb not null default '[]',
-  outcome text check (outcome in ('yes','no','counter','incomplete')), decided date, reasons jsonb, signed date, service_from date,
+  outcome text check (outcome in ('yes','no','counter','incomplete')), decided date, reasons jsonb, signed date, signed_by jsonb, signed_limit bigint, service_from date,
   service_refunds jsonb not null default '[]',
   disclosed_apr numeric, disclosed_product text, disclosed_first_due date, disclosed_day date,
   cancel_by text, cancel_signed boolean, cancel_note text,

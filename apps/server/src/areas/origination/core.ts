@@ -21,7 +21,7 @@ import { otherHouseDebt } from "./hmda.ts";
 export const AREA = "origination";
 export interface Refund { day: Day; from: Day; rate: string; amount: Cents }
 export interface AppFile {
-  loan: string; use: string | null; asked: Day; numbers_day: Day | null; complete: Day | null; income: Cents | null; debts: Cents | null; business_cash: Cents | null; payment: Cents | null; add_ons: Cents;
+  loan: string; use: string | null; asked: Day; numbers_day: Day | null; complete: Day | null; income: Cents | null; debts: Cents | null; business_cash: Cents | null; payment: Cents | null; add_ons: Cents; signed_by: string[] | null; signed_limit: Cents | null;
   score: number | null; dti: string | null; dscr: string | null; mapr: string | null; military: boolean; summary: string | null; exceptions: { what: Breach; why: string }[]; papers: string[]; warnings: string[];
   outcome: string | null; decided: Day | null; reasons: string[] | null; signed: Day | null; service_from: Day | null; service_refunds: Refund[];
   disclosed_apr: string | null; disclosed_product: string | null; disclosed_first_due: Day | null; disclosed_day: Day | null;
@@ -266,6 +266,10 @@ export async function asked(c: Ctx, id: string): Promise<void> {
   if (await required(c)) await addTask(c, { area: AREA, text: "Finish the file of a loan application", due: addDays(c.day, await rule(c, "answer-days")), who: "lender", page: "loans", about: `file-${id}` });
 }
 
+/** Everyone who signs the note or agreement: the borrower, every co-borrower and every guarantor. */
+export async function onPaper(q: Q, id: string): Promise<string[]> {
+  return (await q.query<{ customer: string }>("select customer from loan where id = $1 union all select customer from credit_line where id = $1 union all select customer from app_party where loan = $1", [id])).rows.map((x) => x.customer);
+}
 /** The day a paper reached the borrower: by mail it counts three days later (12 CFR 1026.19(f)(1)(iii)). The latest paper counts. */
 export async function received(q: Q, about: string, kind: string): Promise<Day | null> {
   const x = await one<{ sent: Day | null; way: string | null }>(q, "select sent, way from letter where about = $1 and kind = $2 and sent is not null order by id desc limit 1", [about, kind]);

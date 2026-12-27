@@ -11,7 +11,8 @@ import type { Ctx } from "../../ledger.ts";
 import { addEvent, getLoan, LOAN, saveLoan } from "../../loans.ts";
 import type { LoanRow } from "../../loans.ts";
 import { addLetter, addTask, finishTask } from "../../shared.ts";
-import { capRate } from "../origination/core.ts";
+import { borrower, capRate, fileOf } from "../origination/core.ts";
+import { writeNote } from "../origination/papers.ts";
 
 export interface FloatRow { loan: string; idx: string; margin: string; cap_each: string | null; cap_life: string | null; floor: string; round: string; start_rate: string; next_change: Day; every: number; home: boolean; told_first: boolean; pending: { rate: string; value: string; day: Day } | null }
 
@@ -148,6 +149,12 @@ export const rateCommands: Commands = {
       await c.q.query(`insert into loan_float (loan, idx, margin, cap_each, cap_life, floor, round, start_rate, next_change, every, home) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
         on conflict (loan) do update set idx = excluded.idx, margin = excluded.margin, cap_each = excluded.cap_each, cap_life = excluded.cap_life, floor = excluded.floor, round = excluded.round, start_rate = excluded.start_rate, next_change = excluded.next_change, every = excluded.every, home = excluded.home`,
         [x.loan, x.index, x.margin, x.capEach ?? null, x.capLife ?? null, x.floor, x.round, l.terms.rate, x.firstChange, x.every, x.home]);
+      // A note that is written already says another thing. It is written again, and a signature on the old one no longer counts.
+      if (await one(c.q, "select 1 from letter where about = $1 and kind = 'note' limit 1", [x.loan])) {
+        await c.q.query("update app_file set signed = null, signed_by = null where loan = $1", [x.loan]);
+        await writeNote(c, l, await borrower(c, l.customer), (await fileOf(c.q, x.loan))?.add_ons ?? 0);
+        await addTask(c, { area: "origination", text: "The rate moves now: get the new note signed and record it", who: "lender", page: "loans", about: `note-${x.loan}` });
+      }
       return { loan: x.loan };
     },
   }),
