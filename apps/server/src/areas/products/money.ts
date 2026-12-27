@@ -4,7 +4,7 @@ import type { Cents, Day } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, def, from, id, money, TELLERS, text } from "../../define.ts";
 import type { Q } from "../../db.ts";
-import { noteChange } from "../../limits.ts";
+import { noteChange, otherOwner } from "../../limits.ts";
 import { available, getDeposit, post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { many, one } from "../../db.ts";
@@ -116,6 +116,7 @@ export const commands = {
   }),
   "overdraft.recover": def({
     title: "Take in money for a written-off overdraft", who: TELLERS, input: z.strictObject({ loss: z.number().int().positive(), amount: money, from: from.default("cash") }),
+    second: (c, x) => otherOwner(c, "overdraft.recover", x),
     run: async (c, x) => {
       const l = await one<{ deposit: string; amount: Cents; recovered: Cents; customer: string }>(c.q, "select l.*, d.customer from od_loss l join deposit d on d.id = l.deposit where l.id = $1 for update of l", [x.loss]);
       if (!l) throw new RuleError("There is no such written-off overdraft.");

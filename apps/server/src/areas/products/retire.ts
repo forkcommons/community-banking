@@ -11,6 +11,7 @@ import { openDeposit, source } from "../../work.ts";
 import { addTask, blockOn, finishTask } from "../../shared.ts";
 import { noteTaxDue } from "../letters/backup.ts";
 import { infoOf, ruleNumber, tryMove } from "./common.ts";
+import { otherOwner } from "../../limits.ts";
 
 export interface IraRow { deposit: string; kind: "traditional" | "roth"; withhold: number; payout_to: string | null; prior_year: number | null; prior_value: Cents | null; customer: string; born: Day | null; holder: string; balance: Cents; opened: Day }
 export const IRA = `select i.*, d.customer, d.opened, c.born, c.name holder, -a.balance balance from ira i join deposit d on d.id = i.deposit join customer c on c.id = d.customer join acct a on a.id = d.id`;
@@ -106,6 +107,7 @@ const pct = z.number().int().min(0).max(100);
 export const commands = {
   "ira.open": def({
     title: "Open a retirement account", who: TELLERS, input: z.strictObject({ customer: id, product: text, amount: money, from: from.default("cash"), taxYear: z.number().int(), payoutTo: id.optional() }),
+    second: (c, x) => otherOwner(c, "ira.open", x),
     run: async (c, x) => {
       const i = await infoOf(c.q, x.product), k = await one<{ born: Day | null }>(c.q, "select born from customer where id = $1", [x.customer]);
       if (!i.ira) throw new RuleError("That is not a retirement kind of account.");
@@ -122,6 +124,7 @@ export const commands = {
   }),
   "ira.put": def({
     title: "Put money in a retirement account", who: TELLERS, input: z.strictObject({ deposit: id, amount: money, from: from.default("cash"), taxYear: z.number().int() }),
+    second: (c, x) => otherOwner(c, "ira.put", x),
     run: async (c, x) => {
       const r = await iraOf(c, x.deposit), d = await getDeposit(c, x.deposit);
       await refuseIraMove(c, x.from);

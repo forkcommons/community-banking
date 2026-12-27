@@ -7,14 +7,15 @@ import { test } from "node:test";
 import { COMMANDS, run } from "../src/commands.ts";
 import { many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
-import { fingerprint, sha256 } from "../src/secrets.ts";
+import { fingerprint, hashPassword, hide, sha256, totp } from "../src/secrets.ts";
 import { exportAll } from "../src/portable.ts";
 import { writeLog } from "../src/logfile.ts";
 import { translate } from "../src/areas/online/es.ts";
 import { buildServer, NO_PERSONAL, READS, ROUTES } from "../src/server.ts";
 import { WATCHED } from "../src/changes.ts";
 import { applyFor, signWords } from "../src/areas/online/apply.ts";
-import { lookForSignals } from "../src/areas/house.ts";
+import { LOOK_EVERY, lookForSignals, watchHourly } from "../src/areas/house.ts";
+import { keepReason, keptReason, reasonsFor } from "../../web/src/reasons.ts";
 import { militaryOf } from "../src/areas/origination/math.ts";
 import { hmdaReport } from "../src/areas/origination/hmda.ts";
 import { insuranceSign } from "../../web/src/areas/houseText.ts";
@@ -26,6 +27,15 @@ const session = async (b: Bank, staff: string): Promise<string> => {
   await b.pool.query("insert into session (token_hash, staff, expires) values ($1, $2, now() + interval '5 minutes')", [sha256(t), staff]);
   return `cb_${b.id}=${t}`;
 };
+/** The real sign-in: a password and a phone code, through the same door as a person at work. */
+const signIn = async (app: ReturnType<typeof buildServer>, b: Bank, staff: string): Promise<string> => {
+  const secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+  await b.pool.query("update staff set password = $2, totp = $3, totp_step = 0 where id = $1", [staff, hashPassword("a long password"), hide(secret)]);
+  const r = await app.inject({ method: "POST", url: `/api/${b.id}/login`, headers: HOST, payload: { user: staff, password: "a long password", code: totp(secret, Date.now()) } });
+  assert.equal(r.statusCode, 200, r.body);
+  return String([r.headers["set-cookie"]].flat()[0]).split(";")[0]!;
+};
+const waitFor = async (what: () => Promise<boolean>): Promise<boolean> => { for (let i = 0; i < 100; i++) { if (await what()) return true; await new Promise((yes) => setTimeout(yes, 50)); } return false; };
 const n = async (b: Bank, sql: string, p: unknown[] = []): Promise<number> => (await one<{ n: number }>(b.pool, `select count(*)::int n from ${sql}`, p))!.n;
 const branchOfEntry = async (b: Bank, where: string, p: unknown[]): Promise<(string | null)[]> => (await many<{ branch: string | null }>(b.pool, `select branch from entry where ${where} order by id`, p)).map((r) => r.branch);
 
@@ -485,6 +495,7 @@ test("R7: a refused online application is dated, and the purge empties it and it
     assert.ok(gone.emptied);
     assert.equal(await n(b, "online_apply_paper"), 0);
     assert.equal((await copy()).name, "deleted");
+    assert.equal(await n(b, "task where text like '%Fern Stranger%'"), 0, "the words of finished tasks lose the name");
     await clean(b);
   } finally { await b.pool.end(); }
 });
@@ -501,11 +512,20 @@ test("O6: a failed or missing backup becomes one task and a line on the safety p
     await b.pool.query("insert into house_backup (kind, ok, what) values ('backup', false, 'the backup of cb_bank did not finish')");
     await lookForSignals(b); await lookForSignals(b);
     assert.equal(await tasks(), 1, "failed, and only once");
-    await b.pool.query("update house_backup set at = now() - interval '3 days'");
+    await b.pool.query("update house_backup set at = now() - interval '4 days'");
     await lookForSignals(b);
-    assert.equal(await tasks(), 3, "failed, missing backup and missing load test");
+    assert.equal(await tasks(), 2, "failed and missing backup; each of four databases is loaded once in four days");
+    await b.pool.query("update house_backup set at = now() - interval '6 days'");
+    await lookForSignals(b);
+    assert.equal(await tasks(), 3, "no load test for more than five days");
+    // A new install: the first backup is an hour old and no load test could have run yet.
+    await b.pool.query("delete from house_backup; delete from task where about like 'signal:backup-%'");
+    await b.pool.query("insert into house_backup (kind, ok, what) values ('backup', true, '')");
+    await lookForSignals(b);
+    assert.equal(await tasks(), 0, "not told before a load test is due");
+    await b.pool.query("insert into house_backup (kind, ok, what) values ('backup', false, 'the backup of cb_bank did not finish')");
     const app = buildServer(new Map([[b.id, b]]));
-    const safety = (await app.inject({ url: `/api/${b.id}/house/safety`, headers: { ...HOST, cookie: await session(b, "admin") } })).json() as { backups: { problems: { say: string }[] } };
+    const safety = (await app.inject({ url: `/api/${b.id}/house/safety`, headers: { ...HOST, cookie: await signIn(app, b, "admin") } })).json() as { backups: { problems: { say: string }[] } };
     assert.ok(safety.backups.problems.some((p) => p.say.includes("did not finish")));
     await app.close();
     const ops = (f: string): string => readFileSync(new URL(`../../../scripts/ops/${f}`, import.meta.url), "utf8");
@@ -516,18 +536,50 @@ test("O6: a failed or missing backup becomes one task and a line on the safety p
   } finally { await b.pool.end(); }
 });
 
-test("O8: failed sign-ins raise one task at once, without a day close", async () => {
-  const b = await bank("lasta_signals", "bank", "2026-10-05");
+test("O8: failed sign-ins raise one task at once, without a day close and without holding up the answer", async () => {
+  const b = await bank("lasta_signals", "bank", "2026-10-05"), every = LOOK_EVERY.ms;
   try {
+    LOOK_EVERY.ms = 200;
     const app = buildServer(new Map([[b.id, b]]));
     const fail = (): Promise<unknown> => app.inject({ method: "POST", url: `/api/${b.id}/login`, headers: HOST, payload: { user: "teller", password: "wrong", code: "000000" } });
-    for (let i = 0; i < 4; i++) await fail();
-    assert.equal(await n(b, "task where about like 'signal:failed:%'"), 0);
-    for (let i = 0; i < 4; i++) await fail();
-    await lookForSignals(b);
-    assert.equal(await n(b, "task where about like 'signal:failed:teller:%' and who = 'admin' and done is null"), 1);
+    // Another look holds the lock: the person at the door is answered all the same.
+    const holder = await b.pool.connect();
+    await holder.query("begin; select pg_advisory_xact_lock(hashtext('signals'))");
+    let answered = false;
+    const first = fail().then(() => { answered = true; });
+    assert.ok(await waitFor(async () => answered), "the sign-in does not wait for the look");
+    await holder.query("rollback");
+    holder.release();
+    await first;
+    for (let i = 0; i < 7; i++) await fail();
+    // Eight mistakes, and only the sign-in path calls the look. The last look comes after the pause.
+    assert.ok(await waitFor(async () => (await n(b, "task where about like 'signal:failed:teller:%' and who = 'admin' and done is null")) === 1));
+    await new Promise((yes) => setTimeout(yes, 600));
     await app.close();
-  } finally { await b.pool.end(); }
+  } finally { LOOK_EVERY.ms = every; await b.pool.end(); }
+});
+
+test("O6 and O8: the program looks each hour, and the day close waits for a look that runs", async () => {
+  const b = await bank("lasta_hourly", "bank", "2026-10-05"), every = { ...LOOK_EVERY };
+  try {
+    LOOK_EVERY.ms = 10;
+    LOOK_EVERY.hour = 100;
+    const timer = watchHourly([b]);
+    await new Promise((yes) => setTimeout(yes, 50));
+    await b.pool.query("insert into house_backup (kind, ok, what) values ('backup', false, 'did not finish')");
+    assert.ok(await waitFor(async () => (await n(b, "task where about like 'signal:backup-failed:%'")) === 1), "the timer found it");
+    clearInterval(timer);
+    await new Promise((yes) => setTimeout(yes, 300));
+    const holder = await b.pool.connect();
+    await holder.query("begin; select pg_advisory_xact_lock(hashtext('signals'))");
+    let closed = false;
+    const close = ok(b, "boss", "day.close", { day: "2026-10-05" }).then(() => { closed = true; });
+    await new Promise((yes) => setTimeout(yes, 1500));
+    assert.equal(closed, false, "the night work takes the same lock");
+    await holder.query("rollback");
+    holder.release();
+    await close;
+  } finally { Object.assign(LOOK_EVERY, every); await b.pool.end(); }
 });
 
 test("H9: a personal overdraft line of a military borrower is held to 36% when asked for and when approved", async () => {
@@ -545,6 +597,19 @@ test("H9: a personal overdraft line of a military borrower is held to 36% when a
     await refused(b, "boss", "line.decide", { line, yes: true }, /military/);
     await b.pool.query("update credit_line set terms = terms || '{\"rate\": \"36\"}' where id = $1", [line]);
     await ok(b, "boss", "line.decide", { line, yes: true });
+    // A joint owner of the account who is in the military.
+    const j = await open(b, civil, "checking", 100_000);
+    await ok(b, "teller", "deposit.owner", { deposit: j, customer: soldier, role: "joint" });
+    await refused(b, "lender", "line.ask", ask(civil, j, "37"), /military/);
+    // A line that follows a public rate: 35 percent today, and the rate goes up by three points.
+    const idx = (await ok<{ index: string }>(b, "lender", "index.add", { name: "Prime", source: "Made up" })).index;
+    await ok(b, "office", "index.value", { index: idx, day: "2026-10-05", value: "6" });
+    const floating = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: soldier, kind: "overdraft", purpose: "Overdrafts", limit: 50_000, index: idx, margin: "29", months: 12, deposit: await open(b, soldier, "checking", 100_000) })).line;
+    await ok(b, "boss", "line.decide", { line: floating, yes: true });
+    await until(b, "2026-10-06");
+    await ok(b, "office", "index.value", { index: idx, day: "2026-10-06", value: "9" });
+    await until(b, "2026-11-02");
+    assert.equal((await one<{ rate: string }>(b.pool, "select state->>'rate' rate from credit_line where id = $1", [floating]))!.rate, "36");
   } finally { await b.pool.end(); }
 });
 
@@ -555,14 +620,22 @@ test("O3: a teller or lender needs a reason for every page of a colleague's acco
     await b.pool.query("update staff set customer = $1 where id = 'office'", [col]);
     const l = await loan(b, col, { amount: 100_000, count: 6 });
     const line = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: col, kind: "overdraft", purpose: "Cover", limit: 50_000, rate: "12", months: 12, deposit: acct })).line;
-    const app = buildServer(new Map([[b.id, b]])), cookie = await session(b, "lender");
+    await ok(b, "teller", "card.issue", { deposit: acct });
+    await until(b, "2026-11-02");
+    const app = buildServer(new Map([[b.id, b]])), cookie = await signIn(app, b, "lender");
     const get = async (path: string): Promise<number> => (await app.inject({ url: `/api/${b.id}/${path}`, headers: { ...HOST, cookie } })).statusCode;
-    for (const path of [`lines/${line}`, `plans/loan/${l}`, `loancare/loan/${l}`, `loan-file/${l}`, `cust/customer/${col}`, `cust/account/${acct}`, `cust/papers?about=${col}`, `letter-prefs/${col}`, `account-more/${acct}`, `account-transfers/${acct}`, `branch-of/${col}`]) {
+    for (const path of [`lines/${line}`, `plans/loan/${l}`, `loancare/loan/${l}`, `loan-file/${l}`, `cust/customer/${col}`, `cust/account/${acct}`, `cust/papers?about=${col}`, `letter-prefs/${col}`, `account-more/${acct}`, `account-transfers/${acct}`, `branch-of/${col}`, `cards?customer=${col}`, `cards?deposit=${acct}`, `transfer-returns?customer=${col}`, `transfer-returns?account=${acct}`]) {
       assert.equal(await get(path), 403, path);
       assert.equal(await get(`${path}${path.includes("?") ? "&" : "?"}reason=Helping at the window`), 200, path);
     }
     const letter = (await one<{ id: number }>(b.pool, "select id::int id from letter where customer = $1 order by id limit 1", [col]))?.id;
-    if (letter) assert.equal(await get(`letters/${letter}`), 403, "letter");
+    assert.ok(letter, "the work above wrote a letter to the colleague");
+    assert.equal(await get(`letters/${letter}`), 403, "letter");
+    assert.equal(await get(`letters/${letter}?reason=Helping at the window`), 200, "letter");
+    await ok(b, "teller", "statement.make", { deposit: acct });
+    const statement = (await one<{ id: number }>(b.pool, "select id::int id from statement where customer = $1 order by id limit 1", [col]))?.id;
+    assert.ok(statement, "the month end wrote a statement");
+    assert.equal(await get(`statements/${statement}`), 403, "statement");
     await app.close();
   } finally { await b.pool.end(); }
 });
@@ -595,5 +668,87 @@ test("R1: a finished opening list needs a second person to confirm it", async ()
     await refused(b, "teller", "building.confirm", { place: "Main office", kind: "open" }, /second person/);
     await ok(b, "boss", "building.confirm", { place: "Main office", kind: "open" });
     await refused(b, "boss2", "building.confirm", { place: "Main office", kind: "open" }, /already/);
+    // Two people share the steps of the closing. Two are enough: each one confirms the other's steps.
+    const close = { place: "Main office", kind: "close" };
+    await ok(b, "boss2", "building.check", { ...close, steps: ["alarm"], atTime: "17:00" });
+    await ok(b, "lender", "building.check", { ...close, steps: steps.filter((x) => x !== "alarm"), atTime: "17:05" });
+    assert.equal((await ok<{ done: boolean }>(b, "boss2", "building.confirm", close)).done, false, "nobody else saw the alarm yet");
+    await refused(b, "boss2", "building.confirm", close, /already/);
+    assert.equal((await ok<{ done: boolean }>(b, "lender", "building.confirm", close)).done, true);
+  } finally { await b.pool.end(); }
+});
+
+test("R7: an account made from an online form keeps everything until five years after the account closed", async () => {
+  const b = await bank("lasta_applyacct", "bank", "2026-10-05");
+  try {
+    const terms = { kind: "account" as const, product: "savings", amount: 5_000, signName: "Gil Newman" };
+    const sent = await applyFor(b, { ...terms, name: "Gil Newman", born: "1980-02-03", address: "1 Pretend Road", phone: "555-0100", taxId: "900-55-6611", signSha: (await signWords(b, terms)).sha, papers: [] }, null, "10.0.0.2");
+    const row = async (): Promise<{ name: string; keep_until: string | null; emptied: string | null }> => (await one(b.pool, "select name, keep_until, emptied from online_apply where id = $1", [sent.application]))!;
+    const who = (await ok<{ customer: string }>(b, "teller", "apply.take", { apply: sent.application })).customer;
+    await b.pool.query("update online_apply set day = '2020-01-05' where id = $1", [sent.application]);
+    // 12 CFR 1002.12(b)(1): the time starts at the notice that the form is not complete.
+    await ok(b, "teller", "apply.more", { apply: sent.application, note: "Send a picture of your licence." });
+    assert.equal((await row()).keep_until, "2031-10-05");
+    await ok(b, "teller", "id.check", { customer: who, kind: "license", number: "D1234567", place: "Colorado", method: "saw the paper", result: "passed", expires: "2031-01-01" });
+    await ok(b, "teller", "apply.account", { apply: sent.application });
+    await b.pool.query("update online_apply set decided = '2019-01-05', told = null where id = $1", [sent.application]);
+    assert.equal((await row()).keep_until, null, "no money came yet");
+    const acct = await open(b, who, "savings", 5_000);
+    const run = async (): Promise<void> => { const key = randomUUID(); assert.equal((await act(b, "boss", "records.purge", {}, key)).status, "waiting"); assert.equal((await answer(b, "boss2", key)).status, "done"); };
+    await run();
+    assert.equal((await row()).name, "Gil Newman", "the account is open");
+    await b.pool.query("update deposit set status = 'closed', closed = '2022-01-05' where id = $1", [acct]);
+    await run();
+    assert.equal((await row()).name, "Gil Newman", "closed for less than five years");
+    await b.pool.query("update deposit set closed = '2020-01-05' where id = $1", [acct]);
+    await run();
+    assert.equal((await row()).name, "deleted");
+    assert.equal(await n(b, "task where text like '%Gil Newman%'"), 0);
+  } finally { await b.pool.end(); }
+});
+
+test("O5: money of another customer counts together, in one visit and over the day, whatever way it goes", async () => {
+  const b = await bank("lasta_others", "bank", "2026-10-05");
+  try {
+    for (const [id, template] of [["ira", "ira-traditional"], ["trust", "lawyer-trust"]]) await ok(b, "boss", "product.make", { id, template });
+    const ann = await customer(b, "Ann Payer"), bo = await customer(b, "Bo Gets", "person", { born: "1970-01-01" }), law = await customer(b, "Law Office", "business");
+    const a = await open(b, ann, "checking", 2_000_000);
+    await ok(b, "teller", "deposit.owner", { deposit: a, customer: bo, role: "joint" });
+    const l = await loan(b, bo, { amount: 1_000_000, count: 12 });
+    await ok(b, "lender", "loan.fund", { loan: l, to: await open(b, bo, "checking", 100_000) });
+    const ira = (await ok<{ deposit: string }>(b, "teller", "ira.open", { customer: bo, product: "ira", amount: 10_000, taxYear: 2026 })).deposit;
+    await ok(b, "teller", "trust.open", { customer: law, product: "trust", amount: 10_000, client: "Uma" });
+    const client = (await one<{ id: number }>(b.pool, "select id::int id from trust_client order by id limit 1"))!.id;
+    // Each command alone, above the limit of one day.
+    const big = async (type: string, input: object): Promise<string> => { const o = await act(b, "teller", type, input); return o.status === "refused" ? `refused: ${o.error}` : o.status; };
+    for (const [type, input] of [["ira.put", { deposit: ira, amount: 150_000, from: a, taxYear: 2026 }], ["trust.in", { client, amount: 150_000, from: a }], ["bankcheck.sell", { amount: 150_000, from: a, payee: "Somebody Else", buyer: ann }], ["visit.do", { customer: bo, steps: [{ type: "loan.pay", loan: l, amount: 60_000, from: a }, { type: "loan.pay", loan: l, amount: 60_000, from: a }] }]] as const)
+      assert.equal(await big(type, input), "waiting", type);
+    assert.equal(await big("bankcheck.sell", { amount: 150_000, from: a, payee: "Ann Payer", buyer: ann }), "done", "a check to the owner is the owner's money");
+    // Parts over the day, of different kinds.
+    assert.equal(await big("trust.in", { client, amount: 60_000, from: a }), "done");
+    assert.equal(await big("ira.put", { deposit: ira, amount: 60_000, from: a, taxYear: 2026 }), "waiting", "600 and 600 pass 1,000");
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+test("O3: a typed reason belongs to one signed-in person, and every query of the change list runs", async () => {
+  reasonsFor("bank/teller");
+  keepReason("C-1", "At the window");
+  reasonsFor("bank/teller");
+  assert.equal(keptReason("C-1"), "At the window");
+  reasonsFor("");
+  reasonsFor("bank/teller");
+  assert.equal(keptReason("C-1"), "", "dropped at sign-out");
+  keepReason("C-1", "Again");
+  reasonsFor("bank/lender");
+  assert.equal(keptReason("C-1"), "", "dropped at a change of person");
+  const b = await bank("lasta_watchsql", "bank", "2026-10-05");
+  try {
+    // Every entry reads the books with a made-up name of nothing, so a wrong table or column name shows here.
+    const input = new Proxy({}, { get: () => "0" }) as Record<string, unknown>, c = { q: b.pool, bank: b, day: "2026-10-05", staff: "teller", command: null };
+    for (const [type, w] of Object.entries(WATCHED)) {
+      w.id(input);
+      try { if (w.who) await w.who(c as never, input); if (w.read) await w.read(c as never, input); } catch (e) { assert.fail(`${type}: ${(e as Error).message}`); }
+    }
   } finally { await b.pool.end(); }
 });

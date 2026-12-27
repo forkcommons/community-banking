@@ -71,19 +71,44 @@ function parts(): Part[] {
 
 export function incidentHours(kind: Kind): number { return kind === "cu" ? 72 : 36; }
 
+/** Each step was seen by two people: for each person who did steps, another person confirmed the list. */
+const listSeen = (doers: string[], confirmers: string[]): boolean => doers.every((d) => confirmers.some((k) => k !== d));
+
 /** Three digits or more, however they are spaced, can be a code. Such text is refused and is never written down. */
 const hasCode = (s: string): boolean => (s.match(/\p{Nd}/gu)?.length ?? 0) >= 3;
 const notStored = (s: string): string => (hasCode(s) ? "(not kept: it had numbers in it)" : s);
 
-/** Strong signs of an attack on the safety page become a task, once a day for each sign. */
-/** The look for attacks during the day: at each failed sign-in and each hour while the program runs. It takes one at a time, so no task is made twice. */
+/** The look for attacks during the day: after a failed sign-in and each hour while the program runs. */
 export async function lookForSignals(b: Bank): Promise<void> {
   await tx(b.pool, async (q) => {
-    await q.query("select pg_advisory_xact_lock(hashtext('signals'))");
     const day = (await one<{ day: Day }>(q, "select day from bank_day"))!.day, c: Ctx = { q, bank: b, day, staff: "system", command: null };
     await watchSignals(c);
     await watchBackups(c);
   });
+}
+/** Failed sign-ins come from people who are not signed in, so they cannot drive the look: at most one runs at a time and
+ * at most one starts each minute, for each institution. A call in between leads to one more look when the minute is over. */
+export const LOOK_EVERY = { ms: 60_000, hour: 3_600_000 };
+const looks = new WeakMap<Bank, { busy: boolean; again: boolean; next: number }>();
+export function lookSoon(b: Bank): void {
+  const s = looks.get(b) ?? { busy: false, again: false, next: 0 };
+  looks.set(b, s);
+  if (s.again) return;
+  const wait = s.next - Date.now();
+  if (s.busy || wait > 0) {
+    s.again = true;
+    setTimeout(() => { s.again = false; lookSoon(b); }, s.busy ? Math.max(wait, 100) : wait).unref();
+    return;
+  }
+  s.busy = true;
+  s.next = Date.now() + LOOK_EVERY.ms;
+  lookForSignals(b).catch((e: unknown) => { if (!b.pool.ended) console.error("The look for attack signals failed.", e); }).finally(() => { s.busy = false; });
+}
+/** Attacks and backups are looked at when the program starts and each hour, not only when the day is closed. */
+export function watchHourly(banks: Iterable<Bank>): NodeJS.Timeout {
+  const all = [...banks], look = (): void => { for (const b of all) lookSoon(b); };
+  look();
+  return setInterval(look, LOOK_EVERY.hour).unref();
 }
 /** One task for each thing to look at: a new one only when the last is done, and on a later day. */
 async function signalTask(c: Ctx, who: "admin" | "compliance", about: string, say: string): Promise<void> {
@@ -93,19 +118,23 @@ async function signalTask(c: Ctx, who: "admin" | "compliance", about: string, sa
 /** What is wrong with the backups and the load tests, from the lines that the scripts write. Nothing is asked of a program that has never seen a backup, unless CB_BACKUP_CHECK=1 says that there must be one. */
 export async function backupState(q: Q): Promise<{ lastGood: string | null; lastTest: string | null; problems: { about: string; say: string }[] }> {
   const rows = await many<{ kind: string; ok: boolean; what: string; last_ok: boolean }>(q, "select distinct on (kind) kind, ok, what, ok last_ok from house_backup order by kind, id desc");
+  // verify.sh loads one database a day, each in its turn, so each is tested once in as many days as there are databases.
+  const dbs = process.env["CB_BACKUP_DBS"]?.trim().split(/\s+/) ?? (process.env["CB_BANKS"] ?? "bank,cu,npo,city").split(","), testDays = dbs.length + 1;
   const good = await one<{ backup: string | null; test: string | null; late: boolean; test_late: boolean }>(q, `select max(at) filter (where ok and kind = 'backup') backup, max(at) filter (where ok and kind = 'load test') test,
     coalesce(max(at) filter (where ok and kind = 'backup') < now() - make_interval(hours => coalesce((select value::int from house_set where key = 'backup_hours'), 2)), true) late,
-    coalesce(max(at) filter (where ok and kind = 'load test') < now() - interval '2 days', true) test_late from house_backup`);
+    coalesce(coalesce(max(at) filter (where ok and kind = 'load test'), min(at) filter (where kind = 'backup')) < now() - make_interval(days => $1), true) test_late from house_backup`, [testDays]);
   const problems: { about: string; say: string }[] = [], expected = rows.length > 0 || process.env["CB_BACKUP_CHECK"] === "1";
   for (const r of rows) if (!r.ok) problems.push({ about: `failed:${r.kind}`, say: `the last ${r.kind} failed: ${r.what}` });
   if (expected && good!.late) problems.push({ about: "missing:backup", say: "there is no good backup of the last hours" });
-  if (expected && good!.test_late) problems.push({ about: "missing:load test", say: "no backup was loaded and checked in the last two days" });
+  if (expected && good!.test_late) problems.push({ about: "missing:load test", say: `no backup was loaded and checked in the last ${testDays} days` });
   return { lastGood: good!.backup, lastTest: good!.test, problems };
 }
 async function watchBackups(c: Ctx): Promise<void> {
   for (const p of (await backupState(c.q)).problems) await signalTask(c, "admin", `backup-${p.about}`, p.say);
 }
 async function watchSignals(c: Ctx): Promise<void> {
+  // The day close and the look during the day must not both make the same task.
+  await c.q.query("select pg_advisory_xact_lock(hashtext('signals'))");
   const set = async (key: string, d: number): Promise<number> => Number((await one<{ value: string }>(c.q, "select value from house_set where key = $1", [key]))?.value ?? d);
   const task = (who: "admin" | "compliance", about: string, say: string): Promise<void> => signalTask(c, who, about, say);
   for (const f of await many<{ staff: string | null; who: string; n: number }>(c.q, `select l.staff, coalesce(s.name, 'a name that nobody has') who, count(*)::int n from log l left join staff s on s.id = l.staff
@@ -163,7 +192,7 @@ export default area({
   // A copy brings the keep-until days with it, so the triggers that set them stay off while it comes in.
   fixed: ["document", "letter"],
   tables: [
-    ["house_place", "name"], ["house_check", "id"], ["house_confirm", "day, place, kind"], ["house_test", "id"], ["house_key", "id"], ["house_visit", "id"],
+    ["house_place", "name"], ["house_check", "id"], ["house_confirm", "day, place, kind, by_staff"], ["house_test", "id"], ["house_key", "id"], ["house_visit", "id"],
     ["house_shred", "id"], ["house_desk", "id"], ["house_plan", "id"], ["house_plan_yes", "name, year"], ["house_drill", "id"],
     ["house_call", "id"], ["house_robbery", "teller"], ["house_course", "id"], ["house_training", "id"], ["house_away", "id"],
     ["house_file", "staff"], ["house_supplier", "id"], ["house_keep", "kind"], ["house_backup", "id"], ["house_hold", "id"], ["house_purge", "id"], ["house_purge_letter", "purge, letter"],
@@ -216,11 +245,14 @@ export default area({
         const day = x.day ?? c.day;
         const by = await many<{ by_staff: string; step: string }>(c.q, "select by_staff, step from house_check where day = $1 and place = $2 and kind = $3", [day, x.place, x.kind]);
         if (new Set(by.map((r) => r.step)).size < STEPS.length) throw new RuleError("The list is not finished yet.");
-        if (by.some((r) => r.by_staff === c.staff)) throw new RuleError("A second person must confirm. You did steps on this list.");
-        const r = await c.q.query("insert into house_confirm (day, place, kind, by_staff) values ($1,$2,$3,$4) on conflict do nothing", [day, x.place, x.kind, c.staff]);
-        if (!r.rowCount) throw new RuleError("That list was confirmed already.");
-        await finishTask(c, "house", `check:${x.place}:${day}:${x.kind}`);
-        return { place: x.place, kind: x.kind };
+        const doers = [...new Set(by.map((r) => r.by_staff))];
+        if (doers.length === 1 && doers[0] === c.staff) throw new RuleError("A second person must confirm. You did all steps on this list.");
+        const had = (await many<{ by_staff: string }>(c.q, "select by_staff from house_confirm where day = $1 and place = $2 and kind = $3", [day, x.place, x.kind])).map((r) => r.by_staff);
+        if (had.includes(c.staff) || listSeen(doers, had)) throw new RuleError("That list was confirmed already.");
+        await c.q.query("insert into house_confirm (day, place, kind, by_staff) values ($1,$2,$3,$4)", [day, x.place, x.kind, c.staff]);
+        const done = listSeen(doers, [...had, c.staff]);
+        if (done) await finishTask(c, "house", `check:${x.place}:${day}:${x.kind}`);
+        return { place: x.place, kind: x.kind, done };
       },
     }),
     "building.test": def({
@@ -493,6 +525,9 @@ export default area({
             sign_name = 'deleted', sign_text = 'deleted', sign_text_en = null, note = null, ticket_hash = null, from_hash = null, emptied = $2,
             state = case when state in ('sent','more','identity') then 'declined' else state end where id = any($1::bigint[])`, [forms, c.day]);
           for (const f of forms) await finishTask(c, "online", `apply-${f}`);
+          // Finished tasks are kept, so their words lose the name too.
+          await c.q.query(`update task set text = case when about = 'apply-' || f then 'Look at online application ' || f when about = 'apply-' || f || '-open' then 'Open the account of online application ' || f || ' when the first money comes in'
+              else 'Check who this person is (online application ' || f || ')' end from unnest($1::bigint[]) f where about in ('apply-' || f, 'apply-' || f || '-open') or (about like 'id-%' and text like '%(online application ' || f || ')')`, [forms]);
         }
         // A missing or empty keep rule deletes nothing. The log time is the real clock, and only look lines go.
         const keep = await one<{ years: number | null; months: number | null }>(c.q, "select years, months from house_keep where kind = 'Look log'");
@@ -726,7 +761,8 @@ export default area({
       if (n.businessDay) for (const kind of ["open", "close"] as const) {
         const done = await one<{ n: number }>(c.q, "select count(distinct step)::int n from house_check where day = $1 and place = $2 and kind = $3", [c.day, place, kind]);
         const full = (done?.n ?? 0) === STEPS.length;
-        if (full && await one(c.q, "select 1 from house_confirm where day = $1 and place = $2 and kind = $3", [c.day, place, kind])) continue;
+        const names = async (table: "house_check" | "house_confirm"): Promise<string[]> => (await many<{ by_staff: string }>(c.q, `select distinct by_staff from ${table} where day = $1 and place = $2 and kind = $3`, [c.day, place, kind])).map((r) => r.by_staff);
+        if (full && listSeen(await names("house_check"), await names("house_confirm"))) continue;
         await addTask(c, { area: "house", text: `${full ? "A second person must confirm" : "Finish"} the ${kind} checklist for ${place} on ${c.day}`, due: c.day, who: "manager", page: "building", about: `check:${place}:${c.day}:${kind}` });
       }
       for (const kind of TEST_KINDS) {

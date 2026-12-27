@@ -11,6 +11,7 @@ import { Password } from "./areas/access.tsx";
 import { ACTION as CORE } from "./words.ts";
 import type { Page } from "./words.ts";
 import { NAICS, naicsLabel } from "./naics.ts";
+import { keepReason, keptReason } from "./reasons.ts";
 
 /** The plain names of all actions, with those of the areas. */
 const ACTION: Record<string, string> = Object.assign({}, CORE, ...AREAS.map((a) => a.actions ?? {})) as Record<string, string>;
@@ -212,13 +213,11 @@ export function Leave(): ReactNode {
 }
 /** The reason goes with the request, and the server keeps it. */
 export const because = (why: string): string => (why ? `?reason=${encodeURIComponent(why)}` : "");
-/** A reason given for one record also opens the other parts of the same page. */
-const reasons = new Map<string, string>();
 /** The kept reason of a record, for a link to one of its files. */
-export const reasonOf = (id: string): string => because(reasons.get(id) ?? "");
+export const reasonOf = (id: string): string => because(keptReason(id));
 export function useReasoned<T>(path: string, id: string): { data: T | null; error: ApiError | null; ask: ReactNode } {
-  const [why, setWhy] = useState(() => reasons.get(id) ?? ""), { data, error } = useBank<T>(`${path}${why ? `${path.includes("?") ? "&" : "?"}reason=${encodeURIComponent(why)}` : ""}`);
-  return { data, error, ask: <AskReason error={error} set={(w) => { reasons.set(id, w); setWhy(w); }} /> };
+  const [, again] = useState(0), why = keptReason(id), { data, error } = useBank<T>(`${path}${why ? `${path.includes("?") ? "&" : "?"}reason=${encodeURIComponent(why)}` : ""}`);
+  return { data, error, ask: <AskReason error={error} set={(w) => { keepReason(id, w); again((n) => n + 1); }} /> };
 }
 export function AskReason({ error, set }: { error: ApiError | null; set: (why: string) => void }): ReactNode {
   if (!error || !error.message.startsWith("Staff account")) return <Load error={error} />;

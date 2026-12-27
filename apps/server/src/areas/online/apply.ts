@@ -165,7 +165,7 @@ export const applyCommands = {
     title: "Ask an applicant for something more", who: [...new Set([...TELLERS, ...LENDERS])], input: z.strictObject({ apply, note: text }),
     run: async (c, x) => {
       const r = await open(c, x.apply);
-      await c.q.query("update online_apply set state = 'more', note = $2 where id = $1", [r.id, x.note]);
+      await c.q.query("update online_apply set state = 'more', note = $2, told = $3 where id = $1", [r.id, x.note, c.day]);
       await tell(c, r, "We need something more for your application. Please look at it.");
       return { application: r.id };
     },

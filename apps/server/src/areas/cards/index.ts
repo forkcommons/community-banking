@@ -565,7 +565,11 @@ export default area({
   reads: (t: Tools) => {
     t.read("cards", SEE, async (b, w, r) => {
       const deposit = r.query["deposit"] ?? "", customer = r.query["customer"] ?? "";
-      if (deposit || customer) await t.log(b, w.id, "looked at cards", deposit || customer);
+      if (deposit || customer) {
+        const whose = await many<{ c: string }>(b.pool, "select $2::text c union select customer from deposit where id = $1 union select customer from deposit_owner where deposit = $1", [deposit, customer]);
+        await t.staffGate(b, w, whose.map((x) => x.c), r.query, `cards of ${deposit || customer}`);
+        await t.log(b, w.id, "looked at cards", deposit || customer);
+      }
       const cards = await many(b.pool, `select k.id, k.last4, k.deposit, d.number account_no, d.customer, c.name holder, k.status, k.ordered, k.activated, k.ends, k.replaces, k.replace_why, k.locked, k.lock_why, k.closed,
           k.limit_atm "limitAtm", k.limit_shop "limitShop", k.limit_online "limitOnline" from card k join deposit d on d.id = k.deposit join customer c on c.id = d.customer
           where ($1 = '' or k.deposit = $1) and ($2 = '' or d.customer = $2) order by k.id desc`, [deposit, customer]);

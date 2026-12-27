@@ -79,27 +79,39 @@ create table online_apply (
   -- The fingerprint of the address that a public form came from, for the limit for each address.
   note text, ticket_hash text, asked uuid unique, from_hash text, at timestamptz not null default now(), loan text references loan, deposit text references deposit, day date not null, decided_by text references staff, decided date,
   -- The day after which the personal data of the form may go, and the day when it went.
-  keep_until date, emptied date
+  keep_until date, emptied date,
+  -- The day when the applicant was told that something is missing.
+  told date
 );
--- How long a form and its pictures are kept. A credit form: the ECOA time from the answer, or from the day it came in
--- when nobody answered it (12 CFR 1002.12(b)). A form that became a loan waits while the loan runs. Account forms are not
--- credit: they get the time of other papers, which is our own setting.
+-- How long a form and its pictures are kept. A credit form: the ECOA time from the day the applicant was told of the answer
+-- or that the form is not complete (12 CFR 1002.12(b)(1)), or from the day it came in when neither happened. A form that
+-- became an account or a loan keeps everything while that is open, and after it closed for the longer of the identity time and
+-- its file time. Account forms that were refused are not credit: they get the time of other papers, which is our own setting.
 create function apply_keep(r online_apply) returns date language plpgsql stable as $$
-declare v_kind text; v_from date := coalesce(r.decided, r.day); v_status text; k house_keep;
+declare v_kinds text[]; v_from date := coalesce(r.decided, r.told, r.day); v_status text; v_deposit text;
   v_ecoa text := case when coalesce((select kind from customer where id = r.customer), 'person') = 'person' then 'Consumer loan applications (ECOA)' else 'Business loan applications (ECOA)' end;
 begin
   if r.state = 'loan' then
     select status into v_status from loan where id = r.loan;
     if v_status in ('asked','approved','active') then return null; end if;
-    v_kind := case when v_status in ('paid','lost') then 'Loan files' else v_ecoa end;
-    v_from := coalesce((select max(day) from loan_event where loan = r.loan),
-      (select max(day) from command where type in ('loan.decide','loan.cancel') and status = 'done' and input->>'loan' = r.loan), v_from);
-  elsif r.kind = 'loan' then v_kind := v_ecoa;
-  else v_kind := 'Other letters and papers';
+    if v_status in ('paid','lost') then
+      v_kinds := array['Loan files', 'Customer identification records'];
+      v_from := coalesce((select max(day) from loan_event where loan = r.loan), v_from);
+    else
+      v_kinds := array[v_ecoa];
+      v_from := coalesce((select max(day) from loan_event where loan = r.loan),
+        (select max(day) from command where type in ('loan.decide','loan.cancel') and status = 'done' and input->>'loan' = r.loan), v_from);
+    end if;
+  elsif r.state = 'approved' then
+    -- The account: the one made with the yes, or the first one of this kind that was opened for the person after it.
+    v_deposit := coalesce(r.deposit, (select id from deposit where customer = r.customer and product = r.product and opened >= r.decided order by opened, id limit 1));
+    select status, closed into v_status, v_from from deposit where id = v_deposit;
+    if v_status is distinct from 'closed' then return null; end if;
+    v_kinds := array['Other letters and papers', 'Customer identification records'];
+  elsif r.kind = 'loan' then v_kinds := array[v_ecoa];
+  else v_kinds := array['Other letters and papers'];
   end if;
-  select * into k from house_keep where kind = v_kind;
-  if not found then return null; end if;
-  return (v_from + make_interval(years => coalesce(k.years, 0), months => coalesce(k.months, 0)))::date;
+  return (select max((v_from + make_interval(years => coalesce(k.years, 0), months => coalesce(k.months, 0)))::date) from house_keep k where k.kind = any(v_kinds));
 end $$;
 create function apply_dated() returns trigger language plpgsql as $$ begin
   if new.emptied is null then new.keep_until := apply_keep(new); end if;

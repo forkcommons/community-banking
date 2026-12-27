@@ -11,7 +11,7 @@ create table house_check (
 );
 create index on house_check (day, place);
 -- The second person of an opening or closing list: somebody who did none of its steps.
-create table house_confirm (day date not null, place text not null references house_place, kind text not null check (kind in ('open','close')), by_staff text not null references staff, primary key (day, place, kind));
+create table house_confirm (day date not null, place text not null references house_place, kind text not null check (kind in ('open','close')), by_staff text not null references staff, primary key (day, place, kind, by_staff));
 create table house_test (
   id bigint generated always as identity primary key,
   day date not null, place text not null references house_place,

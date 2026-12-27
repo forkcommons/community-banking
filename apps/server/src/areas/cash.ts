@@ -1,7 +1,7 @@
 // Cash: branches, teller drawers, the vault, cash orders, bank checks, night drops, machines and safe boxes.
 import { addDays, addMonths, GL, RuleError, ruleOn } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
-import { noteChange, overToday } from "../limits.ts";
+import { noteChange, otherOwner, overToday } from "../limits.ts";
 import { z } from "zod";
 import { BOSSES, BadRequest, date, def, from, id, money, TELLERS, text } from "../define.ts";
 import type { Role } from "../define.ts";
@@ -450,7 +450,7 @@ export default area({
     "bankcheck.sell": def({
       title: "Sell a bank check or money order", who: TELLERS, input: bankCheckInput,
       hide: (x) => ({ ...x, ...(x.idNumber ? { idNumber: `(ends in ${x.idNumber.slice(-4)})` } : {}) }),
-      second: (c, x) => (x.from !== "cash" && x.amount > c.bank.cfg.tellerLimit ? `A bank check or money order of more than ${usd(c.bank.cfg.tellerLimit)} from an account needs a second person.` : null),
+      second: async (c, x) => (x.from !== "cash" && x.amount > c.bank.cfg.tellerLimit ? `A bank check or money order of more than ${usd(c.bank.cfg.tellerLimit)} from an account needs a second person.` : otherOwner(c, "bankcheck.sell", x)),
       run: async (c, x) => {
         let name = x.buyerName?.trim() ?? "", addr: string | null = x.buyerAddress ?? null, born: Day | null = x.buyerBorn ?? null;
         const buyerId = x.buyer ?? null;
@@ -620,7 +620,8 @@ export default area({
     }),
     "box.rent": def({
       title: "Take yearly rent for a safe deposit box", who: TELLERS, input: z.strictObject({ box: boxId, from: id }),
-      run: async (c, x) => {
+      second: (c, x) => otherOwner(c, "box.rent", x),
+    run: async (c, x) => {
         const b = await one<{ id: string; status: string; rent: Cents; rent_through: Day | null }>(c.q, "select id, status, rent, rent_through from box where id = $1 for update", [x.box]);
         if (!b) throw new RuleError(`There is no box ${x.box}.`);
         if (b.status !== "rented") throw new RuleError(`Box ${x.box} is not rented.`);
@@ -671,6 +672,9 @@ export default area({
         const out = x.steps.reduce((t, s) => t + (s.type === "cash.out" ? s.amount : s.type === "cashback" ? s.back : 0), 0);
         const much = out > 0 ? await overToday(c, "cash", out, "in cash") : null;
         if (much) return much;
+        // The same for money of other people: all steps of the visit count together, with what was moved today.
+        const others = await otherOwner(c, "visit.do", x);
+        if (others) return others;
         const { COMMANDS } = await import("../commands.ts");
         for (const step of x.steps) for (const call of stepCalls(step)) {
           const d = COMMANDS[call.type] as CommandsMap[string] | undefined;

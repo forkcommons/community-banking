@@ -123,7 +123,7 @@ export default area({ id: "lending", commands: {
   }),
   "loan.pay": def({
     title: "Loan payment", who: TELLERS, input: z.strictObject({ loan: id, amount: money, from, principalOnly: z.boolean().default(false) }),
-    second: async (c, x) => otherOwner(c, x.from, (await one<{ customer: string }>(c.q, "select customer from loan where id = $1", [x.loan]))?.customer, x.amount),
+    second: (c, x) => otherOwner(c, "loan.pay", x),
     run: async (c, x) => { const entry = await payLoan(c, x.loan, x.amount, x.from, x.principalOnly); const receipt = await windowReceipt(c, { what: "Loan payment", amount: x.amount, loan: x.loan, from: x.from }); return { loan: x.loan, entry, receipt }; },
   }),
   "loan.undo": def({

@@ -29,7 +29,7 @@ import { months, REPORTS, statement, toCsv } from "./reports.ts";
 import { hashPassword, passwordOk, sha256, show, totpStep, fingerprint } from "./secrets.ts";
 import { standing } from "./standing.ts";
 import { staffAccounts } from "./limits.ts";
-import { lookForSignals } from "./areas/house.ts";
+import { lookSoon } from "./areas/house.ts";
 import { writeLog } from "./logfile.ts";
 
 /** The jobs that may see customers and their money. The board and the admin work without names. */
@@ -129,7 +129,7 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
     const ok = s && good && s.password && step !== null && (await b.pool.query("update staff set failed = 0, locked_until = null, totp_step = $2 where id = $1 and totp_step < $2", [s.id, step])).rowCount === 1;
     if (!s || !ok) {
       await log(b, s?.id ?? null, "sign-in failed");
-      await lookForSignals(b).catch((e: unknown) => console.error("The look for attack signals failed.", e));
+      lookSoon(b);
       throw new BadRequest("The name, password or code is wrong. After five mistakes, wait 15 minutes.", 401);
     }
     await log(b, s.id, "signed in");
