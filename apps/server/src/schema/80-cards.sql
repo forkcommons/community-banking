@@ -7,7 +7,9 @@ create table card (
   ordered date not null, activated date, ends date not null,
   replaces text references card, replace_why text check (replace_why in ('lost','damaged','endsSoon')),
   locked date, lock_why text, closed date,
-  limit_atm bigint not null check (limit_atm >= 0), limit_shop bigint not null check (limit_shop >= 0), limit_online bigint not null check (limit_online >= 0)
+  limit_atm bigint not null check (limit_atm >= 0), limit_shop bigint not null check (limit_shop >= 0), limit_online bigint not null check (limit_online >= 0),
+  -- The signer of a business account who holds this card.
+  holder bigint references signer
 );
 create index on card (deposit);
 create index on card (status);

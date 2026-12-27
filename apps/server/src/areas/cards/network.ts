@@ -79,6 +79,8 @@ async function authorize(c: Ctx, r: AuthRequest): Promise<AuthAnswer> {
   if (await actTogether(c.q, card.deposit)) return decline(c, card, r, TOGETHER);
   const blocked = await one<{ why: string }>(c.q, "select case when kind = 'sanctions' then 'Ask the compliance officer.' else why end why from block where deposit = $1 and lifted is null and (until is null or until >= $2) and way in ('both','out') order by id limit 1", [d.id, c.day]);
   if (blocked) return decline(c, card, r, `This account is blocked. ${blocked.why}`);
+  const top = await holderLimit(c, card.id);
+  if (top !== null && r.amount > top) return decline(c, card, r, overHolder(top));
   // Simple fraud rules: too many tries in one day.
   const today = (await one<{ n: number; refused: number }>(c.q, "select count(*) filter (where status in ('held','posted'))::int n, count(*) filter (where status = 'declined')::int refused from card_auth where card = $1 and day = $2", [card.id, c.day]))!;
   if (today.refused >= 3) return decline(c, card, r, "Three payments were refused today. This card is paused for today.");
@@ -112,11 +114,21 @@ async function authorize(c: Ctx, r: AuthRequest): Promise<AuthAnswer> {
   return { yes: true, auth: row!.id };
 }
 
+/** The most that the holder of a card may pay at one time on a business account with signers, or null. A card with no named
+ *  holder, or whose holder no longer signs, gets the smallest limit. Above the amount from which two must sign, one card cannot pay. */
+const holderLimit = async (c: Ctx, card: string): Promise<Cents | null> => (await one<{ top: Cents | null }>(c.q, `select least(
+    coalesce((select s.limit_amount from signer s where s.id = k.holder and s.active), (select min(s.limit_amount) from signer s where s.deposit = k.deposit and s.active)),
+    (select r.two_above from sign_rule r where r.deposit = k.deposit and exists (select 1 from signer s where s.deposit = k.deposit and s.active)))::bigint top
+  from card k join deposit d on d.id = k.deposit join customer x on x.id = d.customer where k.id = $1 and x.kind in ('business','nonprofit')`, [card]))?.top ?? null;
+const overHolder = (top: Cents): string => `That is more than the holder of this card may pay on this business account (${usd(top)}).`;
+
 async function final(c: Ctx, auth: number, amount: Cents): Promise<FinalAnswer> {
   const a = await one<AuthRow>(c.q, "select * from card_auth where id = $1 for update", [auth]);
   if (!a) throw new RuleError(`There is no card payment ${auth}.`);
   if (a.status === "posted") throw new RuleError("That payment was posted already.");
   if (a.status !== "held") throw new RuleError("That payment is not on hold.");
+  const top = await holderLimit(c, a.card);
+  if (top !== null && amount > top) throw new RuleError(overHolder(top));
   await c.q.query("delete from hold where auth = $1", [auth]);
   let d = await getDeposit(c, a.deposit), free = available(d);
   if (amount > free && (await coverFromLine(c, d.id, amount))) { d = await getDeposit(c, a.deposit); free = available(d); }
@@ -136,6 +148,8 @@ async function present(c: Ctx, r: AuthRequest): Promise<AuthAnswer> {
   const card = await one<CardRow>(c.q, "select * from card where id = $1", [r.card]);
   if (!card) throw new RuleError(`There is no card ${r.card}.`);
   if (await actTogether(c.q, card.deposit)) throw new RuleError(TOGETHER);
+  const top = await holderLimit(c, card.id);
+  if (top !== null && r.amount > top) throw new RuleError(overHolder(top));
   const d = await getDeposit(c, card.deposit), fee = r.kind === "atm" && r.place === "other" ? FOREIGN_ATM_FEE : 0;
   // Our own machine pays from its own cash, which must be there. Another bank's machine goes through the network.
   const own = r.kind === "atm" && r.place === "own" ? await ownMachine(c, r.machine) : null;

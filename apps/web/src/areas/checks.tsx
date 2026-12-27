@@ -10,13 +10,13 @@ import type { AreaPage } from "../registry.ts";
 
 interface Setting { match_hour: number; stop_fee: number; return_fee: number; picture_limit_day: number; picture_limit_item: number; checkbook_fee: number }
 interface DepositCheck { id: number; day: string; deposit: string; holder: string; number: string; amount: number; kind: string; state: string; entry: number | null; hold_until: string | null; reason: string | null; returned: string | null; return_reason: string | null; fee: number; picture: boolean; front_doc: number | null; back_doc: number | null; reviewed: string | null; redeposit_of: number | null; redeposited: boolean; account_no: string }
-interface OnUs { id: number; file: number; n: number; check_no: string; account: string; amount: number; payee: string; written: string | null; day: string; state: string; reason: string | null; warning: string | null; deposit: string | null; entry: number | null; fee: number; bank_check: boolean }
+interface OnUs { id: number; file: number; n: number; check_no: string; account: string; amount: number; payee: string; written: string | null; day: string; state: string; reason: string | null; warning: string | null; deposit: string | null; entry: number | null; fee: number; bank_check: boolean; look?: boolean; doc?: number | null }
 interface Unclear { id: string; side: string; amount: number; memo: string; day: string; cleared: string | null; balance: number }
 interface Checkbook { id: number; deposit: string; holder: string; first_no: number; last_no: number; fee: number; day: string; printer: string; reference: string }
 interface Picture { id: number; day: string; deposit: string; holder: string; number: string; amount: number; state: string; front_doc: number | null; back_doc: number | null; reviewed: string | null; reviewed_by: string | null }
 interface Stop { id: number; deposit: string; holder: string; kind: string; check_no: string | null; check_from: number | null; check_to: number | null; company: string | null; amount: number | null; reason: string; day: string; end_day: string; fee: number; cancelled: string | null; renewed_from: number | null }
 interface Lists { id: number; day: string; deposit: string; holder: string; n: number; made_by: string | null }
-interface Waiting extends OnUs { holder: string | null }
+interface Waiting extends OnUs { holder: string | null ; look?: boolean; doc?: number | null }
 interface ChecksData { day: string; setting: Setting; deposits: DepositCheck[]; total: number; onUs: OnUs[]; waiting: OnUs[]; unclear: Unclear[]; checkbooks: Checkbook[]; pictures: Picture[] }
 interface BackData { returned: DepositCheck[]; stops: Stop[]; tasks: { id: number; text: string; due: string | null; done: string | null }[] }
 interface MatchData { lists: Lists[]; waiting: Waiting[]; choices: { deposit: string; choice: string }[]; setting: Setting; recent: Waiting[] }
@@ -123,8 +123,9 @@ function MatchForm(): ReactNode {
 }
 
 function DecisionActs({ o }: { o: OnUs }): ReactNode {
+  const app = useApp(), look: Field[] = o.look ? [{ name: "looked", label: "I looked at the signatures on the picture and they are right", kind: "check" }] : [];
   const sayYes = o.state === "match" ? `Say yes to check ${o.check_no} (pay it)` : `Pay check ${o.check_no} anyway (overdraft)`;
-  return <><Act type="check.decide" title={sayYes} fields={[]} fixed={{ item: o.id, pay: true }} button="Pay it" /><Act type="check.decide" title={`Send check ${o.check_no} back`} fields={[]} fixed={{ item: o.id, pay: false }} button="Send it back" /></>;
+  return <>{o.look && <p className="note">The signatures on this check must be looked at before it is paid.{o.doc ? <> <a href={`/api/${app.me.bank.id}/check-docs/${o.doc}`} target="_blank" rel="noopener noreferrer">Open the picture</a></> : null}</p>}<Act type="check.decide" title={sayYes} fields={look} fixed={{ item: o.id, pay: true }} button="Pay it" /><Act type="check.decide" title={`Send check ${o.check_no} back`} fields={[]} fixed={{ item: o.id, pay: false }} button="Send it back" /></>;
 }
 
 interface PaidData { day: string | null; days: { day: string; n: number; amount: number }[]; rows: { id: number; day: string; check_no: string; amount: number; payee: string; deposit: string; holder: string; doc: number | null; back_doc: number | null }[]; total: number }
