@@ -6,6 +6,8 @@ import type { Bank, Q } from "../../db.ts";
 import type { Role } from "../../define.ts";
 import type { Ctx } from "../../ledger.ts";
 import type { LoanRow } from "../../loans.ts";
+import { creditName, needCredit } from "../../credits.ts";
+import type { Credit } from "../../credits.ts";
 
 /** The jobs that may see customers and their money. Board and admin work without names. */
 export const SEE: Role[] = ["teller", "lender", "manager", "operations", "compliance", "auditor"];
@@ -44,6 +46,15 @@ export const lateLoan = async (c: Ctx, id: string): Promise<LoanRow & { state: L
   if (!l) throw new RuleError(`There is no loan ${id}.`);
   if (!l.state || l.status !== "active") throw new RuleError(`Loan ${id} is not active.`);
   return l as LoanRow & { state: LoanState; terms: LoanTerms };
+};
+
+/** A loan or a credit line that is running, locked while we work on it. */
+export const lateCredit = async (c: Ctx, id: string): Promise<Credit & { state: NonNullable<Credit["state"]> }> => {
+  await c.q.query("select 1 from loan where id = $1 for update", [id]);
+  await c.q.query("select 1 from credit_line where id = $1 for update", [id]);
+  const x = await needCredit(c.q, id);
+  if (!x.state || x.status !== "active") throw new RuleError(`The ${creditName(x)} is not active.`);
+  return x as Credit & { state: NonNullable<Credit["state"]> };
 };
 
 export const borrowerKind = async (q: Q, customer: string): Promise<string> => (await one<{ kind: string }>(q, "select kind from customer where id = $1", [customer]))?.kind ?? "person";

@@ -10,7 +10,7 @@ import type { Q } from "../../db.ts";
 import { sha256 } from "../../secrets.ts";
 import { addTask, finishTask } from "../../shared.ts";
 import { mustKnow } from "../customers/identity.ts";
-import { depositByPicture } from "../checks.ts";
+import { depositByPicture, PICTURE_LETTERS, TOO_LARGE } from "../checks.ts";
 import { clearTries, sendCode } from "./auth.ts";
 import { applyCommands } from "./apply.ts";
 import { commandOf, notify, userRow, watchers } from "./core.ts";
@@ -19,7 +19,7 @@ import { closeUser, newUser, personFor } from "./act.ts";
 const HELP: Role[] = [...new Set<Role>([...TELLERS, "operations"])];
 const userId = z.string().regex(/^U-\d{5,8}$/, "An online customer number looks like U-00001.");
 const need = async (c: Ctx, user: string) => { const u = await userRow(c.q, user); if (!u || u.status === "closed") throw new RuleError("There is no such online customer."); return u; };
-const image = z.strictObject({ data: z.string().min(8).max(2_800_000), type: z.string().max(40) });
+const image = z.strictObject({ data: z.string().min(8).max(PICTURE_LETTERS, TOO_LARGE), type: z.string().max(40) });
 
 /** The end date of a hold that only a staff look or a returned check ends. */
 export const NEVER = "2999-12-31";

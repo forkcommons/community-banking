@@ -1,7 +1,7 @@
 // I8: collections: the daily call list, contact notes, promises, late letters, right to cure,
 // repossession steps, legal steps, and the early contact rules for home loans.
 import { langOf, write } from "../letters/core.ts";
-import { addDays, addMonths, daysLate, payoff, pastDue, RuleError } from "@cb/engine";
+import { addDays, addMonths, daysLate, lineFeesNotDue, payoff, RuleError } from "@cb/engine";
 import type { Cents, Day, LoanState, Rule } from "@cb/engine";
 import { writeBankCheck } from "../cash/helpers.ts";
 import { z } from "zod";
@@ -12,12 +12,14 @@ import type { Q } from "../../db.ts";
 import { post } from "../../ledger.ts";
 import type { Ctx } from "../../ledger.ts";
 import { guard } from "../../registry.ts";
-import { LOAN } from "../../loans.ts";
+import { creditName, credits, isLine, lateDays, onHome, overdueOf, payoffOf } from "../../credits.ts";
+import type { Credit } from "../../credits.ts";
+import { KIND_WORD } from "../plans/lines.ts";
 import { payLoan } from "../../work.ts";
-import type { LoanRow } from "../../loans.ts";
-import { ADDRESS, GL, HUD_COUNSELOR, HUD_PHONE, PHONE, borrowerKind, consumerLoan, daysFromFirstUnpaid, homeLoan, lateLoan, ruleNum, usd } from "./common.ts";
+import { ADDRESS, GL, HUD_COUNSELOR, HUD_PHONE, PHONE, borrowerKind, consumerLoan, daysFromFirstUnpaid, homeLoan, lateCredit, lateLoan, ruleNum, usd } from "./common.ts";
 
-type FullLoan = LoanRow & { state: LoanState & { owed: LoanState["owed"] } };
+const LINE_ES = { business: "Línea para negocios", home: "Línea sobre el valor de la casa", overdraft: "Línea de sobregiro" } as const;
+const lineWord = (l: Credit, es = false): string => (es ? LINE_ES : KIND_WORD)[l.product as "home"];
 
 export interface CallRow {
   loan: string; customer: string; borrower: string; purpose: string; daysLate: number; pastDue: Cents; payoff: Cents;
@@ -28,21 +30,21 @@ export interface CallRow {
 
 /** Late loans by days late and amount, with the owner and the last contact. */
 export async function callList(q: Q, _day: Day): Promise<CallRow[]> {
-  const loans = await many<FullLoan>(q, `${LOAN} where l.status = 'active' and l.state is not null order by l.id`);
+  const loans = await credits(q);
   const cases = new Map((await many<{ loan: string; owner: string | null; lawyer: string | null; legal_stage: string | null }>(q, "select loan, owner, lawyer, legal_stage from collect_case")).map((c) => [c.loan, c]));
   const notes = new Map((await many<{ loan: string; day: Day; time: string | null; kind: string; note: string; warning: string | null }>(q, "select distinct on (loan) loan, day, time, kind, note, warning from collect_note order by loan, day desc, id desc")).map((n) => [n.loan, n]));
   const promises = new Map((await many<{ id: number; loan: string; due: Day; amount: Cents }>(q, "select id, loan, due, amount from promise where status = 'open' order by due, id")).map((p) => [p.loan, p]));
   const repos = new Map((await many<{ loan: string; step: string }>(q, "select distinct on (loan) loan, step from repo_step order by loan, id desc")).map((r) => [r.loan, r.step]));
   const rows: CallRow[] = [];
   for (const l of loans) {
-    const s = l.state, n = daysLate(s);
+    const n = lateDays(l);
     if (n <= 0) continue;
     const c = cases.get(l.id), last = notes.get(l.id), p = promises.get(l.id);
     rows.push({
-      loan: l.id, customer: l.customer, borrower: l.borrower, purpose: l.purpose, daysLate: n, pastDue: pastDue(s), payoff: payoff(s),
+      loan: l.id, customer: l.customer, borrower: l.borrower, purpose: l.purpose, daysLate: n, pastDue: overdueOf(l), payoff: payoffOf(l),
       owner: c?.owner ?? null, lawyer: c?.lawyer ?? null, legalStage: c?.legal_stage ?? null, repoStep: repos.get(l.id) ?? null,
       lastNote: last ? { day: last.day, time: last.time, kind: last.kind, note: last.note, warning: last.warning } : null,
-      promise: p ? { id: p.id, due: p.due, amount: p.amount } : null, home: homeLoan(l.purpose),
+      promise: p ? { id: p.id, due: p.due, amount: p.amount } : null, home: onHome(l),
     });
   }
   return rows.sort((a, b) => b.daysLate - a.daysLate || b.pastDue - a.pastDue || a.loan.localeCompare(b.loan));
@@ -64,7 +66,7 @@ export async function callWarning(c: Ctx, loan: string, time: string, rules?: re
 }
 
 /** A notice of right to cure counts for this time late only, and the waiting time must have passed. */
-export async function cureNoticeOk(c: Ctx, loan: string, state: LoanState & { owed: LoanState["owed"] }, rules: readonly Rule[]): Promise<{ day: Day; deadline: Day }> {
+export async function cureNoticeOk(c: Ctx, loan: string, state: Pick<LoanState, "owed">, rules: readonly Rule[]): Promise<{ day: Day; deadline: Day }> {
   const cureDays = ruleNum(rules, "cure-days", c.bank.cfg.kind, c.day, 20), repeatMonths = ruleNum(rules, "cure-repeat-months", c.bank.cfg.kind, c.day, 12);
   const cure = await one<{ day: Day; deadline: Day }>(c.q, "select day, deadline from cure_notice where loan = $1 order by id desc limit 1", [loan]);
   if (!cure) throw new RuleError("Send the notice of right to cure first (C.R.S. 5-5-110).");
@@ -77,18 +79,22 @@ export async function cureNoticeOk(c: Ctx, loan: string, state: LoanState & { ow
   return cure;
 }
 
+/** All money paid in on a loan or a line. A number is only one of the two. */
+const PAID = (id: string): string => `coalesce((select sum((e.data->>'amount')::bigint) from loan_event e where e.loan = ${id} and e.type = 'pay' and not exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n)), 0)
+  + coalesce((select sum((e.data->>'amount')::bigint) from line_event e left join entry n on n.id = e.entry where e.line = ${id} and e.type = 'pay' and n.kind is distinct from 'line-back'), 0)`;
+
 /** Promises due today or before are checked: kept if enough money came in since the promise. */
 export async function promiseNight(c: Ctx): Promise<number> {
   const rows = await many<{ id: number; loan: string; amount: Cents; paid_start: Cents; paid_now: Cents; borrower: string }>(c.q, `select p.id, p.loan, p.amount, p.paid_start, c.name borrower,
-      coalesce((select sum((e.data->>'amount')::bigint) from loan_event e where e.loan = p.loan and e.type = 'pay' and not exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n)), 0)::bigint paid_now
-    from promise p join loan l on l.id = p.loan join customer c on c.id = l.customer where p.status = 'open' and p.due <= $1`, [c.day]);
+      (${PAID("p.loan")})::bigint paid_now
+    from promise p join credits l on l.id = p.loan join customer c on c.id = l.customer where p.status = 'open' and p.due <= $1`, [c.day]);
   let broken = 0;
   for (const p of rows) {
     const kept = p.paid_now - p.paid_start >= p.amount;
     await c.q.query("update promise set status = $2, checked = $3 where id = $1", [p.id, kept ? "kept" : "broken", c.day]);
     if (!kept) {
       broken++;
-      await addTask(c, { area: "collect", text: `Call ${p.borrower}: promise of ${usd(p.amount)} for loan ${p.loan} was broken`, due: addDays(c.day, 1), who: "lender", page: "collect", about: `promise:${p.id}` });
+      await addTask(c, { area: "collect", text: `Call ${p.borrower}: promise of ${usd(p.amount)} for ${p.loan.startsWith("R-") ? "credit line" : "loan"} ${p.loan} was broken`, due: addDays(c.day, 1), who: "lender", page: "collect", about: `promise:${p.id}` });
     }
   }
   return broken;
@@ -99,17 +105,18 @@ const THRESHOLDS = [10, 30, 60] as const;
 /** Letters at 10, 30 and 60 days late for each time late, and the early contact rules for home loans (large servicers only). */
 export async function lettersNight(c: Ctx, _next: Day): Promise<number> {
   const rules = await callListRules(c);
-  const loans = await many<FullLoan>(c.q, `${LOAN} where l.state is not null and l.status in ('active','lost') order by l.id`);
+  const loans = await credits(c.q, ["active", "lost"]);
   const existing = await many<{ loan: string; kind: string; day: Day; episode: Day }>(c.q, "select loan, kind, day, episode from collect_letter order by id");
   const small = ruleNum(rules, "small-servicer-loans", c.bank.cfg.kind, c.day, 5000);
-  const homes = loans.filter((l) => homeLoan(l.purpose)).length;
+  // Open-end lines are not "mortgage loans" for these mortgage servicing rules (12 CFR 1024.31).
+  const homes = loans.filter((l) => !isLine(l) && homeLoan(l.purpose)).length;
   const earlyCall = ruleNum(rules, "early-contact-days", c.bank.cfg.kind, c.day, 36);
   const earlyNotice = ruleNum(rules, "early-notice-days", c.bank.cfg.kind, c.day, 45);
   const earlyRepeat = ruleNum(rules, "early-repeat-days", c.bank.cfg.kind, c.day, 180);
   let made = 0;
   for (const l of loans) {
     if (l.status !== "active") continue;
-    const s = l.state, late = daysLate(s);
+    const s = l.state!, late = lateDays(l);
     if (late <= 0) {
       // The loan caught up. An old call task for the last time late is done.
       await c.q.query("update task set done = $2, done_by = null where area = 'collect' and about = $1 and done is null and text like '%1024.39%'", [l.id, c.day]);
@@ -129,22 +136,34 @@ export async function lettersNight(c: Ctx, _next: Day): Promise<number> {
     for (const k of THRESHOLDS) {
       if (late >= k && !kinds.has(String(k))) {
         made++;
-        await add(String(k), (es) => ({ body: es ? [
+        await add(String(k), (es) => (isLine(l) ? { body: es ? [
+          c.bank.cfg.name,
+          `${lineWord(l, true)} ${l.id} de ${l.borrower} tiene ${late} días de atraso.`,
+          `Los pagos mínimos sin pagar suman ${usd(overdueOf(l))}. La cantidad para pagar toda la línea hoy es ${usd(payoffOf(l))}.`,
+          `No puede tomar más dinero de la línea mientras un pago esté atrasado. Por favor pague ahora, o llame al ${PHONE}.`,
+          `¿Preguntas? Llame al ${PHONE} o escriba a ${ADDRESS}.`,
+        ] : [
+          c.bank.cfg.name,
+          `${lineWord(l)} ${l.id} for ${l.borrower} is ${late} days late.`,
+          `The smallest payments that are not paid come to ${usd(overdueOf(l))}. The full payoff of the line today is ${usd(payoffOf(l))}.`,
+          `You cannot take more money from the line while a payment is late. Please pay now, or call ${PHONE}.`,
+          `Questions? Call ${PHONE} or write to ${ADDRESS}.`,
+        ], title: es ? `Carta de pago atrasado (día ${k}) de la línea de crédito ${l.id}` : `Late payment letter (day ${k}) for credit line ${l.id}` } : { body: es ? [
           c.bank.cfg.name,
           `El préstamo ${l.id} de ${l.borrower} tiene ${late} días de atraso.`,
-          `Los pagos sin pagar suman ahora ${usd(pastDue(s))}. La cantidad para pagar todo hoy es ${usd(payoff(s))}.`,
+          `Los pagos sin pagar suman ahora ${usd(overdueOf(l))}. La cantidad para pagar todo hoy es ${usd(payoffOf(l))}.`,
           `Por favor pague ahora, o llame al ${PHONE} para hablar de un plan. Si no puede pagar, pregúntenos por nuevas condiciones.`,
           `¿Preguntas? Llame al ${PHONE} o escriba a ${ADDRESS}.`,
         ] : [
           c.bank.cfg.name,
           `Loan ${l.id} for ${l.borrower} is ${late} days late.`,
-          `Unpaid payments now total ${usd(pastDue(s))}. The full payoff today is ${usd(payoff(s))}.`,
+          `Unpaid payments now total ${usd(overdueOf(l))}. The full payoff today is ${usd(payoffOf(l))}.`,
           `Please pay now, or call ${PHONE} so we can talk about a plan. If you cannot pay, ask us about new terms.`,
           `Questions? Call ${PHONE} or write to ${ADDRESS}.`,
         ], title: es ? `Carta de pago atrasado (día ${k}) del préstamo ${l.id}` : `Late payment letter (day ${k}) for loan ${l.id}` }));
       }
     }
-    if (homeLoan(l.purpose)) {
+    if (!isLine(l) && homeLoan(l.purpose)) {
       const smallNote = `${c.bank.cfg.name} services ${homes} mortgage loans. A small servicer with ${small.toLocaleString()} or fewer is excused from 12 CFR 1024.39 (12 CFR 1024.30(b)(1)). This rule is for large servicers only.`;
       if (late >= earlyCall && !kinds.has("early-call")) {
         await add("early-call", null);
@@ -190,7 +209,7 @@ export const collectCommands = {
   "collect.owner": def({
     title: "Give a late loan to a collector", who: LENDERS, input: z.strictObject({ loan: id, owner: text }),
     run: async (c, x) => {
-      const l = await lateLoan(c, x.loan);
+      const l = await lateCredit(c, x.loan);
       if (!(await one(c.q, "select 1 from staff where id = $1 and active and role in ('teller','lender','manager','operations')", [x.owner]))) throw new RuleError("There is no such staff member.");
       await c.q.query("insert into collect_case (loan, owner, opened) values ($1,$2,$3) on conflict (loan) do update set owner = excluded.owner, opened = coalesce(collect_case.opened, excluded.opened)", [l.id, x.owner, c.day]);
       return { loan: l.id, owner: x.owner };
@@ -199,7 +218,7 @@ export const collectCommands = {
   "collect.lawyer": def({
     title: "Name the lawyer for a loan", who: LENDERS, input: z.strictObject({ loan: id, lawyer: text }),
     run: async (c, x) => {
-      const l = await lateLoan(c, x.loan);
+      const l = await lateCredit(c, x.loan);
       await c.q.query("insert into collect_case (loan, lawyer, opened) values ($1,$2,$3) on conflict (loan) do update set lawyer = excluded.lawyer, opened = coalesce(collect_case.opened, excluded.opened)", [l.id, x.lawyer, c.day]);
       return { loan: l.id, lawyer: x.lawyer };
     },
@@ -208,7 +227,7 @@ export const collectCommands = {
     title: "Write a note about a contact", who: TELLERS,
     input: z.strictObject({ loan: id, kind: z.enum(["call", "visit", "letter", "email", "other"]), time: z.string().regex(timeRe, "Use a time like 09:30 or 14:05."), note: text }),
     run: async (c, x) => {
-      const l = await lateLoan(c, x.loan);
+      const l = await lateCredit(c, x.loan);
       const warning = x.kind === "call" ? await callWarning(c, l.id, x.time) : null;
       const row = await one<{ id: number }>(c.q, "insert into collect_note (loan, day, time, kind, note, by, warning) values ($1,$2,$3,$4,$5,$6,$7) returning id", [l.id, c.day, x.time, x.kind, x.note, c.staff, warning]);
       await finishPromiseTasks(c, l.id);
@@ -220,10 +239,10 @@ export const collectCommands = {
     title: "Record a promise to pay", who: TELLERS,
     input: z.strictObject({ loan: id, due: date, amount: z.number().int().positive().max(100_000_000_000), note: text.optional() }),
     run: async (c, x) => {
-      const l = await lateLoan(c, x.loan);
+      const l = await lateCredit(c, x.loan);
       if (x.due < c.day) throw new RuleError("Choose today or a later day for the promise.");
-      if (x.amount > payoff(l.state)) throw new RuleError("That is more than the borrower owes on this loan.");
-      const paid = (await one<{ n: Cents }>(c.q, "select coalesce(sum((e.data->>'amount')::bigint), 0)::bigint n from loan_event e where e.loan = $1 and e.type = 'pay' and not exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n)", [l.id]))!.n;
+      if (x.amount > payoffOf(l)) throw new RuleError(`That is more than the borrower owes on this ${isLine(l) ? "credit line" : "loan"}.`);
+      const paid = (await one<{ n: Cents }>(c.q, `select (${PAID("$1")})::bigint n`, [l.id]))!.n;
       const row = await one<{ id: number }>(c.q, "insert into promise (loan, made, due, amount, paid_start, note) values ($1,$2,$3,$4,$5,$6) returning id", [l.id, c.day, x.due, x.amount, paid, x.note ?? null]);
       await finishPromiseTasks(c, l.id);
       return { promise: row!.id, due: x.due };
@@ -232,19 +251,20 @@ export const collectCommands = {
   "collect.cure": def({
     title: "Send a notice of right to cure", who: LENDERS, input: z.strictObject({ loan: id }),
     run: async (c, x) => {
-      const l = await lateLoan(c, x.loan);
-      if ((await borrowerKind(c.q, l.customer)) !== "person") throw new RuleError("Colorado's right to cure (C.R.S. 5-5-110) is for consumers. This borrower is a business.");
+      const l = await lateCredit(c, x.loan);
+      if ((await borrowerKind(c.q, l.customer)) !== "person" || l.product === "business") throw new RuleError("Colorado's right to cure (C.R.S. 5-5-110) is for consumers. This borrower is a business.");
       const rules = await callListRules(c);
       const minDays = ruleNum(rules, "cure-default-days", c.bank.cfg.kind, c.day, 10), cureDays = ruleNum(rules, "cure-days", c.bank.cfg.kind, c.day, 20), repeatMonths = ruleNum(rules, "cure-repeat-months", c.bank.cfg.kind, c.day, 12);
-      const late = daysLate(l.state, c.day);
+      const late = lateDays(l);
       if (late < minDays) throw new RuleError(`The borrower is not ${minDays} days late yet. C.R.S. 5-5-110 allows this notice after ${minDays} days late.`);
-      const amount = pastDue(l.state) + l.state.fees;
-      if (amount <= 0) throw new RuleError("Nothing is unpaid on this loan, so there is nothing to cure.");
+      // A line's bills hold its fees, so only the fees that are in no past due bill are added.
+      const amount = isLine(l) ? Math.min(payoffOf(l), overdueOf(l) + lineFeesNotDue(l.state)) : overdueOf(l) + l.state.fees;
+      if (amount <= 0) throw new RuleError(`Nothing is unpaid on this ${isLine(l) ? "credit line" : "loan"}, so there is nothing to cure.`);
       const deadline = addDays(c.day, cureDays);
       const lang = await langOf(c.q, l.customer);
-      const letter = await write(c, ({ T }) => ({ customer: l.customer, about: l.id, kind: "cure", title: T(`Notice of right to cure for loan ${l.id}`, `Aviso del derecho a ponerse al día en el préstamo ${l.id}`), body: [
+      const letter = await write(c, ({ T }) => ({ customer: l.customer, about: l.id, kind: "cure", title: isLine(l) ? T(`Notice of right to cure for credit line ${l.id}`, `Aviso del derecho a ponerse al día en la línea de crédito ${l.id}`) : T(`Notice of right to cure for loan ${l.id}`, `Aviso del derecho a ponerse al día en el préstamo ${l.id}`), body: [
         `${c.bank.cfg.name}, ${ADDRESS}. Phone ${PHONE}.`,
-        T(`Loan account ${l.id}, a consumer credit loan for ${l.purpose}. Date: ${c.day}.`, `Cuenta de préstamo ${l.id}, un préstamo de crédito al consumidor para ${l.purpose}. Fecha: ${c.day}.`),
+        isLine(l) ? T(`${lineWord(l)} account ${l.id}, consumer credit for ${l.purpose}. Date: ${c.day}.`, `${lineWord(l, true)}, cuenta ${l.id}, crédito al consumidor para ${l.purpose}. Fecha: ${c.day}.`) : T(`Loan account ${l.id}, a consumer credit loan for ${l.purpose}. Date: ${c.day}.`, `Cuenta de préstamo ${l.id}, un préstamo de crédito al consumidor para ${l.purpose}. Fecha: ${c.day}.`),
         T(`LAST DATE FOR PAYMENT: ${deadline}. AMOUNT NOW DUE: ${usd(amount)}.`, `ÚLTIMA FECHA PARA PAGAR: ${deadline}. CANTIDAD QUE VENCE AHORA: ${usd(amount)}.`),
         T("You are late in making your payments. If you pay the amount now due by the last date for payment, you may continue with the contract as though you were not late. If you do not pay by that date, we may exercise our rights under the law.", "Usted está atrasado en sus pagos. Si paga la cantidad que vence ahora a más tardar en la última fecha para pagar, puede seguir con el contrato como si no hubiera estado atrasado. Si no paga a más tardar en esa fecha, podemos ejercer nuestros derechos según la ley."),
         T(`If you are late again within ${repeatMonths} months of this notice, we may exercise our rights without sending another notice like this one (C.R.S. 5-5-111(2)).`, `Si vuelve a atrasarse dentro de ${repeatMonths} meses de este aviso, podemos ejercer nuestros derechos sin enviarle otro aviso como este (C.R.S. 5-5-111(2)).`),
@@ -341,8 +361,8 @@ export const collectCommands = {
     title: "Record a legal step", who: LENDERS,
     input: z.strictObject({ loan: id, stage: z.enum(["demand", "lawsuit", "judgment", "garnishment", "closed"]), note: text.optional() }),
     run: async (c, x) => {
-      const l = await lateLoan(c, x.loan), rules = await callListRules(c), forecloseWait = ruleNum(rules, "foreclose-wait-days", c.bank.cfg.kind, c.day, 120);
-      if (homeLoan(l.purpose) && ["lawsuit", "judgment", "garnishment"].includes(x.stage) && daysFromFirstUnpaid(l.state, c.day) <= forecloseWait)
+      const l = await lateCredit(c, x.loan), rules = await callListRules(c), forecloseWait = ruleNum(rules, "foreclose-wait-days", c.bank.cfg.kind, c.day, 120);
+      if (!isLine(l) && homeLoan(l.purpose) && ["lawsuit", "judgment", "garnishment"].includes(x.stage) && daysFromFirstUnpaid(l.state, c.day) <= forecloseWait)
         throw new RuleError(`A home loan must be more than ${forecloseWait} days late before a foreclosure filing (12 CFR 1024.41(f), (j)).`);
       if (x.stage === "lawsuit" && (await borrowerKind(c.q, l.customer)) === "person") await cureNoticeOk(c, l.id, l.state, rules);
       await c.q.query("insert into legal_step (loan, day, stage, note, by) values ($1,$2,$3,$4,$5)", [l.id, c.day, x.stage, x.note ?? null, c.staff]);

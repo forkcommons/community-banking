@@ -9,7 +9,7 @@ import { commandType, infoOf } from "./common.ts";
 import { freeToTake } from "./moves.ts";
 
 /** Kinds of entry that may leave a signer account without a slip: money that was agreed before, or that the bank itself moves. */
-const NO_SLIP = new Set(["transfer-debit", "close", "fee"]);
+const NO_SLIP = new Set(["transfer-debit", "close", "fee", "check-paid", "card-purchase", "card-atm"]);
 
 /** Why this money may not come into, or leave, a special account. Null when it may. */
 export async function kindStop(c: Ctx, d: DepositRow, way: "in" | "out", kind: string): Promise<string | null> {

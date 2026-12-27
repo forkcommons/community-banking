@@ -1,6 +1,7 @@
 // The papers that a customer gets at opening, made from the real settings of the account:
 // rates and fees (12 CFR 1030.4), when money is free (12 CFR 229.16), electronic payments (12 CFR 1005.7), privacy (12 CFR 1016).
 import { apyOfRate, usd } from "@cb/engine";
+import { GRACE_DAYS } from "../../close.ts";
 import { many, one } from "../../db.ts";
 import type { Ctx } from "../../ledger.ts";
 import { sha256 } from "../../secrets.ts";
@@ -30,7 +31,7 @@ function rates(p: Product, lang: Lang): [string, string[]] {
     "Si cierra la cuenta, le pagamos el interés contado hasta ese día.",
     p.min_balance ? `Saldo mínimo para abrir y para mantener la cuenta: ${usd(p.min_balance)}.` : "No hay saldo mínimo.",
     `Cargos: ${fees}`,
-    ...(cd ? [`Plazo: ${p.months} meses. Si saca el dinero antes, paga una penalidad de ${p.penalty_days} días de interés. Se renueva sola por el mismo plazo, sin período de gracia.`] : []),
+    ...(cd ? [`Plazo: ${p.months} meses. Si saca el dinero antes, paga una penalidad de ${p.penalty_days} días de interés. Se renueva sola por el mismo plazo. Cuando se renueva, tiene ${GRACE_DAYS} días para sacar el dinero sin penalidad.`] : []),
   ]] : [`Rates and fees: ${p.name}`, [
     `Interest rate: ${p.rate}%. Annual percentage yield (APY): ${apy}%.`,
     cd ? `The rate does not change during the ${p.months} months.` : "The rate is variable. The bank may change it at any time. A new rate counts from the day that the bank sets.",
@@ -38,7 +39,7 @@ function rates(p: Product, lang: Lang): [string, string[]] {
     "If you close the account, we pay the interest counted up to that day.",
     p.min_balance ? `Smallest balance to open and to keep the account: ${usd(p.min_balance)}.` : "There is no smallest balance.",
     `Fees: ${fees}`,
-    ...(cd ? [`Term: ${p.months} months. If you take the money out early, you pay a penalty of ${p.penalty_days} days of interest. It renews by itself for the same time, with no grace period.`] : []),
+    ...(cd ? [`Term: ${p.months} months. If you take the money out early, you pay a penalty of ${p.penalty_days} days of interest. It renews by itself for the same time. When it renews, you have ${GRACE_DAYS} days to take the money out without a penalty.`] : []),
   ]];
 }
 function funds(first: number, days: number, large: number, lang: Lang): [string, string[]] {

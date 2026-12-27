@@ -14,7 +14,12 @@ import { act, answer, bal, bank, clean, customer, dayOf, ok, open, refused, unti
 
 let b: Bank;
 let holdAuth = 0, holdCard = "", holdAcct = "", autoOld = "";
-before(async () => { b = await bank("cards", "bank", "2026-10-01"); });
+before(async () => {
+  b = await bank("cards", "bank", "2026-10-01");
+  await ok(b, "office", "branch.add", { name: "Main branch" });
+  await ok(b, "office", "machine.add", { branch: "BR-01", name: "Front ATM", kind: "atm" });
+  await ok(b, "office", "machine.load", { machine: "M-001", amount: 100_000 });
+});
 after(async () => { await clean(b); await b.pool.end(); });
 
 const cardFor = async (x: Bank, deposit: string): Promise<string> => {
@@ -114,11 +119,11 @@ test("a shop payment holds the money; the final amount can differ; a return give
 
 test("cash machines at our bank and another bank, and a payment without a yes", async () => {
   const cust = await customer(b, "Cash Cal"), acct = await open(b, cust, "checking", 100_000), card = await cardFor(b, acct);
-  const inBefore = await bal(b, GL.inCards), csBefore = await bal(b, GL.cardsToSettle);
+  const inBefore = await bal(b, GL.inCards), csBefore = await bal(b, GL.cardsToSettle), mBefore = await bal(b, "M-001");
   let r = await pretend(b, card, 10_000, "atm", "Our cash machine", { place: "own" });
-  assert.equal(r.yes, true); assert.equal(await bal(b, acct), -90_000); assert.equal(await bal(b, GL.cardsToSettle), csBefore - 10_000); assert.equal(await bal(b, GL.inCards), inBefore);
+  assert.equal(r.yes, true); assert.equal(await bal(b, acct), -90_000); assert.equal(await bal(b, GL.cardsToSettle), csBefore, "our own machine pays from its own cash"); assert.equal(await bal(b, GL.inCards), inBefore); assert.equal(await bal(b, "M-001"), mBefore - 10_000);
   r = await pretend(b, card, 10_000, "atm", "Other bank cash machine", { place: "other" });
-  assert.equal(r.yes, true); assert.equal(await bal(b, acct), -79_750); assert.equal(await bal(b, GL.cardsToSettle), csBefore - 20_000); assert.equal(await bal(b, GL.inCards), inBefore - 250);
+  assert.equal(r.yes, true); assert.equal(await bal(b, acct), -79_750); assert.equal(await bal(b, GL.cardsToSettle), csBefore - 10_000); assert.equal(await bal(b, GL.inCards), inBefore - 250);
   r = await pretend(b, card, 15_000, "atm", "Other bank cash machine", { place: "other" });
   assert.equal(r.yes, false); assert.match(r.reason ?? "", /daily limit/);
   // A payment that arrives with no yes is forced onto the account, even below zero.

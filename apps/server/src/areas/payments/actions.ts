@@ -27,6 +27,11 @@ export const maskAccount = <T extends { account: string }>(x: T): object => ({ .
 /** The most that one person can pay a payee added today without a second person. */
 export const newPayeeLimit = async (q: Q): Promise<Cents> => (await one<{ cents: Cents }>(q, "select cents from pay_setting where key = 'new_payee_limit'"))?.cents ?? NEW_PAYEE_MAX;
 
+/** Owners who must sign together cannot set up a payment that goes on a later day without a signed slip. */
+async function togetherStop(c: Ctx, deposit: string, what: string): Promise<void> {
+  if (await one(c.q, "select 1 from cust_account where deposit = $1 and together", [deposit])) throw new RuleError(`The owners of this account must act together. ${what} cannot be set up from this account.`);
+}
+
 export interface WireRow {
   id: string; direction: "out" | "in"; deposit: string | null; customer: string | null;
   sender: string; sender_address: string | null; receiver: string; receiver_address: string | null;
@@ -386,6 +391,7 @@ export async function payBillFor(c: Ctx, customer: string, x: BillPayInput): Pro
   if (x.way === "instant" && !fraudOk) throw new RuleError("Read the fraud warning to the customer first. Only send to people they know. Money sent cannot be taken back.");
   await lockMoneyChecks(c, d.customer);
   const scheduled = x.way !== "instant" && afterCutoff;
+  if (scheduled) await togetherStop(c, d.id, "A bill payment that waits for the next day");
   const goDay = scheduled ? addBusinessDays(c.day, 1) : c.day;
   if ((await usedOn(c, d.customer, goDay)) + x.amount > PAY_DAY_MAX) throw new RuleError(`Bill payments for that day would pass the daily limit of ${usd(PAY_DAY_MAX)}.`);
   const payment = await nextId(c, "pay_payment_no", "B");
@@ -433,6 +439,7 @@ export async function addPlanFor(c: Ctx, customer: string, x: PlanAdd): Promise<
   if (x.amount > PAY_MAX) throw new RuleError(`One bill payment can be at most ${usd(PAY_MAX)}.`);
   if (x.way === "instant" && !x.fraudOk) throw new RuleError("Read the fraud warning to the customer first. Only send to people they know. Money sent cannot be taken back.");
   if (x.first < c.day) throw new RuleError("A repeat payment must start today or later.");
+  await togetherStop(c, d.id, "A monthly repeat payment");
   await guard(c, { what: "payee", name: p.name, amount: x.amount, kind: "bill-plan", customer: d.customer });
   const dom = dayOfMonth(x.first);
   if (dom > 28) throw new RuleError("Choose a first date from the 1st to the 28th.");

@@ -1,7 +1,8 @@
 // Community lending proof: made-up places, loans and deposits by place and income of the place, small business loans, services, comments and the public file.
 import { readFileSync } from "node:fs";
-import { add, parts, ruleOn } from "@cb/engine";
-import type { Cents, Day, LoanState, Part } from "@cb/engine";
+import { add, ruleOn } from "@cb/engine";
+import type { Cents, Day, Part } from "@cb/engine";
+import { credits, ownPrincipal } from "../../credits.ts";
 import { loadRules, many } from "../../db.ts";
 import type { Bank, Q } from "../../db.ts";
 import { totals, trial } from "../../ledger.ts";
@@ -33,7 +34,8 @@ export async function communityRead(q: Q, bank: Bank, day: Day): Promise<object>
   const t = await trial(q), tot = totals(t);
   const customers = await many<CustomerRow>(q, "select id, name, kind, address from customer order by id");
   const deposits = await many<{ customer: string; balance: Cents }>(q, "select d.customer, sum(-a.balance)::bigint balance from deposit d join acct a on a.id = d.id where d.status = 'open' group by d.customer");
-  const loans = await many<{ id: string; customer: string; purpose: string; state: LoanState; weights: number[]; original: Cents }>(q, "select l.id, l.customer, l.purpose, l.state || jsonb_build_object('owed', l.owed) state, l.weights, (l.terms->>'principal')::bigint original from loan l where l.status = 'active' order by l.id");
+  // Loans and open credit lines. A line's first size is its limit.
+  const loans = (await credits(q)).map((x) => ({ id: x.id, customer: x.customer, purpose: x.purpose, own: ownPrincipal(x), original: x.original }));
   const bought = await many<{ id: string; borrower: string; purpose: string; whole: Cents; part: Part | null; status: string }>(q, "select b.id, b.borrower, b.purpose, b.whole, b.part, b.status from bought b where b.status = 'active' and b.part is not null order by b.id");
   const settings = new Map((await many<{ customer: string; income: Income; revenue: Revenue }>(q, "select customer, income, revenue from community_income")).map((r) => [r.customer, r]));
   const byName = new Map(customers.map((c) => [c.name.toLowerCase(), c.id]));
@@ -41,7 +43,7 @@ export async function communityRead(q: Q, bank: Bank, day: Day): Promise<object>
   const byCustomer = new Map<string, { deposits: Cents; loans: Cents; count: number; smallCount: number; small: Cents }>();
   for (const d of deposits) { const x = byCustomer.get(d.customer) ?? { deposits: 0, loans: 0, count: 0, smallCount: 0, small: 0 }; x.deposits += d.balance; byCustomer.set(d.customer, x); }
   for (const l of loans) {
-    const x = byCustomer.get(l.customer) ?? { deposits: 0, loans: 0, count: 0, smallCount: 0, small: 0 }, own = parts(l.state, l.weights)[0]?.principal ?? 0;
+    const x = byCustomer.get(l.customer) ?? { deposits: 0, loans: 0, count: 0, smallCount: 0, small: 0 }, own = l.own;
     x.loans += own; x.count++;
     if (l.original <= SMALL_BUSINESS_LIMIT) { x.smallCount++; x.small += own; }
     byCustomer.set(l.customer, x);
@@ -83,7 +85,7 @@ export async function communityRead(q: Q, bank: Bank, day: Day): Promise<object>
     if (l.original > SMALL_BUSINESS_LIMIT) continue;
     const biz = c.kind === "business" || c.kind === "nonprofit"; if (!biz) continue;
     const p = placeOf(c.address), set = settings.get(c.id);
-    smallList.push({ id: l.id, customer: l.customer, kind: c.kind, place: p.name, purpose: l.purpose, original: l.original, owed: parts(l.state, l.weights)[0]?.principal ?? 0, revenue: set?.revenue ?? "unknown" });
+    smallList.push({ id: l.id, customer: l.customer, kind: c.kind, place: p.name, purpose: l.purpose, original: l.original, owed: l.own, revenue: set?.revenue ?? "unknown" });
   }
   for (const b of boughtSmall) smallList.push(b);
   const sortRows = (m: Map<string, Row>): Row[] => [...m.values()].sort((a, b) => a.placeName.localeCompare(b.placeName) || (a.income + a.revenue).localeCompare(b.income + b.revenue));

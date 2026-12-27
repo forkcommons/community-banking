@@ -23,9 +23,9 @@ export const returnCode = (code: number): number => Math.floor(code / 10) * 10 +
 /** The code of a prenote for checking or savings. */
 export const prenoteCode = (code: number): number => Math.floor(code / 10) * 10 + (isCredit(code) ? 3 : 8);
 
-/** `days` is how long the bank that received has. "bank" days are days that banks work. 0 means that no time limit applies here. */
-export interface ReturnReason { code: string; name: string; days: number; count: "bank" | "calendar" }
-const two = (code: string, name: string): ReturnReason => ({ code, name, days: 2, count: "bank" }), sixty = (code: string, name: string): ReturnReason => ({ code, name, days: 60, count: "calendar" });
+/** `days` is how long the bank that received has. "bank" days are days that banks work. 0 means that no time limit applies here. "file" goes back with the next file; the Fed or the bank that received uses these for faults in the file. */
+export interface ReturnReason { code: string; name: string; days: number; count: "bank" | "calendar" | "file" }
+const two = (code: string, name: string): ReturnReason => ({ code, name, days: 2, count: "bank" }), sixty = (code: string, name: string): ReturnReason => ({ code, name, days: 60, count: "calendar" }), next = (code: string, name: string): ReturnReason => ({ code, name, days: 0, count: "file" });
 export const RETURN_REASONS: readonly ReturnReason[] = [
   two("R01", "Not enough money"), two("R02", "Account closed"), two("R03", "No such account"), two("R04", "The account number is not possible"),
   sixty("R05", "A business debit to a person's account that was not allowed"), { code: "R06", name: "The sending bank asked for it back", days: 0, count: "bank" },
@@ -33,7 +33,13 @@ export const RETURN_REASONS: readonly ReturnReason[] = [
   sixty("R10", "The customer says: I did not allow this"), sixty("R11", "Allowed, but not in this way (wrong amount or day)"), two("R12", "The account moved to another bank"),
   two("R13", "Wrong routing number"), two("R14", "The person who managed the money for another has died"), two("R15", "The account owner has died"),
   two("R16", "Account frozen"), two("R17", "The entry has an error"), two("R20", "This kind of account cannot take transfers"),
+  two("R21", "The company ID is not valid"), two("R22", "The person's ID is not valid"),
   two("R23", "The receiver refuses the money"), two("R24", "The same entry came twice"), two("R29", "A business says: we did not allow this"), { code: "R31", name: "The sending bank agrees to take it back", days: 0, count: "bank" },
+  sixty("R33", "A check that was turned into an entry is sent back"), sixty("R37", "The paper check was already paid another way"),
+  sixty("R38", "A stop payment was placed on the paper check"), two("R39", "The paper check used for this entry is not valid"),
+  next("R18", "The settlement day in the file is not possible"), next("R19", "The amount field has an error"), next("R25", "The payment note has an error"), next("R26", "A field that must be there is empty or wrong"),
+  next("R27", "The trace number has an error"), next("R28", "The check digit of the routing number is wrong"), next("R30", "The bank that received does not take part in check truncation"), next("R32", "The bank that received cannot settle the entry"),
+  next("R34", "A regulator limits what the bank that received may do"), next("R35", "Debits are not allowed for this kind of entry"), next("R36", "Credits are not allowed for this kind of entry"),
 ];
 export const RETURN_REASON: Record<string, string> = Object.fromEntries(RETURN_REASONS.map((r) => [r.code, r.name]));
 export const CHANGE_CODES: Record<string, string> = {
