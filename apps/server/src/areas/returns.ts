@@ -161,7 +161,11 @@ export default area({
       await t.log(b, w.id, "took a quarterly draft file", r.params["id"]!);
       return reply.type("text/csv").header("content-disposition", `attachment; filename="quarterly-draft-${t.skip(r.params["id"])}.csv"`).send(csv);
     });
-    t.read("returns/community", [...SEE], async (b) => communityRead(b.pool, b, await t.today(b)));
+    t.read("returns/community", [...SEE], async (b, w) => {
+      const out = await communityRead(b.pool, b, await t.today(b)) as { small: { rows: object[] } };
+      await t.hide(b, w, [out.small.rows, (x) => [x.id, x.customer], "owed original purpose"]);
+      return out;
+    });
     t.read("returns/parent", [...BOARD], async (b, _w, r) => parentRead(b.pool, b, await t.today(b), r.query["period"]));
     t.read("returns/moving", ["operations", "manager", "admin", "auditor", "compliance"], async (b, w) => movingRead(b.pool, b.id, await t.today(b), w.role === "admin"));
   },

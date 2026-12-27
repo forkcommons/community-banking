@@ -157,13 +157,16 @@ export default area({
   },
   reports: { complaints: { title: "Complaints by month", run: async (q) => complaintReport(q, (await one<{ day: string }>(q, "select day from bank_day"))!.day) } },
   reads: (t) => {
-    t.read("letters", SEE, async (b, _w, { query }) => {
+    t.read("letters", SEE, async (b, w, { query }) => {
       const show = query["show"] === "sent" || query["show"] === "waiting" ? query["show"] : "";
-      return {
+      const out = {
         rows: await many(b.pool, `select l.id, l.kind, l.title, l.day, l.sent, l.way, l.customer, c.name, count(*) over () total from letter l left join customer c on c.id = l.customer
-          where (l.title ilike $1 or c.name ilike $1 or l.customer ilike $1 or l.about ilike $1 or l.kind ilike $1) and ($2 = '' or (l.sent is null) = ($2 = 'waiting')) order by l.id desc limit ${t.PAGE} offset $3`, [t.like(query["find"]), show, t.skip(query["skip"])]),
+          where (l.title ilike $1 or c.name ilike $1 or l.customer ilike $1 or l.about ilike $1 or l.kind ilike $1) and ($2 = '' or (l.sent is null) = ($2 = 'waiting'))
+            and ($5 = '' or lower(l.customer) = lower($5) or lower(l.about) = lower($5) or not coalesce(l.customer = any($4), false)) order by l.id desc limit ${t.PAGE} offset $3`, [t.like(query["find"]), show, t.skip(query["skip"]), await t.hidden(b, w), (query["find"] ?? "").trim()]),
         waiting: (await one<{ n: number }>(b.pool, "select count(*) n from letter where sent is null"))!.n,
       };
+      await t.hide(b, w, [out.rows, (x) => [x.customer], "name title"]);
+      return out;
     });
     t.read("letters/:id", SEE, async (b, w, { params, query }) => {
       const p = t.need(await page(b.pool, b, t.skip(params["id"])), "letter");
@@ -176,18 +179,32 @@ export default area({
       await t.staffGate(b, w, [params["id"]!], query, `letter choices of ${params["id"]}`);
       return (await one(b.pool, "select language, large, combined from letter_pref where customer = $1", [params["id"]])) ?? { language: "en", large: false, combined: false };
     });
-    t.read("statements", SEE, async (b, _w, { query }) => ({ rows: await many(b.pool, `select s.id, s.customer, c.name, s.from_day, s.to_day, s.facts->'accounts'->0->>'id' account, jsonb_array_length(s.facts->'accounts') accounts, x.day sent, x.way, count(*) over () total
+    t.read("statements", SEE, async (b, w, { query }) => {
+      const out = { rows: await many(b.pool, `select s.id, s.customer, c.name, s.from_day, s.to_day, s.facts->'accounts'->0->>'id' account, jsonb_array_length(s.facts->'accounts') accounts, x.day sent, x.way, count(*) over () total
       from statement s join customer c on c.id = s.customer left join statement_sent x on x.statement = s.id
-      where c.name ilike $1 or s.customer ilike $1 or exists (select 1 from statement_account a where a.statement = s.id and a.deposit ilike $1) order by s.id desc limit ${t.PAGE} offset $2`, [t.like(query["find"]), t.skip(query["skip"])]) }));
+      where (c.name ilike $1 or s.customer ilike $1 or exists (select 1 from statement_account a where a.statement = s.id and a.deposit ilike $1))
+      and ($4 = '' or lower(s.customer) = lower($4) or exists (select 1 from statement_account a where a.statement = s.id and lower(a.deposit) = lower($4)) or not s.customer = any($3)) order by s.id desc limit ${t.PAGE} offset $2`, [t.like(query["find"]), t.skip(query["skip"]), await t.hidden(b, w), (query["find"] ?? "").trim()]) };
+      await t.hide(b, w, [out.rows, (x) => [x.customer, x.account], "name"]);
+      return out;
+    });
     t.read("statements/:id", SEE, async (b, w, { params, query }) => {
       const s = t.need(await one<{ customer: string }>(b.pool, "select s.id, s.customer, s.facts, x.day sent, x.way, coalesce(p.large, false) large from statement s left join statement_sent x on x.statement = s.id left join letter_pref p on p.customer = s.customer where s.id = $1", [t.skip(params["id"])]), "statement");
       await t.staffGate(b, w, [s.customer], query, `statement ${params["id"]}`);
       await t.log(b, w.id, "opened a statement", s.customer);
       return { ...s, unchecked: DEFAULTS.es.unchecked };
     });
-    t.read("disputes", SEE, async (b, _w, { query }) => ({ rows: await many(b.pool, `select d.*, c.name, count(*) over () total from dispute d join customer c on c.id = d.customer where d.id ilike $1 or c.name ilike $1 or d.deposit ilike $1
-      order by d.status in ('open','credited') desc, d.id desc limit ${t.PAGE} offset $2`, [t.like(query["find"]), t.skip(query["skip"])]) }));
-    t.read("complaints", SEE, async (b, _w, { query }) => ({ rows: await many(b.pool, `select *, count(*) over () total from complaint where id ilike $1 or name ilike $1 or about ilike $1 order by closed is not null, due, id limit ${t.PAGE} offset $2`, [t.like(query["find"]), t.skip(query["skip"])]), today: await t.today(b) }));
+    t.read("disputes", SEE, async (b, w, { query }) => {
+      const out = { rows: await many(b.pool, `select d.*, c.name, count(*) over () total from dispute d join customer c on c.id = d.customer where (d.id ilike $1 or c.name ilike $1 or d.deposit ilike $1)
+      and ($4 = '' or lower(d.id) = lower($4) or lower(d.deposit) = lower($4) or not d.customer = any($3))
+      order by d.status in ('open','credited') desc, d.id desc limit ${t.PAGE} offset $2`, [t.like(query["find"]), t.skip(query["skip"]), await t.hidden(b, w), (query["find"] ?? "").trim()]) };
+      await t.hide(b, w, [out.rows, (x) => [x.customer, x.deposit, x.id], "name amount what how"]);
+      return out;
+    });
+    t.read("complaints", SEE, async (b, w, { query }) => {
+      const out = { rows: await many(b.pool, `select *, count(*) over () total from complaint where (id ilike $1 or name ilike $1 or about ilike $1) and ($4 = '' or lower(id) = lower($4) or not coalesce(customer = any($3), false)) order by closed is not null, due, id limit ${t.PAGE} offset $2`, [t.like(query["find"]), t.skip(query["skip"]), await t.hidden(b, w), (query["find"] ?? "").trim()]), today: await t.today(b) };
+      await t.hide(b, w, [out.rows, (x) => [x.customer, x.id], "name about what answer fair_why longer_why"]);
+      return out;
+    });
     t.read("tax-forms", ["manager", "operations", "compliance", "auditor"], async (b, w, { query }) => {
       const day = await t.today(b), year = Number(query["year"] ?? day.slice(0, 4));
       if (!Number.isInteger(year) || year < 2000 || year > 2100) throw new RuleError("That is not a year.");

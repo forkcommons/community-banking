@@ -1,6 +1,6 @@
 // Screens for loan care: late loans, risk grades and reviews, property taken back, and the loan panel.
 import type { ReactNode } from "react";
-import { useReasoned } from "../pages.tsx";
+import { SaveFile, useReasoned } from "../pages.tsx";
 import { date, full } from "../api.ts";
 import { Act, Link, Load, Table, Tile, useApp, useBank } from "../parts.tsx";
 import { webArea } from "../registry.ts";
@@ -108,11 +108,11 @@ function Grades(): ReactNode {
     </section></div>
     <h2>Modifications to borrowers in financial trouble</h2>
     <p className="note">Since 2023 (ASU 2022-02), a loan changed for a borrower in financial trouble keeps this mark. The report “Modifications to borrowers in financial trouble” shows how each loan pays for 12 months.</p>
-    <Table heads={["Old loan", "New loan", "Borrower", "Day", "Rate before", "Rate after", "Months added", "Skipped", ">Forgiven"]} rows={d.help.map((h) => [<Link page="loans" id={h.old_loan}>{h.old_loan}</Link>, <Link page="loans" id={h.new_loan}>{h.new_loan}</Link>, h.borrower, date(h.day), `${h.rate_before}%`, `${h.rate_after}%`, h.extend_months, h.skip_payments, full(h.forgiven)])} />
+    <Table heads={["Old loan", "New loan", "Borrower", "Day", "Rate before", "Rate after", "Months added", "Skipped", ">Forgiven"]} rows={d.help.map((h) => [<Link page="loans" id={h.old_loan}>{h.old_loan}</Link>, <Link page="loans" id={h.new_loan}>{h.new_loan}</Link>, h.borrower, date(h.day), h.rate_before === null ? "" : `${h.rate_before}%`, h.rate_after === null ? "" : `${h.rate_after}%`, h.extend_months, h.skip_payments, full(h.forgiven)])} />
     <h2>Credit bureau files</h2>
     <p className="say wait">Pretend form: this is not the Metro 2 format. Metro 2 is a paid standard. The field names come from public CFPB and CDIA descriptions. No real credit bureau is connected.</p>
     <p className="note">A file is made at each month end from our own loan records. Corrections change the next file. A dispute must be answered within 30 days (15 USC 1681s-2). A written notice goes to the customer within 30 days after we report negative information (15 USC 1681s-2(a)(7)).</p>
-    <Table heads={["File", "Month", "Day", ">Accounts", "State", "Ack", "Download"]} rows={d.bureau.files.map((f) => [f.id, f.month, date(f.day), f.items, f.status, f.ack ?? "", ["manager", "operations", "auditor", "lender", "compliance"].includes(app.me.role) ? <a href={`/api/${app.me.bank.id}/loancare/bureau-files/${f.id}`}>Save the file</a> : ""])} />
+    <Table heads={["File", "Month", "Day", ">Accounts", "State", "Ack", "Download"]} rows={d.bureau.files.map((f) => [f.id, f.month, date(f.day), f.items, f.status, f.ack ?? "", ["manager", "operations", "auditor", "lender", "compliance"].includes(app.me.role) ? <SaveFile href={`/api/${app.me.bank.id}/loancare/bureau-files/${f.id}`} name={`credit-report-${f.month}.txt`}>Save the file</SaveFile> : ""])} />
     <div className="cols"><section>
       <Act type="bureau.make" title="Make this month's credit report file" fields={[]} />
       <Act type="bureau.send" title="Send a file to the pretend bureau" fields={[{ name: "file", label: "File number", kind: "number" }]} />

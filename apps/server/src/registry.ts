@@ -1,5 +1,6 @@
 // An area is one part of the work of a bank, such as cards or crime checks. Each area has its own files.
 // The core does not know what the areas do. It only calls them at fixed moments.
+import type { Hide } from "./limits.ts";
 import type { Cents, Day, Finding } from "@cb/engine";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Bank, Q } from "./db.ts";
@@ -34,6 +35,10 @@ export interface Tools {
   secure: boolean;
   /** Stops a teller or a lender who opens a record of a colleague without a reason. The reason is kept. */
   staffGate: (b: Bank, w: Who, customers: string[], query: Record<string, string | undefined>, what: string) => Promise<void>;
+  /** For a teller or lender, replaces the named fields in the rows of colleagues. Every list read calls it. */
+  hide: (b: Bank, w: Who, ...lists: Hide[]) => Promise<void>;
+  /** The customer records that a search must not find for this person: the colleagues', for a teller or lender. */
+  hidden: (b: Bank, w: Who) => Promise<string[]>;
 }
 export interface PracticeKit {
   b: Bank; day: Day;
@@ -80,7 +85,8 @@ export interface Area {
   /** The money to set aside for bad loans at month end, if this area has a method that the bank chose. Null means use the simple percent. */
   reserve?: (c: Ctx) => Promise<Cents | null>;
   /** Things that wait for a person, for the first page. `page` is the page to open. */
-  todo?: (q: Q, day: Day) => Promise<{ text: string; page: string; id?: string; bad?: boolean; who?: Role[] }[]>;
+  /** `of` names the records a line is about, so that a colleague's can be hidden. */
+  todo?: (q: Q, day: Day) => Promise<{ text: string; page: string; id?: string; bad?: boolean; who?: Role[]; of?: string | string[] }[]>;
   /** Rows that a new institution starts with, such as the table of legal keep times. Runs inside the setup transaction. */
   seed?: (q: Q) => Promise<void>;
   /** What happens in this area at a practice institution. */

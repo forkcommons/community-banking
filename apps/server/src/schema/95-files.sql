@@ -7,6 +7,8 @@ alter table unclaimed_report add column keep_until date;
 alter table quarter_report add column keep_until date;
 alter table cecl_paper add column keep_until date;
 alter table parent_filed add column keep_until date;
+-- The day its words were deleted, so that the screen can say so.
+alter table parent_filed add column emptied date;
 create function file_keep() returns trigger language plpgsql as $$
 declare v_from date := (to_jsonb(new) ->> tg_argv[1])::date; k house_keep;
 begin

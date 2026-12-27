@@ -62,7 +62,7 @@ const STORED: [table: string, empty: string, still: string][] = [
   ["ach_file", "content = 'deleted'", "content <> 'deleted'"], ["check_file", "content = 'deleted'", "content <> 'deleted'"],
   ["bureau_file", "content = 'deleted'", "content <> 'deleted' and status = 'sent'"], ["unclaimed_report", "content = 'deleted'", "content <> 'deleted' and paid is not null"],
   ["quarter_report", "lines = '[]', checks = '[]'", "lines <> '[]'"], ["cecl_paper", "text = 'deleted'", "text <> 'deleted'"],
-  ["parent_filed", `paper = paper || '{"rows": [], "checks": [], "draft": "The words of this paper were deleted."}'`, "paper->'rows' <> '[]'"],
+  ["parent_filed", `emptied = $1, paper = paper || '{"rows": [], "checks": []}'`, "paper->'rows' <> '[]'"],
 ];
 const DEFAULT_SET = [
   { key: "look_threshold", value: "20", what: "Looks by one person in 24 hours that raise a signal" },

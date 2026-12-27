@@ -357,6 +357,7 @@ export default area({ id: "access",
       } finally { q.release(); }
       // Only after the one connection is free again, so that many readers cannot wait for each other.
       await t.log(b, w.id, "looked at a list", "loans that wait");
+      await t.hide(b, w, [(out! as { rows: object[] }).rows, (x) => [x.id, x.customer], "borrower purpose own_part rate"]);
       return out;
     });
     t.read("access/certificate/:id", ["teller", "lender", "manager", "operations", "compliance", "auditor"], async (b, w, { params, query }) => (await t.staffGate(b, w, (await many<{ c: string }>(b.pool, "select customer c from deposit where id = $1 union select customer from deposit_owner where deposit = $1", [params["id"]])).map((x) => x.c), query, `certificate ${params["id"]}`), {

@@ -373,14 +373,18 @@ export default area({
     return bad;
   },
   reads: (t) => {
-    t.read("transfers", SEE, async (b, w) => (await t.log(b, w.id, "looked at a list", "transfers"), {
+    t.read("transfers", SEE, async (b, w) => {
+      const out = (await t.log(b, w.id, "looked at a list", "transfers"), {
       routing: b.cfg.routing, limit: Number((await one<{ value: string }>(b.pool, "select value from rule where id = 'same-day-limit' and from_day <= (select day from bank_day) order by from_day desc limit 1"))!.value),
       windows: await many(b.pool, "select n, file from ach_window where day = (select day from bank_day) order by n"),
       transfers: await many(b.pool, "select id, deposit, name, routing, right(account, 4) last4, amount, status, effective, why, same_day, source from transfer order by id desc limit 100"),
       files: await many(b.pool, "select id, way, day, items, debit, credit from ach_file order by id desc limit 60"),
-      problems: await many(b.pool, "select i.file, i.n, i.name, i.amount, i.code, left(i.result, 3) result, f.day from ach_item i join ach_file f on f.id = i.file where i.entry is null and i.result not in ('test ok','note only','return used','change noted','decision') order by i.file desc, i.n limit 50"),
-      notes: await many(b.pool, "select i.file, i.n, i.name, i.company, i.note, i.amount, f.day from ach_item i join ach_file f on f.id = i.file where i.note is not null order by i.file desc, i.n limit 30"),
-    }));
+      problems: await many(b.pool, "select i.account acct_no, i.file, i.n, i.name, i.amount, i.code, left(i.result, 3) result, f.day from ach_item i join ach_file f on f.id = i.file where i.entry is null and i.result not in ('test ok','note only','return used','change noted','decision') order by i.file desc, i.n limit 50"),
+      notes: await many(b.pool, "select i.account acct_no, i.file, i.n, i.name, i.company, i.note, i.amount, f.day from ach_item i join ach_file f on f.id = i.file where i.note is not null order by i.file desc, i.n limit 30"),
+    });
+      await t.hide(b, w, [out.transfers, (x) => [x.deposit], "name amount last4 why"], [out.problems, (x) => [x.acct_no], "name amount"], [out.notes, (x) => [x.acct_no], "name company note amount"]); for (const x of [...out.problems, ...out.notes]) delete x["acct_no"];
+      return out;
+    });
     t.read("transfer-returns", SEE, async (b, w, { query }) => {
       await t.log(b, w.id, "looked at returned transfers");
       const day = await t.today(b), when = (s: string | undefined): Day | undefined => { if (!s) return undefined; try { return asDay(s); } catch { throw new BadRequest("That is not a real date."); } };
@@ -388,24 +392,27 @@ export default area({
       const customer = (query["customer"] ?? "").trim(), account = (query["account"] ?? "").trim(), raw = (query["amount"] ?? "").trim();
       const amountQ = raw ? Number(raw) : null;
       // A search that names one customer or account is a look at that record. A part of a name is a list search.
-      const whose = await many<{ c: string }>(b.pool, "select id c from customer where lower(id) = lower($1) or lower(name) = lower($1) union select d.customer from deposit d where lower(d.id) = lower($2) or d.number = $2 union select o.customer from deposit_owner o join deposit d on d.id = o.deposit where lower(d.id) = lower($2) or d.number = $2", [customer, account]);
+      const whose = await many<{ c: string }>(b.pool, "select id c from customer where lower(id) = lower($1) union select d.customer from deposit d where lower(d.id) = lower($2) or d.number = $2 union select o.customer from deposit_owner o join deposit d on d.id = o.deposit where lower(d.id) = lower($2) or d.number = $2", [customer, account]);
       await t.staffGate(b, w, whose.map((x) => x.c), query, `returned transfers of ${customer || account}`);
       if (raw && (!Number.isSafeInteger(amountQ) || (amountQ ?? 0) <= 0)) throw new BadRequest("The amount to find is not good.");
       const where = `i.returned is null and f.way = 'in' and i.result = 'posted' and i.code in (22,27,32,37) and f.day between $1 and $2
-        and ($3 = '' or c.id ilike $4 or c.name ilike $4) and ($5 = '' or d.id ilike $6 or d.number ilike $6) and ($7::bigint is null or i.amount = $7)`;
-      const args = [from, to, customer, t.like(customer), account, t.like(account), amountQ];
+        and ($3 = '' or c.id ilike $4 or c.name ilike $4) and ($5 = '' or d.id ilike $6 or d.number ilike $6) and ($7::bigint is null or i.amount = $7)
+        and (($3 = '' and $5 = '' and $7::bigint is null) or not (d.customer = any($8) or exists (select 1 from deposit_owner o where o.deposit = d.id and o.customer = any($8))))`;
+      const args = [from, to, customer, t.like(customer), account, t.like(account), amountQ, await t.hidden(b, w)];
       const recent = await many<{ total: number }>(b.pool, `select i.file, i.n, i.name, i.company, i.amount, i.code, f.day, l.acct deposit, count(*) over ()::int total
         from ach_item i join ach_file f on f.id = i.file join line l on l.entry = i.entry and l.acct like 'A-%'
-        join deposit d on d.id = l.acct join customer c on c.id = d.customer where ${where} order by f.day desc, i.file desc, i.n desc limit ${t.PAGE} offset $8`, [...args, t.skip(query["skip"])]);
-      return {
+        join deposit d on d.id = l.acct join customer c on c.id = d.customer where ${where} order by f.day desc, i.file desc, i.n desc limit ${t.PAGE} offset $9`, [...args, t.skip(query["skip"])]);
+      const out = {
         reasons: RETURN_REASONS, changes: CHANGE_CODES, plain: PLAIN, total: recent[0]?.total ?? 0,
-        tasks: await many(b.pool, "select id, text, made from task where area = 'transfers' and done is null order by id"),
-        waiting: await many(b.pool, "select i.file, i.n, i.name, i.company, i.amount, i.code, i.wait_note why, f.day from ach_item i join ach_file f on f.id = i.file where i.wait_item is not null order by i.file, i.n limit 100"),
-        out: await many(b.pool, "select b.id, b.reason, b.day, b.sent, i.name, i.amount from ach_back b join ach_item i on i.file = b.file and i.n = b.n order by b.id desc limit 50"),
-        in: await many(b.pool, "select id, name, amount, why reason from transfer where status = 'returned' order by id desc limit 50"),
+        tasks: await many(b.pool, "select id, text, made, about from task where area = 'transfers' and done is null order by id"),
+        waiting: await many(b.pool, "select i.account acct_no, i.file, i.n, i.name, i.company, i.amount, i.code, i.wait_note why, f.day from ach_item i join ach_file f on f.id = i.file where i.wait_item is not null order by i.file, i.n limit 100"),
+        out: await many(b.pool, "select i.account acct_no, b.id, b.reason, b.day, b.sent, i.name, i.amount from ach_back b join ach_item i on i.file = b.file and i.n = b.n order by b.id desc limit 50"),
+        in: await many(b.pool, "select deposit, id, name, amount, why reason from transfer where status = 'returned' order by id desc limit 50"),
         recent,
-        notices: await many(b.pool, "select o.id, o.way, o.change, o.day, o.sent, o.used, o.target, o.old_account, o.old_routing, o.old_code, o.new_account, o.new_routing, o.new_code, o.applied, i.name from ach_noc o join ach_item i on i.file = o.file and i.n = o.n order by o.id desc limit 50"),
+        notices: await many(b.pool, "select i.account acct_no, o.id, o.way, o.change, o.day, o.sent, o.used, o.target, o.old_account, o.old_routing, o.old_code, o.new_account, o.new_routing, o.new_code, o.applied, i.name from ach_noc o join ach_item i on i.file = o.file and i.n = o.n order by o.id desc limit 50"),
       };
+      await t.hide(b, w, [out.recent, (x) => [x.deposit], "name company amount"], [out.waiting, (x) => [x.acct_no], "name company amount why"], [out.out, (x) => [x.acct_no], "name amount"], [out.in, (x) => [x.deposit], "name amount reason"], [out.notices, (x) => [x.acct_no, x.old_account, x.new_account], "name old_account new_account"], [out.tasks, (x) => [x.about], "text"]); for (const x of [...out.waiting, ...out.out, ...out.notices]) delete x["acct_no"];
+      return out;
     });
     t.read("account-transfers/:id", SEE, async (b, w, { params, query }) => {
       const d = t.need(await one<{ id: string }>(b.pool, "select id from deposit where id = $1", [params["id"]]), "account");
@@ -422,11 +429,13 @@ export default area({
     });
     t.read("companies", SEE, async (b, w) => {
       await t.log(b, w.id, "looked at company payments");
-      return {
+      const out = {
         companies: await many(b.pool, "select o.id, o.name, o.customer, o.deposit, o.pays, o.collects, o.file_limit, o.day_limit, o.stopped, c.name holder from ach_company o join customer c on c.id = o.customer order by o.id"),
-        batches: await many(b.pool, "select b.id, b.way, b.secc, b.total, b.items, b.status, b.why, b.made, o.name company from ach_batch b join ach_company o on o.id = b.company order by b.id desc limit 40"),
-        lines: await many(b.pool, "select l.batch, l.n, l.name, right(l.account, 4) last4, l.amount from ach_line l join ach_batch b on b.id = l.batch where b.status in ('preview','held','approved') order by l.batch, l.n"),
+        batches: await many(b.pool, "select o.customer, b.id, b.way, b.secc, b.total, b.items, b.status, b.why, b.made, o.name company from ach_batch b join ach_company o on o.id = b.company order by b.id desc limit 40"),
+        lines: await many(b.pool, "select o.customer, l.batch, l.n, l.name, right(l.account, 4) last4, l.amount from ach_line l join ach_batch b on b.id = l.batch join ach_company o on o.id = b.company where b.status in ('preview','held','approved') order by l.batch, l.n"),
       };
+      await t.hide(b, w, [out.companies, (x) => [x.customer, x.deposit], "name holder file_limit day_limit"], [out.batches, (x) => [x.customer], "total company why"], [out.lines, (x) => [x.customer], "name last4 amount"]); for (const x of [...out.batches, ...out.lines]) delete x["customer"];
+      return out;
     });
   },
   practice: { start: practiceStart, day: practiceDay, end: practiceEnd },

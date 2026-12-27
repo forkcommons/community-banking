@@ -29,9 +29,12 @@ export default area({
   },
   proof: proveLines,
   reads: (t) => {
-    t.read("lines", SEE, async (b, _w, { query }) => {
-      const rows = await many<LineRow>(b.pool, `${LINE} where c.name ilike $1 or l.id ilike $1 order by l.status = 'asked' desc, l.id limit 200`, [t.like(query["find"])]);
-      return { rows: rows.map(lineLine), indexes: await many(b.pool, "select id, name from rate_index order by id") };
+    t.read("lines", SEE, async (b, w, { query }) => {
+      const rows = await many<LineRow>(b.pool, `${LINE} where (c.name ilike $1 or l.id ilike $1)
+        and ($3 = '' or lower(l.id) = lower($3) or not (l.customer = any($2) or exists (select 1 from app_party p where p.loan = l.id and p.customer = any($2)))) order by l.status = 'asked' desc, l.id limit 200`, [t.like(query["find"]), await t.hidden(b, w), (query["find"] ?? "").trim()]);
+      const out = { rows: rows.map(lineLine), indexes: await many(b.pool, "select id, name from rate_index order by id") };
+      await t.hide(b, w, [out.rows, (x) => [x.id, x.customer], "borrower purpose limit used rate"]);
+      return out;
     });
     t.read("lines/:id", SEE, async (b, w, { params, query }) => {
       const l = t.need(await one<LineRow>(b.pool, `${LINE} where l.id = $1`, [params["id"]]), "credit line"), s = l.state;
@@ -46,11 +49,13 @@ export default area({
         interest: s ? lineInterest(s) : 0, fees: s?.fees ?? 0, payoff: s ? linePayoff(s) : 0, free: s ? lineFree(l.terms, s) : 0,
         bills: (s?.owed ?? []).filter((o) => o.amount > o.paid).map((o) => ({ due: o.due, amount: o.amount - o.paid })), reasons: l.kind === "home" ? HOME_REASONS : null };
     });
-    t.read("rates", SEE, async (b) => {
+    t.read("rates", SEE, async (b, w) => {
       const indexes = await many(b.pool, "select i.id, i.name, i.source, v.value, v.day from rate_index i left join lateral (select value, day from index_value where idx = i.id order by day desc limit 1) v on true order by i.id");
       const floats = (await openFloats(b.pool)).map((f) => ({ loan: f.loan, borrower: f.borrower, rate: f.state?.rate ?? f.terms.rate, idx: f.idx, margin: f.margin, nextChange: f.next_change, every: f.every, pending: f.pending?.rate ?? null }));
-      return { indexes, floats, offers: await many(b.pool, "select o.* from rate_offer o order by o.id desc limit 50"), outside: await many(b.pool, "select name, routing, account_last4 from outside_lender order by name"),
+      const out = { indexes, floats, offers: await many(b.pool, "select o.* from rate_offer o order by o.id desc limit 50"), outside: await many(b.pool, "select name, routing, account_last4 from outside_lender order by name"),
         reports: await many(b.pool, "select month, count(*) loans, sum(fee)::bigint fee, min(sent) sent from gov_report group by month order by month desc limit 12") };
+      await t.hide(b, w, [out.floats, (x) => [x.loan], "borrower rate margin nextChange pending"], [out.offers, (x) => [x.loan, x.id], "rate"]);
+      return out;
     });
     t.read("plans/loan/:id", SEE, async (b, w, { params, query }) => {
       const l = t.need(await one<{ id: string; customer: string; status: string; terms: import("@cb/engine").LoanTerms; state: import("@cb/engine").LoanState | null; weights: number[] }>(b.pool, "select l.id, l.customer, l.status, l.terms, l.state || jsonb_build_object('owed', l.owed) state, l.weights from loan l where l.id = $1", [params["id"]]), "loan");

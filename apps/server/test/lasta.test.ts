@@ -755,11 +755,25 @@ test("O3: a typed reason belongs to one signed-in person, and every query of the
   } finally { await b.pool.end(); }
 });
 
+/** Every page that a teller or a lender can open, sorted by a person. A new page that nobody sorted fails the walk.
+ * A list hides the rows of colleagues (hideRows). A record page asks for a reason. The rest shows no customer's record, or is closed to them. */
+const SORTED = {
+  list: `today customers deposits loans shared entries approvals reports/:id window cash bank-checks boxes applications collateral hmda lines rates
+    loancare/collect loancare/grades loancare/taken transfers transfer-returns companies wires instant bill-pay payments cards card-disputes checks checks-back
+    checks-match checks-paid overdrawn sleeping letters statements disputes complaints bonds cash-plan rates-what-if loss-money spread access/loans unclear
+    returns/community online messages cust/identity cust/blocks cust/insurance`,
+  record: `customers/:id deposits/:id loans/:id entries/:id window/receipt/:id bank-checks/:number branch-of/:id loan-file/:id line-papers/:id lines/:id
+    plans/loan/:id loancare/loan/:id loancare/bureau-files/:id hmda/file account-transfers/:id check-docs/:id account-more/:id letters/:id letter-prefs/:id
+    statements/:id access/certificate/:id online/apply/:id online/apply-paper/:id messages/:id cust/customer/:id cust/account/:id cust/papers cust/paper/:id`,
+  nobody: `me products staff rules books book-lines past closed reports branches kinds letter-setup house/building house/training house/suppliers my-findings
+    board/paper/:id returns/home-place/:id large-cash/:id/xml cases cases/:id sars/:id sars/:id/xml requests/:id`,
+};
+
 test("O3: no list or page gives a teller or lender a colleague's name, numbers, words or amounts without a reason", async () => {
   const b = await bank("lasta_walk", "bank", "2026-10-05");
   const app = buildServer(new Map([[b.id, b]]));
   try {
-    const col = await customer(b, "Quill Vantabar", "person", { phone: "303-555-0987", address: "88 Vantabar Lane" }), other = await customer(b, "Ora Else", "person");
+    const col = await customer(b, "Quill Vantabar", "person", { phone: "303-555-0987", address: "88 Vantabar Lane, Vista Verde" }), other = await customer(b, "Ora Else", "person");
     const acct = await open(b, col, "checking", 9_876_543), plain = await open(b, other, "checking", 50_000);
     await b.pool.query("update staff set customer = $1 where id = 'office'", [col]);
     const card = (await ok<{ card: string }>(b, "teller", "card.issue", { deposit: acct })).card;
@@ -769,10 +783,10 @@ test("O3: no list or page gives a teller or lender a colleague's name, numbers, 
     const l = await loan(b, col, { amount: 1_234_567, count: 6 }), ol = await loan(b, other, { amount: 200_000, count: 6 });
     await ok(b, "lender", "loan.fund", { loan: l, to: acct });
     await ok(b, "lender", "loan.fund", { loan: ol, to: plain });
-    const line = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: col, kind: "business", purpose: "Vantabar pottery", limit: 654_321, rate: "9", months: 12 })).line;
+    const line = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: col, kind: "business", purpose: "pottery", limit: 654_321, rate: "9", months: 12 })).line;
     await ok(b, "boss", "line.decide", { line, yes: true });
     await ok(b, "teller", "line.draw", { line, amount: 222_229, to: acct });
-    const oline = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: other, kind: "business", purpose: "Else bakery", limit: 100_000, rate: "9", months: 12 })).line;
+    const oline = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: other, kind: "business", purpose: "pottery", limit: 100_000, rate: "9", months: 12 })).line;
     await ok(b, "boss", "line.decide", { line: oline, yes: true });
     await ok(b, "teller", "line.draw", { line: oline, amount: 10_000, to: plain });
     await ok(b, "teller", "check.in", { deposit: plain, amount: 1_100, number: "4343" });
@@ -783,7 +797,11 @@ test("O3: no list or page gives a teller or lender a colleague's name, numbers, 
     await ok(b, "office", "box.add", { branch: "BR-01", size: "medium", rent: 5_000 }).catch(async () => { await ok(b, "office", "branch.add", { name: "Main" }); await ok(b, "office", "box.add", { branch: "BR-01", size: "medium", rent: 5_000 }); });
     const box = (await one<{ id: string }>(b.pool, "select id::text id from box limit 1"))!.id;
     await ok(b, "teller", "box.rentout", { box, renters: [col] });
+    await ok(b, "teller", "transfer.send", { deposit: acct, amount: 6_543, name: "Vantabar Landlord", routing: "091000019", account: "5550001", type: "checking" });
     await until(b, "2027-01-04");
+    await ok(b, "boss", "card.return", { auth, amount: 3_333, why: "Vantabar brought the goods back" });
+    await ok(b, "boss", "bureau.make", {});
+    assert.equal((await act(b, "teller", "move", { from: acct, to: plain, amount: 150_001 })).status, "waiting");
     await ok(b, "teller", "collect.note", { loan: l, kind: "call", time: "10:00", note: "Vantabar will pay on Friday" });
     await ok(b, "teller", "collect.note", { loan: ol, kind: "call", time: "10:00", note: "Else will pay" });
     const paid = (await one<{ entry: number }>(b.pool, "select l.entry::int entry from line l join entry e on e.id = l.entry where l.acct = $1 and l.amount > 1111 order by l.entry desc limit 1", [acct]))!.entry;
@@ -795,7 +813,11 @@ test("O3: no list or page gives a teller or lender a colleague's name, numbers, 
       ...(await column("select id::text v from letter where customer = $1 order by id desc limit 4")), ...(await column("select id::text v from statement where customer = $1 limit 2")),
       ...(await column("select id::text v from check_item where customer = $1 union select id::text from document where about in ($1) limit 3")), "1", "2", "3"];
     const number = (await one<{ number: string }>(b.pool, "select number from deposit where id = $1", [acct]))!.number;
-    const secret = new RegExp(`Vantabar|Quill|303-555-0987|${number}|(?<![0-9])(9876543|1234567|654321|222229|77773|43219)(?![0-9])|12,345\\.67|98,765\\.43`);
+    const balance = (await one<{ b: number }>(b.pool, "select (-balance)::int b from acct where id = $1", [acct]))!.b;
+    const secret = new RegExp(`Vantabar|Quill|303-555-0987|${number}|(?<![0-9])(${balance}|9876543|1234567|654321|222229|77773|43219|150001)(?![0-9])|12,345\\.67|98,765\\.43`);
+    const sorted = Object.values(SORTED).join(" ").split(/\s+/);
+    const unsorted = [...READS].filter(([path, jobs]) => (jobs === "all" || jobs.includes("teller") || jobs.includes("lender")) && sorted.filter((x) => x === path).length !== 1).map(([path]) => path);
+    assert.deepEqual(unsorted, [], "a person sorts each new page into SORTED: does it list customers, is it one record, or does it show nobody?");
     const leaks = new Set<string>();
     let asked = 0;
     for (const role of ["teller", "lender"] as const) {
@@ -806,7 +828,8 @@ test("O3: no list or page gives a teller or lender a colleague's name, numbers, 
         let paths = [path];
         for (const p of path.match(/:\w+/g) ?? []) paths = paths.flatMap((x) => ids.map((id) => x.replace(p, encodeURIComponent(id))));
         if (path === "reports/:id") paths = Object.keys(Object.assign({}, REPORTS, ...AREAS.map((a) => a.reports ?? {}))).map((id) => `reports/${id}`);
-        if (!path.includes(":")) paths.push(`${path}?customer=${col}`, `${path}?deposit=${acct}`, `${path}?account=${acct}`, `${path}?about=${col}`, `${path}?loan=${l}`, `${path}?late=1`, `${path}?day=2026-10-05`, `${path}?skip=50`);
+        if (!path.includes(":")) paths.push(`${path}?customer=${col}`, `${path}?deposit=${acct}`, `${path}?account=${acct}`, `${path}?about=${col}`, `${path}?loan=${l}`, `${path}?late=1`, `${path}?day=2026-10-05`, `${path}?skip=50`,
+          ...["Quill", "Vantabar", "pottery", col, acct, number, number.slice(0, 6), l, line].map((f) => `${path}?find=${f}`), `${path}?customer=Quill`, `${path}?amount=${balance}`, `${path}?amount=150001`);
         for (const x of paths) {
           const r = await app.inject({ url: `/api/${b.id}/${x}`, headers: { ...HOST, cookie } });
           asked++;
@@ -828,6 +851,28 @@ test("O3: no list or page gives a teller or lender a colleague's name, numbers, 
     assert.match(collect, /Staff account/);
     assert.match(collect, /Else will pay/, "other borrowers are as before");
     assert.match((await app.inject({ url: `/api/${b.id}/loancare/loan/${l}?reason=Calling the borrower`, headers: { ...HOST, cookie } })).body, /Vantabar/);
+    // Searches: a name does not list a colleague. The exact number gives the row, without the name.
+    const teller = await signIn(app, b, "teller"), rows = async (url: string): Promise<{ id: string; name?: string; holder?: string; balance?: number | null }[]> => (JSON.parse((await app.inject({ url: `/api/${b.id}/${url}`, headers: { ...HOST, cookie: teller } })).body) as { rows: never[] }).rows;
+    for (const url of ["customers?find=Quill", "deposits?find=Quill", "loans?find=Quill", "lines?find=Quill", "letters?find=Quill", "complaints?find=Quill", "disputes?find=Quill"]) assert.deepEqual(await rows(url), [], url);
+    assert.deepEqual((await rows(`customers?find=${col}`)).map((r) => [r.id, r.name]), [[col, "Staff account"]]);
+    assert.deepEqual((await rows(`deposits?find=${number}`)).map((r) => [r.id, r.holder, r.balance]), [[acct, "Staff account", null]]);
+    // The return of goods and the transfer out stay on their lists, without their amounts and names.
+    const list = async (url: string): Promise<Record<string, { deposit?: string; amount?: number | null; name?: string }[]>> => JSON.parse((await app.inject({ url: `/api/${b.id}/${url}`, headers: { ...HOST, cookie: teller } })).body) as never;
+    assert.deepEqual((await list("cards")).returns!.map((r) => [r.deposit, r.amount]), [[acct, null]]);
+    assert.deepEqual((await list("transfers")).transfers!.map((r) => [r.deposit, r.amount, r.name]), [[acct, null, "Staff account"]]);
+    // A customer with the same name as a colleague is not hidden.
+    const twin = await customer(b, "Quill Vantabar", "person"), twins = await open(b, twin, "checking", 31_337);
+    assert.deepEqual((await rows("customers?find=Quill")).map((r) => [r.id, r.name]), [[twin, "Quill Vantabar"]]);
+    assert.deepEqual((await rows("deposits?find=Quill")).map((r) => [r.id, r.holder, r.balance]), [[twins, "Quill Vantabar", 31_337]]);
+    // Who must say yes sees all of a colleague's command, and that look is logged. The one who typed it does not.
+    const waiting = async (who: string): Promise<string> => (await app.inject({ url: `/api/${b.id}/approvals`, headers: { ...HOST, cookie: who } })).body;
+    assert.doesNotMatch(await waiting(teller), /150001/);
+    assert.match(await waiting(await signIn(app, b, "boss")), /150001/);
+    assert.ok((await n(b, "log where staff = 'boss' and what = 'opened a staff account' and about like 'approval of move%'")) > 0);
+    // The bureau file asks a lender for a reason, and gives it with one.
+    const file = async (why: string): Promise<number> => (await app.inject({ url: `/api/${b.id}/loancare/bureau-files/1${why}`, headers: { ...HOST, cookie } })).statusCode;
+    assert.equal(await file(""), 403);
+    assert.equal(await file("?reason=Answering the bureau"), 200);
   } finally { await app.close(); await b.pool.end(); }
 });
 
@@ -839,7 +884,7 @@ test("R7: stored files have a keep day with a source, and two people empty them 
     await q.query("insert into check_file (way, day, hash, content, items, amount) values ('out', '2018-01-05', 'c', 'Nadia Payer', 1, 1)");
     await q.query("insert into bureau_file (day, month, content, items, status, sent) values ('2019-01-07', '2019-01', 'Nadia Payer', 1, 'sent', '2019-01-08'), ('2019-02-07', '2019-02', 'Nadia Payer', 1, 'made', null)");
     await q.query("insert into unclaimed_report (year, day, content, items, amount) values (2012, '2012-11-01', 'Nadia Payer', 1, 1)");
-    await q.query("insert into cecl_paper (id, quarter, day, text, total, simple_total, reserve_now) values ('CE-1', '2019-Q1', '2019-04-01', 'Nadia Payer', 1, 1, 1)");
+    await q.query("insert into cecl_paper (id, quarter, day, text, total, simple_total, reserve_now, signed, signed_by) values ('CE-1', '2019-Q1', '2019-04-01', 'Nadia Payer', 1, 1, 1, '2019-04-03', 'boss')");
     await q.query("insert into quarter_report (period, form, version, lines, checks, made_day, signed_by, signed_day) values ('2019-03-31', '051', 1, '[{\"code\": \"A\"}]', '[]', '2019-04-01', 'boss', '2019-04-02')");
     await q.query(`insert into parent_filed (form, period, day, paper) values ('Y-6', '2018-12-31', '2019-03-01', '{"title": "Paper", "rows": [{"name": "Nadia Payer"}], "draft": "x"}')`);
     const until_ = async (table: string): Promise<(string | null)[]> => (await many<{ k: string | null }>(q, `select keep_until k from ${table} order by 1`)).map((r) => r.k);
@@ -855,6 +900,12 @@ test("R7: stored files have a keep day with a source, and two people empty them 
     assert.equal(await n(b, "ach_file where content = 'deleted'"), 1);
     assert.equal(await n(b, "bureau_file where content <> 'deleted'"), 1, "a file not yet sent stays");
     for (const table of ["check_file", "quarter_report", "parent_filed", "cecl_paper"]) assert.equal(await n(b, `${table} t where t::text like '%Nadia%' or t::text like '%code%'`), 0, table);
+    // The emptied paper says so on its own page.
+    const app = buildServer(new Map([[b.id, b]]));
+    try {
+      const page = await app.inject({ url: `/api/${b.id}/returns/parent?period=2018-12-31`, headers: { ...HOST, cookie: await session(b, "boss") } });
+      assert.match(page.body, /Its words were deleted on 2026-10-05/, page.body.slice(0, 300));
+    } finally { await app.close(); }
     await q.query("update unclaimed_report set paid = '2013-05-01'");
     assert.equal(await run(), 1);
     await assert.rejects(q.query("update quarter_report set version = 2"), /signed/);
