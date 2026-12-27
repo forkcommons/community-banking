@@ -1,8 +1,10 @@
 // The public form lines, how each one is worked out from our books, and the edit checks.
 // No line and no code is written here: codes come from data/call-report-051.json and data/ncua-5300.json.
+import { hmdaSetup, type HmdaSetup } from "../origination/hmda.ts";
 import { readFileSync } from "node:fs";
-import { add, addDays, BANK_WEIGHTS, bondQuote, bondValue, capitalRatios, CHART, curveYield, daysBetween, daysLate, dec, exposureClass, groupOf, MADE_UP_CURVE, parts, replay, replayLine, riskWeightedAssets, ruleOn, split, usd } from "@cb/engine";
-import type { Cents, CurvePoint, Day, ExposureClass, LineEvent, LineTerms, LoanEvent, LoanState, LoanTerms, Part } from "@cb/engine";
+import { officialChecks } from "./edits.ts";
+import { add, addDays, BANK_WEIGHTS, bondQuote, bondValue, capitalRatios, CHART, curveYield, daysBetween, daysLate, dec, exposureClass, groupOf, lineDaysLate, MADE_UP_CURVE, parts, replay, replayLine, riskWeightedAssets, ruleOn, split, usd } from "@cb/engine";
+import type { Cents, CurvePoint, Day, ExposureClass, LineEvent, LineState, LineTerms, LoanEvent, LoanState, LoanTerms, Part } from "@cb/engine";
 import { csvRow } from "../../cells.ts";
 import { loadRules, many, one } from "../../db.ts";
 import type { Bank, Q } from "../../db.ts";
@@ -18,7 +20,8 @@ export interface FormDef { form: FormId; title: string; source: string; note: st
 export interface LineResult { code: string; schedule: string; line: string; name: string; how: string | null; why: string | null; unit: Unit; state: "filled" | "zero" | "unknown"; value: number | null; /** What a line of words or a date says. */ text?: string | null; note?: string; zeroRule?: string; typed_by?: string | null; typed_day?: Day | null; history?: Earlier[] }
 export interface Earlier { value: number | null; text: string | null; day: Day; made_by: string | null }
 const numberOf = (x: number | null | undefined): number | null => x ?? null;
-export interface CheckResult { id: string; name: string; pass: boolean | null; text: string }
+/** pass: true passed, false failed, null not checked. A failed warning needs a written explanation; `hand` is what an officer wrote. */
+export interface CheckResult { id: string; name: string; pass: boolean | null; text: string; kind?: "warning" | "summary"; basis?: string; result?: string; hand?: { how: "explained" | "passed"; note: string; by: string; second_by: string | null; day: Day; code?: number } }
 export interface Unplaced { code: string; name: string; balance: Cents }
 export interface NoPlace { id: string; purpose: string }
 export interface ReportData { noPlace?: NoPlace[]; form: FormId; title: string; source: string; period: Day; day: Day; schedules: { id: string; name: string }[]; lines: LineResult[]; checks: CheckResult[]; unplaced: Unplaced[]; counts: { filled: number; zero: number; unknown: number } }
@@ -68,7 +71,9 @@ class Calc {
   afsFair: Cents | null = 0; afsCost: Cents = 0; afsUnamort: Cents = 0; cecl = false;
   get afsGain(): Cents | null { return this.afsFair === null ? null : this.afsFair - this.afsCost - this.afsUnamort; }
   /** Credit lines in use on the report day. */
-  lines: { id: string; kind: string; principal: Cents }[] = [];
+  lines: LineOn[] = [];
+  /** What is late on credit lines of one kind (or all kinds): between a and b days, and stopped or not. */
+  lateLines(a: number, b: number, stopped?: boolean, kind?: string): LineOn[] { return this.lines.filter((l) => l.principal > 0 && l.days >= a && l.days <= b && (stopped === undefined || l.stopped === stopped) && (kind === undefined || l.kind === kind)); }
   /** Home loans and lines that stand behind another mortgage. */
   junior = new Set<string>();
   drawn(kind: string, junior?: boolean): Cents { return add(this.lines.filter((l) => l.kind === kind && (junior === undefined || this.junior.has(l.id) === junior)).map((l) => l.principal)); }
@@ -82,9 +87,9 @@ class Calc {
   /** Those of them that still need a place written down. */
   noPlace(): NoPlace[] { return this.homeItems().filter((l) => l.principal > 0 && !this.first.has(l.id) && !this.junior.has(l.id)).map(({ id, purpose }) => ({ id, purpose })); }
   /** Late or stopped home loans of one place, or null when one of those that count has no place written down. A part of a partner's loan never counts as stopped. */
-  homeLate(junior: boolean, a: number, b: number, stopped?: boolean): { cents: Cents; count: number } | null {
+  homeLate(junior: boolean, a: number, b: number, stopped?: boolean, lines = false): { cents: Cents; count: number } | null {
     const own = this.active().filter((l) => { const n = daysLate(l.state!); return loanGroup(l.purpose) === "home" && n >= a && n <= b && (stopped === undefined || l.state!.stopped === stopped); }).map((l) => ({ id: l.id, principal: this.own(l) }));
-    const all = [...own, ...(stopped === true ? [] : this.bought.filter((x) => loanGroup(x.purpose) === "home" && x.days_late >= a && x.days_late <= b).map((x) => ({ id: x.id, principal: x.part.principal })))].filter((l) => l.principal > 0);
+    const all = [...own, ...(stopped === true ? [] : this.bought.filter((x) => loanGroup(x.purpose) === "home" && x.days_late >= a && x.days_late <= b).map((x) => ({ id: x.id, principal: x.part.principal }))), ...(lines ? this.lateLines(a, b, stopped, "home") : [])].filter((l) => l.principal > 0);
     if (all.some((l) => !this.first.has(l.id) && !this.junior.has(l.id))) return null;
     const ours = all.filter((l) => this.junior.has(l.id) === junior);
     return { cents: add(ours.map((l) => l.principal)), count: ours.length };
@@ -112,11 +117,13 @@ class Calc {
   late(a: number, b: number, stopped?: boolean): Cents {
     const own = this.active().filter((l) => { const n = daysLate(l.state!); return n >= a && n <= b && (stopped === undefined || l.state!.stopped === stopped); });
     // A bought part carries the number of days late from the partner's notice.
-    return add(own.map((l) => this.own(l))) + (stopped !== true ? add(this.bought.filter((x) => x.days_late >= a && x.days_late <= b).map((x) => x.part.principal)) : 0);
+    return add(own.map((l) => this.own(l))) + (stopped !== true ? add(this.bought.filter((x) => x.days_late >= a && x.days_late <= b).map((x) => x.part.principal)) : 0) + add(this.lateLines(a, b, stopped).map((l) => l.principal));
   }
   lateGroup(g: LoanGroup, a: number, b: number, stopped?: boolean): Cents {
     const own = this.active().filter((l) => { const n = daysLate(l.state!); return loanGroup(l.purpose) === g && n >= a && n <= b && (stopped === undefined || l.state!.stopped === stopped); });
-    return add(own.map((l) => this.own(l))) + (stopped !== true ? add(this.bought.filter((x) => loanGroup(x.purpose) === g && x.days_late >= a && x.days_late <= b).map((x) => x.part.principal)) : 0);
+    // A business line is a commercial loan and an overdraft line a consumer loan. Home equity lines have their own lines on the form.
+    const kind = g === "commercial" ? "business" : g === "personal" ? "overdraft" : null;
+    return add(own.map((l) => this.own(l))) + (stopped !== true ? add(this.bought.filter((x) => loanGroup(x.purpose) === g && x.days_late >= a && x.days_late <= b).map((x) => x.part.principal)) : 0) + (kind ? add(this.lateLines(a, b, stopped, kind).map((l) => l.principal)) : 0);
   }
   depositWhere(f: (d: DepositRow) => boolean): Cents { return add(this.deposits.filter(f).map((d) => d.balance)); }
   avg(codes: string[], neg = false): Cents | null {
@@ -163,6 +170,9 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   pledged: (c) => pledgedOn(c),
   overdraftDrawn: (c) => c.drawn("overdraft"),
   homeLinesDrawn: (c) => c.drawn("home"),
+  late30HomeLines: (c) => add(c.lateLines(30, 89, false, "home").map((l) => l.principal)),
+  late90HomeLines: (c) => add(c.lateLines(90, 99999, false, "home").map((l) => l.principal)),
+  nonaccrualHomeLines: (c) => add(c.lateLines(0, 99999, true, "home").map((l) => l.principal)),
   ceclFlag: (c) => (c.cecl ? 1 : 0),
   allowanceCecl: (c) => (c.cecl ? -c.sum(["1290"]) : 0),
   allowanceOld: (c) => (c.cecl ? 0 : -c.sum(["1290"])),
@@ -240,7 +250,7 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   depositLargeCount: (c) => c.deposits.filter((d) => d.balance > 25_000_000).length,
   commonEquityTier1: (c) => c.tot.ownersMoney,
   tier1Capital: (c) => c.tot.ownersMoney,
-  leverageRatio: (c) => { const a = c.avgTotal(); return a && a > 0 ? r4((c.tot.ownersMoney / a) * 100) : null; },
+  leverageRatio: (c) => { const a = inThousands(c.avgTotal() ?? 0); return a > 0 ? r4((inThousands(c.tot.ownersMoney) / a) * 100) : null; },
   // 051 RC-C loan groups
   rcFarmland: (c) => (c.group("farm") > 0 ? null : 0),
   rcHomeFirst: (c) => c.homeLoans(false),
@@ -284,8 +294,9 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   cuMemberShares: (c) => add(c.deposits.map((d) => d.balance)),
   cuTotalSharesDeposits: (c) => add(c.deposits.map((d) => d.balance)),
   loanCount: (c) => c.active().length + c.bought.length + c.overdrawnCount + c.lines.filter((l) => l.principal > 0).length,
-  lateTotalAmount: (c) => c.late(30, 99999),
-  lateTotalCount: (c) => c.active().filter((l) => daysLate(l.state!) >= 30).length + c.bought.filter((b) => b.days_late >= 30).length,
+  // "Reportable" delinquency of the 5300 starts at 60 days. 30 to 59 days have their own column, and official check E92303 adds the two.
+  lateTotalAmount: (c) => c.late(60, 99999),
+  lateTotalCount: (c) => c.active().filter((l) => daysLate(l.state!) >= 60).length + c.bought.filter((b) => b.days_late >= 60).length + c.lateLines(60, 99999).length,
   depositTypeChecking: (c) => c.depositWhere((d) => d.type === "checking"),
   depositTypeSavings: (c) => c.depositWhere((d) => d.type === "savings" && !SPECIAL_SAVINGS.has(d.template) && d.template !== "money-market"),
   depositTypeCertificate: (c) => c.depositWhere((d) => d.type === "certificate"),
@@ -339,9 +350,9 @@ for (const [place, junior] of [["First", false], ["Junior", true]] as const) {
   F[`late30Home${place}`] = (c) => c.homeLate(junior, 30, 89, false)?.cents ?? null;
   F[`late90Home${place}`] = (c) => c.homeLate(junior, 90, 99999, false)?.cents ?? null;
   F[`nonaccrualHome${place}`] = (c) => c.homeLate(junior, 0, 99999, true)?.cents ?? null;
-  for (const [a, b] of [[30, 59], [60, 89], [90, 179], [180, 359], [360, 99999]] as const) F[`dlHome${place}${a}`] = (c) => c.homeLate(junior, a, b)?.cents ?? null;
-  F[`dlHome${place}Amount`] = (c) => c.homeLate(junior, 30, 99999)?.cents ?? null;
-  F[`dlHome${place}Count`] = (c) => c.homeLate(junior, 30, 99999)?.count ?? null;
+  for (const [a, b] of [[30, 59], [60, 89], [90, 179], [180, 359], [360, 99999]] as const) F[`dlHome${place}${a}`] = (c) => c.homeLate(junior, a, b, undefined, true)?.cents ?? null;
+  F[`dlHome${place}Amount`] = (c) => c.homeLate(junior, 60, 99999, undefined, true)?.cents ?? null;
+  F[`dlHome${place}Count`] = (c) => c.homeLate(junior, 60, 99999, undefined, true)?.count ?? null;
 }
 const at = (c: Calc): Day => (c.period < c.day ? c.period : c.day);
 async function curveOf(q: Q): Promise<CurvePoint[]> {
@@ -402,15 +413,17 @@ async function pledgedOn(c: Calc): Promise<Cents | null> {
   }
   return total;
 }
-/** What is in use on each credit line on the report day. */
-async function linesOn(c: Calc): Promise<{ id: string; kind: string; principal: Cents }[]> {
-  if (!over(c)) return (await many<{ id: string; kind: string; state: { principal?: Cents } }>(c.q, "select id, kind, state from credit_line where status = 'open' and state is not null order by id")).map((r) => ({ id: r.id, kind: r.kind, principal: r.state.principal ?? 0 }));
+interface LineOn { id: string; kind: string; principal: Cents; days: number; stopped: boolean }
+/** What is in use on each credit line on the report day, how late it is and if its interest is still counted. */
+async function linesOn(c: Calc): Promise<LineOn[]> {
+  const on = (id: string, kind: string, s: LineState): LineOn => ({ id, kind, principal: s.principal ?? 0, days: s.owed ? lineDaysLate(s) : 0, stopped: !!s.stopped });
+  if (!over(c)) return (await many<{ id: string; kind: string; state: LineState }>(c.q, "select id, kind, state from credit_line where status = 'open' and state is not null order by id")).map((r) => on(r.id, r.kind, r.state));
   const lines = await many<{ id: string; kind: string; terms: LineTerms }>(c.q, "select id, kind, terms from credit_line where status in ('open','closed','lost') and terms->>'start' <= $1 order by id", [c.period]);
-  const out: { id: string; kind: string; principal: Cents }[] = [];
+  const out: LineOn[] = [];
   for (const l of lines) {
     const events = (await many<{ day: Day; type: string; data: object }>(c.q, "select day, type, data from line_event where line = $1 and day <= $2 order by n", [l.id, c.period])).map((e) => ({ type: e.type, day: e.day, ...e.data }) as LineEvent);
     const s = replayLine(l.terms, events, c.period);
-    if (s.status === "open") out.push({ id: l.id, kind: l.kind, principal: s.principal });
+    if (s.status === "open") out.push(on(l.id, l.kind, s));
   }
   return out;
 }
@@ -453,9 +466,11 @@ function exposuresOf(c: Calc): { cls: ExposureClass; amount: Cents }[] {
   return out;
 }
 function rwaOf(c: Calc): Cents { return riskWeightedAssets(exposuresOf(c), BANK_WEIGHTS); }
+/** The 051 shows money in whole thousands, and its checks divide what it shows. So its ratios come from those amounts. */
+const inThousands = (n: Cents): Cents => Math.round(n / 100_000) * 100_000;
 function ratiosOf(c: Calc): { cet1: number; tier1: number; total: number } {
   const rwa = rwaOf(c), allowance = Math.max(0, -(c.t.get("1290") ?? 0));
-  return capitalRatios(c.tot.ownersMoney, rwa, allowance);
+  return capitalRatios(inThousands(c.tot.ownersMoney), inThousands(rwa), inThousands(allowance));
 }
 /** What was owed on each borrowing on that day, from its own account in the books. */
 const borrowRows = async (q: Q, lens: string | "other", day: Day): Promise<{ drawn: Cents; matures: Day | null; opened: Day }[]> =>
@@ -628,7 +643,7 @@ export function checksFor(form: FormId, map: Record<string, LineResult>, c: Pick
     same("rc-e-checking", "RC-13 checking parts add to total checking", sumRc(["B549","2202","2203"]), rc("2215"), "the checking parts and RC-13 7 column A");
     same("rc-e-savings", "RC-13 savings parts add to total savings and time", sumRc(["B550","2520","2530"]), rc("2385"), "the savings parts and RC-13 7 column C");
     const sumNs = (codes: string[]): number | null => { const xs = codes.map(rc); return xs.some((x) => x === null) ? null : xs.reduce<number>((t, x) => t + x!, 0); };
-    const s30 = sumNs(["3493","C236","C238","1606","K213","K216","5459"]), s90 = sumNs(["3494","C237","C239","1607","K214","K217","5460"]), sNa = sumNs(["3495","C229","C230","1608","K215","K218","5461"]), t30 = rc("1406"), t90 = rc("1407"), tNa = rc("1403");
+    const s30 = sumNs(["3493","5398","C236","C238","1606","K213","K216","5459"]), s90 = sumNs(["3494","5399","C237","C239","1607","K214","K217","5460"]), sNa = sumNs(["3495","5400","C229","C230","1608","K215","K218","5461"]), t30 = rc("1406"), t90 = rc("1407"), tNa = rc("1403");
     out.push({ id: "rc-n", name: "RC-N past due parts fit inside the total loans line", pass: s30 === null || s90 === null || sNa === null || t30 === null || t90 === null || tNa === null ? null : s30 <= t30 && s90 <= t90 && sNa <= tNa, text: `30 to 89 days ${money(s30)} of ${money(t30)}; 90 days or more ${money(s90)} of ${money(t90)}; nonaccrual ${money(sNa)} of ${money(tNa)}.` });
     const oDep = rc("F236"), oUn = rc("5597");
     out.push({ id: "rc-o", name: "Estimated uninsured deposits are not more than total deposits", pass: oDep === null || oUn === null ? null : oUn <= oDep, text: `Uninsured ${money(oUn)} of ${money(oDep)} deposits.` });
@@ -637,7 +652,7 @@ export function checksFor(form: FormId, map: Record<string, LineResult>, c: Pick
     const rwa = v("RCOA A223"), kw03 = v("RCOA KW03"), p859 = v("RCOA P859"), p8274 = v("RCOA 8274"), lev = v("RCOA 7204"), p793 = v("RCOA P793"), t1r = v("RCOA 7206"), tcr = v("RCOA 7205");
     if (rwa === null || kw03 === null || p859 === null || p8274 === null || lev === null || p793 === null || t1r === null || tcr === null) out.push({ id: "rc-r-ratios", name: "RC-R ratios come from the capital lines", pass: null, text: "A capital line is not known." });
     else {
-      const allow = Math.max(0, -(c.t.get("1290") ?? 0)), expLev = kw03 > 0 ? r4((p859 / kw03) * 100) : 0, expCet = rwa > 0 ? r4((p859 / rwa) * 100) : 0, expT1 = rwa > 0 ? r4((p8274 / rwa) * 100) : 0, expTot = rwa > 0 ? r4(((p8274 + Math.min(allow, rwa * 0.0125)) / rwa) * 100) : 0;
+      const allow = inThousands(Math.max(0, -(c.t.get("1290") ?? 0))), [k, p, r, t] = [kw03, p859, rwa, p8274].map(inThousands) as [number, number, number, number], expLev = k > 0 ? r4((p / k) * 100) : 0, expCet = r > 0 ? r4((p / r) * 100) : 0, expT1 = r > 0 ? r4((t / r) * 100) : 0, expTot = r > 0 ? r4(((t + Math.min(allow, r * 0.0125)) / r) * 100) : 0;
       const close = (a: number, b: number): boolean => Math.abs(a - b) < 0.01;
       out.push({ id: "rc-r-ratios", name: "RC-R ratios come from the capital lines", pass: close(lev, expLev) && close(p793, expCet) && close(t1r, expT1) && close(tcr, expTot), text: `Leverage ${lev}% (${expLev}%), CET1 ${p793}% (${expCet}%), Tier 1 ${t1r}% (${expT1}%), total ${tcr}% (${expTot}%).` });
     }
@@ -761,6 +776,7 @@ export async function typedLoanTotals(q: Q, bank: Bank, day: Day, period: Day): 
 export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, period: Day): Promise<ReportData> {
   const def = loadDefs(form), c = await calc(q, bank, day, period), prior = await signedPrior(q, form, period), lines: LineResult[] = [];
   const typed = await loadTyped(q, form, period);
+  let about: HmdaSetup | undefined;
   for (const s of def.schedules) for (const l of s.lines) {
     const unit = l.unit ?? "cents", base = { code: l.code, schedule: s.id, line: l.line, name: l.name, how: l.how, unit, ...(l.note ? { note: l.note } : {}), ...(l.zeroRule ? { zeroRule: l.zeroRule } : {}) };
     if (l.how === "typed") {
@@ -771,6 +787,13 @@ export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, peri
     if (l.how === null) {
       if (l.report === "zero") lines.push({ ...base, why: l.why ?? "we do not do this", state: "zero", value: 0 });
       else lines.push({ ...base, why: l.why ?? "we do not have this", state: "unknown", value: null });
+      continue;
+    }
+    // Facts about the bank and the report itself, as words.
+    if (l.how.startsWith("bank:")) {
+      about ??= await hmdaSetup(q, bank);
+      const text = ({ form: `FFIEC${form}`, period, name: bank.cfg.name, city: about.city, state: about.state, zip: about.zip, lei: about.lei.toUpperCase() } as Record<string, string>)[l.how.slice(5)]!;
+      lines.push({ ...base, why: null, state: "filled", value: null, text });
       continue;
     }
     let v: number | null;
@@ -789,9 +812,21 @@ export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, peri
   }
   const map = Object.fromEntries(lines.map((l) => [l.code, l]));
   return {
-    form, title: `${def.title}: ${bank.cfg.name}`, source: def.source, period, day: period < day ? period : day, schedules: def.schedules.map((s) => ({ id: s.id, name: s.name })), lines, checks: checksFor(form, map, c, prior), unplaced: c.unplaced, noPlace: c.noPlace(),
+    form, title: `${def.title}: ${bank.cfg.name}`, source: def.source, period, day: period < day ? period : day, schedules: def.schedules.map((s) => ({ id: s.id, name: s.name })), lines, checks: [...checksFor(form, map, c, prior), ...officialChecks(form, period, map, await signedEarlier(q, form, period), (await charterOf(q))?.charter ?? null)], unplaced: c.unplaced, noPlace: c.noPlace(),
     counts: { filled: lines.filter((l) => l.state === "filled").length, zero: lines.filter((l) => l.state === "zero").length, unknown: lines.filter((l) => l.state === "unknown").length },
   };
+}
+
+export interface Charter { charter: "FCU" | "FISCU" | "NFICU"; lowIncome: boolean }
+/** The kind of charter of a credit union, as a person recorded it. */
+export async function charterOf(q: Q): Promise<Charter | null> {
+  return (await one<{ value: Charter }>(q, "select value from setting where key = 'cu.charter'"))?.value ?? null;
+}
+
+/** The lines of the newest signed report of each earlier quarter, for the checks that compare quarters. */
+async function signedEarlier(q: Q, form: FormId, period: Day): Promise<Map<Day, Record<string, LineResult>>> {
+  const rows = await many<{ period: Day; lines: LineResult[] }>(q, "select distinct on (period) period, lines from quarter_report where form = $1 and period < $2 and signed_by is not null order by period, version desc", [form, period]);
+  return new Map(rows.map((r) => [r.period, Object.fromEntries(r.lines.map((l) => [l.code, l]))]));
 }
 
 /** A plain CSV draft, with its unit written on every row. Money is in whole thousands for the 051 and whole dollars for the 5300. */
