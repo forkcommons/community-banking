@@ -23,6 +23,13 @@
      "unit": "date"
     },
     {
+     "code": "RSSD 9050",
+     "line": "Cover",
+     "name": "FDIC CERTIFICATE ID",
+     "how": "bank:cert",
+     "unit": "count"
+    },
+    {
      "code": "RSSD 9017",
      "line": "Cover",
      "name": "LEGAL NAME",
@@ -3633,6 +3640,13 @@
      "unit": "cents"
     },
     {
+     "code": "TEXT 3549",
+     "line": "RC-F 6.h",
+     "name": "FIRST ITEMIZED AMOUNT THAT EXCEEDS 25% OF ALL OTHER ASSETS (2168)",
+     "how": "typed",
+     "unit": "text"
+    },
+    {
      "code": "RCON 3550",
      "line": "RC-17",
      "name": "SECOND ITEMIZED AMOUNT THAT EXCEEDS 25% OF ALL OTHER ASSETS (2168)",
@@ -3640,11 +3654,25 @@
      "unit": "cents"
     },
     {
+     "code": "TEXT 3550",
+     "line": "RC-F 6.i",
+     "name": "SECOND ITEMIZED AMOUNT THAT EXCEEDS 25% OF ALL OTHER ASSETS (2168)",
+     "how": "typed",
+     "unit": "text"
+    },
+    {
      "code": "RCON 3551",
      "line": "RC-17",
      "name": "THIRD ITEMIZED AMOUNT THAT EXCEEDS 25% OF ALL OTHER ASSETS (2168)",
      "how": "typed",
      "unit": "cents"
+    },
+    {
+     "code": "TEXT 3551",
+     "line": "RC-F 6.j",
+     "name": "THIRD ITEMIZED AMOUNT THAT EXCEEDS 25% OF ALL OTHER ASSETS (2168)",
+     "how": "typed",
+     "unit": "text"
     }
    ]
   },
@@ -3730,6 +3758,13 @@
      "unit": "cents"
     },
     {
+     "code": "TEXT 3552",
+     "line": "RC-G 4.f",
+     "name": "FIRST ITEMIZED AMOUNT THAT EXCEEDS 25% OF ALL OTHER LIABILITIES (2938) OR (2942)",
+     "how": "typed",
+     "unit": "text"
+    },
+    {
      "code": "RCON 3553",
      "line": "RC-17 4.g. column A",
      "name": "SECOND ITEMIZED AMOUNT THAT EXCEEDS 25% OF ALL OTHER LIABILITIES (2938) OR (2942)",
@@ -3737,11 +3772,25 @@
      "unit": "cents"
     },
     {
+     "code": "TEXT 3553",
+     "line": "RC-G 4.g",
+     "name": "SECOND ITEMIZED AMOUNT THAT EXCEEDS 25% OF ALL OTHER LIABILITIES (2938) OR (2942)",
+     "how": "typed",
+     "unit": "text"
+    },
+    {
      "code": "RCON 3554",
      "line": "RC-17 4.h. column A",
      "name": "THIRD ITEMIZED AMOUNT THAT EXCEEDS 25% OF ALL OTHER LIABILITIES (2938) OR (2942)",
      "how": "typed",
      "unit": "cents"
+    },
+    {
+     "code": "TEXT 3554",
+     "line": "RC-G 4.h",
+     "name": "THIRD ITEMIZED AMOUNT THAT EXCEEDS 25% OF ALL OTHER LIABILITIES (2938) OR (2942)",
+     "how": "typed",
+     "unit": "text"
     }
    ]
   },
@@ -4042,6 +4091,13 @@
      "unit": "cents"
     },
     {
+     "code": "TEXT 3555",
+     "line": "RC-L 9.d",
+     "name": "FIRST COMPONENT OF OTHER OFF-BALANCE SHEET LIABILITIES THAT IS OVER 25% OF TOTAL EQUITY CAPITAL (3210)",
+     "how": "typed",
+     "unit": "text"
+    },
+    {
      "code": "RCON 3556",
      "line": "RC-19 9.e.",
      "name": "SECOND COMPONENT OF OTHER OFF-BALANCE SHEET LIABILITIES THAT IS OVER 25% OF TOTAL EQUITY CAPITAL (3210)",
@@ -4049,11 +4105,25 @@
      "unit": "cents"
     },
     {
+     "code": "TEXT 3556",
+     "line": "RC-L 9.e",
+     "name": "SECOND COMPONENT OF OTHER OFF-BALANCE SHEET LIABILITIES THAT IS OVER 25% OF TOTAL EQUITY CAPITAL (3210)",
+     "how": "typed",
+     "unit": "text"
+    },
+    {
      "code": "RCON 3557",
      "line": "RC-19 9.f.",
      "name": "THIRD COMPONENT OF OTHER OFF-BALANCE SHEET LIABILITIES THAT IS OVER 25% OF TOTAL EQUITY CAPITAL (3210)",
      "how": "typed",
      "unit": "cents"
+    },
+    {
+     "code": "TEXT 3557",
+     "line": "RC-L 9.f",
+     "name": "THIRD COMPONENT OF OTHER OFF-BALANCE SHEET LIABILITIES THAT IS OVER 25% OF TOTAL EQUITY CAPITAL (3210)",
+     "how": "typed",
+     "unit": "text"
     },
     {
      "code": "RCON 5591",
@@ -4073,11 +4143,25 @@
      "unit": "cents"
     },
     {
+     "code": "TEXT 5592",
+     "line": "RC-L 10.b",
+     "name": "FIRST COMPONENT OF ALL OTHER OFF-BALANCE SHEET ASSETS THAT IS OVER 25% OF TOTAL EQUITY CAPITAL (3210)",
+     "how": "typed",
+     "unit": "text"
+    },
+    {
      "code": "RCON 5593",
      "line": "RC-19 10.c.",
      "name": "SECOND COMPONENT OF ALL OTHER OFF-BALANCE SHEET ASSETS THAT IS OVER 25% OF TOTAL EQUITY CAPITAL (3210)",
      "how": "typed",
      "unit": "cents"
+    },
+    {
+     "code": "TEXT 5593",
+     "line": "RC-L 10.c",
+     "name": "SECOND COMPONENT OF ALL OTHER OFF-BALANCE SHEET ASSETS THAT IS OVER 25% OF TOTAL EQUITY CAPITAL (3210)",
+     "how": "typed",
+     "unit": "text"
     },
     {
      "code": "RCON 5594",
@@ -4087,11 +4171,25 @@
      "unit": "cents"
     },
     {
+     "code": "TEXT 5594",
+     "line": "RC-L 10.d",
+     "name": "THIRD COMPONENT OF ALL OTHER OFF-BALANCE SHEET ASSETS THAT IS OVER 25% OF TOTAL EQUITY CAPITAL (3210)",
+     "how": "typed",
+     "unit": "text"
+    },
+    {
      "code": "RCON 5595",
      "line": "RC-19 10.e.",
      "name": "FOURTH COMPONENT OF ALL OTHER OFF-BALANCE SHEET ASSETS THAT IS OVER 25% OF TOTAL EQUITY CAPITAL (3210)",
      "how": "typed",
      "unit": "cents"
+    },
+    {
+     "code": "TEXT 5595",
+     "line": "RC-L 10.e",
+     "name": "FOURTH COMPONENT OF ALL OTHER OFF-BALANCE SHEET ASSETS THAT IS OVER 25% OF TOTAL EQUITY CAPITAL (3210)",
+     "how": "typed",
+     "unit": "text"
     },
     {
      "code": "RCON C223",
