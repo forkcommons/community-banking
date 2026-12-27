@@ -7,6 +7,7 @@ import { addMonths } from "@cb/engine";
 import { NO_SLIP_KINDS, ONE_PERSON_KINDS, SLIP_KINDS } from "../src/areas/customers.ts";
 import { many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
+import { hmdaLine, hmdaRows, hmdaSetup } from "../src/areas/origination/hmda.ts";
 import { floodZone } from "../src/areas/origination/math.ts";
 import { PRIME_SOURCE_ES } from "../src/areas/plans/prime.ts";
 import { act, answer, bank, clean, customer, dayOf, ok, open, refused, until } from "./helpers.ts";
@@ -309,6 +310,33 @@ test("co-borrowers and guarantors count for insider and own-money rules; an insi
     const other = await ask(b, big, { kind: "business", limit: 100_000, rate: "8", months: 24, lateFee: 5000 });
     await ok(b, "boss", "line.decide", { line: other, yes: true });
     await ok(b, "lender", "line.rate", { line: I, rate: "9.5" });
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+test("the home loan file takes a line's co-borrower, answers, reasons of a no, and a cancel in time", async () => {
+  const b = await bank("lineopen_hmda", "bank", "2026-10-05");
+  try {
+    const who = await customer(b, "Rita Report", "person", { taxId: "900111333", born: "1980-01-02" }), mate = await customer(b, "Sam Report", "person", { taxId: "900333555", born: "1975-03-04" });
+    const idx = await index(b), more = { kind: "home", limit: 2_000_000, index: idx, margin: "0.5", maxRate: "12" };
+    const said = { ethnicity: "not-hispanic", race: "white", sex: "female" };
+    const house = async (R: string, n: number): Promise<void> => { await ok(b, "lender", "col.add", { loan: R, kind: "house", what: `House at ${n} Report Lane`, value: 30_000_000, valuedBy: "Pretend Appraisers", claimNo: `DT-${n}`, insuredBy: "Pretend Mutual", insuredUntil: "2027-10-05", insured: 30_000_000, building: 20_000_000 }); };
+    const no = await ask(b, who, more);
+    await refused(b, "lender", "line.answers", { line: no, ...said, marital: "married", co: { ...said, sex: "male" } }, /no co-borrower/);
+    await ok(b, "lender", "app.party.add", { loan: no, customer: mate, role: "co", share: 50 });
+    await ok(b, "lender", "line.answers", { line: no, ...said, marital: "married", co: { ...said, sex: "male" } });
+    await ok(b, "boss", "line.decide", { line: no, yes: false, why: "Too many debts", reasons: ["debts-high"] });
+    const yes = await ask(b, who, more);
+    await house(yes, 2);
+    await ok(b, "boss", "line.decide", { line: yes, yes: true });
+    await ok(b, "lender", "line.cancel", { line: yes, why: "Changed my mind" });
+    const rows = await hmdaRows(b.pool, await dayOf(b), true), setup = await hmdaSetup(b.pool, b), of = (id: string) => hmdaLine(rows.find((r) => r.id === id)!, setup);
+    const denied = of(no).fields;
+    assert.equal(of(no).action, "3");
+    assert.equal(denied[67], "1", "the chosen reason, debts");
+    assert.notEqual(denied[55], "9999", "there is a co-applicant");
+    assert.equal(denied[51], "1", "their sex, as they said it");
+    assert.equal(of(yes).action, "2", "canceled in time: approved but not accepted");
     await clean(b);
   } finally { await b.pool.end(); }
 });

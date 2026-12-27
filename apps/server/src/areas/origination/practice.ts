@@ -32,7 +32,7 @@ async function homeApplication(k: PracticeKit, who: { id: string }, use: "buy-ho
   const loan = await ask(k, who.id, "Home", use === "home-equity" ? 4_000_000 : 12_000_000, use === "home-equity" ? 120 : 240);
   await numbers(k, loan, use);
   await k.act("demo-lender", "col.add", { loan, kind: "house", what, value: 25_000_000, valuedBy: "Pretend Appraisers", claimNo: `DT-${k.dice.int(1000, 9999)}`, insuredBy: "Pretend Mutual Insurance", insuredUntil: addMonths(k.day, 12), insured: 20_000_000, building: flood ? 18_000_000 : 20_000_000 });
-  if (answers && use !== "home-equity") await k.act("demo-lender", "fair.answers", { loan, ethnicity: k.dice.pick(["hispanic", "not-hispanic", "not-hispanic"]), race: k.dice.pick(["white", "white", "black", "asian", "not-given"]), sex: k.dice.pick(["female", "male"]), marital: k.dice.pick(["married", "unmarried"]) });
+  if (answers) await k.act("demo-lender", "fair.answers", { loan, ethnicity: k.dice.pick(["hispanic", "not-hispanic", "not-hispanic"]), race: k.dice.pick(["white", "white", "black", "asian", "not-given"]), sex: k.dice.pick(["female", "male"]), marital: k.dice.pick(["married", "unmarried"]) });
   return loan;
 }
 

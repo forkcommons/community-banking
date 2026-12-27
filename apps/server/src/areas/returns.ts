@@ -10,9 +10,9 @@ import type { Q } from "../db.ts";
 import { area } from "../registry.ts";
 import type { Tools } from "../registry.ts";
 import { draftCsv, formFor, homePlaces, loanGroup, typedLoanTotals } from "./returns/form.ts";
-import { draftOf, makeDraft, quarterRead, setTyped, signReport } from "./returns/quarter.ts";
+import { draftOf, makeDraft, quarterRead, noteCheck, setTyped, signReport, xbrlOf } from "./returns/quarter.ts";
 import { communityRead, INCOME_OPTIONS, isPlace, REVENUE_OPTIONS } from "./returns/community.ts";
-import { EVENT_KINDS, eventLabel, ownerCompanyOnly, parentFill, parentRead, parentSend } from "./returns/parent.ts";
+import { EVENT_KINDS, eventLabel, ownerCompanyOnly, parentFill, parentRead, parentSend, parentSendEvent } from "./returns/parent.ts";
 import { columnsOf, movingRead, parseCsv } from "./returns/moving.ts";
 
 const incomeValues = INCOME_OPTIONS.map(([k]) => k) as [string, ...string[]], revenueValues = REVENUE_OPTIONS.map(([k]) => k) as [string, ...string[]];
@@ -30,10 +30,10 @@ async function homePurpose(q: Q, loan: string): Promise<boolean> {
 export default area({
   id: "returns",
   tables: [
-    ["quarter_report", "id"], ["quarter_typed", "id"], ["community_service", "id"], ["community_comment", "id"], ["community_income", "customer"], ["home_place", "id"],
+    ["quarter_report", "id"], ["quarter_typed", "id"], ["quarter_note", "id"], ["community_service", "id"], ["community_comment", "id"], ["community_income", "customer"], ["home_place", "id"],
     ["parent_event", "id"], ["parent_typed", "id"], ["parent_filed", "form, period"], ["moving_map", "file, theirs"], ["moving_run", "id"], ["moving_history", "run, account, day, memo"], ["moving_id", "kind, old"]
   ],
-  sequences: ["quarter_report_id_seq", "quarter_typed_id_seq", "parent_typed_id_seq", "community_service_id_seq", "community_comment_id_seq", "parent_event_id_seq", "moving_run_id_seq"],
+  sequences: ["quarter_report_id_seq", "quarter_typed_id_seq", "quarter_note_id_seq", "parent_typed_id_seq", "community_service_id_seq", "community_comment_id_seq", "parent_event_id_seq", "moving_run_id_seq"],
   commands: {
     "quarter.make": def({
       title: "Make the quarterly report draft", who: ["operations", "manager", "compliance"],
@@ -44,6 +44,23 @@ export default area({
       title: "Sign the quarterly report", who: BOSSES, input: z.strictObject({ report: z.number().int().positive(), fingerprint: text }),
       second: () => "Signing a quarterly report needs a second person.",
       run: async (c, x) => signReport(c, x.report, x.fingerprint),
+    }),
+    "quarter.explain": def({
+      title: "Explain a warning of the quarterly report", who: ["operations", "manager", "compliance"], input: z.strictObject({ report: z.number().int().positive(), check: text, code: z.number().int().min(1).max(8).optional(), explanation: z.string().trim().min(10, "Write the explanation in a sentence.").max(2000) }),
+      run: async (c, x) => noteCheck(c, x.report, x.check, x.explanation, "explained", x.code ?? null),
+    }),
+    "quarter.pass": def({
+      title: "Pass a failed check of the quarterly report by hand", who: BOSSES, input: z.strictObject({ report: z.number().int().positive(), check: text, reason: z.string().trim().min(10, "Write the reason in a sentence.").max(2000) }),
+      second: () => "Passing a failed check by hand needs a second officer.",
+      run: async (c, x) => noteCheck(c, x.report, x.check, x.reason, "passed"),
+    }),
+    "quarter.charter": def({
+      title: "Record the kind of credit union charter", who: ["manager", "compliance", "admin"], input: z.strictObject({ charter: z.enum(["FCU", "FISCU", "NFICU"]), lowIncome: z.boolean().default(false) }),
+      run: async (c, x) => {
+        if (c.bank.cfg.kind !== "cu") throw new RuleError("Only a credit union has this kind of charter.");
+        await c.q.query("insert into setting (key, value) values ('cu.charter', $1) on conflict (key) do update set value = excluded.value", [JSON.stringify(x)]);
+        return x;
+      },
     }),
     "quarter.typed": def({
       title: "Type a line of the quarterly report", who: ["operations", "manager", "compliance"],
@@ -115,6 +132,7 @@ export default area({
         ownerCompanyOnly(c.bank);
         const r = await c.q.query("update parent_event set filed = $2, filed_by = $3 where id = $1 and filed is null", [x.event, c.day, c.staff]);
         if (!r.rowCount) throw new RuleError("There is no such event, or it was marked as sent already.");
+        await parentSendEvent(c, x.event);
         await finishTask(c, "returns", `parent-event-${x.event}`);
         return { event: x.event, filed: true };
       },
@@ -150,7 +168,7 @@ export default area({
     t.read("returns/quarter", [...BOARD], async (b, _w, r) => {
       const d = await t.today(b), x = await quarterRead(b.pool, b, d, r.query["period"] as Day | undefined);
       return {
-        period: x.period, form: x.form, title: x.title, preview: x.preview, lastEnded: x.lastEnded, due: x.due, unit: x.unit, officialChecks: x.officialChecks, sendFormat: x.sendFormat, periods: x.periods,
+        period: x.period, form: x.form, title: x.title, preview: x.preview, lastEnded: x.lastEnded, due: x.due, unit: x.unit, officialChecks: x.officialChecks, xbrl: x.xbrl, sendFormat: x.sendFormat, periods: x.periods,
         versions: x.versions, report: x.report, saved: x.saved, id: x.id, signed_by: x.signed_by, signed_day: x.signed_day, second_by: x.second_by, amends: x.amends, fingerprint: x.fingerprint,
         formTitle: formFor(b.cfg.kind) === "5300" ? "NCUA 5300" : "FFIEC 051"
       };
@@ -161,12 +179,22 @@ export default area({
       await t.log(b, w.id, "took a quarterly draft file", r.params["id"]!);
       return reply.type("text/csv").header("content-disposition", `attachment; filename="quarterly-draft-${t.skip(r.params["id"])}.csv"`).send(csv);
     });
+    t.read("returns/quarter/:id/draft.xbrl", ["manager", "operations", "compliance", "auditor"], async (b, w, r, reply) => {
+      const out = await xbrlOf(b.pool, t.skip(r.params["id"]));
+      if (!out) t.need(undefined, "XBRL draft: the program has no FFIEC taxonomy for this report");
+      await t.log(b, w.id, "took a quarterly draft file", r.params["id"]!);
+      return reply.type("application/xml").header("content-disposition", `attachment; filename="quarterly-draft-${t.skip(r.params["id"])}-STAND-IN-RSSD.xbrl"`).send(out);
+    });
     t.read("returns/community", [...SEE], async (b, w) => {
       const out = await communityRead(b.pool, b, await t.today(b)) as { small: { rows: object[] } };
       await t.hide(b, w, [out.small.rows, (x) => [x.id, x.customer], "owed original purpose"]);
       return out;
     });
-    t.read("returns/parent", [...BOARD], async (b, _w, r) => parentRead(b.pool, b, await t.today(b), r.query["period"]));
+    t.read("returns/parent", [...BOARD], async (b, w, r) => {
+      // FR Y-6 shows the names of shareholders and insiders, so the look is written down.
+      await t.log(b, w.id, "looked at a list", "owner company forms");
+      return parentRead(b.pool, b, await t.today(b), r.query["period"]);
+    });
     t.read("returns/moving", ["operations", "manager", "admin", "auditor", "compliance"], async (b, w) => movingRead(b.pool, b.id, await t.today(b), w.role === "admin"));
   },
   practice: {
@@ -177,6 +205,10 @@ export default area({
       const period = "2026-09-30";
       if (k.b.cfg.kind === "cu" && k.day > period) {
         const t = await typedLoanTotals(k.b.pool, k.b, k.day, period), fresh = Math.round(t.vehicle * 0.4);
+        // Its kind of charter is made up too.
+        await k.act("demo-compliance", "quarter.charter", { charter: "FISCU", lowIncome: false });
+        // It works out money for bad loans the CECL way, so the official checks ask for the day it began.
+        await k.act("demo-operations", "quarter.typed", { period, code: "NW0001", value: "2023-01-01" });
         for (const [code, cents] of [["385", fresh], ["370", t.vehicle - fresh], ["698C", t.other], ["718A5", 0]] as const) await k.act("demo-operations", "quarter.typed", { period, code, value: (cents / 100).toFixed(2) });
       }
       const known = await homePlaces(k.b.pool);

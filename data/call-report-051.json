@@ -5,6 +5,82 @@
  "note": "A code is the MDRM code printed on the form, with its prefix (RCON, RIAD or RCOA). 'how' is fn: (worked out in areas/returns/form.ts), gl: (a line of our books), or typed (a person types the value for the quarter; saved with who and when in quarter_typed). A line with report zero and why 'we do not do this' has zeroRule to say what program rule decides it.",
  "schedules": [
   {
+   "id": "COVER",
+   "name": "Cover page and memo lines the books can fill",
+   "lines": [
+    {
+     "code": "RCON C752",
+     "line": "Cover",
+     "name": "REPORTING FORM NUMBER",
+     "how": "bank:form",
+     "unit": "text"
+    },
+    {
+     "code": "RCON 9999",
+     "line": "Cover",
+     "name": "REPORTING DATE (CC,YR,MO,DA)",
+     "how": "bank:period",
+     "unit": "date"
+    },
+    {
+     "code": "RSSD 9017",
+     "line": "Cover",
+     "name": "LEGAL NAME",
+     "how": "bank:name",
+     "unit": "text"
+    },
+    {
+     "code": "RSSD 9130",
+     "line": "Cover",
+     "name": "CITY",
+     "how": "bank:city",
+     "unit": "text"
+    },
+    {
+     "code": "RSSD 9200",
+     "line": "Cover",
+     "name": "STATE",
+     "how": "bank:state",
+     "unit": "text"
+    },
+    {
+     "code": "RSSD 9220",
+     "line": "Cover",
+     "name": "ZIP CODE",
+     "how": "bank:zip",
+     "unit": "text"
+    },
+    {
+     "code": "RCON 9224",
+     "line": "Cover",
+     "name": "LEGAL ENTITY IDENTIFIER",
+     "how": "bank:lei",
+     "unit": "text"
+    },
+    {
+     "code": "RCON 1594",
+     "line": "RC-N memo",
+     "name": "LOANS TO FINANCE AGRICULTURAL PRODUCTION AND OTHER LOANS TO FARMERS - PAST DUE 30-89 DAYS AND STILL ACCRUING",
+     "how": "fn:late30Farm",
+     "unit": "cents"
+    },
+    {
+     "code": "RCON 1597",
+     "line": "RC-N memo",
+     "name": "LOANS TO FINANCE AGRICULTURAL PRODUCTION AND OTHER LOANS TO FARMERS - PAST DUE 90 DAYS OR MORE AND STILL ACCRUING",
+     "how": "fn:late90Farm",
+     "unit": "cents"
+    },
+    {
+     "code": "RCON 1583",
+     "line": "RC-N memo",
+     "name": "LOANS TO FINANCE AGRICULTURAL PRODUCTION AND OTHER LOANS TO FARMERS - NONACCRUAL",
+     "how": "fn:nonaccrualFarm",
+     "unit": "cents"
+    }
+   ]
+  },
+  {
    "id": "RI",
    "name": "Income Statement",
    "lines": [
@@ -1386,7 +1462,7 @@
      "line": "RI-9 7.",
      "name": "OTHER EXPLANATIONS",
      "how": "typed",
-     "unit": "cents"
+     "unit": "yesno"
     }
    ]
   },
@@ -1710,7 +1786,7 @@
      "line": "RC-2 M.1.",
      "name": "AUDIT INDICATOR",
      "how": "typed",
-     "unit": "count"
+     "unit": "text"
     },
     {
      "code": "RCON 8678",
@@ -4451,21 +4527,21 @@
      "code": "RCON 5398",
      "line": "RC-23 1.c.(1) column A",
      "name": "LOANS SECURED BY 1-4 FAMILY RESIDENTIAL PROPERTIES: REVOLVING; OPEN-END LOANS SECURED BY 1-4 FAMILY RESIDENTIAL PROPERTIES AND EXTENDED UNDER LINES OF CREDIT - PAST DUE 30 THROUGH 89 DAYS AND STILL ACCRUING",
-     "how": "typed",
+     "how": "fn:late30HomeLines",
      "unit": "cents"
     },
     {
      "code": "RCON 5399",
      "line": "RC-23 1.c.(1) column B",
      "name": "LOANS SECURED BY 1-4 FAMILY RESIDENTIAL PROPERTIES: REVOLVING; OPEN-END LOANS SECURED BY 1-4 FAMILY RESIDENTIAL PROPERTIES AND EXTENDED UNDER LINES OF CREDIT - PAST DUE 90 DAYS OR MORE AND STILL ACCRUING",
-     "how": "typed",
+     "how": "fn:late90HomeLines",
      "unit": "cents"
     },
     {
      "code": "RCON 5400",
      "line": "RC-23 1.c.(1) column C",
      "name": "LOANS SECURED BY 1-4 FAMILY RESIDENTIAL PROPERTIES: REVOLVING; OPEN-END LOANS SECURED BY 1-4 FAMILY RESIDENTIAL PROPERTIES AND EXTENDED UNDER LINES OF CREDIT - NONACCRUAL",
-     "how": "typed",
+     "how": "fn:nonaccrualHomeLines",
      "unit": "cents"
     },
     {
@@ -5452,7 +5528,7 @@
      "line": "RC-28 M.3.",
      "name": "LEGAL TITLE AND FDIC CERTIFICATE NUMBER OF PARENT INSTITUTION",
      "how": "typed",
-     "unit": "text"
+     "unit": "count"
     }
    ]
   },
@@ -5754,7 +5830,7 @@
      "line": "RC-31 33. column B",
      "name": "Trading assets and trading liabilities (Schedule HC; sum of items 5 and 15)",
      "how": "typed",
-     "unit": "cents"
+     "unit": "percent"
     },
     {
      "code": "RCOA KX79",
@@ -5789,7 +5865,7 @@
      "line": "RC-31 34.d. column B",
      "name": "Total off-balance sheet exposures (sum of items 15a through 15.c)",
      "how": "typed",
-     "unit": "cents"
+     "unit": "percent"
     },
     {
      "code": "RCOA S540",
@@ -8546,14 +8622,14 @@
      "line": "RC-47 1.",
      "name": "FIDUCIARY POWERS GRANTED BUT NOT EXERCISED",
      "how": "typed",
-     "unit": "cents"
+     "unit": "yesno"
     },
     {
      "code": "RCON A346",
      "line": "RC-47 2.",
      "name": "FIDUCIARY POWERS GRANTED AND EXERCISED BUT NO DOLLAR VALUES TO REPORT",
      "how": "typed",
-     "unit": "cents"
+     "unit": "yesno"
     },
     {
      "code": "RCON B867",
@@ -8812,7 +8888,7 @@
      "line": "RC-47 897 column D",
      "name": "TOTAL FIDUCIARY ACCOUNTS - NON-MANAGED ACCOUNTS",
      "how": "typed",
-     "unit": "cents"
+     "unit": "count"
     },
     {
      "code": "RCON B898",
@@ -9756,14 +9832,14 @@
      "line": "SU-3 6979",
      "name": "NO COMMENT ON THE BANK MANAGEMENT STATEMENT",
      "how": "typed",
-     "unit": "cents"
+     "unit": "yesno"
     },
     {
      "code": "TEXT 6980",
      "line": "SU-3",
      "name": "BANK MANAGEMENT STATEMENT",
      "how": "typed",
-     "unit": "cents"
+     "unit": "text"
     }
    ]
   }
@@ -10068,8 +10144,8 @@
   }
  ],
  "sendFormat": {
-  "accepted": "FFIEC Central Data Repository (CDR) accepts an XBRL instance document validated against the FFIEC Call Report taxonomy for the reporting period (CDR Help: Submit Instance Document; Test Submit runs edit validations; Download Taxonomy from the CDR public site).",
-  "public": "Read December 26, 2026 at https://cdr.ffiec.gov/cdr/Public/CDRHelp/CDRHelp.html and https://cdr.ffiec.gov/public/DownloadTaxonomy.aspx. The public Help names the XBRL instance document and taxonomy, but does not give the XML namespace/element layout in text; the taxonomy page loads its file list dynamically.",
-  "missing": "A CDR account and the current-quarter taxonomy package (no static public download link was returned on December 26, 2026). This prototype therefore writes a plain CSV draft with code, value and unit."
- }
+    "accepted": "FFIEC Central Data Repository (CDR) accepts an XBRL instance document validated against the FFIEC Call Report taxonomy for the reporting period (CDR Help: Submit Instance Document; Test Submit runs edit validations; Download Taxonomy from the CDR public site).",
+    "public": "The taxonomy is public: downloaded December 26, 2026 from https://cdr.ffiec.gov/public/DownloadTaxonomy.aspx (09/30/2026 v301 and 12/31/2026 v304). Instance rules: https://cdr.ffiec.gov/public/Files/CDR-Interchange-Specification.pdf. The program writes an XBRL instance draft for those two quarters.",
+    "missing": "A CDR account, the bank's RSSD number (the file has a stand-in), and a check of the file by an XBRL processor or the CDR (not done). Explanations of quality checks written here go into the file with their reason code."
+  }
 }

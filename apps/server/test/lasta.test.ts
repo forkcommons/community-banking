@@ -71,8 +71,8 @@ test("D4: customers, loans, lines and entries have a home branch, and the branch
     await ok(b, "boss", "branch.staff", { staff: "boss", branch: "BR-01" });
     await until(b, "2026-11-05");
     assert.deepEqual([...new Set(await branchOfEntry(b, "kind = 'loan-pay' and memo like 'Automatic payment%'", []))], ["BR-02"]);
-    // A night's interest is one total over all loans. It is about no one account, so it is for the whole bank.
-    assert.deepEqual([...new Set(await branchOfEntry(b, "kind = 'loan-interest'", []))], [null]);
+    // A night's interest is one total in the bank's own books. It touches no customer account, so it is the head office's.
+    assert.deepEqual([...new Set(await branchOfEntry(b, "kind = 'loan-interest'", []))], ["BR-01"]);
     // Online banking: the command is made by the program's own name, which has no branch.
     const savings = await open(b, north, "savings", 100_000);
     await b.pool.query("update deposit_branch set branch = 'BR-01' where deposit = $1", [savings]);
@@ -90,7 +90,7 @@ test("D4: customers, loans, lines and entries have a home branch, and the branch
 });
 
 /** Every screen for staff that writes in the record of looks. A new screen fails the test until someone puts it here or in NO_PERSONAL. */
-const LOGGED = `access access/rights access/changes access/looks access/loans access/certificate/:id account-more/:id account-transfers/:id actions approvals audit audit/:id/:file bank-checks bank-checks/:number bill-pay bills board/now board/packets board/paper/:id bonds boxes branch-of/:id card-disputes cards cases cases/:id cash cash-plan check-docs/:id checks checks-back checks-files checks-files/:id checks-match checks-paid companies complaints copy/:key crime cust/account/:id cust/blocks cust/customer/:id cust/identity cust/insurance cust/paper/:id cust/papers customers customers/:id deposits deposits/:id disputes entries entries/:id files/:id fraud house/building house/concerns house/records house/safety house/suppliers house/training instant applications collateral fair hmda hmda/file loan-file/:id large-cash large-cash/:id/xml letter-prefs/:id letter-setup letters letters/:id line-papers/:id lines lines/:id loancare/bureau-files/:id loancare/collect loancare/grades loancare/loan/:id loancare/taken loans loans/:id loss-money match match/pretend meetings messages messages/:id month my-findings online online/apply-paper/:id online/apply/:id overdrawn owners past payments plans/loan/:id policies rates rates-what-if reports/:id requests/:id returns/community returns/moving returns/parent returns/quarter returns/quarter/:id/draft.csv risk/:customer rules sanctions sars/:id sars/:id/xml shared sleeping spread staff staff/:id/code statements statements/:id tax-files/:key tax-forms today transfer-returns transfers unclaimed/:id/file unclear window window/receipt/:id wires`.split(/\s+/);
+const LOGGED = `access access/rights access/changes access/looks access/loans access/certificate/:id account-more/:id account-transfers/:id actions approvals audit audit/:id/:file bank-checks bank-checks/:number bill-pay bills board/now board/packets board/paper/:id bonds boxes branch-of/:id card-disputes cards cases cases/:id cash cash-plan check-docs/:id checks checks-back checks-files checks-files/:id checks-match checks-paid companies complaints copy/:key crime cust/account/:id cust/blocks cust/customer/:id cust/identity cust/insurance cust/paper/:id cust/papers customers customers/:id deposits deposits/:id disputes entries entries/:id files/:id fraud house/building house/concerns house/records house/safety house/suppliers house/training instant applications collateral fair hmda hmda/file loan-file/:id large-cash large-cash/:id/xml letter-prefs/:id letter-setup letters letters/:id line-papers/:id lines lines/:id loancare/bureau-files/:id loancare/collect loancare/grades loancare/line/:id loancare/loan/:id loancare/taken loans loans/:id loss-money match match/pretend meetings messages messages/:id month my-findings online online/apply-paper/:id online/apply/:id overdrawn owners past payments plans/loan/:id policies rates rates-what-if reports/:id requests/:id returns/community returns/moving returns/parent returns/quarter returns/quarter/:id/draft.csv returns/quarter/:id/draft.xbrl risk/:customer rules sanctions sars/:id sars/:id/xml shared sleeping spread staff staff/:id/code statements statements/:id tax-files/:key tax-forms today transfer-returns transfers unclaimed/:id/file unclear window window/receipt/:id wires`.split(/\s+/);
 /** Addresses that staff do not use: a customer's own pages, the public form for reports, and the list of banks. */
 const OUTSIDE = [/^\/api\/banks$/, /^\/api\/:bank\/my\//, /^\/api\/:bank\/speak-up\/:code$/];
 
@@ -420,7 +420,7 @@ test("joined 6: a language chosen in online banking is in the daily change list"
   } finally { await app.close(); await b.pool.end(); }
 });
 
-test("D4: a new staff member gets the branch on the form, or the adder's, and staff without one can be seen", async () => {
+test("D4: a new staff member must have a branch when the bank has several, and staff without one can be seen", async () => {
   const b = await bank("lasta_staffbr", "bank", "2026-10-05");
   try {
     const add = (id: string, more: object = {}): Promise<unknown> => ok(b, "admin", "staff.add", { id, name: id, role: "teller", password: "a long password 1", ...more });
@@ -428,10 +428,10 @@ test("D4: a new staff member gets the branch on the form, or the adder's, and st
     await add("early.bird");
     assert.equal(await branch("early.bird"), null, "a bank with no branch yet");
     await ok(b, "office", "branch.add", { name: "Main" });
+    await add("only.one");
+    assert.equal(await branch("only.one"), "BR-01", "the only branch is chosen");
     await ok(b, "office", "branch.add", { name: "North" });
-    await ok(b, "boss", "branch.staff", { staff: "admin", branch: "BR-02" });
-    await add("new.one");
-    assert.equal(await branch("new.one"), "BR-02", "the adder's branch");
+    await refused(b, "admin", "staff.add", { id: "new.one", name: "x", role: "teller", password: "a long password 1" }, /Choose a branch/);
     await add("new.two", { branch: "BR-01" });
     assert.equal(await branch("new.two"), "BR-01", "the branch asked for on the form");
     await refused(b, "admin", "staff.add", { id: "new.three", name: "x", role: "teller", password: "a long password 1", branch: "BR-09" }, /no branch/);
@@ -626,7 +626,7 @@ test("O3: a teller or lender needs a reason for every page of a colleague's acco
     await until(b, "2026-11-02");
     const app = buildServer(new Map([[b.id, b]])), cookie = await signIn(app, b, "lender");
     const get = async (path: string): Promise<number> => (await app.inject({ url: `/api/${b.id}/${path}`, headers: { ...HOST, cookie } })).statusCode;
-    for (const path of [`lines/${line}`, `line-papers/${line}`, `plans/loan/${l}`, `loancare/loan/${l}`, `loan-file/${l}`, `cust/customer/${col}`, `cust/account/${acct}`, `cust/papers?about=${col}`, `letter-prefs/${col}`, `account-more/${acct}`, `account-transfers/${acct}`, `branch-of/${col}`, `cards?customer=${col}`, `cards?deposit=${acct}`, `transfer-returns?customer=${col}`, `transfer-returns?account=${acct}`]) {
+    for (const path of [`lines/${line}`, `line-papers/${line}`, `plans/loan/${l}`, `loancare/loan/${l}`, `loancare/line/${line}`, `loan-file/${l}`, `cust/customer/${col}`, `cust/account/${acct}`, `cust/papers?about=${col}`, `letter-prefs/${col}`, `account-more/${acct}`, `account-transfers/${acct}`, `branch-of/${col}`, `cards?customer=${col}`, `cards?deposit=${acct}`, `transfer-returns?customer=${col}`, `transfer-returns?account=${acct}`]) {
       assert.equal(await get(path), 403, path);
       assert.equal(await get(`${path}${path.includes("?") ? "&" : "?"}reason=Helping at the window`), 200, path);
     }
@@ -763,7 +763,7 @@ const SORTED = {
     checks-match checks-paid overdrawn sleeping letters statements disputes complaints bonds cash-plan rates-what-if loss-money spread access/loans unclear
     returns/community online messages cust/identity cust/blocks cust/insurance`,
   record: `customers/:id deposits/:id loans/:id entries/:id window/receipt/:id bank-checks/:number branch-of/:id loan-file/:id line-papers/:id lines/:id
-    plans/loan/:id loancare/loan/:id loancare/bureau-files/:id hmda/file account-transfers/:id check-docs/:id account-more/:id letters/:id letter-prefs/:id
+    plans/loan/:id loancare/loan/:id loancare/line/:id loancare/bureau-files/:id hmda/file account-transfers/:id check-docs/:id account-more/:id letters/:id letter-prefs/:id
     statements/:id access/certificate/:id online/apply/:id online/apply-paper/:id messages/:id cust/customer/:id cust/account/:id cust/papers cust/paper/:id`,
   nobody: `me products staff rules books book-lines past closed reports branches kinds letter-setup house/building house/training house/suppliers my-findings
     board/paper/:id returns/home-place/:id large-cash/:id/xml cases cases/:id sars/:id sars/:id/xml requests/:id`,

@@ -22,17 +22,24 @@ export function onePage(lines: [x: number, y: number, size: number, text: string
 }
 
 interface Paid { id: number; check_no: string; amount: Cents; payee: string; written: Day | null; day: Day; customer: string; holder: string; deposit: string; number: string; front_doc: number | null }
-/** Gives each paid check without a copy its copy. A picture deposit of our own customer already has its real picture. */
+const PAID = `select o.id, o.check_no, o.amount, o.payee, o.written, o.day, d.customer, x.name holder, d.id deposit, d.number, i.front_doc
+    from on_us o join deposit d on d.id = o.deposit join customer x on x.id = d.customer left join check_item i on i.id = o.check_item where o.doc is null`;
+/** Keeps the picture of one check: the real one of a picture deposit, else a drawn one that says it is made up. */
+async function keep(c: Ctx, r: Paid, state: string): Promise<void> {
+  const doc = r.front_doc ?? await addDocument(c, { customer: r.customer, about: `check-paid-${r.id}`, name: `Check ${r.check_no}.pdf`, type: "application/pdf", data: onePage([
+    [24, 182, 12, r.holder], [330, 182, 12, `No. ${r.check_no}`], [280, 160, 11, `Date: ${r.written ?? r.day}`],
+    [24, 130, 11, `Pay to the order of: ${r.payee || "(no name in the file)"}`], [320, 130, 13, usd(r.amount)],
+    [250, 90, 11, "Signed: (made-up signature)"],
+    [24, 80, 11, `${c.bank.cfg.name} (made up)`], [24, 48, 11, `Routing ${c.bank.cfg.routing}   Account ${r.number}   Check ${r.check_no}`],
+    [24, 24, 9, `Picture of a check, made up for practice. ${state} from account ${r.deposit}.`],
+  ]).toString("base64") });
+  await c.q.query("update on_us set doc = $2 where id = $1", [r.id, doc]);
+}
+/** A check that waits for a look at its signatures needs a picture to look at. */
+export async function keepWaitingPicture(c: Ctx, onUs: number): Promise<void> {
+  for (const r of await many<Paid>(c.q, `${PAID} and o.id = $1`, [onUs])) await keep(c, r, `Came on ${r.day}`);
+}
+/** Gives each paid check without a copy its copy. */
 export async function keepPaidCopies(c: Ctx): Promise<void> {
-  const rows = await many<Paid>(c.q, `select o.id, o.check_no, o.amount, o.payee, o.written, o.day, d.customer, x.name holder, d.id deposit, d.number, i.front_doc
-    from on_us o join deposit d on d.id = o.deposit join customer x on x.id = d.customer left join check_item i on i.id = o.check_item where o.state = 'paid' and o.doc is null order by o.id`);
-  for (const r of rows) {
-    const doc = r.front_doc ?? await addDocument(c, { customer: r.customer, about: `check-paid-${r.id}`, name: `Check ${r.check_no}.pdf`, type: "application/pdf", data: onePage([
-      [24, 182, 12, r.holder], [330, 182, 12, `No. ${r.check_no}`], [280, 160, 11, `Date: ${r.written ?? r.day}`],
-      [24, 130, 11, `Pay to the order of: ${r.payee || "(no name in the file)"}`], [320, 130, 13, usd(r.amount)],
-      [24, 80, 11, `${c.bank.cfg.name} (made up)`], [24, 48, 11, `Routing ${c.bank.cfg.routing}   Account ${r.number}   Check ${r.check_no}`],
-      [24, 24, 9, `Copy of a check, made up for practice. Paid ${r.day} from account ${r.deposit}.`],
-    ]).toString("base64") });
-    await c.q.query("update on_us set doc = $2 where id = $1", [r.id, doc]);
-  }
+  for (const r of await many<Paid>(c.q, `${PAID} and o.state = 'paid' order by o.id`)) await keep(c, r, `Paid ${r.day}`);
 }

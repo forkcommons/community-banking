@@ -125,15 +125,35 @@ async function drawStops(b: Bank, line: string): Promise<string | null> {
 
 /** Below this many applications, a difference between groups can be chance. */
 export const SMALL = 20;
-export async function fairGroups(q: Q): Promise<{ by: string; group: string; applications: number; yes: number; no: number; days: number | null; rate: number | null; small: boolean }[]> {
-  const rows = await many<{ ethnicity: string; race: string; sex: string; age: number | null; outcome: string | null; days: number | null; rate: number }>(q,
-    "select x.ethnicity, x.race, x.sex, x.age, f.outcome, (f.decided - f.asked) days, (l.terms->>'rate')::float8 rate from app_fair x join app_file f on f.loan = x.loan join loan l on l.id = x.loan where not exists (select 1 from loan_help h where h.new_loan = l.id)");
-  const out: Awaited<ReturnType<typeof fairGroups>> = [], mean = (xs: number[]): number | null => (xs.length ? Math.round((100 * xs.reduce((a, b) => a + b, 0)) / xs.length) / 100 : null);
+type Said = { ethnicitySubs?: string[]; raceSubs?: string[] } | null;
+/** A person who marked only a subcategory said the category too, as the data file counts it (Appendix B). */
+const raceOf = (race: string, races: string | null, detail: Said): string => {
+  const said = new Set(race === "more" ? (races ?? "").split(",").filter(Boolean) : race === "not-given" ? [] : [race]);
+  for (const s of detail?.raceSubs ?? []) said.add(/hawaiian|guamanian|samoan|pacific/.test(s) ? "pacific" : "asian");
+  return said.size > 1 || (race === "more" && !said.size) ? "more" : ([...said][0] ?? "not-given");
+};
+const ethnicityOf = (ethnicity: string, detail: Said): string => (!detail?.ethnicitySubs?.length ? ethnicity : ethnicity === "not-hispanic" || ethnicity === "both" ? "both" : "hispanic");
+export interface FairGroup { by: string; group: string; applications: number; yes: number; no: number; days: number | null; rate: number | null; lineRate: number | null; spread: number | null; costs: number | null; charges: number | null; small: boolean }
+export async function fairGroups(q: Q): Promise<FairGroup[]> {
+  // Price is what the home loan file has: the rate spread as typed, and for closed-end loans to people the total loan costs and origination charges (the fee when nobody typed one).
+  const price = `case when coalesce(h.values->>'business', '') <> 'true' and coalesce(h.values->>'openEnd', '') <> 'true' then coalesce(nullif(h.values->>'totalCosts', '')::bigint, l.fee) end costs,
+    case when coalesce(h.values->>'business', '') <> 'true' and coalesce(h.values->>'openEnd', '') <> 'true' then coalesce(nullif(h.values->>'originationCharges', '')::bigint, l.fee) end charges`;
+  const found = await many<{ ethnicity: string; race: string; races: string | null; detail: Said; sex: string; age: number | null; outcome: string | null; days: number | null; rate: number; line: boolean; spread: string | null; costs: number | null; charges: number | null }>(q,
+    // Home equity lines count too: a line that was opened is a yes and a declined one is a no.
+    `select x.ethnicity, x.race, x.races, x.detail, x.sex, x.age, f.outcome, (f.decided - f.asked) days, (l.terms->>'rate')::float8 rate, false line, h.values->>'rateSpread' spread, ${price}
+       from app_fair x join app_file f on f.loan = x.loan join loan l on l.id = x.loan left join hmda_data h on h.loan = l.id where not exists (select 1 from loan_help h2 where h2.new_loan = l.id)
+     union all
+     select x.ethnicity, x.race, x.races, x.detail, x.sex, x.age, case when l.status = 'declined' then 'no' when l.status in ('open','closed','lost') then 'yes' end, (l.decided - l.asked) days, (l.terms->>'rate')::float8 rate, true line, h.values->>'rateSpread', null::bigint, null::bigint
+       from line_fair x join credit_line l on l.id = x.line left join hmda_data h on h.loan = l.id`);
+  const rows = found.map((r) => ({ ...r, race: raceOf(r.race, r.races, r.detail), ethnicity: ethnicityOf(r.ethnicity, r.detail) }));
+  const out: FairGroup[] = [], mean = (xs: (number | null)[]): number | null => { const n = xs.filter((x): x is number => x !== null && Number.isFinite(x)); return n.length ? Math.round((100 * n.reduce((a, b) => a + b, 0)) / n.length) / 100 : null; };
   const by: [string, (r: (typeof rows)[number]) => string][] = [["Race", (r) => r.race], ["Ethnicity", (r) => r.ethnicity], ["Sex", (r) => r.sex], ["Age", (r) => (r.age === null ? "not known" : r.age >= 62 ? "62 or older" : "under 62")]];
   for (const [name, key] of by) {
     for (const g of [...new Set(rows.map(key))].sort()) {
       const xs = rows.filter((r) => key(r) === g), yes = xs.filter((r) => r.outcome === "yes"), no = xs.filter((r) => r.outcome === "no");
-      out.push({ by: name, group: g, applications: xs.length, yes: yes.length, no: no.length, days: mean(xs.flatMap((r) => (r.days === null || r.outcome === null ? [] : [r.days]))), rate: mean(yes.map((r) => r.rate)), small: xs.length < SMALL });
+      out.push({ by: name, group: g, applications: xs.length, yes: yes.length, no: no.length, days: mean(xs.flatMap((r) => (r.days === null || r.outcome === null ? [] : [r.days]))),
+        rate: mean(yes.filter((r) => !r.line).map((r) => r.rate)), lineRate: mean(yes.filter((r) => r.line).map((r) => r.rate)), spread: mean(yes.map((r) => (r.spread === null || r.spread === "" ? null : Number(r.spread)))),
+        costs: mean(yes.map((r) => r.costs)), charges: mean(yes.map((r) => r.charges)), small: xs.length < SMALL });
     }
   }
   return out;

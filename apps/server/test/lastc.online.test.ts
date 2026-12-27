@@ -108,8 +108,8 @@ test("every error, status, alert and code of online banking has Spanish", () => 
     return all ? all[1]!.split("|").map((x) => base.replace(all[0], x)) : [base];
   });
   assert.ok(samples.length >= 20);
-  // Two entries of the list are only the start of a sentence.
-  const whole: Record<string, string> = { "Money in a certificate": "Money in a certificate must stay until it ends.", "The name, password or code": "The name, password or code is wrong. After five mistakes, wait 15 minutes." };
+  // Some entries of the list are only the start of a sentence.
+  const whole: Record<string, string> = { "Money in a certificate": "Money in a certificate must stay until it ends.", "The name, password or code": "The name, password or code is wrong. After five mistakes, wait 15 minutes.", "The time to answer ended at ": "The time to answer ended at 2 PM. Please call us.", "Your business lets you pay up to ": "Your business lets you pay up to $5 at one time." };
   assert.deepEqual(samples.map((s) => whole[s] ?? s).filter((s) => known("es", s) === null && known("es", `${s}.`) === null && known("es", `${s}5`) === null), []);
   // What can be wrong in a company's list comes from the engine.
   for (const bad of ["", "a,b", ",091000019,1,checking,1.00", "A,1,1,checking,1.00", "A,091000019,!,checking,1.00", "A,091000019,1,x,1.00", "A,091000019,1,checking,x"]) {

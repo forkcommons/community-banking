@@ -19,7 +19,9 @@ create table app_party (
 );
 create index on app_party (customer);
 -- Answers for fair treatment. They are apart from the application, so that the person who decides does not see them.
-create table app_fair (loan text primary key references loan, ethnicity text not null, race text not null, sex text not null, marital text not null, age int, day date not null, races text);
+create table app_fair (loan text primary key references loan, ethnicity text not null, race text not null, sex text not null, marital text not null, age int, day date not null, races text,
+  -- How the application was taken, what was noted by sight or surname, and the first co-applicant's answers (12 CFR 1003 Appendix B).
+  taken text not null default 'remote' check (taken in ('in-person','remote')), seen text, co jsonb, detail jsonb);
 create table collateral (
   id bigint generated always as identity primary key, owner text not null references customer,
   kind text not null check (kind in ('house','land','car','machine','stock','deposit')), what text not null,
@@ -32,7 +34,9 @@ create table pledge (collateral bigint not null references collateral, loan text
 create index on pledge (loan);
 -- The same questions for a home equity line, kept apart from the line in the same way.
 create table line_file (line text primary key references credit_line, income bigint not null, debts bigint not null, value bigint not null check (value > 0), house_debt bigint not null default 0, payment bigint not null default 0, ours bigint not null default 0, dti numeric, day date not null, made_by text references staff);
-create table line_fair (line text primary key references credit_line, ethnicity text not null, race text not null, sex text not null, marital text not null, age int, day date not null, races text);
+create table line_fair (line text primary key references credit_line, ethnicity text not null, race text not null, sex text not null, marital text not null, age int, day date not null, races text,
+  -- How the application was taken, what was noted by sight or surname, and the first co-applicant's answers (12 CFR 1003 Appendix B).
+  taken text not null default 'remote' check (taken in ('in-person','remote')), seen text, detail jsonb, co jsonb);
 -- What a thing can protect: loans and credit lines, in the words of a loan. An open line counts with its whole limit, because it can all be taken.
 create view debt as
   select id, customer, status, (case when status = 'active' then (state->>'principal')::bigint else (terms->>'principal')::bigint end) amount,

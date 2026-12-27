@@ -64,6 +64,14 @@ function reads(t: Tools): void {
     await t.hide(b, w, [out.rows, (x) => [x.id, x.loan, x.customer], "borrower what value_start book surplus surplus_paid balance sold_price gain"], [out.moves, (x) => [x.property], "amount memo"]);
     return out;
   });
+  // A credit line has the same grade, contacts and repossession steps. Its screen is the line's own page.
+  t.read("loancare/line/:id", SEE, async (b, w, { params, query }) => {
+    const id = params["id"] ?? "";
+    const l = t.need(await one<{ customer: string }>(b.pool, "select customer from credit_line where id = $1", [id]), "credit line");
+    await t.staffGate(b, w, [l.customer], query, `loan care of ${id}`);
+    await t.log(b, w.id, "looked at a loan care panel", id);
+    return { contacts: await contactsOf(b.pool, id), grade: { current: await latestGrade(b.pool, id) ?? null, history: await gradeHistory(b.pool, id) } };
+  });
   t.read("loancare/loan/:id", SEE, async (b, w, { params, query }) => {
     const id = params["id"] ?? "";
     const l = t.need(await one<LoanRow>(b.pool, `${LOAN} where l.id = $1`, [id]), "loan");
@@ -76,14 +84,7 @@ function reads(t: Tools): void {
       bills: await many(b.pool, "select due, day, amount, letter from loan_bill where loan = $1 order by due desc limit 24", [id]),
       billDays: opt?.bill_days ?? 15,
       letters: await lettersFor(b.pool, id),
-      contacts: {
-        kase: await one(b.pool, "select owner, lawyer, legal_stage, opened from collect_case where loan = $1", [id]) ?? null,
-        notes: await many(b.pool, "select id, day, time, kind, note, by, warning from collect_note where loan = $1 order by id desc limit 10", [id]),
-        promises: await many(b.pool, "select id, made, due, amount, status, note, checked from promise where loan = $1 order by id desc limit 10", [id]),
-        cures: await many(b.pool, "select day, deadline, amount from cure_notice where loan = $1 order by id desc limit 5", [id]),
-        repos: await many(b.pool, "select day, step, earliest_sale, proceeds, note from repo_step where loan = $1 order by id desc limit 10", [id]),
-        legal: await many(b.pool, "select day, stage, note from legal_step where loan = $1 order by id desc limit 10", [id]),
-      },
+      contacts: await contactsOf(b.pool, id),
       grade: { current: await latestGrade(b.pool, id) ?? null, history: await gradeHistory(b.pool, id), papers: await many(b.pool, "select id, name, kind, as_of, got, missing from loan_paper where loan = $1 order by id desc", [id]) },
       help: {
         rows: await many(b.pool, "select id, old_loan, new_loan, day, rate_before, rate_after, extend_months, skip_payments, forgiven, note from loan_help where old_loan = $1 or new_loan = $1 order by id desc", [id]),
@@ -102,6 +103,17 @@ function reads(t: Tools): void {
     await t.log(b, w.id, "took a credit bureau file", f.month);
     return reply.type("text/plain").header("content-disposition", `attachment; filename="credit-report-${f.month}.txt"`).send(f.content);
   });
+}
+
+async function contactsOf(q: Q, id: string): Promise<object> {
+  return {
+    kase: await one(q, "select owner, lawyer, legal_stage, opened from collect_case where loan = $1", [id]) ?? null,
+    notes: await many(q, "select id, day, time, kind, note, by, warning from collect_note where loan = $1 order by id desc limit 10", [id]),
+    promises: await many(q, "select id, made, due, amount, status, note, checked from promise where loan = $1 order by id desc limit 10", [id]),
+    cures: await many(q, "select day, deadline, amount from cure_notice where loan = $1 order by id desc limit 5", [id]),
+    repos: await many(q, "select day, step, earliest_sale, proceeds, note from repo_step where loan = $1 order by id desc limit 10", [id]),
+    legal: await many(q, "select day, stage, note from legal_step where loan = $1 order by id desc limit 10", [id]),
+  };
 }
 
 const commands = { ...billCommands, ...collectCommands, ...gradeCommands, ...helpCommands, ...bureauCommands, ...takenCommands, ...escrowCommands, ...setoffCommands };

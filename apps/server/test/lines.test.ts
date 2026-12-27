@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
-import { addDays, advanceLine, applyLine, lineDaysLate, lineFeesNotDue, linePastDue, openLine } from "@cb/engine";
-import type { LineState, LineTerms } from "@cb/engine";
+import { addDays, advanceLine, applyLine, lineDaysLate, lineFeesNotDue, linePastDue, linePayoff, openLine, payoff, routing } from "@cb/engine";
+import type { LineState, LineTerms, LoanState } from "@cb/engine";
 import { many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import { AREAS } from "../src/registry.ts";
@@ -15,15 +15,17 @@ import { callList } from "../src/areas/loancare/collect.ts";
 import { gradeRows } from "../src/areas/loancare/grades.ts";
 import { credits, isLine, linePlan } from "../src/credits.ts";
 import { offBalance } from "../src/areas/risk.ts";
-import { bal, bank, clean, customer, dayOf, ok, open, papersDone, refused, until } from "./helpers.ts";
+import { COMMANDS } from "../src/commands.ts";
+import { neededBy } from "../src/limits.ts";
+import { act, answer, bal, bank, clean, customer, dayOf, ok, open, papersDone, refused, until } from "./helpers.ts";
 
-let b: Bank, np: Bank, cu: Bank;
+let b: Bank, np: Bank, cu: Bank, tk: Bank, pl: Bank, re: Bank, re2: Bank, re3: Bank;
 let app: ReturnType<typeof buildServer>;
 before(async () => {
-  [b, np, cu] = await Promise.all([bank("lines", "bank", "2026-09-25"), bank("linesnpo", "npo", "2026-09-25"), bank("linescu", "cu", "2026-09-25")]);
-  app = buildServer(new Map([[b.id, b], [np.id, np], [cu.id, cu]]), { web: "/nowhere" });
+  [b, np, cu, tk, pl, re, re2, re3] = await Promise.all([bank("lines", "bank", "2026-09-25"), bank("linesnpo", "npo", "2026-09-25"), bank("linescu", "cu", "2026-09-25"), bank("linestake", "bank", "2026-09-25"), bank("linesplan", "bank", "2026-09-25"), bank("linesre", "bank", "2026-09-25"), bank("linesre2", "bank", "2026-09-25"), bank("linesre3", "bank", "2026-09-25")]);
+  app = buildServer(new Map([b, np, cu, tk, pl, re, re2, re3].map((x) => [x.id, x])), { web: "/nowhere" });
 });
-after(async () => { await app.close(); for (const x of [b, np, cu]) await x.pool.end(); });
+after(async () => { await app.close(); for (const x of [b, np, cu, tk, pl, re, re2, re3]) await x.pool.end(); });
 
 const session = async (x: Bank, staff: string): Promise<string> => { const t = randomUUID(); await x.pool.query("insert into session (token_hash, staff, expires) values ($1, $2, now() + interval '5 minutes')", [sha256(t), staff]); return `cb_${x.id}=${t}`; };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -161,12 +163,13 @@ test("a home line, a business line and an overdraft line are counted in every pa
   assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from bond where amount > 0"))!.n, 0);
   assert.equal(plan.scenarios[0].totalIn, expected);
   // Money taken in a bad time: 10% from the business promises (12 CFR 50.32(e)(1)(iii)), nothing from lines that we can stop.
-  const taken = Math.round(unused.biz / 10) + 400_000;
+  // The building loan goes out by its budget over its building months in every case, so it is no extra draw of a bad time.
+  const taken = Math.round(unused.biz / 10);
   assert.match(plan.scenarios[2].note, /has not typed its own severe number/); assert.match(plan.scenarios[1].note, /rule for large banks/);
   const severeWith = async (severeDraw: number): Promise<number> => { await ok(b, "boss", "cash.assume", { ...plan.assumptions.value, severeDraw }); return (await get(b, "cash-plan")).scenarios[2].totalOut; };
   const none = await severeWith(0), all = await severeWith(100);
   assert.equal(plan.scenarios[2].totalOut - none, taken);
-  assert.equal(all - none, unused.home + unused.biz + unused.od + 4_000_000);
+  assert.equal(all - none, unused.home + unused.biz + unused.od);
   assert.match((await get(b, "cash-plan")).scenarios[2].note, /the bank's own guess/);
 
   // M4: the lines are in the rate what-if, and the floating one changes next month.
@@ -314,4 +317,231 @@ test("a credit union: the factors, the place on the house, a raised limit, small
   assert.ok((await lineState(cu, home)).interestPaid > 0);
   await ok(cu, "office", "tax.make", { year: 2026 });
   assert.equal((await one<{ n: number }>(cu.pool, "select count(*)::int n from tax_form where type = '1098'"))!.n, 0);
+});
+
+test("I8: a credit line's collateral is taken and sold with the same steps and state limits as a loan's, and I10: its grade shows on the line", async () => {
+  const who = await customer(tk, "Cora Cure", "person"), acct = await open(tk, who, "checking", 10_000);
+  const od = await line(tk, who, "overdraft", 300_000, { deposit: acct, months: 24 });
+  await ok(tk, "teller", "line.draw", { line: od, amount: 200_000, to: acct });
+  await refused(tk, "lender", "repo.step", { loan: od, step: "order", note: "Trailer" }, /This credit line is not late/);
+  await until(tk, "2026-12-01");
+  await ok(tk, "lender", "repo.step", { loan: od, step: "order", note: "Trailer" });
+  // Colorado's right to cure holds for a person's line.
+  await refused(tk, "lender", "repo.step", { loan: od, step: "taken" }, /cure/);
+  const cure = await ok<{ deadline?: string }>(tk, "lender", "collect.cure", { loan: od });
+  await refused(tk, "lender", "repo.step", { loan: od, step: "taken" }, /until/);
+  await until(tk, addDays(cure.deadline ?? await dayOf(tk), 1));
+  await ok(tk, "lender", "repo.step", { loan: od, step: "taken" });
+  assert.equal((await lineState(tk, od)).frozen, true, "nothing more goes out");
+  await refused(tk, "teller", "line.draw", { line: od, amount: 1000, to: acct }, /./);
+  const notice = await ok<{ earliest_sale: string; letter: number }>(tk, "lender", "repo.step", { loan: od, step: "notice" });
+  const said = await one<{ title: string; body: string }>(tk.pool, "select title, body from letter where id = $1", [notice.letter]);
+  assert.equal(said!.title, `Notice of our plan to sell collateral for credit line ${od}`);
+  await refused(tk, "lender", "repo.step", { loan: od, step: "sale", payee: "Buyer Bob", proceeds: 500_000 }, /Wait until/);
+  await until(tk, notice.earliest_sale);
+  const owed = await lineState(tk, od), payoff = linePayoff(owed);
+  await ok(tk, "lender", "repo.step", { loan: od, step: "sale", payee: "Buyer Bob", proceeds: 500_000 });
+  const after = await lineState(tk, od);
+  assert.equal(linePayoff(after), 0); assert.equal(await bal(tk, od), 0);
+  const surplus = await ok<{ paid: number }>(tk, "lender", "repo.surplus", { loan: od });
+  assert.equal(surplus.paid, 500_000 - payoff);
+  await clean(tk);
+
+  // I10: the grade and its history are read for the screen of the line.
+  await ok(tk, "lender", "grade.set", { loan: od, grade: 5, reason: "Late" });
+  await ok(tk, "lender", "grade.set", { loan: od, grade: 4, reason: "Sold the collateral" });
+  const screen = await get(tk, `loancare/line/${od}`, "lender");
+  assert.equal(screen.grade.current.grade, 4); assert.deepEqual(screen.grade.history.map((x: { grade: number }) => x.grade).sort(), [4, 5]);
+  assert.deepEqual(screen.contacts.repos.map((x: { step: string }) => x.step).reverse(), ["order", "taken", "notice", "sale"]);
+});
+
+test("I8: property is taken back for a late business line; the value pays the write-off and the surplus goes to the borrower", async () => {
+  const who = await customer(tk, "Plow Co", "business"), acct = await open(tk, who, "checking", 10_000);
+  const id = await line(tk, who, "business", 200_000);
+  await ok(tk, "teller", "line.draw", { line: id, amount: 200_000, to: acct });
+  await refused(tk, "lender", "taken.take", { loan: id, kind: "other", what: "Plow truck", value: 300_000 }, /late line/);
+  // The bank takes the money of a late payment from no account here, so the line falls behind.
+  await ok(tk, "teller", "cash.out", { deposit: acct, amount: 210_000 });
+  const day = await dayOf(tk);
+  await until(tk, addDays(day, 75));
+  assert.ok(lineDaysLate(await lineState(tk, id)) > 0);
+  const t = await ok<{ property: string }>(tk, "lender", "taken.take", { loan: id, kind: "other", what: "Plow truck", value: 300_000 });
+  const s = await lineState(tk, id);
+  assert.equal(s.status, "lost"); assert.equal(s.recovered, s.lost);
+  const paid = await ok<{ paid?: number; amount?: number }>(tk, "lender", "taken.surplus", { property: t.property });
+  assert.equal(paid.paid ?? paid.amount, 300_000 - s.lost);
+  const word = await one<{ body: string }>(tk.pool, "select body from letter where about = $1 and kind = 'taken-surplus' order by id desc limit 1", [id]);
+  assert.match(word!.body, new RegExp(`taken back for credit line ${id}`));
+  await clean(tk);
+});
+
+test("M1 and M3: an approved loan is a promise in the risk figures and money out in the cash plan, with bills and payroll, each once", async () => {
+  const who = await customer(pl, "Wait Works", "business"), acct = await open(pl, who, "checking", 100_000);
+  const out = async (name: string): Promise<number> => (await get(pl, "cash-plan")).scenarios.find((x: { name: string }) => x.name === name).totalOut;
+  const base = await out("Base"), moderate = await out("Moderate bad time"), rwa = (await get(pl, "spread")).full.rwa;
+  const loan = (await ok<{ loan: string }>(pl, "lender", "loan.ask", { customer: who, purpose: "Machines", amount: 4_000_000, rate: "7", count: 24, dueDay: 1 })).loan;
+  await ok(pl, "boss", "loan.decide", { loan, yes: true });
+  assert.equal(await out("Base") - base, 4_000_000);
+  assert.equal(await out("Moderate bad time") - moderate, 4_000_000, "not drawn a second time");
+  const spread = await get(pl, "spread");
+  assert.deepEqual(spread.full.offBalance.filter((x: { id: string }) => x.id === loan).map((x: { unused: number; factor: number; amount: number }) => [x.unused, x.factor, x.amount]), [[4_000_000, 50, 2_000_000]]);
+  assert.equal(spread.full.rwa - rwa, 2_000_000);
+  assert.ok(spread.largestBorrowers.some((x: { name: string; amount: number }) => x.name === "Wait Works" && x.amount === 4_000_000));
+  assert.ok((await get(pl, "cash-plan")).upcoming.some((x: { what: string; amount: number }) => x.what === `Loan ${loan}: approved, not paid out yet` && x.amount === 4_000_000));
+
+  const { vendor, request } = await ok<{ vendor: string; request: string }>(pl, "office", "vendor.add", { name: "Ink Shop", routing: routing("99000021"), account: "123456789" });
+  await ok(pl, "boss", "vendor.ok", { vendor, request });
+  const bill = (await ok<{ bill: string }>(pl, "office", "bill.add", { vendor, number: "7", amount: 250_000, line: (await one<{ code: string }>(pl.pool, "select code from gl where grp = 'cost' and active order by code limit 1"))!.code, due: addDays(await dayOf(pl), 20) })).bill;
+  assert.equal(await out("Base") - base, 4_250_000);
+  await ok(pl, "office", "bill.pay", { bill, how: "transfer" });
+  assert.equal(await out("Base") - base, 4_000_000, "a paid bill is not counted");
+
+  const pay = await ok<{ request: string }>(pl, "office", "payroll.person", { id: "P-90", title: "Clerk", yearly: 2_400_000, heldPercent: "20" });
+  await ok(pl, "boss", "payroll.person.ok", { request: pay.request });
+  const start = await dayOf(pl);
+  assert.equal(start, "2026-09-25");
+  // From the second half of September to the first half of the next September: 24 half months of $1,000.
+  const withPay = await out("Base");
+  assert.equal(withPay - base - 4_000_000, 2_400_000);
+  const run = await ok<{ request: string }>(pl, "office", "payroll.run", { period: "2026-09-2" });
+  assert.equal(await out("Base"), withPay, "a run that waits is the same half month");
+  await ok(pl, "boss", "payroll.run.ok", { request: run.request });
+  assert.equal(await out("Base") - base - 4_000_000, 2_300_000 + 20_000, "23 half months, and the tax held from the one that was paid");
+});
+
+test("O5: a waived line fee follows the person's own limit and the second person's limit", async () => {
+  const who = await customer(pl, "Fee Fern", "person"), acct = await open(pl, who, "checking", 100);
+  const id = await line(pl, who, "overdraft", 300_000, { deposit: acct, months: 24, lateFee: 6000 });
+  await ok(pl, "teller", "line.draw", { line: id, amount: 200_000, to: "cash" });
+  await until(pl, "2026-12-20");
+  assert.ok((await lineState(pl, id)).fees >= 6000);
+  // By default every fee given back needs a second person. This test is about the limit of the person.
+  await ok(pl, "boss", "fee.back-alone", { amount: 100_000 });
+  assert.equal((await act(pl, "lender", "line.waive", { line: id, amount: 2000 })).status, "done");
+  const over = await act(pl, "lender", "line.waive", { line: id, amount: 600 });
+  assert.equal(over.status, "waiting", "more than the lender's $25 in one day");
+  await pl.pool.query("insert into staff_limit (staff, what, amount) values ('boss', 'waive', 100)");
+  await assert.rejects(answer(pl, "boss", over.key), /above your limit/);
+  assert.equal((await answer(pl, "boss2", over.key)).status, "done");
+});
+
+/** Commands that give money out or take off a fee, and what holds one person back. */
+const HELD_BY: Record<string, string> = {
+  "bankcheck.pay": "the money was set aside when the check was sold, and the amount must match the check",
+  "payroll.run.ok": "it is itself the second person's yes to a payroll that another person asked for",
+  "payroll.run": "asks only; a second person approves",
+  "payroll.person": "asks only; a second person approves",
+  "payroll.person.ok": "changes pay, pays nothing",
+  "loan.autopay": "sets up payments from the borrower's own account",
+};
+/** These match the words but move no money. */
+const NO_MONEY = ["alert.take", "fraud.take", "papers.again", "col.claim", "promise.add", "bureau.send", "card.chargeback.send", "letter.send", "letter.send-all", "statement.send", "statement.send-all", "key.back", "visitor.out", "packet.send", "cecl.draw", "parent.send", "apply.take", "order.levy"];
+
+test("O5: every command that gives money or takes off a fee is known to a limit", async () => {
+  const words = /waive|give .*back|refund|surplus|forgive|take off|payroll|\bpay\b|payout|pay out|\.pay\b|\.draw\b|\.fund\b|\.send\b|send (a )?(wire|instant|money)|take money|\.out\b|\.take\b|\.claim\b|\.back\b|dividend|cash\.out/i;
+  const unknown = Object.entries(COMMANDS).filter(([k, d]) => words.test(`${k} ${d.title}`) && !d.second && !HELD_BY[k] && !NO_MONEY.includes(k)).map(([k]) => k);
+  assert.deepEqual(unknown, [], "a new command that gives money needs a second-person rule, or a reason here");
+  // Taking off a late fee counts against the limit of the person who says yes too.
+  const none = { query: async () => ({ rows: [] }) } as never;
+  const waivers = Object.keys(COMMANDS).filter((k) => /waive/.test(k));
+  assert.deepEqual(waivers, ["loan.waive", "line.waive"]);
+  for (const k of waivers) assert.deepEqual(await neededBy(none, k, { amount: 5 }), { what: "waive", amount: 5 }, k);
+});
+
+/** A business loan and a business line that one machine protects, the loan's claim written first. */
+async function shared(x: Bank, name: string): Promise<{ loan: string; line: string; thing: number; acct: string }> {
+  const who = await customer(x, name, "business"), acct = await open(x, who, "checking", 10_000);
+  const loan = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Machines", amount: 2_000_000, rate: "7", count: 24, dueDay: 1 })).loan;
+  const thing = (await ok<{ collateral: number }>(x, "lender", "col.add", { loan, kind: "machine", what: "Press", value: 5_000_000, valuedBy: "Pretend Appraisers", claimNo: "UCC-1" })).collateral;
+  await ok(x, "boss", "loan.decide", { loan, yes: true });
+  await ok(x, "lender", "loan.fund", { loan, to: acct });
+  const id = await line(x, who, "business", 500_000);
+  await ok(x, "lender", "col.pledge", { collateral: thing, loan: id });
+  await ok(x, "teller", "line.draw", { line: id, amount: 200_000, to: acct });
+  await ok(x, "teller", "cash.out", { deposit: acct, amount: await x.pool.query("select -balance::bigint n from acct where id = $1", [acct]).then((r) => Number(r.rows[0].n)) });
+  await until(x, addDays(await dayOf(x), 75));
+  return { loan, line: id, thing, acct };
+}
+const loanRow = async (x: Bank, id: string): Promise<{ status: string; state: LoanState }> => (await one<{ status: string; state: LoanState }>(x.pool, "select status, state from loan where id = $1", [id]))!;
+
+test("review 1 and 4: money of a sold thing pays every debt it secures first, and its line stays frozen for good", async () => {
+  const s = await shared(re, "Press One");
+  await ok(re, "lender", "repo.step", { loan: s.line, step: "order" });
+  await ok(re, "lender", "repo.step", { loan: s.line, step: "taken" });
+  const notice = await ok<{ earliest_sale: string }>(re, "lender", "repo.step", { loan: s.line, step: "notice" });
+  await until(re, notice.earliest_sale);
+  const owedLoan = payoff((await loanRow(re, s.loan)).state), owedLine = linePayoff(await lineState(re, s.line));
+  const sale = await ok<{ surplus: number; paid: { id: string; amount: number }[] }>(re, "lender", "repo.step", { loan: s.line, step: "sale", payee: "Buyer Bob", proceeds: 3_000_000 });
+  assert.deepEqual(sale.paid, [{ id: s.loan, amount: owedLoan }, { id: s.line, amount: owedLine }]);
+  assert.equal(sale.surplus, 3_000_000 - owedLoan - owedLine);
+  assert.equal((await loanRow(re, s.loan)).status, "paid");
+  await refused(re, "lender", "line.freeze", { line: s.line, on: false }, /stays frozen/);
+  assert.ok((await one<{ released: string | null }>(re.pool, "select released::text released from collateral where id = $1", [s.thing]))!.released);
+  await clean(re);
+
+  // Taking the property back follows the same order. The value is not enough for both: the line, second, gets the rest.
+  const t = await shared(re, "Press Two");
+  const first = payoff((await loanRow(re, t.loan)).state);
+  const took = await ok<{ surplus: number; recovered: number }>(re, "lender", "taken.take", { loan: t.line, kind: "other", what: "Press", value: first + 50_000 });
+  assert.equal(took.recovered, 50_000); assert.equal(took.surplus, 0);
+  assert.equal((await loanRow(re, t.loan)).status, "paid");
+  await refused(re, "lender", "line.freeze", { line: t.line, on: false }, /not open|stays frozen/);
+  await clean(re);
+});
+
+test("review 2 and 3: a house never goes through the repossession steps, and a written-off consumer line can still get its cure notice", async () => {
+  const x = re2;
+    const who = await customer(x, "Hugo House", "person", { address: "4 Mesa Street, Vista Verde" }), acct = await open(x, who, "checking", 10_000);
+    const index = (await ok<{ index: string }>(x, "lender", "index.add", { name: "Test rate", source: "Made up" })).index;
+    await ok(x, "office", "index.value", { index, day: await dayOf(x), value: "6" });
+    const home = await line(x, who, "home", 5_000_000, { index, margin: "1", maxRate: "12" });
+    await ok(x, "teller", "line.draw", { line: home, amount: 1_000_000, to: acct });
+    await ok(x, "teller", "cash.out", { deposit: acct, amount: 1_010_000 });
+    const other = await customer(x, "Lou Lost", "person"), oacct = await open(x, other, "checking", 10_000);
+    const od = await line(x, other, "overdraft", 300_000, { deposit: oacct, months: 24 });
+    await ok(x, "teller", "line.draw", { line: od, amount: 200_000, to: "cash" });
+    await until(x, addDays(await dayOf(x), 75));
+    await refused(x, "lender", "repo.step", { loan: home, step: "order", note: "The house" }, /public trustee/);
+    await ok(x, "lender", "line.lose", { line: od, why: "Gone" });
+    await refused(x, "lender", "taken.take", { loan: od, kind: "other", what: "Boat", value: 50_000 }, /cure first/);
+    const cure = await ok<{ amount: number; deadline: string }>(x, "lender", "collect.cure", { loan: od });
+    assert.ok(cure.amount > 0);
+    await until(x, cure.deadline);
+    await ok(x, "lender", "taken.take", { loan: od, kind: "other", what: "Boat", value: 50_000 });
+    await clean(x);
+});
+
+test("review 5 and 6: a building loan goes out over its building months at the typed share, and a check not cashed still goes out", async () => {
+  const x = re3;
+    const base = async (): Promise<{ totalOut: number; buckets: { days: { out: number } } }> => (await get(x, "cash-plan")).scenarios[0];
+    const who = await customer(x, "Barn Co", "business"), was = await base();
+    const loan = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Barn", amount: 4_000_000, rate: "7", count: 24, dueDay: 1, plan: { kind: "build", months: 9 } })).loan;
+    await ok(x, "boss", "loan.decide", { loan, yes: true });
+    assert.equal((await base()).totalOut - was.totalOut, 4_000_000);
+    assert.equal((await base()).buckets.days.out, was.buckets.days.out, "nothing goes out this week");
+    await ok(x, "boss", "cecl.draw", { lines: 50, building: 50, reason: "Half is used in the year" });
+    assert.equal((await base()).totalOut - was.totalOut, 2_000_000);
+
+    const { vendor, request } = await ok<{ vendor: string; request: string }>(x, "office", "vendor.add", { name: "Ink Shop", routing: routing("99000021"), account: "123456789" });
+    await ok(x, "boss", "vendor.ok", { vendor, request });
+    const code = (await one<{ code: string }>(x.pool, "select code from gl where grp = 'cost' and active order by code limit 1"))!.code;
+    const bill = (await ok<{ bill: string }>(x, "office", "bill.add", { vendor, number: "9", amount: 70_000, line: code, due: await dayOf(x) })).bill;
+    await ok(x, "office", "bill.pay", { bill, how: "check" });
+    assert.equal((await base()).totalOut - was.totalOut, 2_070_000, "the check is not cashed yet");
+    await ok(x, "office", "bill.cashed", { bill });
+    assert.equal((await base()).totalOut - was.totalOut, 2_000_000);
+});
+
+test("review open point: giving a fee back needs a yes from a person whose limit covers it", async () => {
+  const who = await customer(re, "Fee Flo", "person"), acct = await open(re, who, "checking", 10_000);
+  const from = addDays(await dayOf(re), 200);
+  await ok(re, "boss", "fee.set", { product: "checking", kind: "copy", from, amount: 500 });
+  await until(re, from);
+  await ok(re, "teller", "fee.charge", { deposit: acct, kind: "copy", about: "Copies" });
+  const fee = (await one<{ id: number }>(re.pool, "select id::int id from fee_taken where deposit = $1", [acct]))!.id;
+  const asked = await act(re, "teller", "fee.back", { fee, why: "Our mistake" });
+  assert.equal(asked.status, "waiting");
+  await re.pool.query("insert into staff_limit (staff, what, amount) values ('boss', 'waive', 1)");
+  await assert.rejects(answer(re, "boss", asked.key), /above your limit/);
+  assert.equal((await answer(re, "boss2", asked.key)).status, "done");
 });

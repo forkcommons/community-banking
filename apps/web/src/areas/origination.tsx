@@ -14,6 +14,31 @@ export const reasonsOf = ({ r1, r2, r3, r4, ...x }: Record<string, unknown>): ob
 const checks = (names: string[], prefix: string): Field[] => names.map((p) => ({ name: prefix + p, label: PAPERS[p]!, kind: "check" }));
 const picked = (x: Record<string, unknown>, prefix: string): string[] => Object.keys(PAPERS).filter((p) => x[prefix + p] === true);
 const rest = (x: Record<string, unknown>, prefix: string): Record<string, unknown> => Object.fromEntries(Object.entries(x).filter(([k]) => !k.startsWith(prefix)));
+const RACES = [["native", "American Indian or Alaska Native"], ["asian", "Asian"], ["black", "Black or African American"], ["pacific", "Native Hawaiian or other Pacific Islander"], ["white", "White"]] as const;
+const ETH_SUBS = [["mexican", "Mexican"], ["puerto-rican", "Puerto Rican"], ["cuban", "Cuban"], ["other-hispanic", "Other Hispanic or Latino"]] as const;
+const RACE_SUBS = [["asian-indian", "Asian Indian"], ["chinese", "Chinese"], ["filipino", "Filipino"], ["japanese", "Japanese"], ["korean", "Korean"], ["vietnamese", "Vietnamese"], ["other-asian", "Other Asian"], ["native-hawaiian", "Native Hawaiian"], ["guamanian", "Guamanian or Chamorro"], ["samoan", "Samoan"], ["other-pacific", "Other Pacific Islander"]] as const;
+const WORDS = [["ethnicityText", "Ethnicity in the applicant's words"], ["tribe", "Name of the American Indian or Alaska Native tribe"], ["asianText", "Other Asian race, in words"], ["pacificText", "Other Pacific Islander race, in words"]] as const;
+const answerFields = (p: string, who: string): Field[] => [
+  { name: `${p}taken`, label: `${who}How the application was taken`, kind: "choice", options: [["remote", "By mail, internet or telephone"], ["in-person", "In person, or by video"]] },
+  { name: `${p}ethnicity`, label: `${who}Ethnicity`, kind: "choice", options: [["not-given", "Did not want to say"], ["hispanic", "Hispanic or Latino"], ["not-hispanic", "Not Hispanic or Latino"], ["both", "Both"]] },
+  { name: `${p}race`, label: `${who}Race`, kind: "choice", options: [["not-given", "Did not want to say"], ...RACES.map(([v, l]): [string, string] => [v, l]), ["more", "More than one"]] },
+  ...RACES.map(([name, label]): Field => ({ name: `${p}r_${name}`, label: `${who}If more than one: ${label}`, kind: "check" })),
+  { name: `${p}sex`, label: `${who}Sex`, kind: "choice", options: [["not-given", "Did not want to say"], ["female", "Female"], ["male", "Male"], ["both", "Both"]] },
+  ...[...ETH_SUBS, ...RACE_SUBS].map(([name, label]): Field => ({ name: `${p}s_${name}`, label: `${who}The applicant chose: ${label}`, kind: "check" })),
+  ...WORDS.map(([name, label]): Field => ({ name: `${p}w_${name}`, label: `${who}${label}`, optional: true })),
+  { name: `${p}seen_ethnicity`, label: `${who}In person and not said: I noted the ethnicity by sight or surname`, kind: "check" },
+  { name: `${p}seen_race`, label: `${who}In person and not said: I noted the race by sight or surname`, kind: "check" },
+  { name: `${p}seen_sex`, label: `${who}In person and not said: I noted the sex by sight or surname`, kind: "check" },
+];
+const answersOf = (x: Record<string, unknown>, p: string): Record<string, unknown> => {
+  const races = RACES.map(([v]) => v).filter((v) => x[`${p}r_${v}`] === true), seen = ["ethnicity", "race", "sex"].filter((v) => x[`${p}seen_${v}`] === true);
+  return { taken: x[`${p}taken`], ethnicity: x[`${p}ethnicity`], race: x[`${p}race`], sex: x[`${p}sex`], ...(x[`${p}race`] === "more" && races.length ? { races } : {}), ...(seen.length ? { seen } : {}),
+    ...Object.fromEntries([["ethnicitySubs", ETH_SUBS], ["raceSubs", RACE_SUBS]].map(([key, list]) => [key, (list as typeof ETH_SUBS | typeof RACE_SUBS).map(([v]) => v).filter((v) => x[`${p}s_${v}`] === true)]).filter(([, v]) => v!.length)),
+    ...Object.fromEntries(WORDS.map(([name]) => [name, x[`${p}w_${name}`]]).filter(([, v]) => v)) };
+};
+/** The fair-treatment questions, also for the first co-applicant when the application has one. */
+export const fairFields = (co: boolean): Field[] => [...answerFields("", ""), { name: "marital", label: "Marital status", kind: "choice", options: [["not-given", "Did not want to say"], ["married", "Married"], ["unmarried", "Not married"], ["separated", "Separated"]] }, ...(co ? answerFields("co_", "Co-applicant: ") : [])];
+export const fairShape = (x: Record<string, unknown>, co: boolean): Record<string, unknown> => ({ ...Object.fromEntries(Object.entries(x).filter(([k]) => !/^(co_)?(taken|ethnicity|race|sex|r_|s_|w_|seen_)/.test(k))), ...answersOf(x, ""), ...(co ? { co: answersOf(x, "co_") } : {}) });
 const YESNO = (name: string, label: string): Field => ({ name, label, kind: "check" });
 
 /** Saying no needs the real reasons, because they go into the letter to the borrower. */
@@ -69,7 +94,7 @@ function Panel({ id }: { id: string }): ReactNode {
       <Act type="app.incomplete" title="Ask for missing papers" fixed={L} fields={[{ name: "days", label: "Days to answer, 10 to 60", kind: "number", value: "30" }, ...checks(Object.keys(PAPERS), "n_")]} shape={(x) => ({ ...rest(x, "n_"), need: picked(x, "n_") })} /></>}
     {d.status === "approved" && !f?.signed && <Act type="papers.sign" title="The note is signed" fixed={L} fields={[]} button="Record the signing" />}
     {d.status === "approved" && <Act type="papers.again" title="Work out the cost papers again for the payout date" fixed={L} fields={[]} button="Work them out" />}
-    {(f?.use === "buy-home" || f?.use === "refinance-home") && <Act type="fair.answers" title="Fair-treatment questions (the person who decides does not see the answers)" fixed={L} shape={({ native, asian, black, pacific, white, ...x }) => { const races = Object.entries({ native, asian, black, pacific, white }).filter(([, on]) => on).map(([k]) => k); return x["race"] === "more" && races.length ? { ...x, races } : x; }} fields={[{ name: "ethnicity", label: "Ethnicity", kind: "choice", options: [["not-given", "Did not want to say"], ["hispanic", "Hispanic or Latino"], ["not-hispanic", "Not Hispanic or Latino"]] }, { name: "race", label: "Race", kind: "choice", options: [["not-given", "Did not want to say"], ["native", "American Indian or Alaska Native"], ["asian", "Asian"], ["black", "Black or African American"], ["pacific", "Native Hawaiian or other Pacific Islander"], ["white", "White"], ["more", "More than one"]] }, ...([["native", "American Indian or Alaska Native"], ["asian", "Asian"], ["black", "Black or African American"], ["pacific", "Native Hawaiian or other Pacific Islander"], ["white", "White"]] as const).map(([name, label]) => ({ name, label: `If more than one: ${label}`, kind: "check" as const })), { name: "sex", label: "Sex", kind: "choice", options: [["not-given", "Did not want to say"], ["female", "Female"], ["male", "Male"]] }, { name: "marital", label: "Marital status", kind: "choice", options: [["not-given", "Did not want to say"], ["married", "Married"], ["unmarried", "Not married"], ["separated", "Separated"]] }]} />}
+    {(f?.use === "buy-home" || f?.use === "refinance-home" || f?.use === "home-equity") && <Act type="fair.answers" title="Fair-treatment questions (the person who decides does not see the answers)" fixed={L} shape={(x) => fairShape(x, d.parties.some((p) => p.role === "co"))} fields={fairFields(d.parties.some((p) => p.role === "co"))} />}
     {d.status === "active" && person && <Act type="loan.service-rate" title="Lower the rate to 6 percent for military service" fixed={L} fields={[{ name: "from", label: "First day of service", kind: "date" }]} />}
   </>;
 }
@@ -85,11 +110,11 @@ function Protection(): ReactNode {
   const { data: d, error } = useBank<{ rows: Thing[] }>("collateral");
   return d ? <><Things rows={d.rows} /><ThingActions /></> : <Load error={error} />;
 }
-interface Fair { small: number; test: { must: boolean; lines: { text: string; ok: boolean }[] }; groups: { by: string; group: string; applications: number; yes: number; no: number; days: number | null; rate: number | null; small: boolean }[] }
+interface Fair { small: number; test: { must: boolean; lines: { text: string; ok: boolean }[] }; groups: { by: string; group: string; applications: number; yes: number; no: number; days: number | null; rate: number | null; lineRate: number | null; spread: number | null; costs: number | null; charges: number | null; small: boolean }[] }
 function Fairness(): ReactNode {
   const { data: d, error } = useBank<Fair>("fair");
   if (!d) return <Load error={error} />;
-  return <><h2>Home loan applications by group</h2><Table heads={["By", "Group", ">Applications", ">Yes", ">No", ">Days to answer", ">Average rate", "Warning"]} rows={d.groups.map((g) => [g.by, g.group, g.applications, g.yes, g.no, g.days ?? "", g.rate === null ? "" : `${g.rate}%`, g.small ? `Fewer than ${d.small}: a difference may be chance` : ""])} />
+  return <><h2>Home loan applications by group</h2><Table heads={["By", "Group", ">Applications", ">Yes", ">No", ">Days to answer", ">Average loan rate", ">Average line rate", ">Average rate spread", ">Average total loan costs", ">Average origination charges", "Warning"]} rows={d.groups.map((g) => [g.by, g.group, g.applications, g.yes, g.no, g.days ?? "", g.rate === null ? "" : `${g.rate}%`, g.lineRate === null ? "" : `${g.lineRate}%`, g.spread ?? "", g.costs === null ? "" : full(Math.round(g.costs)), g.charges === null ? "" : full(Math.round(g.charges)), g.small ? `Fewer than ${d.small}: a difference may be chance` : ""])} />
     <h2>Must this lender report home loan data?</h2><ul className="todo">{d.test.lines.map((l) => <li key={l.text}><b className={l.ok ? "pass" : "fail"}>{l.ok ? "✓" : "✕"}</b><div>{l.text}</div></li>)}</ul><p>{d.test.must ? "Yes, as far as our books show." : "No, or our books cannot show it yet."} The lines themselves are under Reports, “Home loan data (HMDA) lines”.</p></>;
 }
 
