@@ -1,4 +1,4 @@
-# Community Banking
+# Coffersmith
 
 **Open source core banking for community banks, credit unions and banks owned by a nonprofit.** It keeps the books, runs the teller window, makes and services loans, moves money, watches for crime, writes the letters, drafts the government reports and gives customers their own online banking. TypeScript and PostgreSQL, with a second version of the math in Python that must agree.
 
