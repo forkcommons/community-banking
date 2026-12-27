@@ -5,6 +5,82 @@
  "note": "A code is the MDRM code printed on the form, with its prefix (RCON, RIAD or RCOA). 'how' is fn: (worked out in areas/returns/form.ts), gl: (a line of our books), or typed (a person types the value for the quarter; saved with who and when in quarter_typed). A line with report zero and why 'we do not do this' has zeroRule to say what program rule decides it.",
  "schedules": [
   {
+   "id": "COVER",
+   "name": "Cover page and memo lines the books can fill",
+   "lines": [
+    {
+     "code": "RCON C752",
+     "line": "Cover",
+     "name": "REPORTING FORM NUMBER",
+     "how": "bank:form",
+     "unit": "text"
+    },
+    {
+     "code": "RCON 9999",
+     "line": "Cover",
+     "name": "REPORTING DATE (CC,YR,MO,DA)",
+     "how": "bank:period",
+     "unit": "date"
+    },
+    {
+     "code": "RSSD 9017",
+     "line": "Cover",
+     "name": "LEGAL NAME",
+     "how": "bank:name",
+     "unit": "text"
+    },
+    {
+     "code": "RSSD 9130",
+     "line": "Cover",
+     "name": "CITY",
+     "how": "bank:city",
+     "unit": "text"
+    },
+    {
+     "code": "RSSD 9200",
+     "line": "Cover",
+     "name": "STATE",
+     "how": "bank:state",
+     "unit": "text"
+    },
+    {
+     "code": "RSSD 9220",
+     "line": "Cover",
+     "name": "ZIP CODE",
+     "how": "bank:zip",
+     "unit": "text"
+    },
+    {
+     "code": "RCON 9224",
+     "line": "Cover",
+     "name": "LEGAL ENTITY IDENTIFIER",
+     "how": "bank:lei",
+     "unit": "text"
+    },
+    {
+     "code": "RCON 1594",
+     "line": "RC-N memo",
+     "name": "LOANS TO FINANCE AGRICULTURAL PRODUCTION AND OTHER LOANS TO FARMERS - PAST DUE 30-89 DAYS AND STILL ACCRUING",
+     "how": "fn:late30Farm",
+     "unit": "cents"
+    },
+    {
+     "code": "RCON 1597",
+     "line": "RC-N memo",
+     "name": "LOANS TO FINANCE AGRICULTURAL PRODUCTION AND OTHER LOANS TO FARMERS - PAST DUE 90 DAYS OR MORE AND STILL ACCRUING",
+     "how": "fn:late90Farm",
+     "unit": "cents"
+    },
+    {
+     "code": "RCON 1583",
+     "line": "RC-N memo",
+     "name": "LOANS TO FINANCE AGRICULTURAL PRODUCTION AND OTHER LOANS TO FARMERS - NONACCRUAL",
+     "how": "fn:nonaccrualFarm",
+     "unit": "cents"
+    }
+   ]
+  },
+  {
    "id": "RI",
    "name": "Income Statement",
    "lines": [
@@ -10070,6 +10146,6 @@
  "sendFormat": {
     "accepted": "FFIEC Central Data Repository (CDR) accepts an XBRL instance document validated against the FFIEC Call Report taxonomy for the reporting period (CDR Help: Submit Instance Document; Test Submit runs edit validations; Download Taxonomy from the CDR public site).",
     "public": "The taxonomy is public: downloaded December 26, 2026 from https://cdr.ffiec.gov/public/DownloadTaxonomy.aspx (09/30/2026 v301 and 12/31/2026 v304). Instance rules: https://cdr.ffiec.gov/public/Files/CDR-Interchange-Specification.pdf. The program writes an XBRL instance draft for those two quarters.",
-    "missing": "A CDR account, the bank's RSSD number (the file has a stand-in), explanations for failed quality checks, and a check of the file by an XBRL processor or the CDR (not done)."
+    "missing": "A CDR account, the bank's RSSD number (the file has a stand-in), and a check of the file by an XBRL processor or the CDR (not done). Explanations of quality checks written here go into the file with their reason code."
   }
 }

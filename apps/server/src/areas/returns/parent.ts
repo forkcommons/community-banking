@@ -102,6 +102,10 @@ export async function parentSend(c: Ctx, form: "Y-6" | "Y-9SP", period: Day): Pr
   if (await one(c.q, "select 1 from parent_filed where form = $1 and period = $2", [form, period])) throw new RuleError("This paper is marked as filed already.");
   if (!(await one(c.q, "select 1 from day_balance where day = $1 limit 1", [period]))) throw new RuleError(`The books for ${period} are not kept, so there is no paper to file.`);
   const paper = await paperOf(c.q, c.bank, c.day, form, period, []);
+  // A paper with a sum that does not add up, or an item nobody filled, is not finished and is not kept as filed.
+  const wrong = (paper.checks ?? []).filter((k) => k.pass === false).map((k) => k.id), empty = paper.rows.filter((r) => r.source === "not filled").map((r) => r.name ?? r.label);
+  if (wrong.length) throw new RuleError(`These checks of the paper did not pass: ${wrong.slice(0, 8).join(", ")}. Correct it before it is marked as filed.`);
+  if (empty.length) throw new RuleError(`These items are not filled: ${empty.slice(0, 6).join(", ")}${empty.length > 6 ? ` and ${empty.length - 6} more` : ""}. Fill them, or write 0 or none, before it is marked as filed.`);
   await c.q.query("insert into parent_filed (form, period, day, made_by, paper) values ($1,$2,$3,$4,$5)", [form, period, c.day, c.staff, JSON.stringify(paper)]);
   return { form, period };
 }

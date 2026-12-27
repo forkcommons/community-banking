@@ -1,5 +1,6 @@
 // The public form lines, how each one is worked out from our books, and the edit checks.
 // No line and no code is written here: codes come from data/call-report-051.json and data/ncua-5300.json.
+import { hmdaSetup, type HmdaSetup } from "../origination/hmda.ts";
 import { readFileSync } from "node:fs";
 import { officialChecks } from "./edits.ts";
 import { add, addDays, BANK_WEIGHTS, bondQuote, bondValue, capitalRatios, CHART, curveYield, daysBetween, daysLate, dec, exposureClass, groupOf, lineDaysLate, MADE_UP_CURVE, parts, replay, replayLine, riskWeightedAssets, ruleOn, split, usd } from "@cb/engine";
@@ -20,7 +21,7 @@ export interface LineResult { code: string; schedule: string; line: string; name
 export interface Earlier { value: number | null; text: string | null; day: Day; made_by: string | null }
 const numberOf = (x: number | null | undefined): number | null => x ?? null;
 /** pass: true passed, false failed, null not checked. A failed warning needs a written explanation; `hand` is what an officer wrote. */
-export interface CheckResult { id: string; name: string; pass: boolean | null; text: string; kind?: "warning" | "summary"; hand?: { how: "explained" | "passed"; note: string; by: string; second_by: string | null; day: Day } }
+export interface CheckResult { id: string; name: string; pass: boolean | null; text: string; kind?: "warning" | "summary"; basis?: string; result?: string; hand?: { how: "explained" | "passed"; note: string; by: string; second_by: string | null; day: Day; code?: number } }
 export interface Unplaced { code: string; name: string; balance: Cents }
 export interface NoPlace { id: string; purpose: string }
 export interface ReportData { noPlace?: NoPlace[]; form: FormId; title: string; source: string; period: Day; day: Day; schedules: { id: string; name: string }[]; lines: LineResult[]; checks: CheckResult[]; unplaced: Unplaced[]; counts: { filled: number; zero: number; unknown: number } }
@@ -775,6 +776,7 @@ export async function typedLoanTotals(q: Q, bank: Bank, day: Day, period: Day): 
 export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, period: Day): Promise<ReportData> {
   const def = loadDefs(form), c = await calc(q, bank, day, period), prior = await signedPrior(q, form, period), lines: LineResult[] = [];
   const typed = await loadTyped(q, form, period);
+  let about: HmdaSetup | undefined;
   for (const s of def.schedules) for (const l of s.lines) {
     const unit = l.unit ?? "cents", base = { code: l.code, schedule: s.id, line: l.line, name: l.name, how: l.how, unit, ...(l.note ? { note: l.note } : {}), ...(l.zeroRule ? { zeroRule: l.zeroRule } : {}) };
     if (l.how === "typed") {
@@ -785,6 +787,13 @@ export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, peri
     if (l.how === null) {
       if (l.report === "zero") lines.push({ ...base, why: l.why ?? "we do not do this", state: "zero", value: 0 });
       else lines.push({ ...base, why: l.why ?? "we do not have this", state: "unknown", value: null });
+      continue;
+    }
+    // Facts about the bank and the report itself, as words.
+    if (l.how.startsWith("bank:")) {
+      about ??= await hmdaSetup(q, bank);
+      const text = ({ form: `FFIEC${form}`, period, name: bank.cfg.name, city: about.city, state: about.state, zip: about.zip, lei: about.lei.toUpperCase() } as Record<string, string>)[l.how.slice(5)]!;
+      lines.push({ ...base, why: null, state: "filled", value: null, text });
       continue;
     }
     let v: number | null;
@@ -803,9 +812,15 @@ export async function buildReport(q: Q, bank: Bank, day: Day, form: FormId, peri
   }
   const map = Object.fromEntries(lines.map((l) => [l.code, l]));
   return {
-    form, title: `${def.title}: ${bank.cfg.name}`, source: def.source, period, day: period < day ? period : day, schedules: def.schedules.map((s) => ({ id: s.id, name: s.name })), lines, checks: [...checksFor(form, map, c, prior), ...officialChecks(form, period, map, await signedEarlier(q, form, period))], unplaced: c.unplaced, noPlace: c.noPlace(),
+    form, title: `${def.title}: ${bank.cfg.name}`, source: def.source, period, day: period < day ? period : day, schedules: def.schedules.map((s) => ({ id: s.id, name: s.name })), lines, checks: [...checksFor(form, map, c, prior), ...officialChecks(form, period, map, await signedEarlier(q, form, period), (await charterOf(q))?.charter ?? null)], unplaced: c.unplaced, noPlace: c.noPlace(),
     counts: { filled: lines.filter((l) => l.state === "filled").length, zero: lines.filter((l) => l.state === "zero").length, unknown: lines.filter((l) => l.state === "unknown").length },
   };
+}
+
+export interface Charter { charter: "FCU" | "FISCU" | "NFICU"; lowIncome: boolean }
+/** The kind of charter of a credit union, as a person recorded it. */
+export async function charterOf(q: Q): Promise<Charter | null> {
+  return (await one<{ value: Charter }>(q, "select value from setting where key = 'cu.charter'"))?.value ?? null;
 }
 
 /** The lines of the newest signed report of each earlier quarter, for the checks that compare quarters. */

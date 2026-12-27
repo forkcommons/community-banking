@@ -30,7 +30,7 @@ export interface HmdaRow {
   id: string; customer: string; name: string; born: Day | null; status: string; purpose: string; fee: Cents; principal: Cents; rate: string; count: number; start: Day;
   asked: Day; decided: Day | null; outcome: string | null; use: string | null; income: Cents | null; dti: string | null; score: number | null; reasons: string[] | null;
   value: Cents | null; what: string | null; ethnicity: string | null; race: string | null; sex: string | null; age: number | null; co: boolean; values: Record<string, unknown>;
-  kind: string; races: string | null; taken: string | null; seen: string | null; co_answers: CoAnswers | null; co_kind: string | null; co_born: Day | null; detail: Subs | null; asked_amount: Cents | null; canceled: Day | null; closed_incomplete: boolean; cltv_debt: Cents | null; line: boolean;
+  kind: string; races: string | null; taken: string | null; seen: string | null; co_id: string | null; place: number | null; co_answers: CoAnswers | null; co_kind: string | null; co_born: Day | null; detail: Subs | null; asked_amount: Cents | null; canceled: Day | null; closed_incomplete: boolean; cltv_debt: Cents | null; line: boolean;
 }
 export interface HmdaLine { row: HmdaRow; uli: string; action: string | null; actionDate: Day | null; fields: string[]; missing: string[] }
 export interface HmdaCheck { id: string; name: string; pass: boolean | null; text: string }
@@ -42,7 +42,7 @@ export interface HmdaReport {
 }
 interface Subs { ethnicitySubs?: string[]; raceSubs?: string[]; ethnicityText?: string; tribe?: string; asianText?: string; pacificText?: string }
 const subCode: Record<string, string> = { mexican: "11", "puerto-rican": "12", cuban: "13", "other-hispanic": "14", "asian-indian": "21", chinese: "22", filipino: "23", japanese: "24", korean: "25", vietnamese: "26", "other-asian": "27", "native-hawaiian": "41", guamanian: "42", samoan: "43", "other-pacific": "44" };
-interface CoAnswers extends Subs { ethnicity: string; race: string; sex: string; races?: string[]; seen?: string[]; age: number | null }
+interface CoAnswers extends Subs { person?: string; ethnicity: string; race: string; sex: string; races?: string[]; seen?: string[]; age: number | null }
 const ethCode: Record<string, string> = { hispanic: "1", "not-hispanic": "2", "not-given": "3" };
 const raceCode: Record<string, string> = { native: "1", asian: "2", black: "3", pacific: "4", white: "5", "not-given": "6" };
 const sexCode: Record<string, string> = { male: "1", female: "2", "not-given": "3", both: "6" };
@@ -73,6 +73,7 @@ export async function hmdaRows(q: Q, to: Day, lines: boolean): Promise<HmdaRow[]
     x.ethnicity, x.race, x.races, x.sex, x.age, x.taken, x.seen, x.co co_answers, x.detail, coalesce(h.values, '{}') values,
     (select c2.kind from app_party a join customer c2 on c2.id = a.customer where a.loan in ${AND_LATER} and a.role = 'co' order by a.added, a.customer limit 1) co_kind,
     (select c2.born from app_party a join customer c2 on c2.id = a.customer where a.loan in ${AND_LATER} and a.role = 'co' order by a.added, a.customer limit 1) co_born,
+    (select a.customer from app_party a where a.loan in ${AND_LATER} and a.role = 'co' order by a.added, a.customer limit 1) co_id, (select place from home_place where id = l.id) place,
     exists (select 1 from app_party a where a.loan in ${AND_LATER} and a.role = 'co') co
     from app_file f join loan l on l.id = f.loan join customer c on c.id = l.customer
     left join app_fair x on x.loan = f.loan left join hmda_data h on h.loan = l.id
@@ -84,6 +85,7 @@ export async function hmdaRows(q: Q, to: Day, lines: boolean): Promise<HmdaRow[]
     f.value, (select co.what from pledge p join collateral co on co.id = p.collateral where p.loan = l.id and co.kind = 'house' order by co.id limit 1) what, x.ethnicity, x.race, x.races, x.sex, x.age, x.taken, x.seen, x.co co_answers, x.detail, coalesce(h.values, '{}') values,
     (select c2.kind from app_party p join customer c2 on c2.id = p.customer where p.loan = l.id and p.role = 'co' order by p.added, p.customer limit 1) co_kind,
     (select c2.born from app_party p join customer c2 on c2.id = p.customer where p.loan = l.id and p.role = 'co' order by p.added, p.customer limit 1) co_born,
+    (select p.customer from app_party p where p.loan = l.id and p.role = 'co' order by p.added, p.customer limit 1) co_id, (select place from home_place where id = l.id) place,
     exists (select 1 from app_party p where p.loan = l.id and p.role = 'co') co
     from credit_line l join customer c on c.id = l.customer left join app_file a on a.loan = l.id left join line_file f on f.line = l.id left join line_fair x on x.line = l.id left join hmda_data h on h.loan = l.id where l.kind = 'home' and l.asked <= $1 order by l.id`, [to]);
   return [...loans, ...open];
@@ -129,7 +131,7 @@ export function hmdaLine(r: HmdaRow, setup: HmdaSetup): HmdaLine {
   if (made && !business && !/^-?\d+(\.\d{1,15})?$/.test(rateSpread)) missing.push("rate spread");
   if (made && actionDate === null) missing.push("action date");
   // Numbers that a decision did not use are not missing: they are NA.
-  const coNatural = r.co && (r.co_kind ?? "person") === "person", other = coNatural ? r.co_answers : null;
+  const coNatural = r.co && (r.co_kind ?? "person") === "person", other = coNatural && r.co_answers?.person === r.co_id ? r.co_answers : null;
   if (natural && action && !dropped && r.ethnicity === null) missing.push("the applicant's answers");
   if (coNatural && action && !dropped && !other) missing.push("the co-applicant's answers");
   const races = (r.races ?? "").split(",").filter((x) => x in raceCode);
@@ -171,7 +173,7 @@ export function hmdaLine(r: HmdaRow, setup: HmdaSetup): HmdaLine {
   const coAge = other?.age ?? (r.co_born ? Math.floor(daysBetween(r.co_born, r.asked) / 365.25) : null);
   set(55, !natural || age === null ? "8888" : String(age)); set(56, !r.co ? "9999" : !coNatural || coAge === null ? "8888" : String(coAge)); set(57, income); set(58, a === "1" ? pick("purchaser", "0") : "0");
   set(59, made && !business ? rateSpread || "NA" : "NA");
-  set(60, a === "1" ? pick("hoepa", "2") : "3"); set(61, pick("lien", r.use === "home-equity" ? "2" : "1"));
+  set(60, a === "1" ? pick("hoepa", "2") : "3"); set(61, r.place ? String(r.place) : pick("lien", r.use === "home-equity" ? "2" : "1"));
   set(62, noScore ? "8888" : String(r.score));
   // With no co-applicant the score is 9999, but a withdrawn or closed file asks for 8888 in both (edit V664).
   set(63, r.co || dropped ? "8888" : "9999"); set(64, model); set(65, model === "8" ? pick("creditModelText", "Made-up credit score of this prototype") : ""); set(66, r.co || dropped ? "9" : "10");

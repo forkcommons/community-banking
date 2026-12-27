@@ -46,13 +46,21 @@ export default area({
       run: async (c, x) => signReport(c, x.report, x.fingerprint),
     }),
     "quarter.explain": def({
-      title: "Explain a warning of the quarterly report", who: ["operations", "manager", "compliance"], input: z.strictObject({ report: z.number().int().positive(), check: text, explanation: z.string().trim().min(10, "Write the explanation in a sentence.").max(2000) }),
-      run: async (c, x) => noteCheck(c, x.report, x.check, x.explanation, "explained"),
+      title: "Explain a warning of the quarterly report", who: ["operations", "manager", "compliance"], input: z.strictObject({ report: z.number().int().positive(), check: text, code: z.number().int().min(1).max(8).optional(), explanation: z.string().trim().min(10, "Write the explanation in a sentence.").max(2000) }),
+      run: async (c, x) => noteCheck(c, x.report, x.check, x.explanation, "explained", x.code ?? null),
     }),
     "quarter.pass": def({
       title: "Pass a failed check of the quarterly report by hand", who: BOSSES, input: z.strictObject({ report: z.number().int().positive(), check: text, reason: z.string().trim().min(10, "Write the reason in a sentence.").max(2000) }),
       second: () => "Passing a failed check by hand needs a second officer.",
       run: async (c, x) => noteCheck(c, x.report, x.check, x.reason, "passed"),
+    }),
+    "quarter.charter": def({
+      title: "Record the kind of credit union charter", who: ["manager", "compliance", "admin"], input: z.strictObject({ charter: z.enum(["FCU", "FISCU", "NFICU"]), lowIncome: z.boolean().default(false) }),
+      run: async (c, x) => {
+        if (c.bank.cfg.kind !== "cu") throw new RuleError("Only a credit union has this kind of charter.");
+        await c.q.query("insert into setting (key, value) values ('cu.charter', $1) on conflict (key) do update set value = excluded.value", [JSON.stringify(x)]);
+        return x;
+      },
     }),
     "quarter.typed": def({
       title: "Type a line of the quarterly report", who: ["operations", "manager", "compliance"],
@@ -193,6 +201,8 @@ export default area({
       const period = "2026-09-30";
       if (k.b.cfg.kind === "cu" && k.day > period) {
         const t = await typedLoanTotals(k.b.pool, k.b, k.day, period), fresh = Math.round(t.vehicle * 0.4);
+        // Its kind of charter is made up too.
+        await k.act("demo-compliance", "quarter.charter", { charter: "FISCU", lowIncome: false });
         // It works out money for bad loans the CECL way, so the official checks ask for the day it began.
         await k.act("demo-operations", "quarter.typed", { period, code: "NW0001", value: "2023-01-01" });
         for (const [code, cents] of [["385", fresh], ["370", t.vehicle - fresh], ["698C", t.other], ["718A5", 0]] as const) await k.act("demo-operations", "quarter.typed", { period, code, value: (cents / 100).toFixed(2) });
