@@ -1,4 +1,5 @@
 // Letters, statements, "this is wrong" cases, complaints and tax forms.
+import { useReasoned } from "../pages.tsx";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { date, full } from "../api.ts";
@@ -58,8 +59,8 @@ function Templates(): ReactNode {
     <Act type="letter.settings" title="Change the address, the telephone, or what we share" fields={[{ name: "address", label: `Address for errors, now ${d.settings["address"]}`, optional: true }, { name: "phone", label: `Telephone, now ${d.settings["phone"]}`, optional: true }, { name: "marketing", label: `Share for our own marketing, now ${d.settings["marketing"]}`, kind: "choice", options: [["", "Leave as it is"], ...YES], optional: true }, { name: "joint", label: `Share for joint marketing, now ${d.settings["joint"]}`, kind: "choice", options: [["", "Leave as it is"], ...YES], optional: true }]} /></>;
 }
 function OneLetter({ id }: { id: string }): ReactNode {
-  const { go } = useApp(), { data: p, error } = useBank<LetterPage>(`letters/${id}`), [large, setLarge] = useState<boolean | null>(null), [english, setEnglish] = useState(false);
-  if (!p) return <Load error={error} />;
+  const { go } = useApp(), { data: p, ask } = useReasoned<LetterPage>(`letters/${id}`, `letter-${id}`), [large, setLarge] = useState<boolean | null>(null), [english, setEnglish] = useState(false);
+  if (!p) return ask;
   const big = large ?? p.large, inEnglish = english && !!p.english, t = inEnglish ? p.english! : p;
   return <><PrintBar back={() => go("letters")} large={big} setLarge={setLarge} />
     {p.english && <p className="noprint"><button type="button" className="no" aria-pressed={english} onClick={() => setEnglish(!english)}>In English</button></p>}
@@ -88,8 +89,8 @@ function StatementList(): ReactNode {
     {l.data ? <><Table heads={["Statement", "Customer", "Accounts", "Time", "Sent"]} rows={l.data.rows.map((x) => [<Link page="statements" id={String(x.id)}>Number {x.id}</Link>, x.name, x.accounts > 1 ? `${x.accounts} accounts` : x.account, `${date(x.from_day)} to ${date(x.to_day)}`, x.sent ? `${date(x.sent)}, ${way(x.way)}` : "Not yet"])} /><More skip={l.skip} total={l.data.rows[0]?.total ?? 0} set={l.setSkip} /></> : <Load error={l.error} />}</>;
 }
 function OneStatement({ id }: { id: string }): ReactNode {
-  const { go } = useApp(), { data: s, error } = useBank<{ id: number; facts: Facts; sent: string | null; way: string | null; large: boolean; unchecked: string }>(`statements/${id}`), [large, setLarge] = useState<boolean | null>(null);
-  if (!s) return <Load error={error} />;
+  const { go } = useApp(), { data: s, ask } = useReasoned<{ id: number; facts: Facts; sent: string | null; way: string | null; large: boolean; unchecked: string }>(`statements/${id}`, `statement-${id}`), [large, setLarge] = useState<boolean | null>(null);
+  if (!s) return ask;
   const f = s.facts, w = WORDS[f.lang], big = large ?? s.large;
   return <><PrintBar back={() => go("statements")} large={big} setLarge={setLarge} />
     <article className={big ? "paper large" : "paper"} lang={f.lang}>
@@ -174,7 +175,7 @@ function TaxForms(): ReactNode {
 }
 
 function CustomerExtra({ id }: { id: string }): ReactNode {
-  const { data: p } = useBank<{ language: string; large: boolean; combined: boolean }>(`letter-prefs/${id}`);
+  const { data: p } = useReasoned<{ language: string; large: boolean; combined: boolean }>(`letter-prefs/${id}`, id);
   return <><h2>Letters</h2>{p && <p>Language: {p.language === "es" ? "Spanish" : "English"}. Large print: {p.large ? "yes" : "no"}. One statement for all accounts: {p.combined ? "yes" : "no"}.</p>}
     {p && <Act key={JSON.stringify(p)} type="letter.prefs" title="Change how this customer gets letters" fixed={{ customer: id }} fields={[{ name: "language", label: "Language", kind: "choice", options: LANGS, value: p.language }, { name: "large", label: "Large print", kind: "check", value: p.large ? "yes" : "" }, { name: "combined", label: "One statement for all accounts", kind: "check", value: p.combined ? "yes" : "" }]} />}
     <Act type="opening.give" title="Make an opening paper" fixed={{ customer: id }} fields={[{ name: "paper", label: "Paper", kind: "choice", options: [["paper-rates", "Rates and fees"], ["paper-funds", "When you can use your money"], ["paper-electronic", "Electronic payments"], ["paper-privacy", "Privacy"]] }, { name: "product", label: "Kind of account, for rates (like checking)", optional: true }]} /></>;

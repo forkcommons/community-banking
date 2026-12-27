@@ -1,5 +1,6 @@
 // Screens for loan care: late loans, risk grades and reviews, property taken back, and the loan panel.
 import type { ReactNode } from "react";
+import { useReasoned } from "../pages.tsx";
 import { date, full } from "../api.ts";
 import { Act, Link, Load, Table, Tile, useApp, useBank } from "../parts.tsx";
 import { webArea } from "../registry.ts";
@@ -179,8 +180,8 @@ interface PanelData {
 const GRADE_PLAIN_WEB: Record<number, string> = { 1: "Strongest", 2: "Strong", 3: "Good", 4: "Watch", 5: "Watch closely", 6: "Poor", 7: "Very poor", 8: "Lost" };
 const GRADE_NAME_WEB: Record<number, string> = { 1: "Strong", 2: "Good", 3: "Satisfactory", 4: "Watch", 5: "Special mention", 6: "Substandard", 7: "Doubtful", 8: "Loss" };
 function LoanCare({ id }: { id: string }): ReactNode {
-  const { data: d, error } = useBank<PanelData>(`loancare/loan/${id}`);
-  if (!d) return <Load error={error} />;
+  const { data: d, ask } = useReasoned<PanelData>(`loancare/loan/${id}`, id);
+  if (!d) return ask;
   const e = d.escrow, active = d.loan.status === "active", gradeChoices: [string, string][] = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => [String(n), `${n} — ${GRADE_PLAIN_WEB[n]} (${GRADE_NAME_WEB[n]})`]);
   return <>
     <h2>Bills and statements</h2>

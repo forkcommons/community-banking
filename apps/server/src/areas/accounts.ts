@@ -81,7 +81,7 @@ export default area({ id: "accounts", commands: {
     },
   }),
   "deposit.open": def({
-    title: "Open an account", who: TELLERS, input: z.strictObject({ customer: id, product: text, amount: money, from: from.default("cash") }), second: (c, x) => otherOwner(c, x.from, x.customer, x.amount),
+    title: "Open an account", who: TELLERS, input: z.strictObject({ customer: id, product: text, amount: money, from: from.default("cash") }), second: (c, x) => otherOwner(c, "deposit.open", x),
     run: async (c, x) => { const deposit = await openDeposit(c, x); await windowReceipt(c, { what: "Open account", amount: x.amount, deposit, customer: x.customer }); return { deposit }; },
   }),
   "deposit.owner": def({
@@ -157,7 +157,7 @@ export default area({ id: "accounts", commands: {
   }),
   "move": def({
     title: "Move money between accounts", who: TELLERS, input: z.strictObject({ from: id, to: id, amount: money }),
-    second: async (c, x) => otherOwner(c, x.from, (await one<{ customer: string }>(c.q, "select customer from deposit where id = $1", [x.to]))?.customer, x.amount),
+    second: (c, x) => otherOwner(c, "move", x),
     run: async (c, x) => {
       if (x.from === x.to) throw new RuleError("Choose two different accounts.");
       const a = await getDeposit(c, x.from < x.to ? x.from : x.to), b = await getDeposit(c, x.from < x.to ? x.to : x.from), src = a.id === x.from ? a : b, dst = a.id === x.from ? b : a;

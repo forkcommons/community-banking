@@ -1,4 +1,5 @@
 // Screens for loan plans, rates that move, credit lines, shared loan changes, building and government loans.
+import { useReasoned } from "../pages.tsx";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { date, full } from "../api.ts";
@@ -51,8 +52,8 @@ function Votes({ id, limit }: { id: string; limit: number }): ReactNode {
 interface PaperData { person: boolean; score: number | null; signed: string | null; toDo: string | null; reasons: string[]; clocks: { text: string; due: string | null }[]; parties: { customer: string; name: string; role: string; share: string; score: number | null }[]; letters: Letter[]; things: Thing[] }
 /** The people, the house or other things, the papers and what still stops a draw. */
 function LinePapers({ id, home, status, limit }: { id: string; home: boolean; status: string; limit: number }): ReactNode {
-  const { data: d, error } = useBank<PaperData>(`line-papers/${id}`);
-  if (!d) return error?.status === 403 ? null : <Load error={error} />;
+  const { data: d, error, ask } = useReasoned<PaperData>(`line-papers/${id}`, id);
+  if (!d) return error?.status === 403 ? null : ask;
   const asked = status === "asked", open = status === "open", L = { loan: id };
   return <>
     {d.toDo && <p className="say wait">No money can go out yet: {d.toDo}</p>}
@@ -75,8 +76,8 @@ function LinePapers({ id, home, status, limit }: { id: string; home: boolean; st
   </>;
 }
 function OneLine({ id }: { id: string }): ReactNode {
-  const { go } = useApp(), [month, setMonth] = useState(""), { data: l, error } = useBank<LineData>(`lines/${id}${month ? `?month=${month}` : ""}`);
-  if (!l) return <Load error={error} />;
+  const { go } = useApp(), [month, setMonth] = useState(""), { data: l, ask } = useReasoned<LineData>(`lines/${id}${month ? `?month=${month}` : ""}`, id);
+  if (!l) return ask;
   const fixed = { line: id }, amount: Field = { name: "amount", label: "Amount", kind: "money" }, open = l.status === "open", s = l.statement;
   return <><button className="back" onClick={() => go("lines")}>Back to all lines</button><h2>{l.borrower}, {l.purpose}</h2>
     <p>{l.kind}. {l.status === "open" ? (l.frozen ? "No new borrowing now." : "Open.") : STATUS[l.status]} The borrower is <Link page="people" id={l.customer}>{l.customer}</Link>.{l.deposit && <> It fills <Link page="people" id={l.deposit}>{l.deposit}</Link> when a payment would bounce.</>}</p>
@@ -130,8 +131,8 @@ interface Panel { status: string; plan: { kind: string; months?: number | number
   float: { idx: string; margin: string; next_change: string; every: number; cap_each: string | null; cap_life: string | null; floor: string; home: boolean; pending: { rate: string } | null } | null;
   gov: { program: string; percent: string; number: string; first_fee: number; yearly: string; first_paid: string | null } | null; sale: { lender: string; amount: number; status: string; paid_over: number }[]; asks: { lender: string; rate: string; answer: boolean | null; day: string; closed: string | null }[] }
 function LoanPanel({ id }: { id: string }): ReactNode {
-  const { data: d, error } = useBank<Panel>(`plans/loan/${id}`);
-  if (!d) return <Load error={error} />;
+  const { data: d, ask } = useReasoned<Panel>(`plans/loan/${id}`, id);
+  if (!d) return ask;
   const fixed = { loan: id }, before = d.status === "asked" || d.status === "approved", active = d.status === "active", build = d.plan?.kind === "build", waiting = d.sale.find((s) => s.status === "asked"), pending = d.sale.find((s) => s.status === "asked" || s.status === "accepted"), open = d.asks.filter((a) => !a.closed);
   return <>
     {d.plan && <section><h2>Payment plan: {PLAN_NAME[d.plan.kind]}</h2><p>{d.plan.kind === "balloon" ? `The payments are sized as if the loan lasted ${d.plan.over} months. The last one pays all that is left.` : build ? `Money goes out in steps. The first ${String(d.plan.months)} payments are interest only, on the money that is out. Then the equal payments are worked out from that amount.` : d.plan.kind === "interest-only" ? `The first ${String(d.plan.months)} payments are interest only.` : `The first payments are due on ${d.dates.slice(0, 6).map(date).join(", ")}.`}</p></section>}

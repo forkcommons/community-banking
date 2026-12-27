@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { Ten, WhatIf } from "./ahead.tsx";
 import { ApiError, call, date, useData } from "./api.ts";
 import { Approvals, Books, Close, Leave, Loans, People, Reports, Rules, Shared, Staff, Today } from "./pages.tsx";
+import { reasonsFor } from "./reasons.ts";
 import { Transfers } from "./areas/transfers.tsx";
 import { Ctx, Load } from "./parts.tsx";
 import type { App, Me } from "./parts.tsx";
@@ -43,6 +44,7 @@ function Inside({ info, at }: { info: BankInfo; at: Place }): ReactNode {
   const app = useMemo<App | null>(() => (me.data ? { me: me.data, tick, changed, go, url: (p) => `${info.id}/${p}` } : null), [me.data, tick, changed, go, info.id]);
   const pages = ALL.filter((p) => !p.kinds || p.kinds.includes(info.kind)), page = pages.find((p) => p.id === at.page) ?? pages[0]!, stop = pages.indexOf(page), next = pages[stop + 1];
   useEffect(() => { document.title = `${page.name} - ${info.name}`; if (first.current) { first.current = false; return; } scrollTo(0, 0); main.current?.focus({ preventScroll: true }); }, [at.page, at.id, page.name, info.name]);
+  reasonsFor(me.data && !me.error ? `${info.id}/${me.data.id}` : "");
   if (!app) return <main>{me.error?.status === 401 ? <SignIn info={info} done={changed} /> : <Load error={me.error} />}</main>;
   if (app.me.mustChange) return <Ctx.Provider value={app}><main><h1>Choose your own password</h1><p className="lead">The first password was made by someone else. Change it before you do anything else.</p><Password /></main></Ctx.Provider>;
   const e = page.explain(info.kind), View = page.view, closed = page.who && !page.who.includes(app.me.role), role = ROLES.find((r) => r.role === app.me.role);

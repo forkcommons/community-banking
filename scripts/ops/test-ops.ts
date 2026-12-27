@@ -29,6 +29,7 @@ try {
   const c = await customer(b, "Otto Example", "person", { taxId: "900112233" }); await open(b, c, "savings", 100_000); await b.pool.end();
 
   sh("backup.sh");
+  assert.equal(sql(db, "select count(*) from house_backup where kind = 'backup' and ok").trim(), "1"); done("the backup writes down that it worked");
   const file = join(backups, readdirSync(backups).find((f) => f.endsWith(".gpg"))!);
   assert.ok(!readFileSync(file).includes("Otto Example")); done("an encrypted backup");
   assert.match(sh("verify.sh", [file]), /The books match/); done("the backup loads into a new database and the books match");
@@ -37,6 +38,8 @@ try {
   const unreachable = run("backup.sh", [], { CB_COPY_TO: "nobody-such@localhost:/nowhere" });
   assert.equal(unreachable.status, 1); assert.match(unreachable.out, /second machine/); done("a second machine that cannot be reached is an error, and the backup stays");
   assert.match(sh("verify.sh"), /The books match/); assert.equal(run("verify.sh", [], { CB_BACKUP_DBS: `${db} ${prefix}no_such_db`, CB_VERIFY_DAY: "1" }).status, 1); done("the daily check takes each database in turn");
+  assert.equal(sql(db, "select count(*) from house_backup where kind = 'load test' and ok").trim(), "1"); done("the daily load test writes down that it worked");
+  assert.equal(sql(db, "select count(*) from house_backup where kind = 'backup' and not ok and what like '%second machine%'").trim(), "1"); done("a failed copy is written down as a failed backup");
   sql("postgres", `create database ${db2}`);
   const schema = execFileSync("pg_dump", ["--schema-only", "--no-owner", "-d", db], { encoding: "utf8" });
   execFileSync("psql", ["-v", "ON_ERROR_STOP=1", "-q", "-d", db2], { input: schema, stdio: ["pipe", "ignore", "pipe"] });

@@ -54,6 +54,7 @@ function reads(t: Tools): void {
 
   t.read("account-more/:id", SEE, async (b, w, { params, query }) => {
     const q = b.pool, d = t.need(await depositRow(q, params["id"]!), "account"), day = await t.today(b), info = await infoOf(q, d.product), [from, to] = await t.dates(b, query);
+    await t.staffGate(b, w, (await many<{ c: string }>(b.pool, "select customer c from deposit where id = $1 union select customer from deposit_owner where deposit = $1", [d.id])).map((x) => x.c), query, `account ${d.id}`);
     await t.log(b, w.id, "looked at an account", d.id);
     const ira = await one<retire.IraRow>(q, `${retire.IRA} where i.deposit = $1`, [d.id]);
     return {

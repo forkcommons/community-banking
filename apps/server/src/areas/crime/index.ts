@@ -1059,6 +1059,7 @@ export default area({
     t.read("risk/:customer", ["compliance", "auditor"], async (b, w, r) => {
       const customer = r.params["customer"] ?? "";
       const c = t.need(await one(b.pool, "select id, name, kind, since from customer where id = $1", [customer]), "customer");
+      await t.staffGate(b, w, [customer], r.query, `risk of ${customer}`);
       await t.log(b, w.id, "looked at customer risk", customer);
       return { ...c, risk: (await one(b.pool, "select * from risk where customer = $1", [customer])) ?? null };
     });

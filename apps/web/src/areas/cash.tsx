@@ -1,4 +1,5 @@
 // Screens for cash: the window, drawers and the vault, bank checks, and safe deposit boxes.
+import { useReasoned } from "../pages.tsx";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { call, date, full, newKey, useData } from "../api.ts";
@@ -174,8 +175,8 @@ interface ReceiptLine { id: number; day: string; at: string; what: string; amoun
 interface WindowData { day: string; bank: string; branch: { branch: string; name: string } | null; drawer: { id: string; limit_cents: number; session: number; open_total: number } | null; receipts: ReceiptLine[] }
 interface ReceiptFull extends Omit<ReceiptLine, "id"> { id: number; kind: string | null; lines: { what: string; amount: number; last4: string | null }[] | null; customer_name: string | null; bank: string }
 function ReceiptView({ id }: { id: string }): ReactNode {
-  const { go } = useApp(), { data: r, error } = useBank<ReceiptFull>(`window/receipt/${id}`);
-  if (!r) return <Load error={error} />;
+  const { go } = useApp(), { data: r, ask } = useReasoned<ReceiptFull>(`window/receipt/${id}`, `receipt-${id}`);
+  if (!r) return ask;
   const time = new Date(r.at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
   return <><button className="back no-print" onClick={() => go("window")}>Back to the window</button>
     <article className="receipt-print">
@@ -235,8 +236,8 @@ interface LogLine { id: number; day: string; name: string; address: string | nul
 interface BankChecksData { day: string; bank: string; unpaid: CheckLine[]; all: CheckLine[]; unclaimed: CheckLine[]; log: LogLine[] }
 interface CheckFull extends CheckLine { bank: string; buyer_full: string | null; void_day: string | null; void_why: string | null; paid_day: string | null }
 function CheckView({ number }: { number: string }): ReactNode {
-  const { go } = useApp(), { data: c, error } = useBank<CheckFull>(`bank-checks/${number}`);
-  if (!c) return <Load error={error} />;
+  const { go } = useApp(), { data: c, ask } = useReasoned<CheckFull>(`bank-checks/${number}`, `check-${number}`);
+  if (!c) return ask;
   return <><button className="back no-print" onClick={() => go("bank-checks")}>Back to bank checks</button>
     <article className="check-print">
       <h2>{c.bank}</h2>
@@ -323,9 +324,9 @@ function explainFor(page: "window" | "cash" | "bank-checks" | "boxes", kind: Kin
 interface BranchOf { customer: string | null; accounts: { id: string; name: string | null }[]; loans: { id: string; name: string | null }[]; branches: { id: string; name: string }[] }
 /** The home branch on the customer page and on the account page, with a way to change it. */
 function HomeBranch({ id, of }: { id: string; of: "customer" | "account" | "loan" }): ReactNode {
-  const { me } = useApp(), { data: d, error } = useBank<BranchOf>(`branch-of/${id}`);
+  const { me } = useApp(), { data: d, ask } = useReasoned<BranchOf>(`branch-of/${id}`, id);
   if (!WHO.includes(me.role)) return null;
-  if (!d) return <Load error={error} />;
+  if (!d) return ask;
   const options: [string, string][] = d.branches.map((b) => [b.id, b.name]);
   return <>
     <h2>Home branch</h2>

@@ -12,6 +12,7 @@ import { getLoan, LOAN } from "../../loans.ts";
 import type { LoanRow } from "../../loans.ts";
 import { addTask, finishTask } from "../../shared.ts";
 import { source } from "../../work.ts";
+import { otherOwner } from "../../limits.ts";
 
 export interface GovRow { loan: string; program: "sba" | "fsa"; percent: string; number: string; first_fee: Cents; yearly: string; first_paid: Day | null }
 export interface ReportLine { gp: string; lender: string; nextDue: Day | null; status: string; disbursed: Cents; undisbursed: Cents; rate: string; interest: Cents; principal: Cents; fee: Cents; from: Day | null; to: Day | null; days: number; basis: string; closing: Cents; paidInterest: Cents; paidPrincipal: Cents; lent: Cents }
@@ -65,6 +66,8 @@ export const govCommands: Commands = {
     title: "Pay the first guarantee fee", who: LENDERS, input: z.strictObject({ loan: id, charge: z.boolean().default(false), from: from.default("cash") }),
     second: async (c, x) => {
       if (!x.charge) return null;
+      const others = await otherOwner(c, "gov.first-fee", x);
+      if (others) return others;
       const g = await one<{ first_fee: Cents }>(c.q, "select first_fee from gov_loan where loan = $1", [x.loan]);
       return g && g.first_fee > c.bank.cfg.tellerLimit ? `Charging ${money(g.first_fee)} to the borrower is above the teller limit of ${money(c.bank.cfg.tellerLimit)}. It needs a second person.` : null;
     },

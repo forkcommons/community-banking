@@ -46,9 +46,10 @@ async function collateralList(b: Bank, loan?: string): Promise<object[]> {
   return out;
 }
 
-export function fairReads({ read, log, today, need }: Tools): void {
-  read("loan-file/:id", SEE, async (b, w, { params }) => {
+export function fairReads({ read, log, today, need, staffGate }: Tools): void {
+  read("loan-file/:id", SEE, async (b, w, { params, query }) => {
     const l = need(await one<Open & { customer: string }>(b.pool, `${OPEN.replace("select l.id,", "select l.customer, l.id,")} where l.id = $1`, [params["id"]]), "loan");
+    await staffGate(b, w, [l.customer, ...(await many<{ customer: string }>(b.pool, "select customer from app_party where loan = $1", [l.id])).map((x) => x.customer)], query, `loan file ${l.id}`);
     await log(b, w.id, "looked at a loan file", l.id);
     const f = await fileOf(b.pool, l.id), teller = w.role === "teller";
     const parties = await many(b.pool, "select p.customer, c.name, p.role, p.share, p.benefit, p.common, p.spouse, p.joint from app_party p join customer c on c.id = p.customer where p.loan = $1 order by c.name", [l.id]);
@@ -57,8 +58,9 @@ export function fairReads({ read, log, today, need }: Tools): void {
     return { loan: l.id, status: l.status, kind: l.kind, file: shown, parties, letters, things: await collateralList(b, l.id), missing: ["asked", "approved"].includes(l.status) ? await missing(b, l, f) : [],
       reasons: f?.reasons?.map((r) => REASONS[r] ?? r) ?? [], clocks: await many(b.pool, "select text, due from task where area = 'origination' and done is null and about like '%' || $1 order by due", [l.id]) };
   });
-  read("line-papers/:id", SEE, async (b, w, { params }) => {
-    const l = need(await one<{ id: string; kind: string; status: string; person: boolean }>(b.pool, "select l.id, l.kind, l.status, c.kind = 'person' person from credit_line l join customer c on c.id = l.customer where l.id = $1", [params["id"]]), "credit line");
+  read("line-papers/:id", SEE, async (b, w, { params, query }) => {
+    const l = need(await one<{ id: string; customer: string; kind: string; status: string; person: boolean }>(b.pool, "select l.id, l.customer, l.kind, l.status, c.kind = 'person' person from credit_line l join customer c on c.id = l.customer where l.id = $1", [params["id"]]), "credit line");
+    await staffGate(b, w, [l.customer, ...(await many<{ customer: string }>(b.pool, "select customer from app_party where loan = $1", [l.id])).map((x) => x.customer)], query, `loan file ${l.id}`);
     await log(b, w.id, "looked at a loan file", l.id);
     const teller = w.role === "teller", f = await fileOf(b.pool, l.id);
     const parties = await many<{ score: number | null }>(b.pool, "select p.customer, c.name, p.role, p.share, p.score, p.spouse, p.joint from app_party p join customer c on c.id = p.customer where p.loan = $1 order by c.name", [l.id]);

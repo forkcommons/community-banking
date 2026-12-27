@@ -1,5 +1,5 @@
 // Business accounts: signers with limits and "two must sign", the monthly analysis, and lawyer trust accounts with a part for each client.
-import { noteChange } from "../../limits.ts";
+import { noteChange, otherOwner } from "../../limits.ts";
 import { daysBetween, dec, RuleError, toCents, usd } from "@cb/engine";
 import type { Cents } from "@cb/engine";
 import { z } from "zod";
@@ -77,6 +77,7 @@ export const commands = {
   }),
   "trust.open": def({
     title: "Open a lawyer trust account", who: TELLERS, input: z.strictObject({ customer: id, product: text, amount: money, from: from.default("cash"), client: text }),
+    second: (c, x) => otherOwner(c, "trust.open", x),
     run: async (c, x) => {
       if (!(await infoOf(c.q, x.product)).trust) throw new RuleError("That is not a trust kind of account.");
       if (x.from !== "cash") await plainAccount(c, await getDeposit(c, x.from), "trust money");
@@ -97,6 +98,7 @@ export const commands = {
   }),
   "trust.in": def({
     title: "Trust money in for a client", who: TELLERS, input: z.strictObject({ client: z.number().int().positive(), amount: money, from: from.default("cash") }),
+    second: (c, x) => otherOwner(c, "trust.in", x),
     run: async (c, x) => {
       const k = await clientRow(c, x.client), d = await getDeposit(c, k.deposit);
       if (x.from !== "cash") await plainAccount(c, await getDeposit(c, x.from), "trust money");

@@ -18,6 +18,7 @@ import { guard } from "../../registry.ts";
 import { activeLoan } from "../../loans.ts";
 import { no, source } from "../../work.ts";
 import { PHONE, homeLoan, ruleNum } from "./common.ts";
+import { otherOwner } from "../../limits.ts";
 
 interface EscrowRow { id: string; loan: string; customer: string; monthly: Cents; repay: Cents; cushion_months: number; opened: Day; closed: Day | null; status: string }
 
@@ -119,6 +120,7 @@ export const escrowCommands = {
   "escrow.pay": def({
     title: "Take an escrow payment at the window", who: TELLERS,
     input: z.strictObject({ escrow: escrowId, amount: money, from: fromSchema.default("cash") }),
+    second: (c, x) => otherOwner(c, "escrow.pay", x),
     run: async (c, x) => {
       const e = await one<EscrowRow>(c.q, "select * from escrow where id = $1 for update", [x.escrow]);
       if (!e) throw new RuleError("There is no such escrow account.");

@@ -16,6 +16,9 @@ import { latestValue } from "./rates.ts";
 import { writeBankCheck } from "../cash/helpers.ts";
 import { giveBackSecond } from "../products/money.ts";
 import { rule } from "../origination/core.ts";
+import { otherOwner } from "../../limits.ts";
+import { militaryOf } from "../origination/math.ts";
+import { show } from "../../secrets.ts";
 import { creditLine } from "../products/moves.ts";
 import { atNo, fileOf, floodReady, releaseDeposits } from "../origination/core.ts";
 import { heldEnough, tooLittleCover } from "../origination/core.ts";
@@ -217,7 +220,7 @@ async function followIndex(c: Ctx, l: LineRow): Promise<void> {
   if (value === null) return;
   const moved = movedRate(value, { margin: l.margin!, floor: "0", round: "0", start: l.terms.rate, ...(l.max_rate ? { capLife: String(Math.max(0, Number(l.max_rate) - Number(l.terms.rate))) } : {}) }, l.state!.rate);
   const top = ruleOn(await loadRules(c.q, c.bank.cfg.kind), "top-rate", c.bank.cfg.kind, l.state!.day);
-  const military = await lineCap(c, l.id), most = [top?.value, military].filter((x) => x !== undefined && x !== null).map(Number), rate = most.some((x) => Number(moved) > x) ? String(Math.min(...most)) : moved;
+  const military = await lineCap(c, l.id), total = await militaryTop(c, l.customer, l.kind, l.deposit, l.id), most = [top?.value, military, total].filter((x) => x !== undefined && x !== null).map(Number), rate = most.some((x) => Number(moved) > x) ? String(Math.min(...most)) : moved;
   if (rate !== l.state!.rate) await move(c, l, { type: "rate", day: l.state!.day, rate }, GL.fed, { kind: "loan-change", memo: `New rate, line ${l.id}` });
 }
 
@@ -246,6 +249,20 @@ const why = (l: LineRow, reason: string | undefined): string => {
 };
 const state = (l: LineRow): LineState => { if (!l.state || l.state.status !== "open" && l.state.status !== "lost") throw new RuleError(`Credit line ${l.id} is not open.`); return l.state; };
 
+/** A personal overdraft line is consumer credit: a borrower in the military pays at most the total cost rate of 32 CFR 232.4(b).
+ * A home equity line is secured by a dwelling and a business line is not for a household, so the rule leaves them out (32 CFR 232.3(f)). */
+async function militaryLine(c: Ctx, customer: string, kind: string, deposit: string | null | undefined, rate: string, line?: string): Promise<void> {
+  const cap = await militaryTop(c, customer, kind, deposit, line);
+  if (cap !== null && Number(rate) > cap) throw new RuleError(`The law does not allow this. The borrower is in the military. The rate can be at most ${cap}% (32 CFR 232.4(b)).`);
+}
+/** The 36% cap of this line, or null. The borrower, each co-borrower, and each joint owner of the account that the line fills, is looked up. */
+async function militaryTop(c: Ctx, customer: string, kind: string, deposit: string | null | undefined, line?: string): Promise<number | null> {
+  if (kind !== "overdraft") return null;
+  const people = await many<{ tax_secret: string | null }>(c.q, "select tax_secret from customer where kind = 'person' and (id = $1 or id in (select customer from deposit_owner where deposit = $2 and role = 'joint') or id in (select customer from app_party where loan = $3 and role = 'co'))", [customer, deposit ?? null, line ?? null]);
+  return people.some((p) => p.tax_secret && militaryOf(show(p.tax_secret))) ? rule(c, "military-cap") : null;
+}
+/** The highest rate that a line can reach: its own top when it follows a public rate. */
+const mostRate = (rate: string, max: string | null | undefined): string => (Number(max ?? 0) > Number(rate) ? max! : rate);
 /** What protects a line must be worth enough for all that it secures; less needs a written exception, as for a loan. A deposit must hold all of it. */
 async function coveredEnough(c: Ctx, line: string, limit: Cents, exception: string | undefined): Promise<void> {
   await heldEnough(c.q, line, limit);
@@ -278,6 +295,7 @@ export const lineCommands: Commands = {
       }
       if (start === undefined) throw new RuleError("Give a rate, or a public rate to follow.");
       if ((x.drawMonths ?? x.months) > x.months) throw new RuleError("The time for taking money cannot be longer than the line.");
+      await militaryLine(c, x.customer, x.kind, x.deposit, mostRate(start, x.maxRate));
       const terms: LineTerms = { limit: x.limit, rate: start, start: c.day, drawUntil: addMonths(c.day, x.drawMonths ?? x.months), ends: addMonths(c.day, x.months), dueDay: x.dueDay, minPercent: x.minPercent, minAmount: x.minAmount, lateFee: x.lateFee, graceDays: x.graceDays };
       const lid = no((await one<{ n: number }>(c.q, "select nextval('line_no') n"))!.n, "R", 5);
       const checks = await testLoan(c, { customer: x.customer, ownPart: x.limit, rate: start, line: { kind: x.kind, months: x.months, lateFee: x.lateFee } });
@@ -306,6 +324,7 @@ export const lineCommands: Commands = {
       const terms: LineTerms = { ...l.terms, start: c.day };
       const checks = await testLoan(c, { customer: l.customer, ownPart: terms.limit, rate: terms.rate, id: l.id });
       mustPass(checks);
+      await militaryLine(c, l.customer, l.kind, l.deposit, mostRate(terms.rate, l.max_rate), l.id);
       await mayApprove(c, { id: l.id, customer: l.customer, own_part: terms.limit, asked_by: l.asked_by });
       if (noPeer(checks)) await reasonAndBoard(c, l.id, l.id, x.why);
       await coveredEnough(c, l.id, terms.limit, x.exception);
@@ -332,6 +351,7 @@ export const lineCommands: Commands = {
   }),
   "line.pay": def({
     title: "Payment on a credit line", who: TELLERS, input: z.strictObject({ line: id, amount: amountIn, from }),
+    second: (c, x) => otherOwner(c, "line.pay", x),
     run: async (c, x) => {
       const l = await getLine(c, x.line), s = state(l);
       // A part that was forgiven is not owed any more, so it cannot be paid.
@@ -369,6 +389,7 @@ export const lineCommands: Commands = {
         if (by) await mayApprove({ ...c, staff: by }, { id: l.id, customer: l.customer, own_part: x.limit, asked_by: c.staff }, `${l.id} limit ${x.limit}`);
         // A higher limit of a home line waits for the signature, so that its own time to cancel cannot stand in for the line's.
         if (consumerHome(l) && !(await fileOf(c.q, l.id))?.signed) throw new RuleError("Record the signed agreement of this home line before its limit goes up.");
+        await militaryLine(c, l.customer, l.kind, l.deposit, mostRate(s.rate, l.max_rate), l.id);
         await floodReady(c, l.id, x.limit - s.limit);
         await coveredEnough(c, l.id, x.limit, x.exception);
       }
@@ -391,6 +412,7 @@ export const lineCommands: Commands = {
       if ((await insidersOn(c, l.customer, l.id)).length) mustPass((await testLoan(c, { customer: l.customer, ownPart: 0, rate: x.rate, id: l.id, rateOnly: true })).filter((f) => f.id === "insider-terms"));
       const military = await lineCap(c, l.id);
       if (military !== null && Number(x.rate) > Number(military)) throw new RuleError(`The law does not allow this. This borrower is protected for military service, so the rate can be at most ${military}% (50 USC 3937).`);
+      await militaryLine(c, l.customer, l.kind, l.deposit, x.rate, l.id);
       await move(c, l, { type: "rate", day: s.day, rate: x.rate }, GL.fed, { kind: "loan-change", memo: `New rate, line ${l.id}` });
       return { line: l.id };
     },
