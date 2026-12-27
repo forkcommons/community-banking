@@ -47,7 +47,9 @@ const statusFor = (l: { status: string; late: number }): { status: string; ratin
 export async function makeBureauFile(c: Ctx, day: Day, monthEnd = false): Promise<{ file: number; items: number }> {
   const month = day.slice(0, 7);
   if (!monthEnd && await one(c.q, "select 1 from bureau_file where month = $1", [month])) throw new RuleError(`A credit report file for ${month} was made already.`);
-  const loans = await credits(c.q, ["active", "paid", "lost"]);
+  // A line that the borrower canceled in the time to cancel was never an account, so it is not reported.
+  const canceled = new Set((await many<{ loan: string }>(c.q, "select f.loan from app_file f join credit_line l on l.id = f.loan where f.canceled is not null")).map((x) => x.loan));
+  const loans = (await credits(c.q, ["active", "paid", "lost"])).filter((x) => !canceled.has(x.id));
   const people = new Map((await many<{ id: string; address: string | null }>(c.q, "select id, address from customer")).map((x) => [x.id, x.address]));
   const paidOn = new Map((await many<{ id: string; day: Day }>(c.q, `select id, max(day) "day" from (
       select e.loan id, e.day from loan_event e where e.type = 'pay' and not exists (select 1 from loan_event u where u.loan = e.loan and u.undoes = e.n)

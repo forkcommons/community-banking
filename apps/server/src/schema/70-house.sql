@@ -159,7 +159,7 @@ create function still_customer(p text) returns boolean language plpgsql stable a
 end $$;
 -- A paper about a person, not about a check, a payment, a loan file, the board or a supplier.
 create function identity_paper(p_about text, p_customer text) returns boolean language sql immutable as $$
-  select p_customer is not null and coalesce(p_about, '') !~ '^(check-|dispute-|pull-|L-|supplier:|board$)' $$;
+  select p_customer is not null and coalesce(p_about, '') !~ '^(check-|dispute-|pull-|L-|R-|supplier:|board$)' $$;
 
 -- A paper of an online form that was refused or never finished. Such a paper goes after its time, also for a customer.
 create function form_over(p_about text) returns boolean language plpgsql stable as $$ begin
@@ -174,7 +174,7 @@ begin
     v_kind := case
       when p_letter = 'loan-estimate' then 'Mortgage loan disclosures (TRID)'
       when p_letter = 'closing-disclosure' then 'Mortgage closing disclosures'
-      when p_letter = 'truth-in-lending' then 'Consumer loan disclosures (Truth in Lending)'
+      when p_letter in ('truth-in-lending','line-application','line-opening') then 'Consumer loan disclosures (Truth in Lending)'
       when p_letter in ('change-in-terms','certificate-end') then 'Deposit disclosures (Truth in Savings)'
       when p_letter in ('adverse-action','counteroffer','incomplete') then
         case when (select kind from customer where id = p_customer) = 'person' then 'Consumer loan applications (ECOA)' else 'Business loan applications (ECOA)' end
@@ -191,6 +191,11 @@ begin
     v_kind := 'Loan files';
     select status into v_status from loan where id = p_about;
     v_start := case when v_status in ('declined','paid','lost') then coalesce((select max(day) from loan_event where loan = p_about), v_today) end;
+  elsif p_about like 'R-%' then
+    -- A credit line is a loan file too: the time starts when the line is over.
+    v_kind := 'Loan files';
+    select status, decided into v_status, v_start from credit_line where id = split_part(p_about, ':', 1);
+    v_start := case when v_status in ('declined','closed','lost') then coalesce((select max(day) from line_event where line = split_part(p_about, ':', 1)), v_start, v_today) end;
   elsif p_customer is not null then
     v_kind := 'Customer identification records';
     -- A person who had a role and has none now: the time starts when the night work first sees it.

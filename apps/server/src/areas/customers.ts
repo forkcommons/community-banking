@@ -14,9 +14,30 @@ import { ASK, benefitsIn, LIFTERS, ORDER_WORDS, orderCommands } from "./customer
 import { allOver, insured } from "./customers/insurance.ts";
 import { practice } from "./customers/practice.ts";
 
-const SLIP_KINDS = ["cash-out", "move", "transfer-out", "close", "loan-pay", "wire-out", "instant-out", "bill-transfer", "bill-check", "bank-check"];
+// Every kind of entry is sorted here into one of three lists; a test reads the source and fails on a new kind that is in none.
+/** Money that leaves an account on an owner's word. An account whose owners act together needs the slip with all signatures. */
+export const SLIP_KINDS = ["cash-out", "move", "transfer-out", "close", "loan-pay", "line-pay", "wire-out", "instant-out", "bill-transfer", "bill-check", "bank-check", "escrow-pay", "escrow-first", "escrow-collect", "trust-in", "trust-out", "ira-in"];
 /** A nightly move and a card cannot carry the signatures of all owners, so they are refused, slip or not. */
-const ONE_PERSON_KINDS = ["sweep", "card-purchase", "card-atm"];
+export const ONE_PERSON_KINDS = ["sweep", "club-payout", "card-purchase", "card-atm"];
+/** Payments that the night takes because the borrower asked for them before. A slip is not needed for those. */
+const AUTOMATIC = ["loan-pay", "escrow-collect"];
+/**
+ * No slip is asked for these: money that comes in, the bank's own charges and corrections, the law, a check or a pull that carries its own permission,
+ * accounts with one owner by law (retirement) and entries that never touch a customer's account.
+ */
+export const NO_SLIP_KINDS = [
+  // Money comes in, or goes back to where it came from.
+  "cash-in", "check-in", "loan-in", "line-back", "instant-in", "instant-back", "instant-back-unclear", "wire-in", "wire-in-unclear", "wire-back", "transfer-in", "transfer-back", "transfer-cancel", "transfer-settle",
+  "refund", "fee-back", "dividend", "dividend-pay", "deposit-interest", "escrow-refund", "escrow-close", "repo-surplus", "repo-surplus-paid", "taken-surplus", "taken-surplus-paid", "bank-check-void", "error-credit",
+  // The bank's charges and corrections, the law, and permissions of their own.
+  "fee", "box-rent", "tax-held", "levy-pay", "charge-off", "check-paid", "check-return", "checks-collected", "transfer-debit", "card-settle", "card-forced", "card-return", "card-chargeback", "card-dispute-takeback",
+  "error-takeback", "error-fix", "error-interest", "interest-fix", "fraud-recover", "undo", "ira-out",
+  // The books of the bank and of loans, cash and bonds.
+  "asset", "bank-check-claim", "bank-check-paid", "bill", "bill-pay", "bonds", "borrow", "borrow-interest", "borrow-pay", "card-chargeback-loss", "card-dispute-loss", "cash-arrive", "cash-case", "cash-confirm", "cash-order", "cash-ship",
+  "drawer-close", "drawer-open", "escrow-bill", "fraud-loss", "interest", "journal", "line-out", "loan-cash", "loan-change", "loan-help", "loan-interest", "loan-out", "loan-out-cash", "loan-undo", "machine-count", "machine-load",
+  "night-drop", "paid-ahead", "part", "partners", "payroll", "payroll-tax", "reserve", "start", "statement", "taken", "taken-cost", "taken-loss", "taken-rent", "taken-sale", "tax", "tax-paid", "tax-pay", "unclaimed-pay", "unclear", "unclear-out",
+  "vault-move", "wear", "year-end",
+];
 
 /**
  * Money in an account that Federal benefit payments of the last two months protect (31 CFR 212).
@@ -54,7 +75,7 @@ async function look(c: Ctx, x: Look): Promise<void> {
   if (ONE_PERSON_KINDS.includes(x.kind)) throw new RuleError(TOGETHER);
   // The night work never uses a slip: a slip is for the withdrawal that the owners signed for.
   if (c.command && await one(c.q, "select 1 from command where key = $1 and type = 'day.close'", [c.command])) {
-    if (x.kind === "loan-pay") return; // automatic payment, not a withdrawal by an owner
+    if (AUTOMATIC.includes(x.kind)) return; // automatic payment, not a withdrawal by an owner
     throw new RuleError("The owners of this account must act together. A payment cannot leave it by itself.");
   }
   const used = await c.q.query("update cust_slip set used = true where id = (select id from cust_slip where deposit = $1 and day = $2 and amount >= $3 and not used order by amount, id limit 1)", [x.deposit.id, c.day, x.amount]);
