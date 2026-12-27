@@ -892,6 +892,9 @@ export default area({
           if (line && bond) await k.act("demo-manager", "borrow.take", { line: line.id, amount: 1_000_000, bonds: [bond.id], matures: addMonths(day, 12) }, false);
         }
       }
+      // Government deposits grow, so the bank buys safe bonds before the law's cover is too small.
+      const cover = isBusinessDay(day) ? await publicCover(q, b, day) : null;
+      if (cover && cover.need > 0 && cover.safeBonds - cover.need < 200_000_000 && await balance(q, GL.fed) > 320_000_000) await k.act("demo-manager", "bond.buy", { issuer: "US Treasury", what: "Treasury note (practice)", safe: true, amount: 200_000_000, rate: "4", matures: `${yearOf(day) + 3}-06-30`, book: "hold" }, false);
       if (isBusinessDay(day) && dice.next() < 0.06) await k.act("demo-manager", "bond.buy", { issuer: "Prairie Water District", what: "Pipe repair bond (practice)", safe: false, amount: 5_000_000, rate: "4.25", matures: `${yearOf(day) + 5}-06-30`, book: dice.next() < 0.5 ? "hold" : "sale" }, false);
       if (isMonthEnd(day) && [3, 6, 9, 12].includes(Number(day.slice(5, 7)))) {
         await k.act("demo-manager", "cecl.paper", {}, false);
