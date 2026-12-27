@@ -24,7 +24,7 @@ import { keepPaidCopies, keepWaitingPicture, onePage } from "./checks/picture.ts
 import { notify, watchers } from "./online/core.ts";
 import { noteChange } from "../limits.ts";
 import { area } from "../registry.ts";
-import { needsLook, needsLookSql, SIGN_LATE, SIGN_WAIT } from "./checks/signing.ts";
+import { needsLook, needsLookSql, SIGN_BAD, SIGN_BOTH, SIGN_LATE, SIGN_WAIT } from "./checks/signing.ts";
 
 type CheckKind = "government" | "bank" | "own" | "other";
 /** The hour of the day at the bank now. A bank day comes from the books, but the set hour of an answer needs a real clock. Tests set it. */
@@ -32,14 +32,23 @@ export const clock = { hour: (): number => Number(new Intl.DateTimeFormat("en-US
 /** The most letters of one stored picture (about 1 MB), and the most checks in one picture file, so that the file stays small enough to hold. */
 export const PICTURE_LETTERS = 1_400_000, FILE_CHECKS = 50;
 export const TOO_LARGE = "That picture is too large. Take it again at a smaller size, up to 1 MB.";
-/** A check that staff must look at before it can be paid. No look, no payment: the close sends it back. */
-async function waitForLook(c: Ctx, file: number | null, n: number, line: FileCheck, deposit: string, more: { warning?: string | null; check_item?: number; answer_day?: Day } = {}): Promise<void> {
-  const onId = await addOnUs(c, file, n, line, "decision", { reason: SIGN_WAIT, deposit, ...more });
-  await keepWaitingPicture(c, onId);
-  await addTask(c, { area: "checks", text: `Look at the signatures on check ${line.checkNo} of ${usd(line.amount)} from account ${deposit}, then pay it or send it back. No answer sends it back.`, due: more.answer_day ?? c.day, who: "operations", page: "checks", about: `on_us-${onId}` });
+/** True while a waiting check still needs staff to look at its signatures. It comes first, before the question of money. */
+const lookPending = async (c: Ctx, o: OnUsRow): Promise<boolean> =>
+  !o.looked && !!o.deposit && (o.reason === SIGN_WAIT || o.reason === SIGN_BOTH || (await needsLook(c.q, o.deposit, o.amount)));
+/** No money for it, also not from an overdraft line. Nothing is drawn. */
+const shortOf = async (c: Ctx, d: DepositRow, amount: Cents): Promise<boolean> => available(d) < amount && !(await lineRoom(c, d.id, amount));
+/** The picture to look at, and the task for staff. */
+async function lookTask(c: Ctx, o: { id: number; check_no: string; amount: Cents; deposit: string }, due: Day): Promise<void> {
+  await keepWaitingPicture(c, o.id);
+  await addTask(c, { area: "checks", text: `Look at the signatures on check ${o.check_no} of ${usd(o.amount)} from account ${o.deposit}. Say if they are right. This comes before any question of money.`, due, who: "operations", page: "checks", about: `look-${o.id}` });
+}
+/** A check that staff must look at before it can be paid. */
+async function waitForLook(c: Ctx, file: number | null, n: number, line: FileCheck, deposit: string, short: boolean, more: { warning?: string | null; check_item?: number; answer_day?: Day } = {}): Promise<void> {
+  const onId = await addOnUs(c, file, n, line, "decision", { reason: short ? SIGN_BOTH : SIGN_WAIT, deposit, ...more });
+  await lookTask(c, { id: onId, check_no: line.checkNo, amount: line.amount, deposit }, more.answer_day ?? c.day);
 }
 const OWN_WAIT = "Waits for a second person: it is the account of the person who loaded the file";
-interface Setting { match_hour: number; stop_fee: Cents; return_fee: Cents; picture_limit_day: Cents; picture_limit_item: Cents; checkbook_fee: Cents }
+interface Setting { match_hour: number; stop_fee: Cents; return_fee: Cents; picture_limit_day: Cents; picture_limit_item: Cents; checkbook_fee: Cents; unseen: "pay" | "return" }
 interface CheckRow {
   id: number; deposit: string; customer: string; routing: string; account: string; number: string; amount: Cents; kind: CheckKind; day: Day; state: string;
   entry: number | null; hold_until: Day | null; reason: string | null; sent_file: number | null; sent_day: Day | null; fed_day: Day | null;
@@ -49,7 +58,7 @@ interface CheckRow {
 interface OnUsRow {
   id: number; file: number; n: number; check_no: string; account: string; amount: Cents; payee: string; written: Day | null; day: Day; state: string;
   reason: string | null; warning: string | null; deposit: string | null; entry: number | null; fee: Cents; match_id: number | null;
-  bank_check: boolean; decided_by: string | null; decided: Day | null; check_item: number | null; answer_day: Day | null;
+  bank_check: boolean; decided_by: string | null; decided: Day | null; check_item: number | null; answer_day: Day | null; looked: Day | null;
 }
 /** The end day of a stop that lasts until the customer takes it back. */
 const NO_END = "9999-12-31";
@@ -244,10 +253,11 @@ async function queueOwnCheck(c: Ctx, checkId: number, x: TakeInput): Promise<voi
     const warn = [warning, short ? "There is not enough money in the account." : null].filter(Boolean).join(" ") || null;
     const onId = await addOnUs(c, null, 0, line, "match", { reason: "Not on the business's list", warning: warn, deposit: drawer.id, match_id: lists[0]!.id, check_item: checkId });
     await askBusiness(c, { id: onId, check_no: x.number, amount: x.amount, deposit: drawer.id }, drawer);
-  } else if (short) {
+  } else if (await needsLook(c.q, drawer.id, x.amount)) await waitForLook(c, null, 0, line, drawer.id, short, { warning, check_item: checkId, answer_day: addBusinessDays(c.day, 1) });
+  else if (short) {
     const onId = await addOnUs(c, null, 0, line, "decision", { reason: "Not enough money", warning, deposit: drawer.id, check_item: checkId });
     await addTask(c, { area: "checks", text: `Decide on check ${x.number} of ${usd(x.amount)} from account ${drawer.id} today: pay it or send it back. No answer sends it back.`, due: c.day, who: "operations", page: "checks", about: `on_us-${onId}` });
-  } else if (await needsLook(c.q, drawer.id, x.amount)) await waitForLook(c, null, 0, line, drawer.id, { warning, check_item: checkId, answer_day: addBusinessDays(c.day, 1) });
+  }
 }
 
 /** Takes one check into an account: checks for a copy deposited before, posts the money, sets the holds and makes the notice. */
@@ -377,6 +387,7 @@ async function returnDeposited(c: Ctx, checkId: number, why: string, fee: Cents)
 const REASON_ES: Record<string, string> = {
   "Account closed": "La cuenta está cerrada", "Stop payment": "Usted detuvo el pago", "Not enough money": "No había suficiente dinero",
   "No answer by the set hour, so it went back": "No hubo respuesta a tiempo, así que se devolvió", "Business said no (not on its list)": "El negocio dijo que no (no está en su lista)",
+  [SIGN_LATE]: "Las firmas no se revisaron y aceptaron a tiempo", [SIGN_BAD]: "Las firmas del cheque no fueron aceptadas",
   "We could not pay it from this account": "No pudimos pagarlo desde esta cuenta", "The rules of this account do not allow this payment": "Las reglas de esta cuenta no permiten este pago",
 };
 async function returnOutLetter(c: Ctx, o: OnUsRow, d: DepositRow | undefined, reason: string, fee: Cents): Promise<void> {
@@ -469,7 +480,9 @@ async function standingChoice(c: Ctx, deposit: string): Promise<"pay" | "return"
 async function askBusiness(c: Ctx, o: { id: number; check_no: string; amount: Cents; payee?: string | null; deposit: string }, d: DepositRow, until: Day = c.day): Promise<void> {
   const today = until === c.day, when = today ? "today" : `on ${until}`, cuando = today ? "de hoy" : `del ${until}`;
   const s = await setting(c), choice = await standingChoice(c, d.id);
-  await addTask(c, { area: "checks", text: `Say yes or no to check ${o.check_no} of ${usd(o.amount)} from account ${d.id} by ${hourText(s.match_hour)} ${when}. The business can answer in online banking. No answer uses the account's standing choice (${choice === "pay" ? "pay" : "send it back"}).`, due: until, who: "operations", page: "checks-match", about: `on_us-${o.id}` });
+  const look = await needsLook(c.q, d.id, o.amount);
+  if (look) await lookTask(c, o, until);
+  await addTask(c, { area: "checks", text: `Say yes or no to check ${o.check_no} of ${usd(o.amount)} from account ${d.id} by ${hourText(s.match_hour)} ${when}. The business can answer in online banking. No answer uses the account's standing choice (${choice === "pay" ? "pay" : "send it back"}).${look ? ` The signatures must be looked at too. If nobody looks in time, the bank's setting for that applies (${s.unseen === "pay" ? "pay" : "send it back"}).` : ""}`, due: until, who: "operations", page: "checks-match", about: `on_us-${o.id}` });
   const lang = await langOf(c.q, d.customer);
   const letter = await write(c, ({ T }) => ({
     customer: d.customer, kind: "match", title: T("A check is not on your list", "Un cheque no está en su lista"), about: `on_us-${o.id}`,
@@ -509,76 +522,90 @@ async function payOnUs(c: Ctx, o: OnUsRow, d: DepositRow, memo: string): Promise
 }
 
 /** The returned item fee for the other side of an own-bank check. When both sides are the same account, one fee covers the one check. */
-async function otherSideFee(c: Ctx, o: OnUsRow, charged: Cents, s: Setting): Promise<Cents> {
-  if (!o.check_item || !o.deposit || charged === 0) return s.return_fee;
+async function otherSideFee(c: Ctx, o: OnUsRow, charged: Cents, s: Setting, signature: boolean): Promise<Cents> {
+  if (!o.check_item || !o.deposit || (charged === 0 && !signature)) return s.return_fee;
   const it = await one<{ deposit: string }>(c.q, "select deposit from check_item where id = $1", [o.check_item]);
+  // One account on both sides: it already paid one fee, or it may not be charged at all for a signature.
   return it?.deposit === o.deposit ? 0 : s.return_fee;
 }
-interface WaitingResult { item: number; state: string; entry?: number; fee?: number }
+interface WaitingResult { item: number; state: string; entry?: number; fee?: number; reason?: string }
 /** Pays a check that waited for an answer. Used by a person, by the business in online banking, and by the account's standing choice. */
 async function payWaiting(c: Ctx, o: OnUsRow, why: string | undefined, decidedBy: string | null, memo = `Check ${o.check_no} paid after a person said yes`, staff = true): Promise<WaitingResult> {
   let d = o.deposit ? await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [o.deposit]) : undefined;
   if (!d || d.status !== "open") throw new RuleError("The account is closed. Send the check back instead.");
   if (d.type === "certificate") throw new RuleError("A check cannot be paid from a certificate account. Send it back instead.");
   if (await stopped(c, d.id, { check: o.check_no })) throw new RuleError("The customer stopped this check. Send it back instead.");
+  // A business or a standing choice does not replace the look at the signatures.
+  if (!staff && (await lookPending(c, o))) {
+    const reason = (await shortOf(c, d, o.amount)) ? SIGN_BOTH : SIGN_WAIT;
+    await c.q.query("update on_us set state = 'decision', reason = $2 where id = $1", [o.id, reason]);
+    await finishTask(c, "checks", `on_us-${o.id}`);
+    await finishTask(c, "checks", `look-${o.id}`);
+    await lookTask(c, { id: o.id, check_no: o.check_no, amount: o.amount, deposit: d.id }, o.answer_day ?? c.day);
+    return { item: o.id, state: "decision", reason };
+  }
   if (available(d) < o.amount && (await coverFromLine(c, d.id, o.amount))) d = (await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [d.id]))!;
   const short = available(d) < o.amount;
-  if (!staff && (await needsLook(c.q, d.id, o.amount))) {
-    await c.q.query("update on_us set state = 'decision', reason = $2 where id = $1", [o.id, SIGN_WAIT]);
-    await keepWaitingPicture(c, o.id);
-    await finishTask(c, "checks", `on_us-${o.id}`);
-    await addTask(c, { area: "checks", text: `Look at the signatures on check ${o.check_no} of ${usd(o.amount)} from account ${d.id}, then pay it or send it back. No answer sends it back.`, due: o.answer_day ?? c.day, who: "operations", page: "checks", about: `on_us-${o.id}` });
-    return { item: o.id, state: "decision" };
-  }
   // A business or a standing choice only says that the check is real. Without the money, staff decide, as for every other check.
   if (short && !staff) {
     await c.q.query("update on_us set state = 'decision', reason = 'Not enough money', warning = 'There is not enough money in the account.', answer_day = null where id = $1", [o.id]);
     await finishTask(c, "checks", `on_us-${o.id}`);
     await addTask(c, { area: "checks", text: `Decide on check ${o.check_no} of ${usd(o.amount)} from account ${d.id} today: pay it or send it back. No answer sends it back.`, due: c.day, who: "operations", page: "checks", about: `on_us-${o.id}` });
-    return { item: o.id, state: "decision" };
+    return { item: o.id, state: "decision", reason: "Not enough money" };
   }
-  const reason = why ?? (o.state === "match" ? (short ? "Business said yes; paid anyway, overdraft" : "Business said yes") : o.reason === OWN_WAIT ? "Paid after a second person looked" : "Paid anyway, overdraft");
+  const reason = why ?? (o.state === "match" ? (short ? "Business said yes; paid anyway, overdraft" : "Business said yes") : o.reason === OWN_WAIT ? "Paid after a second person looked" : o.looked && !short ? "Paid after the signatures were checked" : "Paid anyway, overdraft");
   const entry = await payOnUs(c, o, d, memo);
   await c.q.query("update on_us set state = 'paid', entry = $2, reason = $3, decided_by = $4, decided = $5 where id = $1", [o.id, entry, reason, decidedBy, c.day]);
   await finishTask(c, "checks", `on_us-${o.id}`);
+  await finishTask(c, "checks", `look-${o.id}`);
   return { item: o.id, state: "paid", entry };
 }
-/** Sends a check that waited for an answer back to the depositor. */
-async function returnWaiting(c: Ctx, o: OnUsRow, why: string | undefined, decidedBy: string | null, closed = false): Promise<WaitingResult> {
+/** Sends a check that waited for an answer back to the depositor. `signature`: it goes back for a signature, so the account
+ *  owner pays no fee (UCC 3-403). `ourDelay`: the bank did not look in time, so nobody is charged. */
+async function returnWaiting(c: Ctx, o: OnUsRow, why: string | undefined, decidedBy: string | null, closed = false, more: { signature?: boolean; ourDelay?: boolean } = {}): Promise<WaitingResult> {
   const s = await setting(c), d = o.deposit ? await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [o.deposit]) : undefined;
-  const unsigned = o.reason === SIGN_WAIT, want = o.state === "decision" && !closed && !unsigned ? s.return_fee : 0;
-  const reason = why ?? (o.state === "match" ? "Business said no (not on its list)" : unsigned ? SIGN_LATE : "Not enough money");
+  const free = !!more.signature || !!more.ourDelay, want = o.state === "decision" && !closed && !free ? s.return_fee : 0;
+  const reason = why ?? (o.state === "match" ? "Business said no (not on its list)" : "Not enough money");
   const fee = want > 0 && o.deposit && d ? await takeFee(c, o.deposit, "returned", `Check ${o.check_no} came back unpaid (item ${o.id})`, want, true) : 0;
   await c.q.query("update on_us set state = 'returned', reason = $2, fee = $3, decided_by = $4, decided = $5 where id = $1", [o.id, reason, fee, decidedBy, c.day]);
   await returnOutLetter(c, o, d, reason, fee);
   await finishTask(c, "checks", `on_us-${o.id}`);
-  if (o.check_item) await returnDeposited(c, o.check_item, reason, await otherSideFee(c, o, fee, s));
+  await finishTask(c, "checks", `look-${o.id}`);
+  if (o.check_item) await returnDeposited(c, o.check_item, reason, more.ourDelay ? 0 : await otherSideFee(c, o, fee, s, !!more.signature));
   return { item: o.id, state: "returned", fee };
+}
+/** Tries to pay a waiting check at the close. A refusal sends it back. */
+async function payAtClose(c: Ctx, o: OnUsRow, why: string, memo: string): Promise<void> {
+  await c.q.query("savepoint on_us_default");
+  try {
+    const r = await payWaiting(c, o, why, null, memo, false);
+    await c.q.query("release savepoint on_us_default");
+    if (r.state === "decision") await returnWaiting(c, { ...o, state: "decision" }, "Not enough money", null);
+  } catch (e) {
+    if (!(e instanceof RuleError)) throw e;
+    await c.q.query("rollback to savepoint on_us_default");
+    // The sentence of the refusal is for staff. The letter gets words for a customer.
+    const d = await one<{ status: string }>(c.q, "select status from deposit where id = $1", [o.deposit]);
+    await returnWaiting(c, o, d?.status !== "open" ? "Account closed" : (await stopped(c, o.deposit!, { check: o.check_no })) ? "Stop payment" : "We could not pay it from this account", null);
+  }
 }
 /** The close of the day: a check that waits goes back, unless the account's standing choice is to pay (UCC 4-302, midnight deadline). */
 async function closeOnUs(c: Ctx, o: OnUsRow, s: Setting, closed = false): Promise<void> {
+  // Nobody looked at the signatures. A business that chose to send it back gets that; a check without money goes the normal way;
+  // the rest follows the bank's setting, and nobody pays for the bank's own delay.
+  if (!closed && (await lookPending(c, o))) {
+    const d = (await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [o.deposit]))!;
+    if (o.state === "match" && (await standingChoice(c, d.id)) === "return") await returnWaiting(c, o, "No answer by the set hour, so it went back", null);
+    else if (await shortOf(c, d, o.amount)) await returnWaiting(c, { ...o, state: "decision" }, "Not enough money", null);
+    else if (s.unseen === "pay") await payAtClose(c, { ...o, looked: c.day }, "Paid: nobody looked at the signatures in time, and the bank's setting is to pay", `Check ${o.check_no} paid at the close by the bank's setting`);
+    else await returnWaiting(c, o, SIGN_LATE, null, false, { ourDelay: true });
+    return;
+  }
   // A check of the loader's own account is good when the money is there: nobody has to bounce it for that.
   const own = o.state === "decision" && o.reason === OWN_WAIT;
-  const look = !closed && !!o.deposit && (await needsLook(c.q, o.deposit, o.amount));
-  if (!closed && !look && o.deposit && (own || (o.state === "match" && (await standingChoice(c, o.deposit)) === "pay"))) {
-    await c.q.query("savepoint on_us_default");
-    try {
-      const why = own ? "Paid at the close: nobody else decided" : "No answer today: the account's standing choice is to pay";
-      const r = await payWaiting(c, o, why, null, own ? `Check ${o.check_no} paid at the close` : `Check ${o.check_no} paid: the account's standing choice`, false);
-      await c.q.query("release savepoint on_us_default");
-      if (r.state === "decision") await returnWaiting(c, { ...o, state: "decision" }, "Not enough money", null);
-      return;
-    } catch (e) {
-      if (!(e instanceof RuleError)) throw e;
-      await c.q.query("rollback to savepoint on_us_default");
-      // The sentence of the refusal is for staff. The letter gets words for a customer.
-      const d = await one<{ status: string }>(c.q, "select status from deposit where id = $1", [o.deposit]);
-      await returnWaiting(c, o, d?.status !== "open" ? "Account closed" : (await stopped(c, o.deposit, { check: o.check_no })) ? "Stop payment" : "We could not pay it from this account", null);
-      return;
-    }
-  }
-  const reason = closed ? "Account closed" : o.state === "match" ? "No answer by the set hour, so it went back" : look ? SIGN_LATE : "Not enough money";
-  await returnWaiting(c, look ? { ...o, reason: SIGN_WAIT } : o, reason, null, closed);
+  if (!closed && o.deposit && (own || (o.state === "match" && (await standingChoice(c, o.deposit)) === "pay")))
+    return payAtClose(c, o, own ? "Paid at the close: nobody else decided" : "No answer today: the account's standing choice is to pay", own ? `Check ${o.check_no} paid at the close` : `Check ${o.check_no} paid: the account's standing choice`);
+  await returnWaiting(c, o, closed ? "Account closed" : o.state === "match" ? "No answer by the set hour, so it went back" : "Not enough money", null, closed);
 }
 
 async function isOwn(c: Ctx, deposit: string): Promise<boolean> {
@@ -629,12 +656,12 @@ async function processFileLine(c: Ctx, file: number, n: number, line: FileCheck,
     await askBusiness(c, { id: onId, check_no: line.checkNo, amount: line.amount, payee: line.payee, deposit: d.id }, d);
     return "waiting";
   }
+  if (await needsLook(c.q, d.id, line.amount)) { await waitForLook(c, file, n, line, d.id, short, { warning }); return "waiting"; }
   if (short) {
     const onId = await addOnUs(c, file, n, line, "decision", { reason: "Not enough money", warning, deposit: d.id });
     await addTask(c, { area: "checks", text: `Decide on check ${line.checkNo} of ${usd(line.amount)} from account ${d.id} today: pay it or send it back. No answer sends it back.`, due: c.day, who: "operations", page: "checks", about: `on_us-${onId}` });
     return "waiting";
   }
-  if (await needsLook(c.q, d.id, line.amount)) { await waitForLook(c, file, n, line, d.id, { warning }); return "waiting"; }
   // The own-money rule stops a person from deciding, not a good check from being paid: a second person decides.
   if (await isOwn(c, d.id)) {
     const onId = await addOnUs(c, file, n, line, "decision", { reason: OWN_WAIT, warning, deposit: d.id });
@@ -647,6 +674,7 @@ async function processFileLine(c: Ctx, file: number, n: number, line: FileCheck,
   return "paid";
 }
 
+const LOOK_SQL = `(o.looked is null and o.deposit is not null and (o.reason like 'Look at the signatures%' or ${needsLookSql("o.deposit", "o.amount")}))`;
 const listInput = z.strictObject({ deposit: id, items: z.array(z.strictObject({ number: z.string().trim().min(1).max(30), amount: money, payee: text })).min(1).max(500) });
 /** Writes down one list of checks. Staff type it at the bank (`sentBy` null), or a person of the business sends it online. */
 async function addList(c: Ctx, x: z.infer<typeof listInput>, sentBy: string | null): Promise<{ match: number; items: number }> {
@@ -739,7 +767,7 @@ export default area({
       },
     }),
     "check.decide": def({
-      title: "Pay or send back a check that waits", who: OFFICE, input: z.strictObject({ item: z.number().int().positive(), pay: z.boolean(), why: text.optional(), looked: z.boolean().optional() }),
+      title: "Pay or send back a check that waits", who: OFFICE, input: z.strictObject({ item: z.number().int().positive(), pay: z.boolean(), why: text.optional() }),
       second: async (c, x) => {
         if (!x.pay) return null;
         const it = await one<{ amount: Cents }>(c.q, "select amount from on_us where id = $1", [x.item]);
@@ -750,9 +778,36 @@ export default area({
         if (!o) throw new RuleError(`There is no check ${x.item} in the list.`);
         if (!["decision", "match"].includes(o.state)) throw new RuleError("This check does not wait for an answer.");
         if (o.deposit) await notOwn(c.q, c.staff, { id: o.deposit });
-        if (x.pay && !x.looked && o.deposit && (await needsLook(c.q, o.deposit, o.amount))) throw new RuleError("Look at the signatures on the picture of this check first. Then tick that they are right.");
+        const pending = await lookPending(c, o);
+        if (x.pay && pending) throw new RuleError("Look at the signatures on the picture of this check first, and say if they are right.");
         if (x.pay) { const r = await payWaiting(c, o, x.why, c.staff); await keepPaidCopies(c); return r; }
+        // Sent back before anyone accepted the signatures: with money in the account, that is a return for the signature.
+        const d = pending ? await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [o.deposit]) : undefined;
+        if (d && !(await shortOf(c, d, o.amount))) return returnWaiting(c, o, x.why ?? SIGN_BAD, c.staff, false, { signature: true });
         return returnWaiting(c, o, x.why, c.staff);
+      },
+    }),
+    "check.signatures": def({
+      title: "Say if the signatures on a waiting check are right", who: OFFICE, input: z.strictObject({ item: z.number().int().positive(), right: z.boolean() }),
+      run: async (c, x) => {
+        const o = await one<OnUsRow>(c.q, "select * from on_us where id = $1 for update", [x.item]);
+        if (!o || !["decision", "match"].includes(o.state) || !(await lookPending(c, o))) throw new RuleError("This check does not wait for a look at its signatures.");
+        await notOwn(c.q, c.staff, { id: o.deposit! });
+        if (!x.right) return returnWaiting(c, o, SIGN_BAD, c.staff, false, { signature: true });
+        await c.q.query("update on_us set looked = $2, looked_by = $3 where id = $1", [o.id, c.day, c.staff]);
+        await finishTask(c, "checks", `look-${o.id}`);
+        // The business has still to say if the check is its own.
+        if (o.state === "match") return { item: o.id, state: "match" };
+        const d = (await one<DepositRow>(c.q, `${DEPOSIT} where d.id = $1`, [o.deposit]))!;
+        // Now the money. A short check waits for the usual decision: pay it anyway, or send it back with the fee.
+        if (await shortOf(c, d, o.amount)) {
+          await c.q.query("update on_us set reason = 'Not enough money', warning = 'There is not enough money in the account.' where id = $1", [o.id]);
+          await addTask(c, { area: "checks", text: `Decide on check ${o.check_no} of ${usd(o.amount)} from account ${d.id}: the signatures are right, but there is not enough money. Pay it or send it back. No answer sends it back.`, due: o.answer_day ?? c.day, who: "operations", page: "checks", about: `on_us-${o.id}` });
+          return { item: o.id, state: "decision" };
+        }
+        const r = await payWaiting(c, { ...o, looked: c.day }, undefined, c.staff, `Check ${o.check_no} paid after the signatures were checked`);
+        await keepPaidCopies(c);
+        return r;
       },
     }),
     "match.choice": def({
@@ -900,13 +955,13 @@ export default area({
     }),
     "check.setting": def({
       title: "Set check limits and fees", who: BOSSES,
-      input: z.strictObject({ matchHour: z.number().int().min(0).max(23).optional(), stopFee: z.number().int().min(0).max(10_000_000).optional(), returnFee: z.number().int().min(0).max(10_000_000).optional(), pictureLimitDay: money.optional(), pictureLimitItem: money.optional(), checkbookFee: z.number().int().min(0).max(10_000_000).optional() }),
+      input: z.strictObject({ matchHour: z.number().int().min(0).max(23).optional(), stopFee: z.number().int().min(0).max(10_000_000).optional(), returnFee: z.number().int().min(0).max(10_000_000).optional(), pictureLimitDay: money.optional(), pictureLimitItem: money.optional(), checkbookFee: z.number().int().min(0).max(10_000_000).optional(), unseen: z.enum(["pay", "return"]).optional() }),
       run: async (c, x) => {
         const old = await setting(c);
         for (const [field, was, next] of [["stop payment fee", old.stop_fee, x.stopFee], ["returned check fee", old.return_fee, x.returnFee], ["checkbook fee", old.checkbook_fee, x.checkbookFee]] as const)
           if (next !== undefined) await noteChange(c, "fee", "checks", field, usd(was), usd(next));
-        await c.q.query("update check_setting set match_hour = coalesce($1, match_hour), stop_fee = coalesce($2, stop_fee), return_fee = coalesce($3, return_fee), picture_limit_day = coalesce($4, picture_limit_day), picture_limit_item = coalesce($5, picture_limit_item), checkbook_fee = coalesce($6, checkbook_fee) where one",
-          [x.matchHour ?? null, x.stopFee ?? null, x.returnFee ?? null, x.pictureLimitDay ?? null, x.pictureLimitItem ?? null, x.checkbookFee ?? null]);
+        await c.q.query("update check_setting set match_hour = coalesce($1, match_hour), stop_fee = coalesce($2, stop_fee), return_fee = coalesce($3, return_fee), picture_limit_day = coalesce($4, picture_limit_day), picture_limit_item = coalesce($5, picture_limit_item), checkbook_fee = coalesce($6, checkbook_fee), unseen = coalesce($7, unseen) where one",
+          [x.matchHour ?? null, x.stopFee ?? null, x.returnFee ?? null, x.pictureLimitDay ?? null, x.pictureLimitItem ?? null, x.checkbookFee ?? null, x.unseen ?? null]);
         return { ...(await setting(c)) };
       },
     }),
@@ -922,7 +977,7 @@ export default area({
           where (c.name ilike $1 or i.number ilike $1 or i.deposit ilike $1 or i.id::text = $2) order by i.id desc limit ${t.PAGE} offset $3`, [find, (query["find"] ?? "").trim(), skip]),
         total: (await one<{ n: number }>(b.pool, "select count(*) n from check_item"))!.n,
         onUs: await many(b.pool, "select * from on_us order by id desc limit 60"),
-        waiting: await many(b.pool, `select o.*, ${needsLookSql("o.deposit", "o.amount")} "look" from on_us o where state in ('decision', 'match') order by id`),
+        waiting: await many(b.pool, `select o.*, ${LOOK_SQL} "look" from on_us o where state in ('decision', 'match') order by id`),
         unclear: await many(b.pool, "select u.*, a.balance from unclear u join acct a on a.id = u.id order by u.cleared nulls first, u.id desc limit 50"),
         checkbooks: await many(b.pool, "select cb.*, c.name holder from checkbook cb join customer c on c.id = cb.customer order by cb.id desc limit 50"),
         pictures: await many(b.pool, "select i.id, i.day, i.deposit, c.name holder, i.number, i.amount, i.state, i.front_doc, i.back_doc, i.reviewed, i.reviewed_by from check_item i join customer c on c.id = i.customer where i.picture order by i.reviewed nulls first, i.id desc limit 40"),
@@ -936,7 +991,7 @@ export default area({
     }));
     t.read("checks-match", SEE, async (b) => ({
       lists: await many(b.pool, "select m.id, m.day, m.deposit, c.name holder, jsonb_array_length(m.items) n, m.made_by, m.sent_by from check_match m join customer c on c.id = m.customer order by m.id desc limit 30"),
-      waiting: await many(b.pool, `select o.*, c.name holder, ${needsLookSql("o.deposit", "o.amount")} "look" from on_us o left join deposit d on d.id = o.deposit left join customer c on c.id = d.customer where o.state in ('decision', 'match') order by o.id`),
+      waiting: await many(b.pool, `select o.*, c.name holder, ${LOOK_SQL} "look" from on_us o left join deposit d on d.id = o.deposit left join customer c on c.id = d.customer where o.state in ('decision', 'match') order by o.id`),
       choices: await many(b.pool, "select deposit, choice from check_choice order by deposit"),
       setting: await settingOf(b.pool),
       recent: await many(b.pool, "select o.*, c.name holder from on_us o left join deposit d on d.id = o.deposit left join customer c on c.id = d.customer where o.state in ('paid', 'returned') order by o.id desc limit 40"),
@@ -1002,7 +1057,7 @@ export default area({
     if (undone.length) {
       const ids = undone.map((x) => x.id);
       await c.q.query("update on_us set state = 'returned', reason = 'The deposit was undone' where state in ('decision', 'match') and check_item = any($1)", [ids]);
-      await c.q.query("update task set done = $2, done_by = null where done is null and about in (select 'on_us-' || id from on_us where check_item = any($1))", [ids, c.day]);
+      await c.q.query("update task set done = $2, done_by = null where done is null and about in (select p || id from on_us, unnest(array['on_us-', 'look-']) p where check_item = any($1))", [ids, c.day]);
     }
     // Checks of our own bank are paid inside at the close, or come back to the depositor.
     let paidInside = 0, back = 0;
@@ -1027,14 +1082,15 @@ export default area({
         } else {
           const onId = await addOnUs(c, null, 0, line, "decision", { reason: "Not on the business's list", warning: warn, deposit: d.id, check_item: it.id, answer_day: next });
           await addTask(c, { area: "checks", text: `Decide on check ${it.number} of ${usd(it.amount)} from account ${d.id}: it is not on the business's list, and it is too late to ask the business.`, due: next, who: "operations", page: "checks", about: `on_us-${onId}` });
+          if (await needsLook(c.q, d.id, it.amount)) await lookTask(c, { id: onId, check_no: it.number, amount: it.amount, deposit: d.id }, next);
         }
         continue;
       }
+      if (await needsLook(c.q, d.id, it.amount)) { await waitForLook(c, null, 0, line, d.id, short, { warning, check_item: it.id, answer_day: addBusinessDays(c.day, 1) }); continue; }
       if (short) {
         await addOnUs(c, null, 0, line, "decision", { reason: "Not enough money", warning, deposit: d.id, check_item: it.id });
         continue;
       }
-      if (await needsLook(c.q, d.id, it.amount)) { await waitForLook(c, null, 0, line, d.id, { warning, check_item: it.id, answer_day: addBusinessDays(c.day, 1) }); continue; }
       if (available(d) < it.amount) await coverFromLine(c, d.id, it.amount);
       await post(c, { kind: "check-paid", memo: `Check ${it.number} paid inside our bank from ${d.id}`, customer: d.customer, forced: true }, [[d.id, it.amount], [GL.checksOut, -it.amount]]);
       await c.q.query("update check_item set state = 'paid', reason = 'Paid inside our bank' where id = $1", [it.id]);

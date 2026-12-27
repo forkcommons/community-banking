@@ -12,6 +12,7 @@ import { commandOf, mine, RISKY_ABOVE, seen, today } from "./core.ts";
 import { NEVER } from "./staff.ts";
 import { CUSTOMER_LOCK } from "../cards/index.ts";
 import type { User } from "./core.ts";
+import { SIGN_BOTH, SIGN_WAIT } from "../checks/signing.ts";
 import { spentToday } from "./act.ts";
 
 const PLEASE = "Please call us about this.";
@@ -78,6 +79,9 @@ export async function checks(b: Bank, u: User): Promise<object> {
       .map((r) => ({ id: r.id, deposit: r.deposit, number: r.number, amount: r.amount, day: r.day, state: words[r.state] ?? "Received", looked: !!r.reviewed })),
     lists: await many(b.pool, `select m.day, right(d.number, 4) last4, jsonb_array_length(m.items) n, m.sent_by from check_match m join deposit d on d.id = m.deposit
       where m.deposit = any($1) and ($2 or exists (select 1 from online_right r where r."user" = $3 and r.account = m.deposit and r.may_pay)) order by m.id desc limit 20`, [ids, u.role !== "member", u.id]),
+    // Checks of this account that the bank has still to decide, with the reason in a short word for the screen.
+    waiting: await many(b.pool, `select right(d.number, 4) last4, o.check_no, o.amount, case o.reason when $4 then 'sign' when $5 then 'both' when 'Not enough money' then 'money' else 'other' end why
+      from on_us o join deposit d on d.id = o.deposit where o.deposit = any($1) and o.state = 'decision' and ($2 or exists (select 1 from online_right r where r."user" = $3 and r.account = o.deposit and r.may_pay)) order by o.id`, [ids, u.role !== "member", u.id, SIGN_WAIT, SIGN_BOTH]),
     matches: await many(b.pool, `select o.id, o.deposit, right(d.number, 4) last4, o.check_no, o.amount, o.payee, o.warning, coalesce(c.choice, 'return') choice
       from on_us o join deposit d on d.id = o.deposit left join check_choice c on c.deposit = o.deposit
       where o.deposit = any($1) and o.state = 'match' and coalesce(o.answer_day, o.day) >= $2

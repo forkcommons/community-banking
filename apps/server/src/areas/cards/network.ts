@@ -128,7 +128,8 @@ async function final(c: Ctx, auth: number, amount: Cents): Promise<FinalAnswer> 
   if (a.status === "posted") throw new RuleError("That payment was posted already.");
   if (a.status !== "held") throw new RuleError("That payment is not on hold.");
   const top = await holderLimit(c, a.card);
-  if (top !== null && amount > top) throw new RuleError(overHolder(top));
+  // What the card was already told yes to is always booked.
+  if (top !== null && amount > top && amount > a.amount) throw new RuleError(overHolder(top));
   await c.q.query("delete from hold where auth = $1", [auth]);
   let d = await getDeposit(c, a.deposit), free = available(d);
   if (amount > free && (await coverFromLine(c, d.id, amount))) { d = await getDeposit(c, a.deposit); free = available(d); }

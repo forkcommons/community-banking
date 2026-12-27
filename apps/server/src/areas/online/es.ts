@@ -72,6 +72,8 @@ const WORDS: [string, string][] = [
   ["Check {0} for {1} from account ending {2} is not on the list that your business gave us. Answer yes or no in online banking before {3} on {4}. With no answer, your business's standing choice applies.", "El cheque {0} por {1} de la cuenta que termina en {2} no está en la lista que su negocio nos dio. Responda sí o no en la banca en línea antes de las {3} del {4}. Si no hay respuesta, se aplica la decisión fija de su negocio."],
   ["The bank has your list of {0} checks.", "El banco tiene su lista de {0} cheques."],
   ["A list of checks is for a business account.", "Una lista de cheques es para una cuenta de negocio."],
+  ["Saved. The bank must look at the signatures on this check before it can be paid.", "Guardado. El banco debe revisar las firmas de este cheque antes de pagarlo."],
+  ["Saved. The bank must look at the signatures on this check, and there is not enough money. The bank decides today.", "Guardado. El banco debe revisar las firmas de este cheque, y no hay suficiente dinero. El banco decide hoy."],
   ["Saved. The check will be paid.", "Guardado. El cheque se pagará."],
   ["Saved. The check will go back.", "Guardado. El cheque se devolverá."],
   ["Saved. There is not enough money, so the bank decides today if it pays the check.", "Guardado. No hay suficiente dinero, así que el banco decide hoy si paga el cheque."],

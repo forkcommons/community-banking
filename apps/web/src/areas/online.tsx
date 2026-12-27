@@ -307,7 +307,7 @@ interface MatchRow { id: number; deposit: string; last4: string; check_no: strin
 function Checks(s: Screen): ReactNode {
   const { w, lang } = useW();
   const { bank, home, done } = s, mineAccounts = home.accounts.filter((a) => a.pay && a.type !== "certificate");
-  const d = useMy<{ books: { deposit: string; first_no: number; last_no: number; day: string }[]; stops: { deposit: string; check_no: string | null; end_day: string }[]; deposits: { id: number; number: string; amount: number; day: string; state: string; looked: boolean }[]; lists: { day: string; last4: string; n: number; sent_by: string | null }[]; matches: MatchRow[]; matchHour: number }>(s, "checks");
+  const d = useMy<{ books: { deposit: string; first_no: number; last_no: number; day: string }[]; stops: { deposit: string; check_no: string | null; end_day: string }[]; deposits: { id: number; number: string; amount: number; day: string; state: string; looked: boolean }[]; lists: { day: string; last4: string; n: number; sent_by: string | null }[]; waiting: { last4: string; check_no: string; amount: number; why: "sign" | "both" | "money" | "other" }[]; matches: MatchRow[]; matchHour: number }>(s, "checks");
   const acct: F = { name: "account", label: w("accountWord"), kind: "choice", options: choices(mineAccounts, w, lang) };
   if (!mineAccounts.length) return <p>{w("noCheckAccount")}</p>;
   const hour = (h: number): string => `${h % 12 === 0 ? 12 : h % 12}:00 ${h < 12 ? "AM" : "PM"}`;
@@ -317,6 +317,7 @@ function Checks(s: Screen): ReactNode {
         <small>{m.payee ? w("payeeOnCheck", { payee: m.payee }) : ""}{m.warning ? ` ${m.warning}` : ""} {w("standingChoice", { choice: m.choice === "pay" ? w("standingPay") : w("standingReturn") })}</small></span>
         <span className="press"><Press bank={bank} action="match.answer" input={{ item: m.id, pay: true }} label={w("payIt")} name={w("sayYesTo", { what: w("checkNo", { number: m.check_no }), amount: full(m.amount) })} done={done} />
           <Press bank={bank} action="match.answer" input={{ item: m.id, pay: false }} label={w("sendItBack")} name={w("sayNoTo", { what: w("checkNo", { number: m.check_no }), amount: full(m.amount) })} done={done} quiet /></span></li>)}</ul></section>}
+    {d.data && d.data.waiting.length > 0 && <><h3>{w("checksWithBank")}</h3><ul className="history">{d.data.waiting.map((c, i) => <li key={i}><span>{w("checkAwaiting", { number: c.check_no, amount: full(c.amount), last4: c.last4 })}<small>{w(({ sign: "waitSign", both: "waitBoth", money: "waitMoney", other: "waitOther" } as const)[c.why])}</small></span></li>)}</ul></>}
     {home.can["picture"] && <Picture {...s} accounts={mineAccounts} />}
     {home.role !== "person" && <CheckList {...s} accounts={mineAccounts} />}
     {d.data && d.data.lists.length > 0 && <><h3>{w("checkListsSent")}</h3><ul className="history">{d.data.lists.map((l, i) => <li key={i}><span>{w("checkListRow", { n: l.n, last4: l.last4 })}<small>{dateIn(l.day, lang)}{l.sent_by ? `. ${l.sent_by}` : ""}</small></span></li>)}</ul></>}
@@ -335,7 +336,7 @@ function CheckList({ bank, done, accounts }: Screen & { accounts: Account[] }): 
   const fields: F[] = [{ name: "account", label: w("accountWord"), kind: "choice", options: choices(accounts, w, lang) }];
   const [v, setV] = useState<Record<string, string>>({}), [text, setText] = useState(""), [one, setOne] = useState({ number: "", amount: "", payee: "" }), [key, setKey] = useState(newKey), [say, setSay] = useState<Line | null>(null), [busy, setBusy] = useState(false), [ask, setAsk] = useState<{ phone?: string } | null>(null), [code, setCode] = useState("");
   const change = (t: string): void => { setText(t); setKey(newKey()); setSay(null); };
-  const add = (): void => { if (!one.number.trim() || !one.amount.trim()) { setSay({ cls: "fail", text: w("checkListBad", { line: "" }) }); return; } change(`${text.trim() ? `${text.trim()}\n` : ""}${one.number}, ${one.amount.replaceAll(",", "")}, ${one.payee}`); setOne({ number: "", amount: "", payee: "" }); };
+  const add = (): void => { if (!one.number.trim() || !one.amount.trim() || !one.payee.trim()) { setSay({ cls: "fail", text: w("checkListBad", { line: "" }) }); return; } change(`${text.trim() ? `${text.trim()}\n` : ""}${one.number} | ${one.amount} | ${one.payee}`); setOne({ number: "", amount: "", payee: "" }); };
   const go = async (): Promise<void> => {
     const got = values(fields, v, w), list = checkList(text);
     if ("error" in got) { setSay({ cls: "fail", text: got.error }); return; }

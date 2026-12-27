@@ -9,4 +9,6 @@ export const needsLookSql = (deposit: string, amount: string): string => `(exist
   or exists (select 1 from sign_rule r where r.deposit = ${deposit} and r.two_above < ${amount}))`;
 export const needsLook = async (q: Q, deposit: string, amount: number): Promise<boolean> => (await one<{ look: boolean }>(q, `select ${needsLookSql("$1", "$2::bigint")} "look"`, [deposit, amount]))!.look;
 export const SIGN_WAIT = "Look at the signatures on the picture";
+export const SIGN_BOTH = `${SIGN_WAIT}, and there is not enough money`;
+export const SIGN_BAD = "The signatures on the check were not accepted";
 export const SIGN_LATE = "The signatures were not checked and accepted in time";

@@ -9,7 +9,8 @@ create table card (
   locked date, lock_why text, closed date,
   limit_atm bigint not null check (limit_atm >= 0), limit_shop bigint not null check (limit_shop >= 0), limit_online bigint not null check (limit_online >= 0),
   -- The signer of a business account who holds this card.
-  holder bigint references signer
+  -- No link in the database: the signers are in an area that a full copy loads after the cards. card.issue checks the signer.
+  holder bigint
 );
 create index on card (deposit);
 create index on card (status);

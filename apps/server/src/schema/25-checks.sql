@@ -115,7 +115,10 @@ create table on_us (
   -- Set when the check was put in at the window from our own bank, not from the daily file.
   check_item bigint references check_item,
   -- The copy of a paid check.
-  doc bigint references document
+  doc bigint references document,
+  -- When staff looked at the signatures and found them right.
+  looked date,
+  looked_by text references staff
 );
 create index on on_us (account, check_no);
 create index on on_us (state);
@@ -152,5 +155,7 @@ create table check_setting (
   return_fee bigint not null default 3000 check (return_fee >= 0),
   picture_limit_day bigint not null default 300000 check (picture_limit_day > 0),
   picture_limit_item bigint not null default 100000 check (picture_limit_item > 0),
-  checkbook_fee bigint not null default 1500 check (checkbook_fee >= 0)
+  checkbook_fee bigint not null default 1500 check (checkbook_fee >= 0),
+  -- What the close does with a check that needs a look at its signatures, when nobody looked in time.
+  unseen text not null default 'return' check (unseen in ('return','pay'))
 );
