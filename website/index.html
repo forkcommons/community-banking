@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Community Banking: own the program that runs your bank</title>
+<meta name="description" content="Open source core banking for community banks, credit unions and banks owned by a nonprofit. Run it on your own machine, read every line, take your data when you want. Version 0.0.1.">
+<meta property="og:title" content="Own the program that runs your bank">
+<meta property="og:description" content="Open source core banking for community banks, credit unions and banks owned by a nonprofit.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://forkcommons.github.io/community-banking/">
+<meta property="og:image" content="https://forkcommons.github.io/community-banking/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b5d4e">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="favicon.svg" alt="" width="32" height="32"><span>Community Banking<small>version 0.0.1</small></span></a>
+    <button class="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+    <nav id="nav" aria-label="Main">
+      <a href="#day">A day at the bank</a>
+      <a href="#parts">What it does</a>
+      <a href="#books">The books</a>
+      <a href="#run">Run it</a>
+      <a href="#questions">Questions</a>
+      <a href="https://github.com/forkcommons/community-banking">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<section class="hero">
+  <div class="wrap two">
+    <div>
+      <p class="kicker">Core banking for community banks, credit unions and nonprofit-owned banks</p>
+      <h1>Own the program that <em>runs your bank</em>.</h1>
+      <p class="lead">A small institution usually rents the program that holds its books. The seller sets the price and the pace, and leaving is hard. Community Banking is a core you can read, run on your own machine, change and keep.</p>
+      <p class="actions"><a class="btn" href="demo/">Try the mock-up</a><a class="btn ghost" href="#run">Run the prototype</a></p>
+      <p class="small">A prototype with made-up data. Not for real money.</p>
+    </div>
+    <figure class="ledger">
+      <figcaption><strong>Try to break the books</strong><span>Money can only move if both lines match.</span></figcaption>
+      <form id="entry" novalidate>
+        <label for="out">Take out of Ana's savings <span class="money">$<input id="out" inputmode="decimal" value="125.00"></span></label>
+        <label for="in">Put into Ben's checking <span class="money">$<input id="in" inputmode="decimal" value="125.00"></span></label>
+        <div class="row">
+          <button class="btn" type="submit">Write the entry</button>
+          <button class="btn ghost" type="button" id="cheat">Try to cheat</button>
+        </div>
+      </form>
+      <p id="verdict" class="verdict" role="status">Change one amount and see what happens.</p>
+      <table>
+        <caption class="sr">Entries written so far</caption>
+        <thead><tr><th scope="col">Entry</th><th scope="col">Savings</th><th scope="col">Checking</th><th scope="col">Sum</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p class="small">This little box only shows the rule. It runs in your browser, not in the product.</p>
+    </figure>
+  </div>
+</section>
+
+<section class="facts" aria-label="In short">
+  <dl class="wrap">
+    <div><dt>83</dt><dd>pages for the staff, from the teller window to the board</dd></div>
+    <div><dt>2</dt><dd>people needed for big or risky actions</dd></div>
+    <div><dt>1&#162;</dt><dd>off, and the bank day does not close</dd></div>
+    <div><dt>1</dt><dd>file holds the full copy of your data</dd></div>
+  </dl>
+</section>
+
+<section id="why">
+  <div class="wrap narrow">
+    <h2>Your books should not be somebody else's product</h2>
+    <p>The core is the one program that knows whose money is where. Everything else at the bank depends on it: the window, the loans, the payments, the reports.</p>
+    <p>When you rent it, you wait for the seller to add what you need, you pay what the next contract says, and your own history lives in a system you cannot look inside.</p>
+    <p class="pull">Here the whole program is in the open. Your institution gets its own database, on a machine you choose.</p>
+  </div>
+</section>
+
+<section id="day" class="alt">
+  <div class="wrap">
+    <h2>A day at the bank, on one program</h2>
+    <p class="intro">These pictures are the real program, version 0.0.1, with a made-up community bank in a made-up town.</p>
+
+    <article class="step">
+      <div><h3>Start with what needs a person</h3><p>The first screen shows the size of the bank, whether the books match, and a short list of work that waits.</p></div>
+      <figure><a href="assets/today.webp" title="Open the full picture"><img src="assets/today.webp" alt="The Today page: four totals, a list called Needs a person, and a chart of earnings by month" loading="lazy"></a></figure>
+    </article>
+    <article class="step">
+      <div><h3>Serve the customer at the window</h3><p>Cash in, a check, a withdrawal and a loan payment can be one visit with one receipt. All of it happens, or none of it.</p></div>
+      <figure><a href="assets/window.webp" title="Open the full picture"><img src="assets/window.webp" alt="The At the window page: the teller's drawer and a list of receipts" loading="lazy"></a></figure>
+    </article>
+    <article class="step">
+      <div><h3>Let two people decide the big things</h3><p>A risky change waits on a list. A second person reads it in plain words and says yes or no. Nobody can approve their own request.</p></div>
+      <figure><a href="assets/second-person.webp" title="Open the full picture"><img src="assets/second-person.webp" alt="The Second person page: three requests, each with a Say yes and a Say no button" loading="lazy"></a></figure>
+    </article>
+    <article class="step">
+      <div><h3>Follow a loan to its last cent</h3><p>What is still owed, the next payment, the amount to pay it off today, and every payment with its entry in the books.</p></div>
+      <figure><a href="assets/loan.webp" title="Open the full picture"><img src="assets/loan.webp" alt="One loan: balance, next payment, payoff amount, rate and payment history" loading="lazy"></a></figure>
+    </article>
+    <article class="step">
+      <div><h3>Close the day with proof</h3><p>One button adds interest, collects loan payments, sends transfers and checks that every account matches the books.</p></div>
+      <figure><a href="assets/close.webp" title="Open the full picture"><img src="assets/close.webp" alt="The Close the day page with a list of closed days, each marked as matching" loading="lazy"></a></figure>
+    </article>
+    <article class="step">
+      <div><h3>Read the books any time</h3><p>What the bank owns and what it owes, line by line. Choose a line and see the entries behind it.</p></div>
+      <figure><a href="assets/books.webp" title="Open the full picture"><img src="assets/books.webp" alt="The books: two columns, what it owns and what it owes" loading="lazy"></a></figure>
+    </article>
+  </div>
+</section>
+
+<section id="parts">
+  <div class="wrap">
+    <h2>One program instead of a stack of add-ons</h2>
+    <dl class="parts">
+      <div><dt>The window</dt><dd>Drawers and vault, cash, checks with holds, bank checks, safe deposit boxes, branches.</dd></div>
+      <div><dt>Accounts</dt><dd>Checking, savings, certificates, retirement and health accounts, joint owners, fees, overdrafts.</dd></div>
+      <div><dt>Lending</dt><dd>Application to last payment, collateral, credit lines, building loans, moving rates, shared loans, late loans.</dd></div>
+      <div><dt>Moving money</dt><dd>ACH files (the usual transfers between US banks), wires, instant payments, cards, bill pay, company payrolls.</dd></div>
+      <div><dt>Safety</dt><dd>Second-person approval, crime alerts and cases, sanctions checks, a log of every action and look.</dd></div>
+      <div><dt>The books</dt><dd>A ledger, a daily close, budget, month end, bills and buildings.</dd></div>
+      <div><dt>Risk and reports</dt><dd>Cash plan, rate tests, money set aside for bad loans, drafts of quarterly reports, home loan data, tax forms.</dd></div>
+      <div><dt>Customers online</dt><dd>Accounts, payments, cards, papers and messages, on a phone, in English or Spanish.</dd></div>
+    </dl>
+    <p><a href="https://github.com/forkcommons/community-banking/blob/main/docs/manual/every-page.md">See every page, and why a bank needs it</a></p>
+    <p class="small">The links to the card network, the Federal Reserve and credit bureaus are pretend in this version. Report drafts are partly filled from the books; a person completes them.</p>
+  </div>
+</section>
+
+<section class="alt">
+  <div class="wrap two">
+    <div>
+      <h2>Your customers get their own door</h2>
+      <p>Online banking is part of the same program, so there is one set of numbers. A customer sees balances, pays bills, sends money, locks a card and writes to the bank.</p>
+      <p>Money above a set amount asks for the second code again. A business can require a second person of its own.</p>
+      <p><a href="https://github.com/forkcommons/community-banking/blob/main/docs/manual/online-banking.md">Read the customer guide</a></p>
+      <p class="small">The Spanish has not been checked by a translator.</p>
+    </div>
+    <div class="phones">
+      <figure><img src="assets/phone.webp" alt="Online banking on a phone in English: a list of accounts and balances" loading="lazy"></figure>
+      <figure><img src="assets/phone-es.webp" alt="Online banking on a phone in Spanish: the payments screen" loading="lazy"></figure>
+    </div>
+  </div>
+</section>
+
+<section id="books">
+  <div class="wrap">
+    <h2>A mistake cannot hide</h2>
+    <ol class="rules">
+      <li><h3>Every entry adds up to zero</h3><p>Money comes from somewhere and goes somewhere. The database itself refuses an entry that does not balance.</p></li>
+      <li><h3>Nothing is erased</h3><p>A mistake gets a new entry that takes the old one back. Both stay in the record.</p></li>
+      <li><h3>Math that is done twice</h3><p>A second program, in a different language, works out loans and interest again. It must agree to the cent.</p></li>
+      <li><h3>Every action has a name on it</h3><p>Who did it, when, and who said yes. Looks at private records are written down too.</p></li>
+    </ol>
+
+    <h3 class="flowhead">How the pieces fit</h3>
+    <ol class="flow" aria-label="How a request travels">
+      <li><strong>Browser</strong><span>Staff and customers</span></li>
+      <li><strong>Server</strong><span>Checks the job, asks for a second person, writes the log</span></li>
+      <li><strong>PostgreSQL</strong><span>One database for each institution</span></li>
+      <li><strong>Python checker</strong><span>Works the math out again from a full copy</span></li>
+    </ol>
+    <p><a href="https://github.com/forkcommons/community-banking/blob/main/docs/architecture.md">Read the architecture, with diagrams</a></p>
+  </div>
+</section>
+
+<section class="leave">
+  <div class="wrap narrow">
+    <h2>Leave whenever you like</h2>
+    <p>One button, <strong>Take your data</strong>, writes your customers, accounts, loans and books into one plain file. You can load it into a new database, or hand it to another system.</p>
+    <p>The license lets you keep running the version you have, change it, or pay anyone you choose to change it.</p>
+    <p class="small">Passwords and phone codes are not in the file.</p>
+  </div>
+</section>
+
+<section id="run" class="alt">
+  <div class="wrap two">
+    <div>
+      <h2>Run it on your own machine</h2>
+      <p>Four made-up institutions, with about a week of work already in them. Nothing leaves your computer.</p>
+      <p>You need Linux, Node 22.18 or newer, pnpm 10 and PostgreSQL 18, with a database role that can create databases.</p>
+      <p><a href="https://github.com/forkcommons/community-banking/blob/main/docs/manual/technical-guide.md">Technical guide</a> &middot; <a href="https://github.com/forkcommons/community-banking/releases/tag/v0.0.1">Release 0.0.1</a></p>
+      <p class="small">The practice command erases the databases <code>cb_bank</code>, <code>cb_cu</code>, <code>cb_npo</code> and <code>cb_city</code> before it fills them.</p>
+    </div>
+    <div class="code">
+      <button type="button" class="copy" data-copy="cmds">Copy</button>
+      <pre tabindex="0"><code id="cmds">git clone https://github.com/forkcommons/community-banking.git
+cd community-banking
+pnpm install
+export CB_SECRET_KEY=$(openssl rand -hex 32)
+pnpm practice 8
+pnpm build:web
+pnpm start</code></pre>
+      <p>Then open <code>http://127.0.0.1:4170/</code>, choose an institution and enter as a manager.</p>
+    </div>
+  </div>
+</section>
+
+<section id="status">
+  <div class="wrap">
+    <h2>Where version 0.0.1 stands</h2>
+    <div class="two even">
+      <div class="have">
+        <h3>Built in</h3>
+        <ul>
+          <li>The staff program and online banking</li>
+          <li>The ledger, the daily close and second-person approval</li>
+          <li>Scripts for hourly backups and a daily test that loads one</li>
+          <li>A trial load of CSV files from an old system, with a compare day by day</li>
+        </ul>
+      </div>
+      <div class="not">
+        <h3>Not yet</h3>
+        <ul>
+          <li>Real connections to cards, the Federal Reserve or credit bureaus</li>
+          <li>An upgrade from one version to the next</li>
+          <li>An outside security test or a legal review</li>
+          <li>A test with a real screen reader</li>
+        </ul>
+      </div>
+    </div>
+    <p><a href="https://github.com/forkcommons/community-banking/blob/main/docs/gap-report.md">The full list: 151 needs of a small bank, one by one</a></p>
+    <p class="small">This is a prototype. Do not use it with real money or real customer data. Nothing here is legal, tax or investment advice.</p>
+  </div>
+</section>
+
+<section id="questions" class="alt">
+  <div class="wrap narrow">
+    <h2>Fair questions</h2>
+    <details><summary>Why is this free?</summary><p>Because the motto of Forkcommons is <strong>Open Source the World</strong>. The source is public under the Apache License 2.0. There is no license key to expire and no tracking in the program. You keep the code and your data on your own machine. Running it is your job: the computer, the storage, the backups, and any outside service you connect.</p></details>
+    <details><summary>Can I try it without touching anything real?</summary><p>Yes. The mock-up runs in your browser. The prototype runs on a test machine with made-up data only.</p></details>
+    <details><summary>Can I bring our data?</summary><p>You can load a set of CSV files into a trial and compare the numbers day by day. There is no ready reader for any particular seller's old core.</p></details>
+    <details><summary>Who handles backups, upgrades and support?</summary><p>You do. Scripts for backups and a load test are included. There is no upgrade path yet and no paid support. Report mistakes on GitHub.</p></details>
+    <details><summary>Is it for city banks too?</summary><p>That is an extra. The practice data has one city bank, and the repository has a <a href="https://github.com/forkcommons/community-banking/blob/main/docs/public-bank-plan.md">research plan for a public bank</a>. The work is aimed at community banks, credit unions and nonprofit-owned banks.</p></details>
+    <details><summary>Who is behind it?</summary><p><a href="https://forkcommons.org">Forkcommons</a>, an open source effort.</p></details>
+  </div>
+</section>
+
+<section class="last">
+  <div class="wrap narrow">
+    <h2>Look inside before you decide anything</h2>
+    <p class="actions"><a class="btn" href="demo/">Try the mock-up</a><a class="btn ghost" href="https://github.com/forkcommons/community-banking">Read the source</a></p>
+    <p class="small">The mock-up is an older, smaller picture of the idea. The pictures above show the prototype itself.</p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Community Banking 0.0.1 &middot; A <a href="https://forkcommons.org">Forkcommons</a> project &middot; <a href="https://github.com/forkcommons/community-banking/blob/main/LICENSE">Apache License 2.0</a></p>
+    <p><a href="https://github.com/forkcommons/community-banking/blob/main/docs/manual/README.md">User manual</a> &middot; <a href="https://github.com/forkcommons/community-banking/blob/main/docs/architecture.md">Architecture</a> &middot; <a href="https://github.com/forkcommons/community-banking/issues">Report a mistake</a></p>
+  </div>
+</footer>
+</body>
+</html>
