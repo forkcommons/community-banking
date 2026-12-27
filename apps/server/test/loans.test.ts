@@ -100,6 +100,14 @@ test("two yeses at the same moment cannot pass the limit together, and each need
   await third.pool.query("update notice_out set sent = now() where sent is null"); // the lead has no such loans
 });
 test("a shared loan keeps its rate", async () => refused(lead, "lender", "loan.rate", { loan: L, rate: "25" }, /Partner lenders/));
+test("a signed fixed-rate note: the rate can go down or come back to the note's rate, not above it", async () => {
+  const c = await customer(lead, "Note Nia"), l = await loan(lead, c, { amount: 1_000_000, rate: "6" });
+  await ok(lead, "lender", "loan.fund", { loan: l, to: "cash" });
+  await refused(lead, "lender", "loan.rate", { loan: l, rate: "6.5" }, /signed note says 6%/);
+  await ok(lead, "lender", "loan.rate", { loan: l, rate: "5" });
+  await ok(lead, "lender", "loan.rate", { loan: l, rate: "6" });
+  assert.equal(Number((await state(lead, l)).rate), 6);
+});
 test("trouble at one partner does not stop the others", async () => {
   await lead.pool.query("insert into notice_out (partner, body) values ('union', '{\"type\":\"answer\",\"loan\":\"L-9999\",\"yes\":true}')");
   const bad: string[] = []; await deliver(banks, (_e, from, to) => { bad.push(`${from}/${to}`); }); assert.deepEqual(bad, ["lead/union"]);
