@@ -41,7 +41,18 @@ export const RETURN_REASONS: readonly ReturnReason[] = [
   next("R27", "The trace number has an error"), next("R28", "The check digit of the routing number is wrong"), next("R30", "The bank that received does not take part in check truncation"), next("R32", "The bank that received cannot settle the entry"),
   next("R34", "A regulator limits what the bank that received may do"), next("R35", "Debits are not allowed for this kind of entry"), next("R36", "Credits are not allowed for this kind of entry"),
 ];
-export const RETURN_REASON: Record<string, string> = Object.fromEntries(RETURN_REASONS.map((r) => [r.code, r.name]));
+// Codes and time limits of the two steps after a return: https://www.moderntreasury.com/learn/ach-return-code-reference
+/** The sending bank says that a return was wrong. */
+export const DISHONOR_REASONS: readonly (readonly [string, string])[] = [
+  ["R61", "The return went to the wrong bank"], ["R62", "It returns a reversal or a debit made in error"], ["R67", "The same return came twice"],
+  ["R68", "The return came too late"], ["R69", "A field in the return is wrong"], ["R70", "This return was not allowed, or we did not ask for it"],
+];
+/** The bank that sent the return says that it was right after all. */
+export const CONTEST_REASONS: readonly (readonly [string, string])[] = [
+  ["R71", "The refusal of the return went to the wrong bank"], ["R72", "The refusal of the return came too late"], ["R73", "The return was on time"],
+  ["R74", "The return is now corrected"], ["R75", "The return was not a second copy"], ["R76", "The return had no errors"], ["R77", "We do not accept the refusal of code R62"],
+];
+export const RETURN_REASON: Record<string, string> = Object.fromEntries([...RETURN_REASONS.map((r) => [r.code, r.name]), ...DISHONOR_REASONS, ...CONTEST_REASONS]);
 export const CHANGE_CODES: Record<string, string> = {
   C01: "Wrong account number", C02: "Wrong routing number", C03: "Wrong routing number and account number", C04: "Wrong name", C05: "Wrong kind of account (checking or savings)",
   C06: "Wrong account number and kind", C07: "Wrong routing number, account number and kind", C08: "Wrong routing number of a foreign payment", C09: "Wrong ID number",
