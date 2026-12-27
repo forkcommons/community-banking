@@ -83,7 +83,9 @@ create table check_match (
   customer text not null references customer,
   day date not null,
   items jsonb not null,
-  made_by text references staff
+  made_by text references staff,
+  -- The person of the business who sent the list in online banking.
+  sent_by text
 );
 create index on check_match (deposit, day);
 

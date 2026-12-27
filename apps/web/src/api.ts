@@ -27,6 +27,17 @@ export const date = (d: string | null | undefined): string => (d ? new Date(`${d
 export const pct = (x: number, n = 1): string => `${(x * 100).toFixed(n)}%`;
 /** Text such as "1,250.5" to cents. Anything unclear gives null. */
 export function toCents(s: string): number | null { const t = s.replace(/[$,\s]/g, ""); return /^\d+(\.\d{1,2})?$/.test(t) ? Math.round(Number(t) * 100) : null; }
+/** A list of checks that a business wrote: one check on each line as number, amount, payee. The same form for staff and online. */
+export function checkList(text: string): { items: { number: string; amount: number; payee: string }[] } | { bad: string } {
+  const items: { number: string; amount: number; payee: string }[] = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.trim(); if (!line) continue;
+    const a = line.indexOf(","), b = line.indexOf(",", a + 1), amount = a < 0 || b < 0 ? null : toCents(line.slice(a + 1, b).trim());
+    if (amount === null || a === 0) return { bad: line };
+    items.push({ number: line.slice(0, a).trim(), amount, payee: line.slice(b + 1).trim() });
+  }
+  return { items };
+}
 /** A new key for one action. `crypto.randomUUID` works only on secure pages, and a test address on a private network is not one. */
 export function newKey(): string {
   const b = crypto.getRandomValues(new Uint8Array(16)); b[6] = (b[6]! & 15) | 64; b[8] = (b[8]! & 63) | 128;

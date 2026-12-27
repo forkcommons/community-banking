@@ -647,6 +647,13 @@ async function processFileLine(c: Ctx, file: number, n: number, line: FileCheck,
   return "paid";
 }
 
+const listInput = z.strictObject({ deposit: id, items: z.array(z.strictObject({ number: z.string().trim().min(1).max(30), amount: money, payee: text })).min(1).max(500) });
+/** Writes down one list of checks. Staff type it at the bank (`sentBy` null), or a person of the business sends it online. */
+async function addList(c: Ctx, x: z.infer<typeof listInput>, sentBy: string | null): Promise<{ match: number; items: number }> {
+  const d = await getDeposit(c, x.deposit);
+  const row = await one<{ id: number }>(c.q, "insert into check_match (deposit, customer, day, items, made_by, sent_by) values ($1, $2, $3, $4, $5, $6) returning id", [d.id, d.customer, c.day, JSON.stringify(x.items), c.staff, sentBy]);
+  return { match: row!.id, items: x.items.length };
+}
 const checkInInput = z.strictObject({
   deposit: id, amount: money,
   routing: z.string().regex(/^\d{9}$/, "A routing number has nine digits.").refine(routingOk, "That is not a good routing number.").optional(),
@@ -856,14 +863,19 @@ export default area({
         return { stop: x.stop };
       },
     }),
-    "match.file": def({
-      title: "Give us the list of checks a business wrote", who: WINDOW,
-      input: z.strictObject({ deposit: id, items: z.array(z.strictObject({ number: z.string().trim().min(1).max(30), amount: money, payee: text })).min(1).max(500) }),
+    "my.checklist": def({
+      title: "A business sends its list of checks, from online banking", who: [], input: listInput,
       run: async (c, x) => {
-        const d = await getDeposit(c, x.deposit);
-        const row = await one<{ id: number }>(c.q, "insert into check_match (deposit, customer, day, items, made_by) values ($1, $2, $3, $4, $5) returning id", [d.id, d.customer, c.day, JSON.stringify(x.items), c.staff]);
-        return { match: row!.id, items: x.items.length };
+        const who = (await one<{ u: string | null }>(c.q, "select input->>'online' u from command where key = $1", [c.command]))?.u ?? null;
+        await mayAnswerOnline(c.q, who, x.deposit);
+        const u = (await one<{ name: string; role: string }>(c.q, "select name, role from online_user where id = $1", [who]))!;
+        if (u.role === "person") throw new RuleError("A list of checks is for a business account.");
+        return addList(c, x, u.name);
       },
+    }),
+    "match.file": def({
+      title: "Give us the list of checks a business wrote", who: WINDOW, input: listInput,
+      run: (c, x) => addList(c, x, null),
     }),
     "checkbook.order": def({
       title: "Order checkbooks", who: TELLERS,
@@ -923,7 +935,7 @@ export default area({
       tasks: await many(b.pool, "select id, text, due, done from task where area = 'checks' order by (done is null) desc, due nulls last, id desc limit 40"),
     }));
     t.read("checks-match", SEE, async (b) => ({
-      lists: await many(b.pool, "select m.id, m.day, m.deposit, c.name holder, jsonb_array_length(m.items) n, m.made_by from check_match m join customer c on c.id = m.customer order by m.id desc limit 30"),
+      lists: await many(b.pool, "select m.id, m.day, m.deposit, c.name holder, jsonb_array_length(m.items) n, m.made_by, m.sent_by from check_match m join customer c on c.id = m.customer order by m.id desc limit 30"),
       waiting: await many(b.pool, `select o.*, c.name holder, ${needsLookSql("o.deposit", "o.amount")} "look" from on_us o left join deposit d on d.id = o.deposit left join customer c on c.id = d.customer where o.state in ('decision', 'match') order by o.id`),
       choices: await many(b.pool, "select deposit, choice from check_choice order by deposit"),
       setting: await settingOf(b.pool),

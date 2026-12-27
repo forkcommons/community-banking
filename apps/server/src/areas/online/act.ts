@@ -164,6 +164,15 @@ export const ACTIONS = {
     run: async (e, x) => { const out = await send(e, "my.match", { item: x.item, pay: x.pay }); const short = (out as { result?: { state?: string } }).result?.state === "decision";
       return { ...out, message: !x.pay ? "Saved. The check will go back." : short ? "Saved. There is not enough money, so the bank decides today if it pays the check." : "Saved. The check will be paid." }; },
   }),
+  "check.list": act({
+    input: z.strictObject({ account: id, items: z.array(z.strictObject({ number: z.string().max(30), amount: z.number().int().positive(), payee: z.string().max(200) })).min(1).max(500) }), risky: () => true,
+    run: async (e, x) => {
+      if (e.u.role === "person") throw no("A list of checks is for a business account.");
+      await depositOf(e, x.account, "pay", false);
+      const out = await send(e, "my.checklist", { deposit: x.account, items: x.items });
+      return out.status === "done" ? { ...out, message: `The bank has your list of ${x.items.length} checks.` } : out;
+    },
+  }),
   "checkbook": act({
     input: z.strictObject({ account: id }),
     run: async (e, x) => {
