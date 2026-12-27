@@ -55,3 +55,8 @@ export const loan = async (b: Bank, who: string, more: object = {}): Promise<str
   return l;
 };
 export { closeDay, deliver };
+/** Writes an explanation for every warning of a saved quarterly draft, as an officer must before it can be signed. */
+export async function explainWarnings(b: Bank, report: number): Promise<void> {
+  const r = (await one<{ checks: { id: string; pass: boolean | null; kind?: string }[] }>(b.pool, "select checks from quarter_report where id = $1", [report]))!;
+  for (const c of r.checks) if (c.pass === false && c.kind === "warning") await ok(b, "office", "quarter.explain", { report, check: c.id, explanation: "Made-up books of a test bank." });
+}

@@ -86,7 +86,7 @@ export async function newTerms(c: Ctx, loan: string, change: TermChange): Promis
   await c.q.query("update pledge set loan = $2 where loan = $1", [l.id, newId]);
   await c.q.query("insert into app_party (loan, customer, role, share, benefit, common, spouse, joint, added, score) select $2, customer, role, share, benefit, common, spouse, joint, added, score from app_party where loan = $1", [l.id, newId]);
   await c.q.query("insert into app_file select (jsonb_populate_record(null::app_file, to_jsonb(f) || jsonb_build_object('loan', $2::text))).* from app_file f where f.loan = $1", [l.id, newId]);
-  await c.q.query("insert into app_fair select $2, ethnicity, race, sex, marital, age, day from app_fair where loan = $1", [l.id, newId]);
+  await c.q.query("insert into app_fair select $2, ethnicity, race, sex, marital, age, day, races, taken, seen, co, detail from app_fair where loan = $1", [l.id, newId]);
   await c.q.query("update document set about = $2 where about = $1", [l.id, newId]);
   await c.q.query("update loan_paper set loan = $2 where loan = $1", [l.id, newId]);
   // The yes to take loan payments from another bank goes with the loan. Its limit for a day stays what the customer allowed.

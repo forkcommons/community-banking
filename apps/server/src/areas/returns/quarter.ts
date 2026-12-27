@@ -6,8 +6,9 @@ import type { Bank, Q } from "../../db.ts";
 import { sha256 } from "../../secrets.ts";
 import { addTask, finishTask } from "../../shared.ts";
 import type { Ctx } from "../../ledger.ts";
-import { buildReport, draftCsv, formFor, isQuarterEnd, lastEndedOf, loadDefs, quarterEndOf } from "./form.ts";
-import type { CheckResult, FormId, LineResult, ReportData, Unit } from "./form.ts";
+import { buildReport, draftCsv, formFor, isQuarterEnd, lastEndedOf, loadDefs, quarterEndOf, charterOf } from "./form.ts";
+import { draftXbrl, hasTaxonomy, loadEdits, loadExplanations } from "./edits.ts";
+import type { Charter, CheckResult, FormId, LineResult, ReportData, Unit } from "./form.ts";
 
 export interface QuarterRow {
   id: number; period: Day; form: FormId; version: number; signed_by: string | null; signed_day: Day | null;
@@ -50,6 +51,31 @@ export async function makeDraft(c: Ctx, period: Day): Promise<{ report: number; 
   return { report: id, version, amended, form, fingerprint };
 }
 
+/** The notes written on the checks of a saved draft. A note stands while the check says what it said, about the same figures, as when it was written. */
+async function withNotes(q: Q, id: number, checks: CheckResult[]): Promise<CheckResult[]> {
+  const notes = await many<{ check_id: string; said: string; note: string; how: "explained" | "passed"; day: Day; made_by: string; second_by: string | null; code: number | null }>(q, "select * from quarter_note where report = $1 order by id", [id]);
+  return checks.map((c) => {
+    const n = c.pass === false ? notes.findLast((x) => x.check_id === c.id && x.said === saidOf(c)) : undefined;
+    return n ? { ...c, hand: { how: n.how, note: n.note, by: n.made_by, second_by: n.second_by, day: n.day, ...(n.code === null ? {} : { code: n.code }) } } : c;
+  });
+}
+
+const saidOf = (c: CheckResult): string => c.basis ?? c.text;
+
+/** A written explanation of a failed warning, or a failed check passed by hand by a second officer. */
+export async function noteCheck(c: Ctx, id: number, check: string, note: string, how: "explained" | "passed", code: number | null = null): Promise<{ report: number; check: string }> {
+  const r = await one<QuarterRow>(c.q, "select * from quarter_report where id = $1 for update", [id]);
+  if (!r) throw new RuleError("There is no such quarterly report.");
+  if (r.signed_by !== null) throw new RuleError("This report is signed already. Make an amended report to change it.");
+  const x = r.checks.find((k) => k.id === check && k.pass === false && k.kind !== "summary" && (k.kind === "warning") === (how === "explained"));
+  if (!x) throw new RuleError(how === "explained" ? "Only a warning that did not pass takes an explanation." : "Only a check that did not pass can be passed by hand. A warning takes an explanation.");
+  const allowed = r.form === "051" ? loadExplanations().codes[check] : undefined;
+  if (code !== null && allowed !== undefined && !allowed.includes(String(code))) throw new RuleError(`The reason codes of this check are ${[...allowed].join(", ")}.`);
+  const second = await one<{ decided_by: string | null }>(c.q, "select decided_by from command where key = $1", [c.command]);
+  await c.q.query("insert into quarter_note (report, check_id, said, note, how, day, made_by, second_by, code) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)", [id, check, saidOf(x), note, how, c.day, c.staff, second?.decided_by ?? null, code]);
+  return { report: id, check };
+}
+
 export async function signReport(c: Ctx, id: number, fingerprint: string): Promise<{ report: number; signed_by: string; second_by: string | null }> {
   const r = await one<QuarterRow>(c.q, "select * from quarter_report where id = $1 for update", [id]);
   if (!r) throw new RuleError("There is no such quarterly report.");
@@ -63,13 +89,19 @@ export async function signReport(c: Ctx, id: number, fingerprint: string): Promi
   // On the first request this runs before the question waits, and is rolled back. On the second person's yes, decided_by is set.
   const second = await one<{ decided_by: string | null }>(c.q, "select decided_by from command where key = $1", [c.command]);
   const by = second?.decided_by ?? null;
-  await c.q.query("update quarter_report set signed_by = $2, signed_day = $3, second_by = $4, second_day = $3 where id = $1", [id, c.staff, c.day, by]);
+  // A check that did not pass stops the signing: an error until an officer passes it by hand, a warning until it is explained.
+  const checks = await withNotes(c.q, id, r.checks);
+  const open = checks.filter((k) => k.pass === false && k.kind !== "summary" && !(k.hand && (k.kind === "warning" || k.hand.how === "passed")));
+  const named = (warning: boolean): string => { const x = open.filter((k) => (k.kind === "warning") === warning).map((k) => k.id); return x.slice(0, 8).join(", ") + (x.length > 8 ? ` and ${x.length - 8} more` : ""); };
+  if (open.some((k) => k.kind !== "warning")) throw new RuleError(`These checks did not pass: ${named(false)}. Correct the report, or have an officer pass a check by hand with a reason.`);
+  if (open.length) throw new RuleError(`These warnings need a written explanation before signing: ${named(true)}.`);
+  await c.q.query("update quarter_report set signed_by = $2, signed_day = $3, second_by = $4, second_day = $3, checks = $5 where id = $1", [id, c.staff, c.day, by, JSON.stringify(checks)]);
   await finishTask(c, "returns", about(r.form, r.period));
   return { report: id, signed_by: c.staff, second_by: by };
 }
 
 export async function quarterRead(q: Q, bank: Bank, day: Day, want?: Day): Promise<{
-  period: Day; form: FormId; title: string; preview: boolean; lastEnded: Day; due: Day; unit: string; officialChecks: number; sendFormat: { accepted: string; public: string; missing: string } | null;
+  period: Day; form: FormId; title: string; preview: boolean; lastEnded: Day; due: Day; unit: string; officialChecks: number; officialHeld: number; officialTotal: number; notHeld: Record<string, number>; reasons: Record<string, string>; charter: Charter | null; isCu: boolean; xbrl: boolean; sendFormat: { accepted: string; public: string; missing: string } | null;
   periods: { period: Day; ended: boolean; saved: boolean; signed: boolean; version: number | null }[];
   versions: Omit<QuarterRow, "lines" | "checks">[]; view: QuarterView | null; report: ReportData;
   saved: boolean; id: number | null; signed_by: string | null; signed_day: Day | null; second_by: string | null; amends: number | null; fingerprint: string; changed: string[];
@@ -96,6 +128,7 @@ export async function quarterRead(q: Q, bank: Bank, day: Day, want?: Day): Promi
     // An open draft is shown as it would be worked out now, with what differs from the saved copy.
     report = await buildReport(q, bank, day, form, period);
     changed = changedCodes(latest, report);
+    report = { ...report, checks: await withNotes(q, latest.id, report.checks) };
     saved = true;
   } else {
     // A signed report never changes.
@@ -105,12 +138,17 @@ export async function quarterRead(q: Q, bank: Bank, day: Day, want?: Day): Promi
   }
   const view: QuarterView | null = latest && !preview ? { ...latest, report, saved: true } : null;
   const fingerprint = latest && !preview ? fingerprintOf(period, form, latest.lines, latest.checks) : fingerprintOf(period, form, report.lines, report.checks);
-  return { period, form, title: def.title, preview, lastEnded, due, unit, officialChecks: (def.validityChecks ?? []).length, sendFormat: def.sendFormat ?? null, periods, versions, view, report, saved, id: view?.id ?? null, signed_by: view?.signed_by ?? null, signed_day: view?.signed_day ?? null, second_by: view?.second_by ?? null, amends: view?.amends ?? null, fingerprint, changed };
+  return { period, form, title: def.title, preview, lastEnded, due, unit, officialChecks: (def.validityChecks ?? []).length + loadEdits(form).edits.length, officialHeld: loadEdits(form).edits.length, officialTotal: loadEdits(form).total ?? loadEdits(form).edits.length, notHeld: loadEdits(form).notHeld ?? {}, reasons: form === "051" ? loadExplanations().labels : {}, charter: await charterOf(q), isCu: bank.cfg.kind === "cu", xbrl: hasTaxonomy(form, period), sendFormat: def.sendFormat ?? null, periods, versions, view, report, saved, id: view?.id ?? null, signed_by: view?.signed_by ?? null, signed_day: view?.signed_day ?? null, second_by: view?.second_by ?? null, amends: view?.amends ?? null, fingerprint, changed };
 }
 
 export async function draftOf(q: Q, id: number): Promise<string | null> {
   const r = await one<{ form: FormId; lines: LineResult[] }>(q, "select form, lines from quarter_report where id = $1", [id]);
   return r ? draftCsv({ form: r.form, lines: r.lines }) : null;
+}
+/** The XBRL file of a saved 051 draft, when the program has the taxonomy of its quarter. */
+export async function xbrlOf(q: Q, id: number): Promise<string | null> {
+  const r = await one<QuarterRow>(q, "select * from quarter_report where id = $1 and form = '051'", [id]);
+  return r ? draftXbrl(r.period, r.lines, r.signed_by === null ? await withNotes(q, r.id, r.checks) : r.checks) : null;
 }
 
 /** Saves a value that staff type for one line of a quarterly report and one quarter. An empty value clears it. Older values stay. */

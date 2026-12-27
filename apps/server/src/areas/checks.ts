@@ -971,6 +971,7 @@ export default area({
     const masked = (content: string): string => content.split("\n").map((line) => {
       const x = line.split("|");
       if (x.length > 3) x[3] = `...${x[3]!.slice(-4)}`;
+      return x.join("|");
     }).join("\n");
     t.read("checks-files", FILES, async (b) => ({ files: (await many<{ content: string }>(b.pool, "select id, day, items, amount, regexp_replace(content, '[A-Za-z0-9+/]{100,}={0,2}', '(picture)', 'g') content from check_file where way = 'out' order by id desc limit 60")).map((f) => ({ ...f, content: masked(f.content) })) }));
     t.read("checks-files/:id", FILES, async (b, w, { params }, reply) => {

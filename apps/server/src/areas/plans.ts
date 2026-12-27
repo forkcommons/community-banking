@@ -42,7 +42,7 @@ export default area({
       const statement = s && /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && `${month}-31` >= l.terms.start ? await statementOf(b.pool, l, month) : null;
       // The numbers the decider sees. A teller sees none, as on a loan.
       const numbers = l.kind === "home" && w.role !== "teller" ? await one(b.pool, `select income, debts, value, house_debt "houseDebt", payment, ours, dti::text, day, (100.0 * ((terms->>'limit')::numeric + house_debt) / value)::numeric(10,2)::text cltv from line_file f join credit_line c on c.id = f.line where f.line = $1`, [l.id]) : null;
-      return { ...lineLine(l), numbers: numbers ?? null, terms: l.terms, checks: l.checks, deposit: l.deposit, follows: l.idx, margin: l.margin, maxRate: l.max_rate, askedBy: l.asked_by, events, statement,
+      return { ...lineLine(l), coBorrower: !!(await one(b.pool, "select 1 from app_party where loan = $1 and role = 'co'", [l.id])), numbers: numbers ?? null, terms: l.terms, checks: l.checks, deposit: l.deposit, follows: l.idx, margin: l.margin, maxRate: l.max_rate, askedBy: l.asked_by, events, statement,
         interest: s ? lineInterest(s) : 0, fees: s?.fees ?? 0, payoff: s ? linePayoff(s) : 0, free: s ? lineFree(l.terms, s) : 0,
         bills: (s?.owed ?? []).filter((o) => o.amount > o.paid).map((o) => ({ due: o.due, amount: o.amount - o.paid })), reasons: l.kind === "home" ? HOME_REASONS : null };
     });
