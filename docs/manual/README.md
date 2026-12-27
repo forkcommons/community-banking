@@ -1,6 +1,6 @@
 # User manual
 
-Community Banking, version 0.0.1.
+Coffersmith, version 0.0.1.
 
 This program does the work behind a small bank or credit union: accounts, the teller window, loans, payments, letters, crime checks, the books and the reports. It also has online banking for customers. This version is a prototype. All data in it is made up, and it connects to no real bank.
 
