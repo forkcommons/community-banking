@@ -1,6 +1,6 @@
 # Gap report: what we have, and what a real bank still needs
 
-December 26, 2026. Code checked: commit `b46f9ef`.
+December 26, 2026. Code checked: commit `3e11477`.
 
 ## The short answer
 

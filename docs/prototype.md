@@ -29,6 +29,8 @@ pnpm start                                       # http://127.0.0.1:4170/
 
 It runs on the test computer `the test computer`, as the user service `community-banking`, from the folder `~/community-banking/app`. Only computers on our private network can open it. On the main PC, run `scripts/open-prototype.ps1`. It opens http://localhost:4170/ in Chrome. Something in that Chrome, most likely an extension, blocks http://the test computer:4170/. The key is in `~/community-banking/key`. Node, pnpm and uv are in `~/community-banking/tools`.
 
+What runs now: commit 3e11477, put there on December 26, 2026, with new practice data (90 days). To go back to the version before it (a86059f): stop the service, rename the databases `cb_bank`, `cb_cu`, `cb_npo` and `cb_city` to another name, rename `cbold_bank`, `cbold_cu`, `cbold_npo` and `cbold_city` to those names, do the same with the folders `app` and `app-old`, and start the service.
+
 To put a new version there, on `the test computer`:
 
 1. Put the new code in `~/community-banking/app-new`. Run `pnpm install --frozen-lockfile`, `pnpm build` and `pnpm build:web` there.
