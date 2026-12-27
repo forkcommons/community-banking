@@ -20,7 +20,7 @@ It needs Node 22.18 or newer, pnpm and PostgreSQL 18. The steps are in [docs/pro
 
 | Place | What |
 |---|---|
-| `packages/engine/` | The math and the rules: money, dates, loans, deposits, APR, legal limits, transfer files. No database. |
+| `packages/engine/` | The math and the rules: money, dates, loans, credit lines, deposits, cards, APR, legal limits, transfer files. No database. |
 | `apps/server/` | The ledger, the bank day, sign-in, approvals, reports, the full copy, and the practice data |
 | `apps/web/` | The screens |
 | `checker/` | A second version of the math in Python. It must agree with the engine. |
@@ -62,7 +62,8 @@ Node 22.18 or newer. To check it: `pnpm typecheck` and `pnpm test`.
 | `src/ui.ts` | The screens |
 | `data/peers.json` | What real institutions cost to run in 2025 |
 | `docs/direction.md` | **What we build, and for whom.** Start here |
-| `docs/gap-report.md` | **What we have, and what a real bank still needs.** 151 needs, checked against the code, with a build order |
+| `docs/gap-report.md` | **What we have, and what a real bank still needs.** 151 needs, checked against the code, with the build steps |
+| `docs/operations.md` | How to run it safely: database users, keys, backups |
 | `docs/public-bank-plan.md` | Background research: the full plan for a public bank |
 | `model/public-bank-model.xlsx` | The 10-year money model, with live formulas |
 | `model/*.py` | Scripts that build and check the model, and get the FDIC data |
@@ -73,10 +74,10 @@ Node 22.18 or newer. To check it: `pnpm typecheck` and `pnpm test`.
 
 ## Not done yet
 
-- The prototype: see the list in [docs/prototype.md](docs/prototype.md).
+- The prototype: see what is still open in [the gap report](docs/gap-report.md).
 - The ten-year page is simple math. Interest rates stay the same. The [money model](model/public-bank-model.xlsx) is the detailed one.
 - The city bank is a new bank for one city's money. The plan recommends a different kind of public bank.
-- The mock-up fills only a small sample of one report. The prototype fills much more.
+- The mock-up fills only a small sample of one report. The prototype makes drafts of the whole quarterly reports.
 - No lawyer has looked at it, and nobody from outside has tested its safety.
 
 ## License

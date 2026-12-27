@@ -38,11 +38,11 @@ To make the practice data fresh: stop the service, run `node src/seed.ts --repla
 | `pnpm typecheck` | Types |
 | `pnpm test` | The engine and the mock-up |
 | `pnpm test:server` | The server, with a real PostgreSQL |
-| `uv run --project checker python checker/check_copy.py <copy>` | Python works out the ledger, every loan and the interest of every account again, from a full copy. It does not work out bonds, transfers or the parts of shared loans. |
+| `uv run --project checker python checker/check_copy.py <copy>` | Python works out the ledger, every loan and credit line and the interest of every account again, from a full copy. It does not work out bonds, transfers or the parts of shared loans. |
 
 ## What it does
 
-The full list, with what each part still lacks, is in [the gap report](gap-report.md). In short:
+The full list, with what is still open, is in [the gap report](gap-report.md). In short:
 
 - **Customers:** who they are, joint owners, helpers, minors, deaths, court orders, papers.
 - **Crime checks:** blocked people, large cash, strange activity, cases, reports.
@@ -50,11 +50,12 @@ The full list, with what each part still lacks, is in [the gap report](gap-repor
 - **Accounts:** many kinds, fees, overdrafts, retirement accounts, business accounts, sweeps.
 - **Checks, cards and payments:** checks in and out, stops, debit cards, wires, instant payments, bills, transfer files (ACH).
 - **Loans:** application to payoff, collateral, co-borrowers, credit lines, building loans, balloon loans, moving rates, shared and sold parts, grades, late loans, losses.
-- **Letters and tax forms:** statements, notices, disputes, complaints, Spanish, large print.
+- **Letters and tax forms:** account statements, loan bills, notices, disputes, complaints, Spanish letters, large print.
 - **The books:** full list of ledger lines, bills, wages, equipment, budget, owners' payments.
-- **Risk and reports:** money supply, interest risk, loan-loss money, drafts of the government reports.
+- **Risk and reports:** money supply, interest risk, loan-loss money, drafts of the government reports (quarterly 051 or 5300, home loan data, holding company papers).
 - **The board, audit, staff and building:** minutes, policies, findings, training, keys, plans for bad days.
-- **The customer's own online banking,** made for a phone first. On the start page, choose "Enter as a customer".
+- **The customer's own online banking,** made for a phone first, in English or Spanish. On the start page, choose "Enter as a customer".
+- **Safety:** two people for risky work, a log of actions and looks, locked backups, a full copy.
 
 ## What is pretend
 
@@ -71,8 +72,10 @@ The program makes our side and a clean plug. The other side is a stand-in that w
 1. A safety test by people who did not build it.
 2. A legal review of every limit, letter and report. Nobody with a law degree has read them.
 3. Real links to the networks above.
-4. A machine that is set up as [operations.md](operations.md) says: locked disk, backups each hour, a second machine. The scripts are here and tried. They are not switched on for the copy with made-up data.
+4. A machine that is set up as [operations.md](operations.md) says: locked disk, backups each hour, a second machine. The scripts are here. They are not switched on for the copy with made-up data.
 5. Turn off `demo` in the settings. In demo mode anyone can enter without a password.
+
+There is no upgrade path for an existing database. A new version of the program needs a new database.
 
 ## License
 
