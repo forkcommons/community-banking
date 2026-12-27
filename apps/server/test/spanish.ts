@@ -4,7 +4,8 @@ import { many } from "../src/db.ts";
 import type { Q } from "../src/db.ts";
 
 export const numbersOf = (s: string): string[] => (s.match(/\d+(?:[.,]\d+)*/g) ?? []).map((n) => n.replace(/[.,]$/, "")).sort();
-const wordsIn = (s: string): string[] => s.toLowerCase().match(/[a-záéíóúñü']+/g) ?? [];
+/** Codes and numbers are not words: a sign-up code is the same in both languages. */
+const wordsIn = (s: string): string[] => s.toLowerCase().replace(/\S*\d\S*/g, " ").match(/[a-záéíóúñü']+/g) ?? [];
 
 /** The runs of four English words that are in the Spanish text too. */
 export function englishLeft(en: string, es: string, same: string[]): string[] {

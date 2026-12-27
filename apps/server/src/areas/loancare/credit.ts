@@ -86,9 +86,9 @@ export async function makeBureauFile(c: Ctx, day: Day, monthEnd = false): Promis
     if (await one(c.q, "select 1 from collect_letter where loan = $1 and kind = 'credit-neg'", [n.loan])) continue;
     const lang = await langOf(c.q, n.customer);
     const line = n.loan.startsWith("R-"), what = line ? "credit line" : "loan", de = line ? "la línea de crédito" : "el préstamo";
-    const letter = await write(c, ({ T, es }) => ({ customer: n.customer, about: n.loan, kind: "credit-neg", title: T(`Late payment reported to a credit bureau for ${what} ${n.loan}`, `Pago atrasado reportado a una agencia de crédito por ${de} ${n.loan}`), body: [
+    const letter = await write(c, ({ T, es }) => ({ customer: n.customer, about: n.loan, kind: "credit-neg", title: T(`Late payment reported to a credit bureau for ${T(what, de)} ${n.loan}`, `Pago atrasado reportado a una agencia de crédito por ${T(what, de)} ${n.loan}`), body: [
       `${c.bank.cfg.name}`,
-      T(`We reported to the credit bureaus that ${what} ${n.loan} is ${n.late} days late.`, `Reportamos a las agencias de crédito que ${de} ${n.loan} tiene ${n.late} días de atraso.`),
+      T(`We reported to the credit bureaus that ${T(what, de)} ${n.loan} is ${n.late} days late.`, `Reportamos a las agencias de crédito que ${T(what, de)} ${n.loan} tiene ${n.late} días de atraso.`),
       T("Federal law (15 USC 1681s-2(a)(7)) lets us report late payment information. It also asks us to tell you in writing no later than 30 days after we do.", "La ley federal (15 USC 1681s-2(a)(7)) nos permite reportar información de pagos atrasados. También nos pide avisarle por escrito a más tardar 30 días después de hacerlo."),
       T("If you think this is wrong, call us. You can also send us a dispute, and we will look into it within 30 days.", "Si cree que esto es un error, llámenos. También puede enviarnos una disputa, y la revisaremos dentro de 30 días."),
     ] }), lang);
