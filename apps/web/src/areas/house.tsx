@@ -194,7 +194,7 @@ interface RecordsData {
   day: string;
   keep: { kind: string; years: number | null; months: number | null; from_event: string; source: string; url: string }[];
   holds: { id: number; why: string; scope: string; from_day: string; released: string | null; made_by_name: string }[];
-  purges: { id: number; day: string; papers: number; letters: number; forms: number; paper_from: string | null; paper_to: string | null; logs: number; log_from: string | null; log_to: string | null; made_by_name: string }[];
+  purges: { id: number; day: string; papers: number; letters: number; forms: number; files: number; paper_from: string | null; paper_to: string | null; logs: number; log_from: string | null; log_to: string | null; made_by_name: string }[];
   documents: { id: number; about: string | null; name: string; day: string; type: string; size: number; sha256: string; keep_until: string | null; deleted: boolean }[];
   counts: { entries: number; lines: number; days: number };
   deleted: { purge: number; letter: number; kind: string; customer: string | null; day: string; sent: string; keep_until: string }[];
@@ -219,9 +219,9 @@ function Records(): ReactNode {
       <Table heads={["Number", "Why", "Covers", "From", "Lifted", "By"]} rows={d.holds.map((h) => [h.id, h.why, h.scope, date(h.from_day), h.released ? date(h.released) : "Still on", h.made_by_name])} />
     </section>
     <section><h2>Delete records past their date</h2>
-      <p>This deletes the data of old papers, the words of old letters, and old look logs. It needs two people. It keeps only the count and the oldest and newest day of what was deleted.</p>
+      <p>This deletes the data of old papers, the words of old letters, old stored files and reports (transfers, checks, bureau, unclaimed money, quarterly and loss reports), and old look logs. It needs two people. It keeps only the count and the oldest and newest day of what was deleted.</p>
       <Act type="records.purge" title="Delete papers, letters and old look logs past their date" fields={[]} button="Ask a second person" />
-      <Table heads={["Number", "Day", "Asked by", ">Papers", "Oldest paper", "Newest paper", ">Letters", ">Online forms", ">Logs", "Oldest log", "Newest log"]} rows={d.purges.map((p) => [p.id, date(p.day), p.made_by_name, p.papers, p.paper_from ? date(p.paper_from) : "", p.paper_to ? date(p.paper_to) : "", p.letters, p.forms, p.logs, p.log_from ? date(p.log_from) : "", p.log_to ? date(p.log_to) : ""])} />
+      <Table heads={["Number", "Day", "Asked by", ">Papers", "Oldest paper", "Newest paper", ">Letters", ">Online forms", ">Stored files", ">Logs", "Oldest log", "Newest log"]} rows={d.purges.map((p) => [p.id, date(p.day), p.made_by_name, p.papers, p.paper_from ? date(p.paper_from) : "", p.paper_to ? date(p.paper_to) : "", p.letters, p.forms, p.files, p.logs, p.log_from ? date(p.log_from) : "", p.log_to ? date(p.log_to) : ""])} />
       <h3>Letters whose words were deleted</h3>
       <Table heads={["In deletion", "Letter", "Kind", "Whose", "Written", "Sent", "Kept until"]} rows={d.deleted.map((x) => [x.purge, x.letter, x.kind, x.customer ?? "", date(x.day), date(x.sent), date(x.keep_until)])} />
     </section>

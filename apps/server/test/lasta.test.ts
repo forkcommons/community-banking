@@ -694,7 +694,7 @@ test("R7: an account made from an online form keeps everything until five years 
     await ok(b, "teller", "id.check", { customer: who, kind: "license", number: "D1234567", place: "Colorado", method: "saw the paper", result: "passed", expires: "2031-01-01" });
     await ok(b, "teller", "apply.account", { apply: sent.application });
     await b.pool.query("update online_apply set decided = '2019-01-05', told = null where id = $1", [sent.application]);
-    assert.equal((await row()).keep_until, null, "no money came yet");
+    assert.equal((await row()).keep_until, "2021-02-05", "no money came: 25 months from the notice");
     const acct = await open(b, who, "savings", 5_000);
     const run = async (): Promise<void> => { const key = randomUUID(); assert.equal((await act(b, "boss", "records.purge", {}, key)).status, "waiting"); assert.equal((await answer(b, "boss2", key)).status, "done"); };
     await run();
@@ -829,4 +829,34 @@ test("O3: no list or page gives a teller or lender a colleague's name, numbers, 
     assert.match(collect, /Else will pay/, "other borrowers are as before");
     assert.match((await app.inject({ url: `/api/${b.id}/loancare/loan/${l}?reason=Calling the borrower`, headers: { ...HOST, cookie } })).body, /Vantabar/);
   } finally { await app.close(); await b.pool.end(); }
+});
+
+test("R7: stored files have a keep day with a source, and two people empty them after it", async () => {
+  const b = await bank("lasta_files", "bank", "2026-10-05");
+  try {
+    const q = b.pool;
+    await q.query("insert into ach_file (way, day, hash, content, items, debit, credit) values ('out', '2019-01-07', 'a', 'Nadia Payer 555123', 1, 0, 1), ('out', '2026-10-01', 'b', 'Nadia Payer 555123', 1, 0, 1)");
+    await q.query("insert into check_file (way, day, hash, content, items, amount) values ('out', '2018-01-05', 'c', 'Nadia Payer', 1, 1)");
+    await q.query("insert into bureau_file (day, month, content, items, status, sent) values ('2019-01-07', '2019-01', 'Nadia Payer', 1, 'sent', '2019-01-08'), ('2019-02-07', '2019-02', 'Nadia Payer', 1, 'made', null)");
+    await q.query("insert into unclaimed_report (year, day, content, items, amount) values (2012, '2012-11-01', 'Nadia Payer', 1, 1)");
+    await q.query("insert into cecl_paper (id, quarter, day, text, total, simple_total, reserve_now) values ('CE-1', '2019-Q1', '2019-04-01', 'Nadia Payer', 1, 1, 1)");
+    await q.query("insert into quarter_report (period, form, version, lines, checks, made_day, signed_by, signed_day) values ('2019-03-31', '051', 1, '[{\"code\": \"A\"}]', '[]', '2019-04-01', 'boss', '2019-04-02')");
+    await q.query(`insert into parent_filed (form, period, day, paper) values ('Y-6', '2018-12-31', '2019-03-01', '{"title": "Paper", "rows": [{"name": "Nadia Payer"}], "draft": "x"}')`);
+    const until_ = async (table: string): Promise<(string | null)[]> => (await many<{ k: string | null }>(q, `select keep_until k from ${table} order by 1`)).map((r) => r.k);
+    assert.deepEqual(await until_("ach_file"), ["2024-01-07", "2031-10-01"]);
+    assert.deepEqual(await until_("check_file"), ["2025-01-05"]);
+    assert.deepEqual(await until_("unclaimed_report"), [null], "money still owed: no end yet");
+    const keep = await many<{ source: string }>(q, "select source from house_keep where kind in ('Transfer files','Check files','Credit bureau files','Unclaimed property reports','Report files')");
+    assert.equal(keep.length, 5);
+    assert.ok(keep.every((k) => k.source.startsWith("Our setting")));
+    const run = async (): Promise<number> => { const key = randomUUID(); assert.equal((await act(b, "boss", "records.purge", {}, key)).status, "waiting"); const o = await answer(b, "boss2", key); assert.equal(o.status, "done", o.error ?? ""); return (o.result as { files: number }).files; };
+    assert.equal(await run(), 6);
+    assert.equal(await run(), 0);
+    assert.equal(await n(b, "ach_file where content = 'deleted'"), 1);
+    assert.equal(await n(b, "bureau_file where content <> 'deleted'"), 1, "a file not yet sent stays");
+    for (const table of ["check_file", "quarter_report", "parent_filed", "cecl_paper"]) assert.equal(await n(b, `${table} t where t::text like '%Nadia%' or t::text like '%code%'`), 0, table);
+    await q.query("update unclaimed_report set paid = '2013-05-01'");
+    assert.equal(await run(), 1);
+    await assert.rejects(q.query("update quarter_report set version = 2"), /signed/);
+  } finally { await b.pool.end(); }
 });
