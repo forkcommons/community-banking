@@ -605,7 +605,7 @@ const closeUntil = async (x: Bank, done: () => Promise<boolean>): Promise<void> 
 const returnsFiles = async (x: Bank): Promise<string> => (await many<{ content: string }>(x.pool, "select content from ach_file where way = 'returns'")).map((f) => f.content).join("");
 const openTasks = async (x: Bank, about: string): Promise<string> => (await many<{ text: string }>(x.pool, "select text from task where area = 'checks' and about = $1 and done is null", [about])).map((t) => t.text).join(" ");
 const left = async (x: Bank, id: number): Promise<{ state: string; reason: string; fee: number; doc: number | null }> => (await one(x.pool, "select state, reason, fee, doc from on_us where id = $1", [id]))!;
-const feesOf = async (x: Bank, checkNo: string): Promise<number> => (await one<{ n: number }>(x.pool, "select count(*)::int n from entry where memo like $1", [`Check ${checkNo} came back unpaid%`]))!.n;
+const feesOf = async (x: Bank, checkNo: string): Promise<number> => (await one<{ n: number }>(x.pool, "select count(*)::int n from entry where memo like $1", [`%Check ${checkNo} came back unpaid%`]))!.n;
 
 test("review 1: a full copy of a bank with a named card holder loads", async () => {
   const x = await bank("dayfix_copy", "bank", "2026-10-01");
@@ -656,7 +656,8 @@ test("review 4: a short check that also needs a look is looked at first, then go
   assert.equal(await feesOf(b, "21003"), 0);
   await ok(b, "boss", "day.close", { day: await dayOf(b) });
   for (const id of [looked.id, nobody.id]) assert.equal((await left(b, id)).reason, "Not enough money");
-  assert.ok((await feesOf(b, "21001")) + (await feesOf(b, "21002")) >= 1, "short of money is charged the normal way, up to the day's limit of fees");
+  assert.equal(await feesOf(b, "21002"), 1, "short of money is charged the normal way");
+  assert.ok((await left(b, nobody.id)).fee > 0);
   assert.match((await left(b, fine.id)).reason, /not checked and accepted in time/);
   assert.equal(await feesOf(b, "21004"), 0, "no charge for the bank's own delay");
 });
@@ -699,6 +700,13 @@ test("review 12: an own check into the same account pays no fee when nobody look
   assert.equal((await onUs(b, "23001")).state, "returned");
   assert.equal((await one<{ fee: number }>(b.pool, "select fee from check_item where deposit = $1", [h.acct]))!.fee, 0);
   assert.equal(await feesOf(b, "23001"), 0);
+});
+
+test("review 12: R23 has no limit of two days", async () => {
+  const h = await holder(b, "Refuses Money", 100_000);
+  const got = await achIn(b, "PPD", [{ code: 22, account: h.no, amount: 700 }]);
+  for (let i = 0; i < 6; i++) await ok(b, "boss", "day.close", { day: await dayOf(b) });
+  await ok(b, "office", "ach.return", back(b, got, 1, "R23"));
 });
 
 test("review 5/6: a check list is read right or the line is named", async () => {
