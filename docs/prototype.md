@@ -29,6 +29,13 @@ pnpm start                                       # http://127.0.0.1:4170/
 
 It runs on the test computer `the test computer`, as the user service `community-banking`, from the folder `~/community-banking/app`. Only computers on our private network can open it. On the main PC, run `scripts/open-prototype.ps1`. It opens http://localhost:4170/ in Chrome. Something in that Chrome, most likely an extension, blocks http://the test computer:4170/. The key is in `~/community-banking/key`. Node, pnpm and uv are in `~/community-banking/tools`.
 
+To put a new version there, on `the test computer`:
+
+1. Put the new code in `~/community-banking/app-new`. Run `pnpm install --frozen-lockfile`, `pnpm build` and `pnpm build:web` there.
+2. In `app-new/apps/server`, with the key set and `CB_PREFIX=cbnew_`, run `node src/seed.ts --replace 90`. This makes four new databases. The old copy keeps running.
+3. Stop the service. Rename the old databases and the folder `app` to an `old` name. Rename the `cbnew_` databases to `cb_`, and `app-new` to `app`. Start the service.
+4. Look at the pages. Then delete the old databases and the old folder. To go back before that, rename them again.
+
 To make the practice data fresh: stop the service, run `node src/seed.ts --replace 90` in `apps/server` with the key set, then start the service.
 
 ## Test it

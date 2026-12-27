@@ -32,7 +32,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: ci-only
         ports: ["5432:5432"]
-        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+        options: --shm-size 2g --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       CB_ADMIN_URL: postgresql://postgres:ci-only@localhost:5432/postgres
       CB_DATABASE_URL: postgresql://postgres:ci-only@localhost:5432/cb_{id}
