@@ -110,11 +110,11 @@ function Protection(): ReactNode {
   const { data: d, error } = useBank<{ rows: Thing[] }>("collateral");
   return d ? <><Things rows={d.rows} /><ThingActions /></> : <Load error={error} />;
 }
-interface Fair { small: number; test: { must: boolean; lines: { text: string; ok: boolean }[] }; groups: { by: string; group: string; applications: number; yes: number; no: number; days: number | null; rate: number | null; small: boolean }[] }
+interface Fair { small: number; test: { must: boolean; lines: { text: string; ok: boolean }[] }; groups: { by: string; group: string; applications: number; yes: number; no: number; days: number | null; rate: number | null; lineRate: number | null; spread: number | null; costs: number | null; charges: number | null; small: boolean }[] }
 function Fairness(): ReactNode {
   const { data: d, error } = useBank<Fair>("fair");
   if (!d) return <Load error={error} />;
-  return <><h2>Home loan applications by group</h2><Table heads={["By", "Group", ">Applications", ">Yes", ">No", ">Days to answer", ">Average rate", "Warning"]} rows={d.groups.map((g) => [g.by, g.group, g.applications, g.yes, g.no, g.days ?? "", g.rate === null ? "" : `${g.rate}%`, g.small ? `Fewer than ${d.small}: a difference may be chance` : ""])} />
+  return <><h2>Home loan applications by group</h2><Table heads={["By", "Group", ">Applications", ">Yes", ">No", ">Days to answer", ">Average loan rate", ">Average line rate", ">Average rate spread", ">Average total loan costs", ">Average origination charges", "Warning"]} rows={d.groups.map((g) => [g.by, g.group, g.applications, g.yes, g.no, g.days ?? "", g.rate === null ? "" : `${g.rate}%`, g.lineRate === null ? "" : `${g.lineRate}%`, g.spread ?? "", g.costs === null ? "" : full(Math.round(g.costs)), g.charges === null ? "" : full(Math.round(g.charges)), g.small ? `Fewer than ${d.small}: a difference may be chance` : ""])} />
     <h2>Must this lender report home loan data?</h2><ul className="todo">{d.test.lines.map((l) => <li key={l.text}><b className={l.ok ? "pass" : "fail"}>{l.ok ? "✓" : "✕"}</b><div>{l.text}</div></li>)}</ul><p>{d.test.must ? "Yes, as far as our books show." : "No, or our books cannot show it yet."} The lines themselves are under Reports, “Home loan data (HMDA) lines”.</p></>;
 }
 

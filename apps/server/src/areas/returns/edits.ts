@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import type { Day } from "@cb/engine";
 import type { CheckResult, FormId, LineResult } from "./form.ts";
 
-export interface EditDef { source: string; note: string; edits: [code: string, kind: "error" | "warning", formula: string, message: string, types: string][] }
+export interface EditDef { source: string; note: string; total?: number; notHeld?: Record<string, number>; edits: [code: string, kind: "error" | "warning", formula: string, message: string, types: string][] }
 const cache = new Map<FormId, EditDef>();
 export function loadEdits(form: FormId): EditDef {
   let d = cache.get(form);
@@ -155,13 +155,23 @@ const quarterBack = (period: Day, back: string): Day => {
   return `${Math.floor(q / 4)}-${["03-31", "06-30", "09-30", "12-31"][q % 4]!}`;
 };
 
+/** The items a formula names, each with the quarter it asks about. */
+function named(formula: string): [code: string, back: string][] {
+  const out = new Map<string, [string, string]>(), put = (c: string, back: string): void => { out.set(`${c} ${back}`, [c, back]); };
+  for (const t of tokens(formula)) if (t.k === "ref") put(t.v, t.back!);
+  for (const m of formula.matchAll(/\b(A|PYE|ANN)\(\s*"([A-Z0-9]+)"\s*(?:,\s*(\d+))?/g)) put(m[2]!, m[1] === "PYE" ? `PYE${m[3] ?? ""}` : m[3] ? `P${m[3]}Q` : "");
+  return [...out.values()];
+}
+
 /**
  * Runs every check of the list. A failed check and a warning to explain each get their own row, then one row counts them all.
  * `earlier` holds the lines of the signed reports of earlier quarters.
  */
-export function officialChecks(form: FormId, period: Day, map: Record<string, LineResult>, earlier: Map<Day, Record<string, LineResult>>): CheckResult[] {
+export function officialChecks(form: FormId, period: Day, map: Record<string, LineResult>, earlier: Map<Day, Record<string, LineResult>>, charter: string | null = null): CheckResult[] {
   const get = (code: string, back: string): Value => {
     const v = sentValue(form, (back ? earlier.get(quarterBack(period, back)) : map)?.[form === "051" ? `${code.slice(0, 4)} ${code.slice(4)}` : code]);
+    // RCFD, RCFN and the like are consolidated items of the FFIEC 031. A 051 has none, so ExistingOf takes its second value.
+    if (form === "051" && code.startsWith("RCF")) return null;
     // RIAD 9106 is the date of push-down accounting. A bank that had none leaves it blank, and the checks read that as 0.
     return form === "051" && code === "RIAD9106" && (v === null || v === "") ? 0 : v;
   };
@@ -169,17 +179,24 @@ export function officialChecks(form: FormId, period: Day, map: Record<string, Li
   let passed = 0, failed = 0, warned = 0, unknown = 0;
   for (const [code, kind, formula, message, types] of loadEdits(form).edits) {
     let v: boolean | undefined;
-    // The books do not say what kind of charter the credit union has, so a check for one kind cannot be run.
-    try { v = types ? undefined : truth(reader(formula)({ period, get }, "")); } catch { v = undefined; }
+    // Some NCUA checks are for one kind of charter. One for another kind does not apply; with no kind recorded it cannot be run.
+    if (types && charter && !types.split("_").includes(charter)) continue;
+    try { v = types && !charter ? undefined : truth(reader(formula)({ period, get }, "")); } catch { v = undefined; }
     if (v === undefined) { unknown++; continue; }
     // NCUA writes what is wrong; the FFIEC writes what must be right.
     if (v === (form === "051")) { passed++; continue; }
     if (kind === "error") failed++; else warned++;
-    out.push({ id: code, name: `Official check ${code}${kind === "warning" ? " (warning)" : ""}`, pass: false, text: message, ...(kind === "warning" ? { kind } : {}) });
+    // The figures the check names. An explanation or a pass by hand counts for these figures only.
+    const basis = JSON.stringify([message, ...named(formula).map(([c, back]) => [c, back, get(c, back) ?? null])]);
+    out.push({ id: code, name: `Official check ${code}${kind === "warning" ? " (warning)" : ""}`, pass: false, text: message, basis, ...(kind === "warning" ? { kind } : {}) });
   }
-  out.push({ id: "official-edits", name: `The official ${form === "051" ? "FFIEC 051" : "NCUA 5300"} checks on lines of this report`, pass: failed + warned === 0, kind: "summary", text: `${passed} passed, ${failed} not passed, ${warned} warnings to explain, ${unknown} not checked (a value, a signed earlier quarter or the kind of charter is not known).` });
+  out.push({ id: "official-edits", name: `The official ${form === "051" ? "FFIEC 051" : "NCUA 5300"} checks on lines of this report`, pass: failed + warned ? false : unknown ? null : true, result: failed + warned || unknown ? `${failed + warned} failed, ${unknown} not checked` : "OK", kind: "summary", text: `${passed} passed, ${failed} not passed, ${warned} warnings to explain, ${unknown} not checked (a value, a signed earlier quarter or the kind of charter is not known).` });
   return out;
 }
+
+interface Explanations { labels: Record<string, string>; codes: Record<string, string> }
+let explanations: Explanations | null = null;
+export const loadExplanations = (): Explanations => (explanations ??= JSON.parse(readFileSync(new URL("../../../../../data/call-report-051-explanations.json", import.meta.url), "utf8")) as Explanations);
 
 interface Taxonomy { periods: Record<Day, { schema: string; namespace: string }>; concepts: Record<string, [type: string, period: "instant" | "duration"]> }
 let taxonomy: Taxonomy | null = null;
@@ -192,7 +209,7 @@ const xml = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", 
  * An XBRL instance of a 051 draft by the CDR Interchange Specification: money in dollars (rounded to thousands), rates as fractions,
  * one context for a day and one for the year so far. A line that is not known is left out. The bank is made up, so it has no RSSD number.
  */
-export function draftXbrl(period: Day, lines: LineResult[]): string | null {
+export function draftXbrl(period: Day, lines: LineResult[], checks: CheckResult[] = []): string | null {
   const t = xbrlFacts(), tax = t.periods[period];
   if (!tax) return null;
   const rssd = "STAND-IN-000000", ci = `CI_${rssd}_${period}`, cd = `CD_${rssd}_${period}`;
@@ -203,6 +220,13 @@ export function draftXbrl(period: Day, lines: LineResult[]): string | null {
     const [attrs, value] = type === "boolean" ? ["", v ? "true" : "false"] : type === "string" ? ["", xml(String(v))]
       : /monetary/i.test(type) ? [' unitRef="USD" decimals="0"', String(v)] : type === "pure" ? [' unitRef="PURE" decimals="8"', String(v)] : [' unitRef="NON-MONETARY" decimals="0"', String(v)];
     return [`  <cc:${name} ${context}${attrs}>${value}</cc:${name}>`];
+  });
+  // CDR Interchange Specification 2.14: every failed quality check carries an explanation code and its text in the file.
+  const { codes } = loadExplanations();
+  const told = checks.flatMap((k) => {
+    if (k.kind !== "warning" || k.hand?.how !== "explained" || !codes[k.id]) return [];
+    const code = k.hand.code ?? Number(codes[k.id]!.at(-1));
+    return [`  <ffiec051:${k.id}_ExplanationCode contextRef="${ci}" unitRef="NON-MONETARY" decimals="0">${code}</ffiec051:${k.id}_ExplanationCode>`, `  <ffiec051:${k.id}_ExplanationText contextRef="${ci}">${xml(k.hand.note)}</ffiec051:${k.id}_ExplanationText>`];
   });
   const context = (id: string, when: string): string => `  <context id="${id}"><entity><identifier scheme="https://www.cdr.ffiec.gov/cdr">${rssd}</identifier></entity><period>${when}</period></context>`;
   return ['<?xml version="1.0" encoding="utf-8"?>',
@@ -217,5 +241,6 @@ export function draftXbrl(period: Day, lines: LineResult[]): string | null {
     '  <unit id="PURE"><measure>pure</measure></unit>',
     '  <unit id="NON-MONETARY"><measure>ffieci:nonMonetary</measure></unit>',
     ...facts,
+    ...told,
     "</xbrl>", ""].join("\n");
 }

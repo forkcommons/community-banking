@@ -95,10 +95,10 @@ function checkAnswers(x: Answers): void {
 /** The answers of the first co-applicant, as they are kept. */
 async function coAnswers(c: Ctx, id: string, x: Answers | undefined, asked: Day): Promise<object | null> {
   if (!x) return null;
-  const other = await one<{ born: Day | null }>(c.q, "select c.born from app_party a join customer c on c.id = a.customer where a.loan = $1 and a.role = 'co' order by a.added, a.customer limit 1", [id]);
+  const other = await one<{ id: string; born: Day | null }>(c.q, "select c.id, c.born from app_party a join customer c on c.id = a.customer where a.loan = $1 and a.role = 'co' order by a.added, a.customer limit 1", [id]);
   if (!other) throw new RuleError("This application has no co-borrower. Add the person first.");
   checkAnswers(x);
-  return { ...detailOf(x), ethnicity: x.ethnicity, race: x.race, sex: x.sex, races: x.race === "more" ? x.races : undefined, taken: x.taken, seen: x.seen, age: other.born ? Math.floor(daysBetween(other.born, asked) / 365.25) : null };
+  return { person: other.id, ...detailOf(x), ethnicity: x.ethnicity, race: x.race, sex: x.sex, races: x.race === "more" ? x.races : undefined, taken: x.taken, seen: x.seen, age: other.born ? Math.floor(daysBetween(other.born, asked) / 365.25) : null };
 }
 
 async function homeLine(c: Ctx, line: string, table: "line_file" | "line_fair"): Promise<LineRow> {

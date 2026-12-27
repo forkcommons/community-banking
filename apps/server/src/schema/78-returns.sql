@@ -32,7 +32,7 @@ create table quarter_note (
   check_id text not null,
   said text not null,
   note text not null,
-  how text not null check (how in ('explained','passed')),
+  how text not null check (how in ('explained','passed')), code int,
   day date not null,
   made_by text not null references staff,
   second_by text references staff

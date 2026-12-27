@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { draftXbrl, loadEdits, officialChecks, parse as parseEdit } from "../src/areas/returns/edits.ts";
 import type { LineResult } from "../src/areas/returns/form.ts";
-import { hmdaReport } from "../src/areas/origination/hmda.ts";
+import { hmdaLine, hmdaReport, hmdaRows, hmdaSetup } from "../src/areas/origination/hmda.ts";
 import { fairGroups } from "../src/areas/origination/views.ts";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -62,7 +62,7 @@ after(async () => {
 
 test("the form files have the official schedules and every line has one source", () => {
   const d051 = loadDefs("051"), d5300 = loadDefs("5300");
-  assert.deepEqual(d051.schedules.map((s) => s.id), ["RI", "RI-A", "RI-B", "RI-C", "RI-E", "RC", "RC-B", "RC-C", "RC-E", "RC-F", "RC-G", "RC-K", "RC-L", "RC-M", "RC-N", "RC-O", "RC-R", "RC-T", "SU"]);
+  assert.deepEqual(d051.schedules.map((s) => s.id), ["COVER", "RI", "RI-A", "RI-B", "RI-C", "RI-E", "RC", "RC-B", "RC-C", "RC-E", "RC-F", "RC-G", "RC-K", "RC-L", "RC-M", "RC-N", "RC-O", "RC-R", "RC-T", "SU"]);
   assert.deepEqual(d5300.schedules.map((s) => s.id), ["Assets", "Liabilities", "Income", "A-1", "A-2", "A-3", "A-4", "A-5", "A-6", "A-7", "A-8", "B-1", "B-2", "B-3", "B-4", "C-1", "C-2", "C-3", "C-4", "C-5", "D", "E", "F", "G", "H", "I"]);
   for (const form of ["051", "5300"] as const) {
     const d = loadDefs(form), codes = d.schedules.flatMap((s) => s.lines.map((l) => l.code));
@@ -71,7 +71,7 @@ test("the form files have the official schedules and every line has one source",
     for (const s of d.schedules) {
       assert.ok(s.lines.length > 0, `${form} ${s.id} is empty`);
       for (const l of s.lines) {
-        const okHow = l.how === "typed" || (l.how !== null && (l.how.startsWith("fn:") || l.how.startsWith("gl:"))) || (l.how === null && l.report === "zero");
+        const okHow = l.how === "typed" || (l.how !== null && (l.how.startsWith("fn:") || l.how.startsWith("gl:") || l.how.startsWith("bank:"))) || (l.how === null && l.report === "zero");
         assert.ok(okHow, `${form} ${l.code} has no source: ${String(l.how)}`);
         if (l.report === "zero") { assert.equal(l.why, "we do not do this"); assert.ok(l.zeroRule && l.zeroRule.length > 10, `${form} ${l.code} zero needs a rule`); }
         assert.ok(l.code && l.line && l.name.length > 2, `${form} line needs code, line and caption`);
@@ -402,6 +402,18 @@ test("11: a past paper uses that day's books and does not change after it is mar
     const atEnd = cash(await owner(x, period));
     await open(x, who, "checking", 50_000_000);
     assert.equal(cash(await owner(x, period)), atEnd);
+    await refused(x, "office", "parent.send", { form: "Y-9SP", period }, /not filled/);
+    // Staff write 0 for every item that is still empty.
+    const empty = (await owner(x, period)).papers["Y-9SP"].rows.filter((r) => r.source === "not filled");
+    await ok(x, "office", "parent.fill", { form: "Y-9SP", period, values: Object.fromEntries(empty.map((r) => [(r as { name?: string }).name!, "0"])) });
+    // With zeros the asset parts do not add to total assets, so it is still not filed. Then the missing amount is typed.
+    await refused(x, "office", "parent.send", { form: "Y-9SP", period }, /did not pass: .*Y9-V-8/);
+    const rule = (JSON.parse(readFileSync(new URL("../../../data/parent-forms.json", import.meta.url), "utf8")) as object), text = JSON.stringify(rule);
+    const parts = /"id":"Y9-V-8","kind":"formula","target":"([^"]+)","expression":"([^"]+)"/.exec(text)!;
+    const rows = (await owner(x, period)).papers["Y-9SP"].rows as { code?: string; name?: string; value: string }[];
+    const amount = (code: string): number => Number((rows.find((r) => r.code === code)?.value ?? "0").replaceAll(",", "")) || 0;
+    const codes = parts[2]!.split(" + "), open9 = codes.find((c) => empty.some((r) => (r as { code?: string }).code === c))!;
+    await ok(x, "office", "parent.fill", { form: "Y-9SP", period, values: { [rows.find((r) => r.code === open9)!.name!]: String(amount(parts[1]!) - codes.filter((c) => c !== open9).reduce((n, c) => n + amount(c), 0)) } });
     await ok(x, "office", "parent.send", { form: "Y-9SP", period });
     await refused(x, "office", "parent.send", { form: "Y-9SP", period }, /already/);
     const field = PARENT_FIELDS["Y-9SP"].find((f) => f.code === "BHSP C490")!.name;
@@ -846,5 +858,78 @@ test("review 10: a Y-10 sent in a later year keeps the items of its cover", asyn
     const paper = await parentRead(x.pool, x, await dayOf(x), `E${event}`);
     assert.match(JSON.stringify(paper), /Cover of 2026/);
     await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("again-3 faults A, C, E and price: the written place and the person on the file decide what the home loan file says", async () => {
+  const x = await bank("again3", "bank", "2026-09-28");
+  try {
+    const who = await customer(x, "First Applicant", "person"), ann = await customer(x, "Ann Co", "person"), bob = await customer(x, "Bob Co", "person");
+    const l = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Home", amount: 2_000_000, count: 60, rate: "7", dueDay: 1 })).loan;
+    await ok(x, "lender", "app.numbers", { loan: l, income: 900_000, debts: 100_000, use: "home-equity", summary: "Fits.", papers: ["id", "income", "debts", "appraisal"] });
+    await ok(x, "lender", "app.party.add", { loan: l, customer: ann, role: "co", share: 50 });
+    await ok(x, "lender", "fair.answers", { loan: l, ethnicity: "not-hispanic", race: "not-given", raceSubs: ["korean"], sex: "female", marital: "married", co: { ethnicity: "hispanic", race: "white", sex: "male" } });
+    const file = async () => hmdaLine((await hmdaRows(x.pool, await dayOf(x), false)).find((r) => r.id === l)!, await hmdaSetup(x.pool, x));
+    assert.equal((await file()).fields[60], "2", "a home equity loan is junior until staff say otherwise");
+    await ok(x, "office", "home.place", { loan: l, place: "first" });
+    assert.equal((await file()).fields[60], "1", "A: the written place is what the file says");
+    assert.equal((await file()).fields[51], "1", "Ann's answers");
+    await ok(x, "lender", "app.party.remove", { loan: l, customer: ann });
+    await ok(x, "lender", "app.party.add", { loan: l, customer: bob, role: "co", share: 50 });
+    await ok(x, "boss", "loan.decide", { loan: l, yes: false, why: "Too much debt", reasons: ["debts-high"] });
+    const now = await file();
+    assert.ok(now.missing.includes("the co-applicant's answers"), "C: Ann's answers are not Bob's");
+    assert.notEqual(now.fields[51], "1");
+    // Price is compared on loans that got a yes.
+    const two = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Home", amount: 1_000_000, count: 60, rate: "7", dueDay: 1 })).loan;
+    await ok(x, "lender", "app.numbers", { loan: two, income: 900_000, debts: 100_000, use: "home-equity", summary: "Fits.", papers: ["id", "income", "debts", "appraisal"] });
+    await ok(x, "lender", "fair.answers", { loan: two, ethnicity: "not-hispanic", race: "not-given", raceSubs: ["korean"], sex: "female", marital: "married" });
+    await ok(x, "boss", "loan.decide", { loan: two, yes: true });
+    await ok(x, "lender", "hmda.set", { loan: two, rateSpread: "1.25", totalCosts: 150_000, originationCharges: 90_000 });
+    const groups = await fairGroups(x.pool), g = groups.find((r) => r.by === "Race" && r.group === "asian");
+    assert.ok(g, "E: a subcategory alone counts in its category");
+    assert.deepEqual([g.spread, g.costs, g.charges, g.lineRate], [1.25, 150_000, 90_000, null]);
+  } finally { await x.pool.end(); }
+});
+
+test("again-3 fault B, finding 5 and N1: a note is for its figures, OK needs everything checked, and the held checks are counted", async () => {
+  const line = (code: string, value: number): LineResult => ({ code, schedule: "A", line: "1", name: code, how: "typed", unit: "cents", state: "filled", value, why: null });
+  const e92303 = (early: number) => officialChecks("5300", "2026-09-30", Object.fromEntries([line("DL0064", early), line("DL0069", 500), line("386A", 100)].map((l) => [l.code, l])), new Map());
+  const [one1, two] = [e92303(500), e92303(700)];
+  const f = (rows: typeof one1) => rows.find((r) => r.id === "E92303")!;
+  assert.equal(f(one1).text, f(two).text, "the official message does not say the figures");
+  assert.notEqual(f(one1).basis, f(two).basis, "B: the note is kept for the figures, so it drops when they change");
+  const summary = one1.find((r) => r.id === "official-edits")!;
+  assert.match(summary.result!, /^\d+ failed, \d+ not checked$/);
+  assert.equal(officialChecks("5300", "2026-09-30", {}, new Map()).find((r) => r.id === "official-edits")!.pass, null, "nothing failed and much unchecked is not OK");
+
+  const def = loadEdits("051");
+  assert.equal(def.total, 3615);
+  assert.ok(def.edits.length > 1900, `held ${def.edits.length}`);
+  assert.equal(Object.values(def.notHeld!).reduce((a, n) => a + n, 0), def.total! - def.edits.length);
+  assert.equal(readFileSync(new URL("../../../data/call-report-051-checks-not-held.csv", import.meta.url), "utf8").trim().split("\n").length, def.total! - def.edits.length + 1);
+
+  const warning = def.edits.find((e) => e[1] === "warning" && /^R\d/.test(e[0]))![0];
+  const file = draftXbrl("2026-09-30", [], [{ id: warning, name: warning, pass: false, text: "x", kind: "warning", hand: { how: "explained", note: "A & B merged.", by: "office", second_by: null, day: "2026-10-02", code: 8 } }])!;
+  assert.ok(file.includes(`<ffiec051:${warning}_ExplanationText contextRef="CI_STAND-IN-000000_2026-09-30">A &amp; B merged.</ffiec051:${warning}_ExplanationText>`));
+  assert.ok(file.includes(`<ffiec051:${warning}_ExplanationCode`));
+});
+
+test("again-3 N1 and fault D: the charter kind runs its checks, the cover lines come from the bank, and an unfinished paper is not filed", async () => {
+  const x = await bank("charter", "cu", "2026-09-28");
+  try {
+    await until(x, "2026-10-02");
+    const unknown = async () => Number(/(\d+) not checked/.exec((await quarterRead(x.pool, x, await dayOf(x), "2026-09-30")).report.checks.find((c) => c.id === "official-edits")!.text)![1]);
+    const before = await unknown();
+    await refused(x, "teller", "quarter.charter", { charter: "FCU" }, /job does not include/).catch(() => undefined);
+    await ok(x, "boss", "quarter.charter", { charter: "FCU", lowIncome: true });
+    assert.ok((await unknown()) < before, "checks for one kind of charter now run or drop out");
+    const y = await bank("cover", "bank", "2026-09-28");
+    try {
+      await until(y, "2027-01-02");
+      const rep = await buildReport(y.pool, y, await dayOf(y), "051", "2026-12-31"), t = (c: string) => rep.lines.find((l) => l.code === c)!.text;
+      assert.deepEqual([t("RSSD 9017"), t("RCON C752"), t("RCON 9999")], [y.cfg.name, "FFIEC051", "2026-12-31"]);
+      await refused(y, "office", "parent.send", { form: "Y-9SP", period: "2026-12-31" }, /not filled|did not pass/);
+    } finally { await y.pool.end(); }
   } finally { await x.pool.end(); }
 });
