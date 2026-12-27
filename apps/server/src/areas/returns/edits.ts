@@ -232,6 +232,7 @@ export function draftXbrl(period: Day, lines: LineResult[], checks: CheckResult[
   return ['<?xml version="1.0" encoding="utf-8"?>',
     "<!-- A draft of a made-up bank. It is not a filing, and no XBRL checker or the CDR has read it. -->",
     "<!-- The identifier STAND-IN-000000 is a stand-in, not a real RSSD number. -->",
+    "<!-- The FDIC certificate number (RSSD9050) is made up too, not a real one. -->",
     `<xbrl xmlns="http://www.xbrl.org/2003/instance" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:iso4217="http://www.xbrl.org/2003/iso4217" xmlns:ffieci="https://www.cdr.ffiec.gov/cdr" xmlns:cc="https://www.cdr.ffiec.gov/xbrl/call/concepts" xmlns:ffiec051="${tax.namespace}">`,
     `  <link:schemaRef xlink:type="simple" xlink:href="${tax.schema}"/>`,
     '  <link:schemaRef xlink:type="simple" xlink:href="concepts.xsd"/>',

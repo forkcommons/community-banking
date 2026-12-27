@@ -62,6 +62,14 @@ export default area({
         return x;
       },
     }),
+    "quarter.cert": def({
+      title: "Record the FDIC certificate number", who: ["manager", "compliance", "admin"], input: z.strictObject({ cert: z.number().int().min(1).max(999_999) }),
+      run: async (c, x) => {
+        if (c.bank.cfg.kind === "cu") throw new RuleError("A credit union has no FDIC certificate number.");
+        await c.q.query("insert into setting (key, value) values ('fdic.cert', $1) on conflict (key) do update set value = excluded.value", [JSON.stringify(x.cert)]);
+        return x;
+      },
+    }),
     "quarter.typed": def({
       title: "Type a line of the quarterly report", who: ["operations", "manager", "compliance"],
       input: z.strictObject({ period: date, code: text, value: z.union([z.number(), z.string().max(500)]) }),
