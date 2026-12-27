@@ -96,7 +96,7 @@ CI also compares the TypeScript and Python math on 3,500 made-up loans and credi
 
 ## Contributing
 
-Open an [issue](https://github.com/forkcommons/community-banking/issues) for a mistake or an idea. For code, read [how to build one area](docs/building-areas.md) first. Four rules matter most: money moves only through the ledger, amounts are whole cents, a legal number needs a source that you read, and all data is made up. Never put real customer data in an issue or a test.
+Open an [issue](https://github.com/forkcommons/community-banking/issues) for a mistake or an idea. For code, start with [AGENTS.md](AGENTS.md) and [how to build one area](docs/building-areas.md). Four rules matter most: money moves only through the ledger, amounts are whole cents, a legal number needs a source that you read, and all data is made up. Never put real customer data in an issue or a test.
 
 ## License
 

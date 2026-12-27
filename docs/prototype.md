@@ -78,7 +78,7 @@ The program makes our side and a clean plug. The other side is a stand-in that w
 2. A legal review of every limit, letter and report. Nobody with a law degree has read them.
 3. Real links to the networks above.
 4. A machine that is set up as [operations.md](operations.md) says: locked disk, backups each hour, a second machine. The scripts are here. They are not switched on by themselves.
-5. Turn off `demo` in the settings. In demo mode anyone can enter without a password.
+5. Run with `demo` off. In demo mode anyone can enter without a password. This version has no command or screen that turns it off.
 
 There is no upgrade path for an existing database. A new version of the program needs a new database.
 
