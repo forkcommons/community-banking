@@ -215,6 +215,8 @@ async function owedFlows({ q, day }: CtxCash): Promise<Flow[]> {
   for (const b of await many<{ id: string; name: string; amount: Cents; due: Day }>(q, "select b.id, v.name, b.amount, b.due from bill b join vendor v on v.id = b.vendor where b.paid is null and b.due <= $1 order by b.due, b.id", [end])) out.push({ day: from(b.due), what: `Bill ${b.id}: ${b.name}`, amount: b.amount, kind: "bill" });
   // A check that is not cashed yet is money that still goes out.
   for (const b of await many<{ id: string; name: string; amount: Cents }>(q, "select b.id, v.name, b.amount from bill b join vendor v on v.id = b.vendor where b.how = 'check' and b.cashed is null order by b.id")) out.push({ day: next, what: `Check for bill ${b.id}: ${b.name}`, amount: b.amount, kind: "bill" });
+  // A bank check or money order that we sold and that is not paid yet is money that still goes out, on the same day.
+  for (const b of await many<{ number: string; kind: string; amount: Cents }>(q, "select number, kind, amount from bank_check where status = 'issued' order by number")) out.push({ day: next, what: `${b.kind === "money_order" ? "Money order" : "Bank check"} ${b.number}: sold, not cashed yet`, amount: b.amount, kind: "bill" });
   // A building loan goes out by its budget over its building months, at the share that the bank typed.
   const share = (await latest(q, "draw", DRAW_ASSUME)).value.building ?? 100;
   for (const p of await promised(q)) {
