@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
-import { GL, routing } from "@cb/engine";
+import { GL, routing, writeAch } from "@cb/engine";
+import type { AchEntry } from "@cb/engine";
 import type { FastifyInstance } from "fastify";
 import { many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
@@ -439,4 +440,157 @@ test("undo: a shipment before the Fed confirms, and a withdrawal at our own mach
   const e2 = (await one<{ entry: number }>(b.pool, "select entry from card_auth where id = $1", [other.auth]))!;
   await refused(b, "teller", "entry.undo", { entry: e2.entry, why: "x" }, /our own cash machine/);
   await clean(b); await clean(d);
+});
+
+let trace = 0;
+const F8 = FAR.slice(0, 8);
+/** A file from the pretend other bank. */
+const achIn = async (x: Bank, kind: string, entries: Partial<AchEntry>[]): Promise<number> => {
+  const day = await dayOf(x);
+  const list = entries.map((e) => ({ code: 27, routing: x.cfg.routing, account: "1", amount: 1_000, id: "x", name: "PAYEE", trace: F8 + String(++trace).padStart(7, "0"), ...e }));
+  return (await ok<{ file: number }>(x, "office", "ach.receive", { content: writeAch({ to: x.cfg.routing, from: FAR, toName: "T", fromName: "F", day, modifier: "A", batches: [{ company: "Pay Co", companyId: "1", kind: kind as "PPD", what: "PAY", effective: day, odfi: F8, entries: list }] }) })).file;
+};
+const back = (x: Bank, file: number, n: number, reason: string, request?: string): object => ({ file, n, reason, ...(request ? { request } : {}) });
+const ASKED = "The other bank asked us in writing to send it back.";
+
+test("F3: each return reason can be used by staff, with its own time limit and conditions", async () => {
+  const h = await holder(b, "Return Reasons", 500_000), biz = await holder(b, "Return Firm", 500_000, "business");
+  const ppd = await achIn(b, "PPD", [{ account: h.no }, { account: h.no }, { account: h.no }, { code: 22, account: h.no }, { code: 22, account: h.no }, { account: h.no }, { account: h.no }, { account: h.no }]);
+  const ccd = await achIn(b, "CCD", [{ account: biz.no }]), arc = await achIn(b, "ARC", [{ account: h.no }, { account: h.no }]), xck = await achIn(b, "XCK", [{ account: h.no }]);
+  // Conditions.
+  await refused(b, "office", "ach.return", back(b, ppd, 4, "R09"), /only for money taken out/);
+  await refused(b, "office", "ach.return", back(b, ppd, 1, "R23"), /only for money put into/);
+  await refused(b, "office", "ach.return", back(b, ppd, 1, "R06"), /written request/);
+  await refused(b, "office", "ach.return", back(b, ppd, 1, "R31", ASKED), /between businesses/);
+  await refused(b, "office", "ach.return", back(b, ppd, 1, "R33"), /made from a paper check/);
+  await refused(b, "office", "ach.return", back(b, ppd, 1, "R37"), /made from a paper check/);
+  await refused(b, "office", "ach.return", back(b, ppd, 1, "R10"), /dispute form/);
+  // Each one that fits can be used.
+  await ok(b, "office", "ach.return", back(b, ppd, 1, "R09"));
+  await ok(b, "office", "ach.return", back(b, ppd, 4, "R23"));
+  await ok(b, "office", "ach.return", back(b, ppd, 2, "R26"));
+  await ok(b, "office", "ach.return", back(b, ccd, 1, "R31", ASKED));
+  // After two banking days only the long limits and the ones that the sending bank asked for are left.
+  for (let i = 0; i < 3; i++) await ok(b, "boss", "day.close", { day: await dayOf(b) });
+  while (new Date(`${await dayOf(b)}T00:00:00Z`).getUTCDay() % 6 === 0) await ok(b, "boss", "day.close", { day: await dayOf(b) });
+  await ok(b, "boss", "day.close", { day: await dayOf(b) });
+  await refused(b, "office", "ach.return", back(b, ppd, 3, "R09"), /too late/);
+  await refused(b, "office", "ach.return", back(b, ppd, 3, "R26"), /too late/);
+  await ok(b, "office", "ach.return", back(b, ppd, 5, "R06", ASKED));
+  await ok(b, "office", "ach.return", back(b, arc, 1, "R37"));
+  await ok(b, "office", "ach.return", back(b, arc, 2, "R38"));
+  await ok(b, "office", "ach.return", back(b, xck, 1, "R33"));
+  await clean(b);
+});
+
+test("F3: a return can be refused, and the refusal answered, for transfers we sent and returns we made", async () => {
+  const h = await holder(b, "Dishonor", 500_000), start = await bal(b, h.acct);
+  const have = async (): Promise<number> => (await bal(b, h.acct)) - start; // the books hold money of a customer as a minus
+  const sent = (await ok<{ transfer: number }>(b, "teller", "transfer.send", { deposit: h.acct, name: "Bo", routing: FAR, account: "5550001", type: "checking", amount: 7_000 })).transfer;
+  await ok(b, "boss", "day.close", { day: await dayOf(b) });
+  const t = async (): Promise<{ status: string; trace: string }> => (await one<{ status: string; trace: string }>(b.pool, "select status, trace from transfer where id = $1", [sent]))!;
+  const theirs = await achIn(b, "PPD", [{ code: 21, amount: 7_000, returns: { reason: "R03", trace: (await t()).trace } }]);
+  assert.equal((await t()).status, "returned"); assert.equal(await have(), 0);
+  // We refuse their return: the money leaves the account again and our refusal goes in the next file.
+  await refused(b, "office", "ach.contest", { file: theirs, n: 1, reason: "R73", why: "It was in time." }, /no refusal/);
+  await ok(b, "office", "ach.dishonor", { file: theirs, n: 1, reason: "R68", why: "It came after two banking days." });
+  assert.equal((await t()).status, "settled"); assert.equal(await have(), 7_000);
+  await refused(b, "office", "ach.dishonor", { file: theirs, n: 1, reason: "R68", why: "It came after two banking days." }, /already/);
+  await ok(b, "boss", "day.close", { day: await dayOf(b) });
+  const out = async (): Promise<string> => (await many<{ content: string }>(b.pool, "select content from ach_file where way = 'returns' order by id")).map((f) => f.content).join("");
+  assert.match(await out(), new RegExp(`799R68${(await t()).trace}`));
+  // They contest it: the return stands again.
+  await achIn(b, "PPD", [{ code: 21, amount: 7_000, returns: { reason: "R73", trace: (await t()).trace } }]);
+  assert.equal((await t()).status, "returned"); assert.equal(await have(), 0);
+  // The other way round: we return a debit, they refuse it, and we say that it was right.
+  const file = await achIn(b, "PPD", [{ account: h.no, amount: 3_000 }]), original = (await one<{ trace: string }>(b.pool, "select trace from ach_item where file = $1 and n = 1", [file]))!.trace;
+  assert.equal(await have(), 3_000);
+  await ok(b, "office", "ach.return", back(b, file, 1, "R01"));
+  assert.equal(await have(), 0);
+  await ok(b, "boss", "day.close", { day: await dayOf(b) });
+  const refusal = await achIn(b, "PPD", [{ code: 26, amount: 3_000, returns: { reason: "R68", trace: original } }]);
+  assert.equal(await have(), 3_000);
+  await ok(b, "office", "ach.contest", { file: refusal, n: 1, reason: "R73", why: "We sent it the same day." });
+  assert.equal(await have(), 0);
+  await ok(b, "boss", "day.close", { day: await dayOf(b) });
+  assert.match(await out(), new RegExp(`799R73${original}`));
+  await clean(b);
+});
+
+test("D4: the night and the bank's own books have a branch or the head office, and the branches add up to the whole", async () => {
+  const x = await bank("dayfix_br", "bank", "2026-10-29");
+  try {
+    await ok(x, "office", "branch.add", { name: "Main" });
+    await ok(x, "office", "branch.add", { name: "North" });
+    await ok(x, "boss", "branch.head", { branch: "BR-02" });
+    const one_ = await holder(x, "In Main", 3_000_000), two = await holder(x, "In North", 4_000_000);
+    await x.pool.query("update deposit_branch set branch = case deposit when $1 then 'BR-01' else 'BR-02' end", [one_.acct]);
+    await ok(x, "boss", "books.journal", { memo: "Rent", lines: [{ account: "5120", amount: 1_000 }, { account: "1005", amount: -1_000 }] });
+    for (let i = 0; i < 4; i++) await ok(x, "boss", "day.close", { day: await dayOf(x) });
+    const run = async (id: string): Promise<(string | number)[][]> => (await (await import("../src/registry.ts")).AREAS.find((a) => a.id === "cash")!.reports![id]!.run(x.pool, x, "2000-01-01", await dayOf(x))).rows as (string | number)[][];
+    const report = await run("books-branch"), sum = new Map<string, number>();
+    for (const r of report) sum.set(String(r[2]), (sum.get(String(r[2])) ?? 0) + Number(r[4]));
+    const books = await many<{ code: string; total: number }>(x.pool, "select g.code, (case when g.grp in ('asset','cost') then 1 else -1 end * coalesce(sum(a.balance), 0))::bigint total from gl g join acct a on a.gl = g.code group by g.code, g.grp having coalesce(sum(a.balance), 0) <> 0 order by g.code");
+    for (const line of books) assert.equal(sum.get(line.code) ?? 0, line.total, `line ${line.code}`);
+    assert.ok(!report.some((r) => r[0] === "Whole bank"), "every line belongs to a branch");
+    assert.ok(report.some((r) => r[0] === "North" && r[2] === "5120"), "the bank's own books go to the head office");
+    assert.ok((await run("branch-money")).every((r) => r[0] !== "Whole bank"));
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("A5/C10: a paper check above a signer's limit, or on a together account, waits for a look; a card holder's limit holds", async () => {
+  const shop = await holder(b, "Two Sign Shop", 3_000_000, "business");
+  await ok(b, "teller", "signer.add", { deposit: shop.acct, name: "Small Signer", limit: 100_000 });
+  await ok(b, "teller", "signer.add", { deposit: shop.acct, name: "Big Signer", limit: 1_000_000 });
+  const pair = await holder(b, "Act Together", 500_000);
+  await together(b, pair.acct);
+  const before = await bal(b, shop.acct), beforePair = await bal(b, pair.acct);
+  await file(b, "office", ["8001", shop.no, 50_000], ["8002", shop.no, 400_000], ["8003", pair.no, 2_000], ["8004", pair.no, 3_000]);
+  assert.equal((await onUs(b, "8001")).state, "paid");
+  for (const n of ["8002", "8003", "8004"]) assert.equal((await onUs(b, n)).state, "decision", n);
+  assert.equal(await bal(b, shop.acct), before + 50_000); assert.equal(await bal(b, pair.acct), beforePair);
+  const id = (await onUs(b, "8002")).id;
+  assert.ok((await one<{ doc: number | null }>(b.pool, "select doc from on_us where id = $1", [id]))!.doc, "there is a picture to look at");
+  await refused(b, "office", "check.decide", { item: id, pay: true }, /signatures/);
+  await ok(b, "office", "check.decide", { item: id, pay: true, looked: true });
+  await ok(b, "office", "check.decide", { item: (await onUs(b, "8003")).id, pay: false, why: "Only one owner signed" });
+  await ok(b, "boss", "day.close", { day: await dayOf(b) });
+  const left = (await one<{ state: string; reason: string; fee: number }>(b.pool, "select state, reason, fee from on_us where check_no = '8004'"))!;
+  assert.deepEqual([left.state, left.fee], ["returned", 0]); assert.match(left.reason, /signatures/i);
+  assert.equal(await bal(b, pair.acct), beforePair);
+
+  // A card for the small signer pays up to that signer's limit and no more.
+  const who = (await one<{ id: number }>(b.pool, "select id from signer where deposit = $1 and name = 'Small Signer'", [shop.acct]))!.id;
+  const c = (await ok<{ card: string }>(b, "teller", "card.issue", { deposit: shop.acct, holder: who })).card;
+  await ok(b, "teller", "card.activate", { card: c });
+  const pay = (amount: number): Promise<{ yes: boolean; reason?: string }> => ok(b, "teller", "card.pretend", { card: c, kind: "shop", merchant: "Alder Bakery", amount });
+  const over = await pay(100_001);
+  assert.equal(over.yes, false); assert.match(over.reason ?? "", /holder of this card/);
+  assert.equal((await pay(100_000 - 1)).yes, true);
+  await clean(b);
+});
+
+test("E7: a business sends its check list online, by a member with that right, and staff see it", async () => {
+  const h = await holder(d, "Online List", 500_000, "business"), person = await holder(d, "Just A Person", 500_000);
+  const owner = await online(h.id, "owner", h.acct), may = await online(h.id, "member", h.acct), mayNot = await online(h.id, "member", h.acct);
+  await d.pool.query('update online_right set may_pay = false where "user" = $1', [`U-${String(100 + n).padStart(5, "0")}`]);
+  const send = async (cookie: string, account: string, items: object[]): Promise<{ statusCode: number; body: string; json: () => any }> => {
+    const key = randomUUID(), input = { account, items }, r = await post(cookie, "my/do/check.list", { key, input });
+    if (r.statusCode !== 403 || !r.json().again) return r;
+    return post(cookie, "my/do/check.list", { key, input, code: /\d{6}/.exec(r.json().phone)![0] });
+  };
+  const items = [{ number: "900", amount: 1_234, payee: "Alder Bakery" }];
+  assert.notEqual((await send(mayNot, h.acct, items)).statusCode, 200);
+  assert.notEqual((await send(owner, person.acct, items)).statusCode, 200, "not their account");
+  for (const who of [owner, may]) { const r = await send(who, h.acct, items); assert.equal(r.statusCode, 200, r.body); assert.match(r.body, /list of 1 checks/); }
+  const rows = await many<{ sent_by: string; n: number }>(d.pool, "select sent_by, jsonb_array_length(items) n from check_match where deposit = $1", [h.acct]);
+  assert.deepEqual(rows, [{ sent_by: "P", n: 1 }, { sent_by: "P", n: 1 }]);
+  const token = randomUUID();
+  await d.pool.query("insert into session (token_hash, staff, expires) values ($1, 'office', now() + interval '5 minutes')", [sha256(token)]);
+  const seen = await app.inject({ method: "GET", url: "/api/dayfix2/checks-match", headers: { cookie: `cb_dayfix2=${token}` } });
+  assert.ok(seen.json().lists.some((l: any) => l.deposit === h.acct && l.sent_by === "P"), seen.body);
+  // The list counts: a check that is not on it waits for the business.
+  await file(d, "office", ["900", h.no, 1_234], ["901", h.no, 2_000]);
+  assert.equal((await onUs(d, "900")).state, "paid"); assert.equal((await onUs(d, "901")).state, "match");
 });
