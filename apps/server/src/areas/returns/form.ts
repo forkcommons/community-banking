@@ -293,8 +293,9 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   cuMemberShares: (c) => add(c.deposits.map((d) => d.balance)),
   cuTotalSharesDeposits: (c) => add(c.deposits.map((d) => d.balance)),
   loanCount: (c) => c.active().length + c.bought.length + c.overdrawnCount + c.lines.filter((l) => l.principal > 0).length,
-  lateTotalAmount: (c) => c.late(30, 99999),
-  lateTotalCount: (c) => c.active().filter((l) => daysLate(l.state!) >= 30).length + c.bought.filter((b) => b.days_late >= 30).length + c.lateLines(30, 99999).length,
+  // "Reportable" delinquency of the 5300 starts at 60 days. 30 to 59 days have their own column, and official check E92303 adds the two.
+  lateTotalAmount: (c) => c.late(60, 99999),
+  lateTotalCount: (c) => c.active().filter((l) => daysLate(l.state!) >= 60).length + c.bought.filter((b) => b.days_late >= 60).length + c.lateLines(60, 99999).length,
   depositTypeChecking: (c) => c.depositWhere((d) => d.type === "checking"),
   depositTypeSavings: (c) => c.depositWhere((d) => d.type === "savings" && !SPECIAL_SAVINGS.has(d.template) && d.template !== "money-market"),
   depositTypeCertificate: (c) => c.depositWhere((d) => d.type === "certificate"),
@@ -349,8 +350,8 @@ for (const [place, junior] of [["First", false], ["Junior", true]] as const) {
   F[`late90Home${place}`] = (c) => c.homeLate(junior, 90, 99999, false)?.cents ?? null;
   F[`nonaccrualHome${place}`] = (c) => c.homeLate(junior, 0, 99999, true)?.cents ?? null;
   for (const [a, b] of [[30, 59], [60, 89], [90, 179], [180, 359], [360, 99999]] as const) F[`dlHome${place}${a}`] = (c) => c.homeLate(junior, a, b, undefined, true)?.cents ?? null;
-  F[`dlHome${place}Amount`] = (c) => c.homeLate(junior, 30, 99999, undefined, true)?.cents ?? null;
-  F[`dlHome${place}Count`] = (c) => c.homeLate(junior, 30, 99999, undefined, true)?.count ?? null;
+  F[`dlHome${place}Amount`] = (c) => c.homeLate(junior, 60, 99999, undefined, true)?.cents ?? null;
+  F[`dlHome${place}Count`] = (c) => c.homeLate(junior, 60, 99999, undefined, true)?.count ?? null;
 }
 const at = (c: Calc): Day => (c.period < c.day ? c.period : c.day);
 async function curveOf(q: Q): Promise<CurvePoint[]> {

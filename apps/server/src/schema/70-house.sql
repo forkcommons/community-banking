@@ -10,6 +10,8 @@ create table house_check (
   unique (day, place, kind, step)
 );
 create index on house_check (day, place);
+-- The second person of an opening or closing list: somebody who did none of its steps.
+create table house_confirm (day date not null, place text not null references house_place, kind text not null check (kind in ('open','close')), by_staff text not null references staff, primary key (day, place, kind, by_staff));
 create table house_test (
   id bigint generated always as identity primary key,
   day date not null, place text not null references house_place,
@@ -104,7 +106,7 @@ create table house_purge (
   id bigint generated always as identity primary key,
   day date not null, papers int not null, paper_from date, paper_to date,
   logs int not null, log_from date, log_to date, made_by text not null references staff,
-  letters int not null default 0
+  letters int not null default 0, forms int not null default 0
 );
 -- One line for each letter whose words were deleted: what kind it was, whose it was, and its dates. Never the words.
 create table house_purge_letter (
@@ -123,6 +125,8 @@ create table house_window (
 );
 
 create table house_set (key text primary key, value text not null, what text not null);
+-- One line for each backup and each load test, written by the scripts in scripts/ops.
+create table house_backup (id bigint generated always as identity primary key, at timestamptz not null default now(), kind text not null check (kind in ('backup','load test')), ok boolean not null, what text not null default '');
 create table house_update (id bigint generated always as identity primary key, day date not null, version text not null, what text not null, made_by text not null references staff);
 create table house_outside (id bigint generated always as identity primary key, day date not null, who text not null, what text not null, result text not null, made_by text not null references staff);
 
@@ -147,7 +151,7 @@ create function still_customer(p text) returns boolean language plpgsql stable a
   return exists (select 1 from deposit where customer = p and status = 'open')
     or exists (select 1 from deposit_owner o join deposit d on d.id = o.deposit where o.customer = p and d.status = 'open')
     or exists (select 1 from loan where customer = p and status in ('asked','approved','active'))
-    or exists (select 1 from app_party a join loan l on l.id = a.loan where a.customer = p and l.status in ('asked','approved','active'))
+    or exists (select 1 from app_party a join debt l on l.id = a.loan where a.customer = p and l.status in ('asked','approved','active'))
     or exists (select 1 from credit_line where customer = p and status in ('asked','open'))
     or exists (select 1 from cust_actor where (agent = p or customer = p) and ended is null and (until is null or until >= (select day from bank_day)))
     or exists (select 1 from box where renter = p and status = 'rented')
@@ -157,6 +161,11 @@ end $$;
 create function identity_paper(p_about text, p_customer text) returns boolean language sql immutable as $$
   select p_customer is not null and coalesce(p_about, '') !~ '^(check-|dispute-|pull-|L-|supplier:|board$)' $$;
 
+-- A paper of an online form that was refused or never finished. Such a paper goes after its time, also for a customer.
+create function form_over(p_about text) returns boolean language plpgsql stable as $$ begin
+  return exists (select 1 from online_apply a where 'apply-' || a.id = p_about
+    and (a.state in ('sent','more','identity','declined') or (a.state = 'loan' and (select status from loan where id = a.loan) not in ('asked','approved','active','paid','lost'))));
+end $$;
 create function keep_date(p_about text, p_customer text, p_letter text, p_day date) returns date language plpgsql stable as $$
 declare v_kind text; v_start date := p_day; v_today date; v_status text; k house_keep;
 begin
@@ -170,6 +179,7 @@ begin
       when p_letter in ('adverse-action','counteroffer','incomplete') then
         case when (select kind from customer where id = p_customer) = 'person' then 'Consumer loan applications (ECOA)' else 'Business loan applications (ECOA)' end
       else 'Other letters and papers' end;
+  elsif form_over(p_about) then return (select keep_until from online_apply where 'apply-' || id = p_about);
   elsif p_about like 'check-%' then v_kind := 'Copies of checks';
   elsif p_about = 'board' then v_kind := 'Board papers';
   elsif p_about like 'dispute-%' then v_kind := 'Electronic payment records';

@@ -516,7 +516,7 @@ test("bought participations count in the 5300 loan list, late loans, count and c
   const cu2 = await bank("returns_cu2", "cu", "2026-10-10");
   try {
     await cu2.pool.query(
-      "insert into bought (id, lender, loan, borrower, purpose, rate, matures, whole, amount, status, part, seq, paid_over, days_late) values ('P-1','bank','L-9','Sam Business','Small business','6','2030-01-01',500000,200000,'active',$1,1,0,45)",
+      "insert into bought (id, lender, loan, borrower, purpose, rate, matures, whole, amount, status, part, seq, paid_over, days_late) values ('P-1','bank','L-9','Sam Business','Small business','6','2030-01-01',500000,200000,'active',$1,1,0,75)",
       [JSON.stringify({ principal: 200_000, income: 0, interestPaid: 0, collected: 0, lost: 0 })]);
     await tx(cu2.pool, async (q) => { await post({ q, bank: cu2, day: await dayOf(cu2), staff: "system", command: null }, { kind: "part", memo: "Our part of a partner loan" }, [[GL.partsBought, 200_000], [GL.fed, -200_000]]); });
     const day = await dayOf(cu2), rep = await buildReport(cu2.pool, cu2, day, "5300", quarterEndOf(day));

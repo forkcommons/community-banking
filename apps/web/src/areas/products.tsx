@@ -1,3 +1,4 @@
+import { useReasoned } from "../pages.tsx";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { date, full } from "../api.ts";
@@ -92,8 +93,8 @@ interface More {
   sweep: { other: string; target: number; refill: boolean } | null; club: { payout_to: string } | null; asleep: { marked: string } | null; losses: { id: number; day: string; amount: number; recovered: number }[];
 }
 function AccountMore({ id }: { id: string }): ReactNode {
-  const { me } = useApp(), { data: d, error } = useBank<More>(`account-more/${id}`), [open, setOpen] = useState(false);
-  if (!d) return <Load error={error} />;
+  const { me } = useApp(), { data: d, ask } = useReasoned<More>(`account-more/${id}`, id), [open, setOpen] = useState(false);
+  if (!d) return ask;
   const fixed = { deposit: id }, year = Number(me.day.slice(0, 4)), signer = (name: string, label: string, optional = false): Field => ({ name, label, kind: "choice", options: [...(optional ? [["", "Nobody else"] as [string, string]] : []), ...d.signers.map((s): [string, string] => [String(s.id), s.name])], optional }), client: Field = { name: "client", label: "Client", kind: "choice", options: d.clients.map((c) => [String(c.id), c.name]) };
   const numbers = ({ client: c, signer: s, second, ...x }: Record<string, unknown>): object => ({ ...x, ...(c ? { client: Number(c) } : {}), ...(s ? { signer: Number(s) } : {}), ...(second ? { second: Number(second) } : {}) });
   const years: Field = { name: "taxYear", label: "Tax year", kind: "choice", options: [[String(year), String(year)], [String(year - 1), String(year - 1)]] }, year_ = ({ taxYear, ...x }: Record<string, unknown>): object => ({ ...x, taxYear: Number(taxYear) });

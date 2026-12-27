@@ -95,8 +95,9 @@ export default area({
     } },
   },
   reads: (t) => {
-    t.read("cust/customer/:id", SEE, async (b, w, { params }) => {
+    t.read("cust/customer/:id", SEE, async (b, w, { params, query }) => {
       const id = params["id"]!, q = b.pool, who = t.need(await one<{ name: string; kind: string; linked_to: string | null }>(q, "select name, kind, linked_to from customer where id = $1", [id]), "customer");
+      await t.staffGate(b, w, [id], query, `customer file ${id}`);
       await t.log(b, w.id, "looked at a customer's file", id);
       const day = await t.today(b), head = who.linked_to ?? id;
       // The record of identity is kept for some years after the last account closes.
@@ -124,8 +125,9 @@ export default area({
       return { kind: who.kind, day, checks, keepUntil: !last.open && last.closed ? addMonths(last.closed, years * 12) : null, keepYears: years, wait: wait ?? null, cert: cert ?? null, doubt: doubt ?? null, fraud: fraud ?? null,
         actors: actors.map((a) => ({ ...a, word: ROLE_WORDS[a.role] })), notes, letters, papers, tasks, links, orders: orders.map((o) => veil(o, w.role)), death: death ?? null, needs, deposits, complaints, insurance: await insured(q, b, id) };
     });
-    t.read("cust/account/:id", SEE, async (b, w, { params }) => {
+    t.read("cust/account/:id", SEE, async (b, w, { params, query }) => {
       const id = params["id"]!, q = b.pool, d = t.need(await one<{ customer: string }>(q, "select customer from deposit where id = $1", [id]), "account");
+      await t.staffGate(b, w, (await many<{ c: string }>(b.pool, "select customer c from deposit where id = $1 union select customer from deposit_owner where deposit = $1", [id])).map((x) => x.c), query, `who may act on ${id}`);
       await t.log(b, w.id, "looked at who may act on an account", id);
       const day = await t.today(b);
       return {
@@ -155,12 +157,14 @@ export default area({
     t.read("cust/insurance", SEE, async (b, w) => { await t.log(b, w.id, "looked at deposit insurance"); return allOver(b.pool, b); });
     t.read("cust/papers", SEE, async (b, w, { query }) => {
       const about = query["about"] ?? "";
+      await t.staffGate(b, w, (await many<{ c: string }>(b.pool, "select $1::text c union select customer from deposit where id = $1 union select customer from deposit_owner where deposit = $1 union select customer from loan where id = $1", [about])).map((x) => x.c), query, `papers of ${about}`);
       await t.log(b, w.id, "looked at a list of papers", about);
       return { rows: await many(b.pool, `${PAPERS} where ${/^[AL]-/.test(about) ? "about" : "customer"} = $1 order by id desc limit 100`, [about]) };
     });
-    t.read("cust/paper/:id", SEE, async (b, w, { params }, reply) => {
+    t.read("cust/paper/:id", SEE, async (b, w, { params, query }, reply) => {
       const n = /^\d{1,12}$/.test(params["id"]!) ? Number(params["id"]) : -1;
       const d = t.need(await one<{ name: string; type: string; data: Buffer; customer: string | null }>(b.pool, "select name, type, data, customer from document where id = $1", [n]), "paper");
+      if (d.customer) await t.staffGate(b, w, [d.customer], query, `paper ${n}`);
       await t.log(b, w.id, `opened paper ${n}`, d.customer);
       // Always saved as a file, never shown inside this site, so a bad file cannot act as a page of the bank.
       return reply.type(d.type === "text/plain" ? "text/plain; charset=utf-8" : d.type).header("content-disposition", `attachment; filename="${d.name.replace(/[^A-Za-z0-9._ -]/g, "_").slice(0, 100)}"`).send(d.data);

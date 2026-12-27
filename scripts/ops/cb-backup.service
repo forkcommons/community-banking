@@ -1,0 +1,7 @@
+[Unit]
+Description=Encrypted backup of the bank databases
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/community-banking/backup.env
+ExecStart=/usr/bin/env bash "@REPO@/scripts/ops/backup.sh"

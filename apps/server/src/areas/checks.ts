@@ -468,7 +468,7 @@ async function askBusiness(c: Ctx, o: { id: number; check_no: string; amount: Ce
     customer: d.customer, kind: "match", title: T("A check is not on your list", "Un cheque no está en su lista"), about: `on_us-${o.id}`,
     body: [
       T(`A check for ${usd(o.amount)} (number ${o.check_no}) came to us on ${c.day} against account ${d.id}. It is not on the list of checks that your business gave us.`, `Un cheque de ${usd(o.amount)} (número ${o.check_no}) llegó el ${c.day} contra la cuenta ${d.id}. No está en la lista de cheques que su negocio nos dio.`),
-      T(`Please answer in online banking before ${hourText(s.match_hour)} ${when}: yes to pay it, or no to send it back. You can also call us or come to the bank.`, `Por favor responda en la banca en línea antes de las ${hourText(s.match_hour)} ${cuando}: sí para pagarlo, o no para devolverlo. También puede llamarnos o venir al banco.`),
+      T(`Please answer in online banking before ${hourText(s.match_hour)} ${T(when, cuando)}: yes to pay it, or no to send it back. You can also call us or come to the bank.`, `Por favor responda en la banca en línea antes de las ${hourText(s.match_hour)} ${T(when, cuando)}: sí para pagarlo, o no para devolverlo. También puede llamarnos o venir al banco.`),
       T(`If we have no answer by then, we will follow the standing choice for this account: ${choice === "pay" ? "pay it" : "send it back"}.`, `Si no recibimos respuesta a tiempo, seguiremos la decisión fija de esta cuenta: ${choice === "pay" ? "pagarlo" : "devolverlo"}.`),
     ],
   }), lang);

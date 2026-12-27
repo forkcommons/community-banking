@@ -80,13 +80,18 @@ export async function hmdaRows(q: Q, to: Day, lines: boolean): Promise<HmdaRow[]
   if (!lines) return loans;
   const open = await many<HmdaRow>(q, `select l.id, l.customer, c.name, c.born, c.kind, l.status, l.purpose, 0::bigint fee, (l.terms->>'limit')::bigint principal, l.terms->>'rate' rate,
     ((extract(year from age((l.terms->>'ends')::date, (l.terms->>'start')::date)) * 12) + extract(month from age((l.terms->>'ends')::date, (l.terms->>'start')::date)))::int count, (l.terms->>'start')::date start,
-    l.asked, l.decided, null outcome, 'home-equity' use, f.income, f.dti, null score, null reasons, null asked_amount, null canceled, false closed_incomplete, f.house_debt cltv_debt, true line,
-    f.value, null what, x.ethnicity, x.race, x.races, x.sex, x.age, x.taken, x.seen, null co_answers, x.detail, coalesce(h.values, '{}') values, null co_kind, null co_born, false co
-    from credit_line l join customer c on c.id = l.customer left join line_file f on f.line = l.id left join line_fair x on x.line = l.id left join hmda_data h on h.loan = l.id where l.kind = 'home' and l.asked <= $1 order by l.id`, [to]);
+    l.asked, l.decided, a.outcome, 'home-equity' use, f.income, f.dti, a.score, a.reasons, null asked_amount, a.canceled, false closed_incomplete, f.house_debt cltv_debt, true line,
+    f.value, (select co.what from pledge p join collateral co on co.id = p.collateral where p.loan = l.id and co.kind = 'house' order by co.id limit 1) what, x.ethnicity, x.race, x.races, x.sex, x.age, x.taken, x.seen, x.co co_answers, x.detail, coalesce(h.values, '{}') values,
+    (select c2.kind from app_party p join customer c2 on c2.id = p.customer where p.loan = l.id and p.role = 'co' order by p.added, p.customer limit 1) co_kind,
+    (select c2.born from app_party p join customer c2 on c2.id = p.customer where p.loan = l.id and p.role = 'co' order by p.added, p.customer limit 1) co_born,
+    exists (select 1 from app_party p where p.loan = l.id and p.role = 'co') co
+    from credit_line l join customer c on c.id = l.customer left join app_file a on a.loan = l.id left join line_file f on f.line = l.id left join line_fair x on x.line = l.id left join hmda_data h on h.loan = l.id where l.kind = 'home' and l.asked <= $1 order by l.id`, [to]);
   return [...loans, ...open];
 }
 /** The action of 12 CFR 1003.4(a)(8) and its day. An application that still waits for someone has no action. */
 export function actionOf(r: HmdaRow): { code: string | null; date: Day | null } {
+  // Canceled in the time to cancel, before that year's register was due on March 1: approved but not accepted (comment 4(a)(8)(i)-10).
+  if (r.line && r.status === "closed" && r.canceled && r.canceled <= `${yearOf(r.start!) + 1}-03-01`) return { code: "2", date: r.canceled };
   if (r.line) return ["open", "closed", "lost"].includes(r.status) ? { code: "1", date: r.start } : r.status === "declined" ? { code: "3", date: r.decided ?? r.asked } : { code: null, date: null };
   if (["active", "paid", "lost"].includes(r.status)) return { code: "1", date: r.start ?? r.asked };
   if (r.status !== "declined") return { code: null, date: null };

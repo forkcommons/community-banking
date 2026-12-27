@@ -18,7 +18,7 @@ const lineLine = (l: LineRow): object => { const s = l.state; return { id: l.id,
 export default area({
   id: "plans",
   commands: { ...lineCommands, ...rateCommands, ...partnerCommands, ...buildCommands, ...govCommands },
-  tables: [["rate_index", "id"], ["index_value", "idx, day"], ["loan_float", "loan"], ["credit_line", "id"], ["line_event", "line, n"], ["line_service", "line"], ["build_item", "loan, n"], ["build_check", "loan, n"], ["outside_lender", "name"], ["outside_payment", "id"], ["rate_ask", "id"], ["rate_offer", "id"], ["gov_loan", "loan"], ["gov_report", "month, loan"]],
+  tables: [["rate_index", "id"], ["index_value", "idx, day"], ["loan_float", "loan"], ["credit_line", "id"], ["line_event", "line, n"], ["line_service", "line"], ["line_right", "line, n"], ["line_right_notice", "letter"], ["build_item", "loan, n"], ["build_check", "loan, n"], ["outside_lender", "name"], ["outside_payment", "id"], ["rate_ask", "id"], ["rate_offer", "id"], ["gov_loan", "loan"], ["gov_report", "month, loan"]],
   sequences: ["line_no", "index_no", "rate_offer_no", "outside_payment_id_seq", "rate_ask_id_seq"],
   secrets: { outside_lender: { account_secret: "account_number" } },
   fixed: ["line_event"],
@@ -35,13 +35,14 @@ export default area({
     });
     t.read("lines/:id", SEE, async (b, w, { params, query }) => {
       const l = t.need(await one<LineRow>(b.pool, `${LINE} where l.id = $1`, [params["id"]]), "credit line"), s = l.state;
+      await t.staffGate(b, w, [l.customer, ...(await many<{ customer: string }>(b.pool, "select customer from app_party where loan = $1", [l.id])).map((x) => x.customer)], query, `credit line ${l.id}`);
       await t.log(b, w.id, "looked at a credit line", l.id);
       const events = await many(b.pool, "select n, day, type, data, entry from line_event where line = $1 order by n desc limit 100", [l.id]);
       const month = query["month"] ?? (s ? addDays(`${s.day.slice(0, 7)}-01`, -1).slice(0, 7) : "");
       const statement = s && /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && `${month}-31` >= l.terms.start ? await statementOf(b.pool, l, month) : null;
       // The numbers the decider sees. A teller sees none, as on a loan.
       const numbers = l.kind === "home" && w.role !== "teller" ? await one(b.pool, `select income, debts, value, house_debt "houseDebt", payment, ours, dti::text, day, (100.0 * ((terms->>'limit')::numeric + house_debt) / value)::numeric(10,2)::text cltv from line_file f join credit_line c on c.id = f.line where f.line = $1`, [l.id]) : null;
-      return { ...lineLine(l), numbers: numbers ?? null, terms: l.terms, checks: l.checks, deposit: l.deposit, follows: l.idx, margin: l.margin, maxRate: l.max_rate, askedBy: l.asked_by, events, statement,
+      return { ...lineLine(l), coBorrower: !!(await one(b.pool, "select 1 from app_party where loan = $1 and role = 'co'", [l.id])), numbers: numbers ?? null, terms: l.terms, checks: l.checks, deposit: l.deposit, follows: l.idx, margin: l.margin, maxRate: l.max_rate, askedBy: l.asked_by, events, statement,
         interest: s ? lineInterest(s) : 0, fees: s?.fees ?? 0, payoff: s ? linePayoff(s) : 0, free: s ? lineFree(l.terms, s) : 0,
         bills: (s?.owed ?? []).filter((o) => o.amount > o.paid).map((o) => ({ due: o.due, amount: o.amount - o.paid })), reasons: l.kind === "home" ? HOME_REASONS : null };
     });
@@ -51,8 +52,9 @@ export default area({
       return { indexes, floats, offers: await many(b.pool, "select o.* from rate_offer o order by o.id desc limit 50"), outside: await many(b.pool, "select name, routing, account_last4 from outside_lender order by name"),
         reports: await many(b.pool, "select month, count(*) loans, sum(fee)::bigint fee, min(sent) sent from gov_report group by month order by month desc limit 12") };
     });
-    t.read("plans/loan/:id", SEE, async (b, w, { params }) => {
-      const l = t.need(await one<{ id: string; status: string; terms: import("@cb/engine").LoanTerms; state: import("@cb/engine").LoanState | null; weights: number[] }>(b.pool, "select l.id, l.status, l.terms, l.state || jsonb_build_object('owed', l.owed) state, l.weights from loan l where l.id = $1", [params["id"]]), "loan");
+    t.read("plans/loan/:id", SEE, async (b, w, { params, query }) => {
+      const l = t.need(await one<{ id: string; customer: string; status: string; terms: import("@cb/engine").LoanTerms; state: import("@cb/engine").LoanState | null; weights: number[] }>(b.pool, "select l.id, l.customer, l.status, l.terms, l.state || jsonb_build_object('owed', l.owed) state, l.weights from loan l where l.id = $1", [params["id"]]), "loan");
+      await t.staffGate(b, w, [l.customer], query, `loan plan ${l.id}`);
       await t.log(b, w.id, "looked at a loan plan", l.id);
       const s = l.state;
       return { status: l.status, plan: l.terms.plan ?? null, amount: l.terms.principal, dates: l.terms.plan ? planDates(l.terms).slice(0, 12) : [], lent: s?.lent ?? 0, daysLate: s ? daysLate(s) : 0, shared: l.weights.length > 1,

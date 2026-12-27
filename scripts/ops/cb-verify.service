@@ -1,0 +1,7 @@
+[Unit]
+Description=Load test of the newest backup
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/community-banking/backup.env
+ExecStart=/usr/bin/env bash "@REPO@/scripts/ops/verify.sh"

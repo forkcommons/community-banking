@@ -439,6 +439,17 @@ test("15: every check that is data passes on right data and fails on wrong data"
 /** The lines of RC-C that add up to its total, item 12. 2123 (unearned income) is taken off. */
 const RC_C = ["RCON F158", "RCON F159", "RCON 1420", "RCON 1797", "RCON 5367", "RCON 5368", "RCON 1460", "RCON F160", "RCON F161", "RCON 1288", "RCON 1590", "RCON 1766", "RCON B538", "RCON B539", "RCON K137", "RCON K207", "RCON 2107", "RCON J454", "RCON J464", "RCON 2165"];
 
+/** A home line needs the house, the signed agreement and the three business days to cancel. */
+async function houseAndPapers(x: Bank, line: string, waited = "2027-01-02"): Promise<void> {
+  await ok(x, "lender", "col.add", { loan: line, kind: "house", what: "3 Dry Hill Road", value: 30_000_000, valuedBy: "Pretend Appraisers", claimNo: "DT-9", insuredBy: "Pretend Mutual", insuredUntil: "2027-12-28", insured: 20_000_000, building: 20_000_000 });
+  const give = async (kind: string): Promise<void> => { for (const l of await many<{ id: number }>(x.pool, "select id from letter where about = $1 and kind = $2 order by id", [line, kind])) await ok(x, "lender", "papers.give", { letter: l.id, way: "window" }); };
+  await give("line-application");
+  await give("line-opening");
+  await ok(x, "lender", "papers.sign", { loan: line });
+  await give("right-to-cancel");
+  await until(x, waited);
+}
+
 test("credit lines in use land on their loan line, and every data check passes", async () => {
   const names = [{ id: "rcl", name: "Lead" }, { id: "rcu", name: "Union" }];
   const [lead, union] = await Promise.all([bank("rcl", "bank", "2026-12-28", [names[1]!]), bank("rcu", "cu", "2026-12-28", [names[0]!])]);
@@ -456,6 +467,7 @@ test("credit lines in use land on their loan line, and every data check passes",
       const use = async (ask: object, amount: number, into: string): Promise<void> => {
         const line = (await ok<{ line: string }>(x, "lender", "line.ask", ask)).line;
         await ok(x, "boss", "line.decide", { line, yes: true });
+        if ((ask as { kind: string }).kind === "home") await houseAndPapers(x, line);
         await ok(x, "teller", "line.draw", { line, amount, to: into });
       };
       await use({ customer: who, kind: "home", purpose: "Repairs", limit: 1_000_000, index: idx.get(x)!, margin: "0.5", maxRate: "12", months: 120, drawMonths: 60 }, 300_000, chk);
@@ -615,8 +627,8 @@ test("late and stopped home loans land on the first or junior line that was writ
     const v = (codes: string[], rep = bankRep): (number | null)[] => codes.map((c) => lineOf(rep, c).value);
     assert.deepEqual(v(["RCON C236", "RCON C237", "RCON C229"]), [400_000, 0, 1_000_000], "first: 30 to 89, 90 and more, stopped");
     assert.deepEqual(v(["RCON C238", "RCON C239", "RCON C230"]), [800_000, 0, 2_000_000], "junior");
-    assert.deepEqual(v(["DL0057", "DL0058", "DL0059", "DL0062", "DL0063"], cuRep), [400_000, 0, 1_000_000, 1_400_000, 2]);
-    assert.deepEqual(v(["DL0064", "DL0065", "DL0066", "DL0069", "DL0070"], cuRep), [800_000, 0, 2_000_000, 2_800_000, 2]);
+    assert.deepEqual(v(["DL0057", "DL0058", "DL0059", "DL0062", "DL0063"], cuRep), [400_000, 0, 1_000_000, 1_000_000, 1], "the reportable total starts at 60 days");
+    assert.deepEqual(v(["DL0064", "DL0065", "DL0066", "DL0069", "DL0070"], cuRep), [800_000, 0, 2_000_000, 2_000_000, 1]);
     assert.notEqual(bankRep.checks.find((c) => c.id === "rc-n")!.pass, false);
     await x.pool.query("delete from home_place where id = $1", [oldFirst]);
     const without = await made("051");
@@ -668,15 +680,16 @@ test("N7: shareholders, insiders and Y-10 events are separate entries, and a sen
 });
 
 test("credit lines that are late are in the late lines of both reports", async () => {
-  const x = await bank("late_lines", "bank", "2026-12-28");
+  const x = await bank("late_lines", "bank", "2026-12-18");
   try {
     const who = await customer(x, "Line Person", "person"), shop = await customer(x, "Line Shop", "business");
     const acct = await open(x, who, "checking", 100_000), to = await open(x, shop, "checking", 100_000);
     const index = (await ok<{ index: string }>(x, "lender", "index.add", { name: "Home rate", source: "Made up" })).index;
-    await ok(x, "office", "index.value", { index, day: "2026-12-28", value: "6" });
+    await ok(x, "office", "index.value", { index, day: "2026-12-18", value: "6" });
     const use = async (ask: object, amount: number, into: string): Promise<void> => {
       const line = (await ok<{ line: string }>(x, "lender", "line.ask", ask)).line;
       await ok(x, "boss", "line.decide", { line, yes: true });
+      if ((ask as { kind: string }).kind === "home") await houseAndPapers(x, line, "2026-12-24");
       await ok(x, "teller", "line.draw", { line, amount, to: into });
     };
     await use({ customer: who, kind: "home", purpose: "Repairs", limit: 1_000_000, index, margin: "0.5", maxRate: "12", months: 120, drawMonths: 60 }, 300_000, acct);

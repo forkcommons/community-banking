@@ -7,8 +7,8 @@ import type { Day, Kind } from "@cb/engine";
 import { z } from "zod";
 import { BadRequest, date, def, longText, OFFICE, text } from "../define.ts";
 import type { Role } from "../define.ts";
-import { many, one } from "../db.ts";
-import type { Q } from "../db.ts";
+import { many, one, tx } from "../db.ts";
+import type { Bank, Q } from "../db.ts";
 import type { Ctx } from "../ledger.ts";
 import { addDocument, addTask, finishTask } from "../shared.ts";
 import { area } from "../registry.ts";
@@ -57,6 +57,7 @@ const DEFAULT_SET = [
   { key: "refused_threshold", value: "5", what: "Refused commands by one person in 7 days that raise a signal" },
   { key: "night_start", value: "22", what: "Hour (0 to 23) when strange sign-in hours begin" },
   { key: "night_end", value: "6", what: "Hour (0 to 23) when strange sign-in hours end" },
+  { key: "backup_hours", value: "2", what: "Hours without a good backup that raise a signal" },
 ];
 
 interface Part { name: string; version: string; license: string }
@@ -70,14 +71,72 @@ function parts(): Part[] {
 
 export function incidentHours(kind: Kind): number { return kind === "cu" ? 72 : 36; }
 
+/** Each step was seen by two people: for each person who did steps, another person confirmed the list. */
+const listSeen = (doers: string[], confirmers: string[]): boolean => doers.every((d) => confirmers.some((k) => k !== d));
+
 /** Three digits or more, however they are spaced, can be a code. Such text is refused and is never written down. */
 const hasCode = (s: string): boolean => (s.match(/\p{Nd}/gu)?.length ?? 0) >= 3;
 const notStored = (s: string): string => (hasCode(s) ? "(not kept: it had numbers in it)" : s);
 
-/** Strong signs of an attack on the safety page become a task, once a day for each sign. */
+/** The look for attacks during the day: after a failed sign-in and each hour while the program runs. */
+export async function lookForSignals(b: Bank): Promise<void> {
+  await tx(b.pool, async (q) => {
+    const day = (await one<{ day: Day }>(q, "select day from bank_day"))!.day, c: Ctx = { q, bank: b, day, staff: "system", command: null };
+    await watchSignals(c);
+    await watchBackups(c);
+  });
+}
+/** Failed sign-ins come from people who are not signed in, so they cannot drive the look: at most one runs at a time and
+ * at most one starts each minute, for each institution. A call in between leads to one more look when the minute is over. */
+export const LOOK_EVERY = { ms: 60_000, hour: 3_600_000 };
+const looks = new WeakMap<Bank, { busy: boolean; again: boolean; next: number }>();
+export function lookSoon(b: Bank): void {
+  const s = looks.get(b) ?? { busy: false, again: false, next: 0 };
+  looks.set(b, s);
+  if (s.again) return;
+  const wait = s.next - Date.now();
+  if (s.busy || wait > 0) {
+    s.again = true;
+    setTimeout(() => { s.again = false; lookSoon(b); }, s.busy ? Math.max(wait, 100) : wait).unref();
+    return;
+  }
+  s.busy = true;
+  s.next = Date.now() + LOOK_EVERY.ms;
+  lookForSignals(b).catch((e: unknown) => { if (!b.pool.ended) console.error("The look for attack signals failed.", e); }).finally(() => { s.busy = false; });
+}
+/** Attacks and backups are looked at when the program starts and each hour, not only when the day is closed. */
+export function watchHourly(banks: Iterable<Bank>): NodeJS.Timeout {
+  const all = [...banks], look = (): void => { for (const b of all) lookSoon(b); };
+  look();
+  return setInterval(look, LOOK_EVERY.hour).unref();
+}
+/** One task for each thing to look at: a new one only when the last is done, and on a later day. */
+async function signalTask(c: Ctx, who: "admin" | "compliance", about: string, say: string): Promise<void> {
+  if (await one(c.q, "select 1 from task where area = 'house' and starts_with(about, $1) and (done is null or made = $2)", [`signal:${about}:`, c.day])) return;
+  await addTask(c, { area: "house", text: `Look at the safety page: ${say}`, due: c.day, who, page: "safety", about: `signal:${about}:${c.day}` });
+}
+/** What is wrong with the backups and the load tests, from the lines that the scripts write. Nothing is asked of a program that has never seen a backup, unless CB_BACKUP_CHECK=1 says that there must be one. */
+export async function backupState(q: Q): Promise<{ lastGood: string | null; lastTest: string | null; problems: { about: string; say: string }[] }> {
+  const rows = await many<{ kind: string; ok: boolean; what: string; last_ok: boolean }>(q, "select distinct on (kind) kind, ok, what, ok last_ok from house_backup order by kind, id desc");
+  // verify.sh loads one database a day, each in its turn, so each is tested once in as many days as there are databases.
+  const dbs = process.env["CB_BACKUP_DBS"]?.trim().split(/\s+/) ?? (process.env["CB_BANKS"] ?? "bank,cu,npo,city").split(","), testDays = dbs.length + 1;
+  const good = await one<{ backup: string | null; test: string | null; late: boolean; test_late: boolean }>(q, `select max(at) filter (where ok and kind = 'backup') backup, max(at) filter (where ok and kind = 'load test') test,
+    coalesce(max(at) filter (where ok and kind = 'backup') < now() - make_interval(hours => coalesce((select value::int from house_set where key = 'backup_hours'), 2)), true) late,
+    coalesce(coalesce(max(at) filter (where ok and kind = 'load test'), min(at) filter (where kind = 'backup')) < now() - make_interval(days => $1), true) test_late from house_backup`, [testDays]);
+  const problems: { about: string; say: string }[] = [], expected = rows.length > 0 || process.env["CB_BACKUP_CHECK"] === "1";
+  for (const r of rows) if (!r.ok) problems.push({ about: `failed:${r.kind}`, say: `the last ${r.kind} failed: ${r.what}` });
+  if (expected && good!.late) problems.push({ about: "missing:backup", say: "there is no good backup of the last hours" });
+  if (expected && good!.test_late) problems.push({ about: "missing:load test", say: `no backup was loaded and checked in the last ${testDays} days` });
+  return { lastGood: good!.backup, lastTest: good!.test, problems };
+}
+async function watchBackups(c: Ctx): Promise<void> {
+  for (const p of (await backupState(c.q)).problems) await signalTask(c, "admin", `backup-${p.about}`, p.say);
+}
 async function watchSignals(c: Ctx): Promise<void> {
+  // The day close and the look during the day must not both make the same task.
+  await c.q.query("select pg_advisory_xact_lock(hashtext('signals'))");
   const set = async (key: string, d: number): Promise<number> => Number((await one<{ value: string }>(c.q, "select value from house_set where key = $1", [key]))?.value ?? d);
-  const task = async (who: "admin" | "compliance", about: string, say: string): Promise<void> => addTask(c, { area: "house", text: `Look at the safety page: ${say}`, due: c.day, who, page: "safety", about: `signal:${about}:${c.day}` });
+  const task = (who: "admin" | "compliance", about: string, say: string): Promise<void> => signalTask(c, who, about, say);
   for (const f of await many<{ staff: string | null; who: string; n: number }>(c.q, `select l.staff, coalesce(s.name, 'a name that nobody has') who, count(*)::int n from log l left join staff s on s.id = l.staff
       where l.what = 'sign-in failed' and l.at > now() - interval '24 hours' group by l.staff, s.name having count(*) >= case when l.staff is null then 10 else 5 end order by l.staff`))
     await task("admin", `failed:${f.staff ?? "unknown"}`, `${f.n} failed sign-ins for ${f.who} in one day`);
@@ -133,15 +192,15 @@ export default area({
   // A copy brings the keep-until days with it, so the triggers that set them stay off while it comes in.
   fixed: ["document", "letter"],
   tables: [
-    ["house_place", "name"], ["house_check", "id"], ["house_test", "id"], ["house_key", "id"], ["house_visit", "id"],
+    ["house_place", "name"], ["house_check", "id"], ["house_confirm", "day, place, kind, by_staff"], ["house_test", "id"], ["house_key", "id"], ["house_visit", "id"],
     ["house_shred", "id"], ["house_desk", "id"], ["house_plan", "id"], ["house_plan_yes", "name, year"], ["house_drill", "id"],
     ["house_call", "id"], ["house_robbery", "teller"], ["house_course", "id"], ["house_training", "id"], ["house_away", "id"],
-    ["house_file", "staff"], ["house_supplier", "id"], ["house_keep", "kind"], ["house_hold", "id"], ["house_purge", "id"], ["house_purge_letter", "purge, letter"],
+    ["house_file", "staff"], ["house_supplier", "id"], ["house_keep", "kind"], ["house_backup", "id"], ["house_hold", "id"], ["house_purge", "id"], ["house_purge_letter", "purge, letter"],
     ["house_concern", "id"], ["house_window", "id"], ["house_code", "id"], ["house_set", "key"], ["house_update", "id"], ["house_outside", "id"], ["house_incident", "id"],
   ],
   sequences: [
     "house_check_id_seq", "house_test_id_seq", "house_key_id_seq", "house_visit_id_seq", "house_shred_id_seq", "house_desk_id_seq",
-    "house_plan_id_seq", "house_drill_id_seq", "house_call_id_seq", "house_course_id_seq", "house_training_id_seq", "house_away_id_seq",
+    "house_plan_id_seq", "house_drill_id_seq", "house_backup_id_seq", "house_call_id_seq", "house_course_id_seq", "house_training_id_seq", "house_away_id_seq",
     "house_supplier_id_seq", "house_hold_id_seq", "house_purge_id_seq", "house_concern_id_seq", "house_window_id_seq",
     "house_update_id_seq", "house_outside_id_seq", "house_incident_id_seq", "house_code_id_seq",
   ],
@@ -174,9 +233,26 @@ export default area({
         const already = await many<{ step: string }>(c.q, "select step from house_check where day = $1 and place = $2 and kind = $3 and step = any($4::text[])", [day, x.place, x.kind, x.steps]);
         if (already.length) throw new RuleError(`The step "${already[0]!.step}" is done already.`);
         await c.q.query("insert into house_check (day, place, kind, step, by_staff, at_time) select $1,$2,$3,s,$4,$5 from unnest($6::text[]) s", [day, x.place, x.kind, c.staff, x.atTime, x.steps]);
-        const n = await one<{ n: number }>(c.q, "select count(distinct step)::int n from house_check where day = $1 and place = $2 and kind = $3", [day, x.place, x.kind]);
-        if ((n?.n ?? 0) === STEPS.length) await finishTask(c, "house", `check:${x.place}:${day}:${x.kind}`);
+        // A second person adds no steps to a list that was confirmed, and the list is finished only when it is confirmed.
+        if (await one(c.q, "select 1 from house_confirm where day = $1 and place = $2 and kind = $3", [day, x.place, x.kind])) throw new RuleError("That list was confirmed already.");
         return { place: x.place, kind: x.kind, steps: x.steps.length };
+      },
+    }),
+    "building.confirm": def({
+      title: "Confirm a finished opening or closing list", who: STAFF_OPEN,
+      input: z.strictObject({ place: text, kind: z.enum(["open", "close"]), day: date.optional() }),
+      run: async (c, x) => {
+        const day = x.day ?? c.day;
+        const by = await many<{ by_staff: string; step: string }>(c.q, "select by_staff, step from house_check where day = $1 and place = $2 and kind = $3", [day, x.place, x.kind]);
+        if (new Set(by.map((r) => r.step)).size < STEPS.length) throw new RuleError("The list is not finished yet.");
+        const doers = [...new Set(by.map((r) => r.by_staff))];
+        if (doers.length === 1 && doers[0] === c.staff) throw new RuleError("A second person must confirm. You did all steps on this list.");
+        const had = (await many<{ by_staff: string }>(c.q, "select by_staff from house_confirm where day = $1 and place = $2 and kind = $3", [day, x.place, x.kind])).map((r) => r.by_staff);
+        if (had.includes(c.staff) || listSeen(doers, had)) throw new RuleError("That list was confirmed already.");
+        await c.q.query("insert into house_confirm (day, place, kind, by_staff) values ($1,$2,$3,$4)", [day, x.place, x.kind, c.staff]);
+        const done = listSeen(doers, [...had, c.staff]);
+        if (done) await finishTask(c, "house", `check:${x.place}:${day}:${x.kind}`);
+        return { place: x.place, kind: x.kind, done };
       },
     }),
     "building.test": def({
@@ -438,9 +514,21 @@ export default area({
         const hold = await one<{ id: number; why: string }>(c.q, "select id, why from house_hold where released is null order by id limit 1");
         if (hold) throw new RuleError(`A legal hold stops deletion: ${hold.why}. Lift the hold first.`);
         // An identity paper of a person who is still a customer stays, whatever day it carries.
-        const papers = await many<{ id: number; day: Day }>(c.q, "select id, day from document where keep_until is not null and keep_until < $1 and name <> 'deleted' and not (identity_paper(about, customer) and still_customer(customer)) order by id for update", [c.day]);
+        const papers = await many<{ id: number; day: Day }>(c.q, "select id, day from document where keep_until is not null and keep_until < $1 and name <> 'deleted' and not (identity_paper(about, customer) and still_customer(customer) and not form_over(about)) order by id for update", [c.day]);
         if (papers.length) await c.q.query("update document set name = 'deleted', data = '\\x00'::bytea, size = 1 where id = any($1::bigint[])", [papers.map((p) => p.id)]);
         const paperDays = papers.map((p) => p.day).sort();
+        // Forms from online banking past their time lose the personal data and the pictures. The row stays, with its kind, day and answer.
+        const forms = (await many<{ id: number }>(c.q, "select id from online_apply a where emptied is null and apply_keep(a) < $1 order by id for update", [c.day])).map((f) => f.id);
+        if (forms.length) {
+          await c.q.query("delete from online_apply_paper where apply = any($1::bigint[])", [forms]);
+          await c.q.query(`update online_apply set name = 'deleted', born = null, address = null, phone = null, email = null, tax_secret = null, tax_last4 = null, purpose = null, from_account = null,
+            sign_name = 'deleted', sign_text = 'deleted', sign_text_en = null, note = null, ticket_hash = null, from_hash = null, emptied = $2,
+            state = case when state in ('sent','more','identity') then 'declined' else state end where id = any($1::bigint[])`, [forms, c.day]);
+          for (const f of forms) await finishTask(c, "online", `apply-${f}`);
+          // Finished tasks are kept, so their words lose the name too.
+          await c.q.query(`update task set text = case when about = 'apply-' || f then 'Look at online application ' || f when about = 'apply-' || f || '-open' then 'Open the account of online application ' || f || ' when the first money comes in'
+              else 'Check who this person is (online application ' || f || ')' end from unnest($1::bigint[]) f where about in ('apply-' || f, 'apply-' || f || '-open') or (about like 'id-%' and text like '%(online application ' || f || ')')`, [forms]);
+        }
         // A missing or empty keep rule deletes nothing. The log time is the real clock, and only look lines go.
         const keep = await one<{ years: number | null; months: number | null }>(c.q, "select years, months from house_keep where kind = 'Look log'");
         const years = keep?.years ?? 0, months = keep?.months ?? 0;
@@ -454,8 +542,8 @@ export default area({
         // Money is never in these rows: the books are not touched.
         const letters = await many<{ id: number; kind: string; customer: string | null; day: Day; sent: Day; keep_until: Day }>(c.q,
           "select id, kind, customer, day, sent, keep_until from letter where sent is not null and keep_until < $1 and title <> 'deleted' and letter_due(about, customer, kind, keep_until) < $1 order by id for update", [c.day]);
-        const purge = (await one<{ id: number }>(c.q, "insert into house_purge (day, papers, paper_from, paper_to, logs, log_from, log_to, made_by, letters) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id",
-          [c.day, papers.length, paperDays[0] ?? null, paperDays.at(-1) ?? null, logs.n, logs.from_day, logs.to_day, c.staff, letters.length]))!.id;
+        const purge = (await one<{ id: number }>(c.q, "insert into house_purge (day, papers, paper_from, paper_to, logs, log_from, log_to, made_by, letters, forms) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id",
+          [c.day, papers.length, paperDays[0] ?? null, paperDays.at(-1) ?? null, logs.n, logs.from_day, logs.to_day, c.staff, letters.length, forms.length]))!.id;
         for (const l of letters) await c.q.query("insert into house_purge_letter (purge, letter, kind, customer, day, sent, keep_until) values ($1,$2,$3,$4,$5,$6,$7)", [purge, l.id, l.kind, l.customer, l.day, l.sent, l.keep_until]);
         const gone = letters.map((l) => l.id);
         if (gone.length) {
@@ -465,7 +553,7 @@ export default area({
           // The command that wrote a letter holds the same words. Who, when and which kind stay.
           await c.q.query(`update command set input = input || '{"title": "deleted", "text": "deleted"}' where type = 'letter.write' and status = 'done' and (result->>'letter')::bigint = any($1::bigint[])`, [gone]);
         }
-        return { papers: papers.length, letters: letters.length, logs: logs.n };
+        return { papers: papers.length, letters: letters.length, logs: logs.n, forms: forms.length };
       },
     }),
     "concern.answer": def({
@@ -491,7 +579,7 @@ export default area({
     }),
     "safety.set": def({
       title: "Change a safety watch setting", who: ["admin", "compliance"],
-      input: z.strictObject({ key: z.enum(["look_threshold", "refused_threshold", "night_start", "night_end"]), value: z.string().regex(/^\d{1,4}$/, "Write a whole number.") }),
+      input: z.strictObject({ key: z.enum(["look_threshold", "refused_threshold", "night_start", "night_end", "backup_hours"]), value: z.string().regex(/^\d{1,4}$/, "Write a whole number.") }),
       run: async (c, x) => {
         const n = Number(x.value), hour = x.key === "night_start" || x.key === "night_end";
         if (hour ? n > 23 : n < 1 || n > 10_000) throw new RuleError(hour ? "An hour is from 0 to 23." : "Write a number from 1 to 10000.");
@@ -584,7 +672,8 @@ export default area({
       const robbery = await many<{ teller: string; teller_name: string; day: Day; body: string }>(b.pool, "select r.teller, s.name teller_name, r.day, r.body from house_robbery r join staff s on s.id = r.teller order by r.teller");
       const tellers = await many<{ id: string; name: string; form: boolean }>(b.pool, "select s.id, s.name, exists (select 1 from house_robbery r where r.teller = s.id) form from staff s where s.role = 'teller' and s.active order by s.id");
       const windows = await many<{ id: number; place: string; name: string; checked: Day; ok: boolean; note: string | null; by_name: string }>(b.pool, "select w.id, w.place, w.name, w.checked, w.ok, w.note, s.name by_name from house_window w join staff s on s.id = w.by_staff order by w.place, w.name");
-      return { day, steps: STEPS, testKinds: TEST_KINDS, places, staff, checks, tests, keys, codes, visits, shred, desk, plans: planRows.map((p) => ({ ...p, yes: yes.find((y) => y.name === p.name) ?? null })), drills, calls, robbery, tellers, windows };
+      const confirms = await many<{ place: string; kind: string; by_name: string }>(b.pool, "select c.place, c.kind, s.name by_name from house_confirm c join staff s on s.id = c.by_staff where c.day = $1", [day]);
+      return { day, steps: STEPS, testKinds: TEST_KINDS, places, staff, checks, confirms, tests, keys, codes, visits, shred, desk, plans: planRows.map((p) => ({ ...p, yes: yes.find((y) => y.name === p.name) ?? null })), drills, calls, robbery, tellers, windows };
     });
     t.read("house/training", "all", async (b, w) => {
       const day = await t.today(b), year = yearOf(day);
@@ -605,7 +694,7 @@ export default area({
       const day = await t.today(b);
       const keep = await many<{ kind: string; years: number | null; months: number | null; from_event: string; source: string; url: string }>(b.pool, "select kind, years, months, from_event, source, url from house_keep order by kind");
       const holds = await many<{ id: number; why: string; scope: string; from_day: Day; released: Day | null; made_by: string; made_by_name: string }>(b.pool, "select h.id, h.why, h.scope, h.from_day, h.released, h.made_by, s.name made_by_name from house_hold h join staff s on s.id = h.made_by order by h.id desc");
-      const purges = await many<{ id: number; day: Day; papers: number; paper_from: Day | null; paper_to: Day | null; logs: number; log_from: Day | null; log_to: Day | null; made_by: string; made_by_name: string; letters: number }>(b.pool, "select p.id, p.day, p.papers, p.letters, p.paper_from, p.paper_to, p.logs, p.log_from, p.log_to, p.made_by, s.name made_by_name from house_purge p join staff s on s.id = p.made_by order by p.id desc limit 50");
+      const purges = await many<{ id: number; day: Day; papers: number; paper_from: Day | null; paper_to: Day | null; logs: number; log_from: Day | null; log_to: Day | null; made_by: string; made_by_name: string; letters: number; forms: number }>(b.pool, "select p.id, p.day, p.papers, p.letters, p.forms, p.paper_from, p.paper_to, p.logs, p.log_from, p.log_to, p.made_by, s.name made_by_name from house_purge p join staff s on s.id = p.made_by order by p.id desc limit 50");
       const docs = await many<{ id: number; customer: string | null; about: string | null; name: string; day: Day; type: string; size: number; sha256: string; keep_until: Day | null; made_by: string | null; deleted: boolean }>(b.pool, "select id, customer, about, name, day, type, size, sha256, keep_until, made_by, (name = 'deleted') deleted from document order by id desc limit 200");
       const documents = NAMED.includes(w.role) ? docs : docs.map((d) => ({ ...d, customer: null, about: null, name: d.deleted ? "deleted" : "a paper" }));
       const counts = await one<{ entries: number; lines: number; days: number }>(b.pool, "select (select count(*) from entry)::int entries, (select count(*) from line)::int lines, (select count(*) from day_balance)::int days");
@@ -632,7 +721,8 @@ export default area({
         case when i.decision = 'report' and i.decided_at is not null then floor(extract(epoch from (coalesce(i.told_at, now()) - i.decided_at)) / 3600)::int end elapsed_hours,
         case when i.decision = 'report' and i.decided_at is not null then (coalesce(i.told_at, now()) - i.decided_at) > ($1 * interval '1 hour') else false end late
         from house_incident i join staff fs on fs.id = i.found_by left join staff ds on ds.id = i.decided_by order by i.id desc limit 50`, [hours]);
-      return { day, settings: sets, thresholds: { look: lookThreshold, refused: refusedThreshold, nightStart, nightEnd }, failed, failedBy, locks, strange, looks, refused, copies, parts: parts(), updates, outside, incidents, incidentHours: hours, incidentCite: hours === 72 ? "12 CFR 748.1(c) for credit unions: 72 hours" : "12 CFR 53.3 and 12 CFR 304.23 for banks: 36 hours" };
+      const backups = await backupState(b.pool);
+      return { day, backups, settings: sets, thresholds: { look: lookThreshold, refused: refusedThreshold, nightStart, nightEnd }, failed, failedBy, locks, strange, looks, refused, copies, parts: parts(), updates, outside, incidents, incidentHours: hours, incidentCite: hours === 72 ? "12 CFR 748.1(c) for credit unions: 72 hours" : "12 CFR 53.3 and 12 CFR 304.23 for banks: 36 hours" };
     });
     t.read("house/concerns", ["auditor", "board"], async (b, _w, { query }) => {
       const rows = await many<{ id: number; what: string; about: string | null; made_day: Day; reply: string | null; answered: Day | null }>(b.pool, "select id, what, about, made_day, reply, answered from house_concern order by id desc limit 50 offset $1", [t.skip(query["skip"])]);
@@ -670,7 +760,10 @@ export default area({
     for (const { name: place } of places) {
       if (n.businessDay) for (const kind of ["open", "close"] as const) {
         const done = await one<{ n: number }>(c.q, "select count(distinct step)::int n from house_check where day = $1 and place = $2 and kind = $3", [c.day, place, kind]);
-        if ((done?.n ?? 0) < STEPS.length) await addTask(c, { area: "house", text: `Finish the ${kind} checklist for ${place} on ${c.day}`, due: c.day, who: "manager", page: "building", about: `check:${place}:${c.day}:${kind}` });
+        const full = (done?.n ?? 0) === STEPS.length;
+        const names = async (table: "house_check" | "house_confirm"): Promise<string[]> => (await many<{ by_staff: string }>(c.q, `select distinct by_staff from ${table} where day = $1 and place = $2 and kind = $3`, [c.day, place, kind])).map((r) => r.by_staff);
+        if (full && listSeen(await names("house_check"), await names("house_confirm"))) continue;
+        await addTask(c, { area: "house", text: `${full ? "A second person must confirm" : "Finish"} the ${kind} checklist for ${place} on ${c.day}`, due: c.day, who: "manager", page: "building", about: `check:${place}:${c.day}:${kind}` });
       }
       for (const kind of TEST_KINDS) {
         const last = await one<{ day: Day }>(c.q, "select day from house_test where place = $1 and kind = $2 and ok order by day desc limit 1", [place, kind]);
@@ -688,8 +781,10 @@ export default area({
       order by s.id, k.name`)) await addTask(c, { area: "house", text: `Change the code for ${k.name}: ${k.who} knew it and no longer works here`, due: c.day, who: "manager", page: "building", about: `code:${k.holder}:${k.name.toLowerCase()}` });
     await watchSignals(c);
     // Papers and letters whose keep time starts at an event get their day after the event.
+    // An online form that became a loan gets its day when the loan ends or is refused.
+    await c.q.query("update online_apply set state = state where emptied is null");
     // A person who came back: the day that was set when they left no longer counts.
-    await c.q.query("update document set keep_until = null, keep_auto = false where keep_auto and identity_paper(about, customer) and still_customer(customer)");
+    await c.q.query("update document set keep_until = null, keep_auto = false where keep_auto and identity_paper(about, customer) and still_customer(customer) and not form_over(about)");
     await c.q.query("update document set keep_auto = true, keep_until = keep_date(about, customer, null, day) where keep_until is null and keep_date(about, customer, null, day) is not null");
     await c.q.query("update letter set keep_until = keep_date(about, customer, kind, day) where keep_until is null and keep_date(about, customer, kind, day) is not null");
     for (const v of await many<{ id: number; name: string }>(c.q, "select id, name from house_visit where out_time is null and day <= $1", [c.day])) await addTask(c, { area: "house", text: `Visitor ${v.name} has no out time`, due: c.day, who: "manager", page: "building", about: `visit:${v.id}` });
@@ -767,6 +862,8 @@ export default area({
       if (k.b.cfg.kind === "city") return;
       await k.act("demo-teller", "building.check", { place: "Main office", kind: "open", steps: [...STEPS], atTime: "08:15" });
       await k.act("demo-manager", "building.check", { place: "Main office", kind: "close", steps: [...STEPS], atTime: "17:30" });
+      await k.act("demo-operations", "building.confirm", { place: "Main office", kind: "open" });
+      await k.act("demo-operations", "building.confirm", { place: "Main office", kind: "close" });
       if (weekday(k.day) === 5) await k.act("demo-operations", "desk.check", { place: "Main office", ok: true, note: "All desks clean." });
     },
   },

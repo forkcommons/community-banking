@@ -8,6 +8,7 @@ import { loadRules, many, one } from "./db.ts";
 import type { Q } from "./db.ts";
 import { addLetter } from "./shared.ts";
 import { AREAS } from "./registry.ts";
+import type { LoanLook } from "./registry.ts";
 
 export interface LoanRow { id: string; customer: string; purpose: string; status: string; terms: LoanTerms; state: LoanState | null; apr: string; fee: Cents; autopay: string | null; asked_by: string | null; asked: Day; own_part: Cents; weights: number[]; checks: Finding[]; borrower: string }
 // The bills are a separate column, because they are long and seldom change.
@@ -63,7 +64,7 @@ export async function promisedPart(c: Ctx, l: { ownPart: Cents; id?: string }): 
   const g = await one<{ percent: string }>(c.q, "select percent from gov_loan where loan = $1", [l.id]);
   return Math.round((l.ownPart * Number(g?.percent ?? 0)) / 100);
 }
-export async function testLoan(c: Ctx, l: { customer: string; ownPart: Cents; rate: string; id?: string; count?: number }): Promise<Finding[]> {
+export async function testLoan(c: Ctx, l: LoanLook): Promise<Finding[]> {
   await oneAtATime(c);
   const who = await one<{ is_owner: boolean }>(c.q, "select c.is_owner or coalesce(r.is_owner, false) is_owner from customer c left join customer r on r.id = c.linked_to where c.id = $1", [l.customer]);
   if (!who) throw new RuleError(`There is no customer ${l.customer}.`);
