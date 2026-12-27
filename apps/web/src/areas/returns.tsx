@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ReactNode } from "react";
 import { date, full } from "../api.ts";
 import { Act, Link, Load, Table, Tile, useApp, useBank } from "../parts.tsx";
+import type { Field } from "../parts.tsx";
 import { webArea } from "../registry.ts";
 import "./returns.css";
 import type { AreaPage } from "../registry.ts";
@@ -9,13 +10,22 @@ import type { AreaPage } from "../registry.ts";
 type Unit = "cents" | "percent" | "count" | "yesno" | "text" | "date";
 interface QEarlier { value: number | null; text: string | null; day: string; made_by: string | null }
 interface QLine { code: string; schedule: string; line: string; name: string; how: string | null; why: string | null; unit: Unit; state: "filled" | "zero" | "unknown"; value: number | null; text?: string | null; history?: QEarlier[]; note?: string; zeroRule?: string; typed_by?: string | null; typed_day?: string | null }
-interface QCheck { id: string; name: string; pass: boolean | null; text: string }
+interface QCheck { id: string; name: string; pass: boolean | null; text: string ; kind?: string; hand?: { how: string; note: string; by: string; second_by: string | null; day: string } }
 interface QReport { noPlace?: { id: string; purpose: string }[];  form: string; title: string; source: string; period: string; day: string; schedules: { id: string; name: string }[]; lines: QLine[]; checks: QCheck[]; unplaced?: { code: string; name: string; balance: number }[]; counts: { filled: number; zero: number; unknown: number } }
-interface QuarterData { period: string; form: string; title: string; formTitle: string; preview: boolean; lastEnded: string; due: string; unit: string; officialChecks?: number; sendFormat?: { accepted: string; public: string; missing: string } | null; periods: { period: string; ended: boolean; saved: boolean; signed: boolean; version: number | null }[]; versions: { id: number; version: number; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null }[]; report: QReport; saved: boolean; id: number | null; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null; fingerprint: string; changed?: string[] }
+interface QuarterData { period: string; form: string; title: string; formTitle: string; preview: boolean; lastEnded: string; due: string; unit: string; officialChecks?: number; xbrl?: boolean; sendFormat?: { accepted: string; public: string; missing: string } | null; periods: { period: string; ended: boolean; saved: boolean; signed: boolean; version: number | null }[]; versions: { id: number; version: number; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null }[]; report: QReport; saved: boolean; id: number | null; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null; fingerprint: string; changed?: string[] }
 const show = (unit: Unit, value: number | null, text?: string | null): string => unit === "text" ? text ?? "" : unit === "date" ? date(text) : value === null ? "" : unit === "cents" ? full(value) : unit === "percent" ? `${value}%` : unit === "yesno" ? (value ? "Yes" : "No") : value.toLocaleString("en-US");
 const empty = (l: QLine): boolean => l.value === null && !l.text;
 const val = (l: QLine): string => (l.state === "zero" ? (l.unit === "yesno" ? "No (we do not do this)" : "0 (we do not do this)") : l.how === "typed" && empty(l) ? "still to type" : l.state === "unknown" || empty(l) ? "not known" : show(l.unit, l.value, l.text));
 /** The saved value as a person would type it. */
+const resultOf = (c: QCheck): string => (c.pass === true ? "OK" : c.pass === null ? "Not checked" : c.hand?.how === "passed" ? "Not OK, passed by hand" : c.kind === "warning" ? (c.hand ? "Explained" : "To explain") : "Not OK");
+/** A warning takes a written explanation; a failed check can be passed by hand by two officers. Signing waits for this. */
+function CheckNotes({ report, checks }: { report: number; checks: QCheck[] }): ReactNode {
+  const open = checks.filter((c) => c.pass === false && c.kind !== "summary");
+  const pick = (list: QCheck[]): Field => ({ name: "check", label: "Check", kind: "choice", options: list.map((c) => [c.id, c.name] as [string, string]) });
+  const warnings = open.filter((c) => c.kind === "warning"), errors = open.filter((c) => c.kind !== "warning");
+  return <>{warnings.length > 0 && <Act type="quarter.explain" title="Explain a warning" fixed={{ report }} fields={[pick(warnings), { name: "explanation", label: "Why the figure is right" }]} />}
+    {errors.length > 0 && <Act type="quarter.pass" title="Pass a failed check by hand (a second officer must say yes)" fixed={{ report }} fields={[pick(errors), { name: "reason", label: "Why the check does not apply or is read wrongly" }]} />}</>;
+}
 const inputOf = (l: QLine): string => l.text ?? (l.value === null ? "" : l.unit === "cents" ? (l.value / 100).toFixed(2) : l.unit === "yesno" ? (l.value ? "yes" : "no") : String(l.value));
 const HOW_TO: Record<Unit, string> = { cents: "an amount in dollars, like 125.50", percent: "a percent, like 4.5", count: "a count, like 3", yesno: "yes or no", text: "words", date: "a date" };
 
@@ -51,7 +61,7 @@ function Quarter({ id }: { id: string }): ReactNode {
     <h2>Quarters</h2>
     <p>{d.periods.map((p) => p.period === d.period ? <b key={p.period}>{date(p.period)}</b> : <span key={p.period}> <Link page="quarter" id={p.period}>{date(p.period)}{p.ended ? "" : " (preview)"}</Link> </span>)}</p>
     <div className="tiles"><Tile label="Report date" value={date(d.period)} /><Tile label="Due" value={date(d.due)} /><Tile label="Form" value={d.formTitle} /><Tile label="Lines filled" value={String(r.counts.filled)} /><Tile label="Zero because we do not do it" value={String(r.counts.zero)} /><Tile label="Not known" value={String(r.counts.unknown)} /></div>
-    <p className="note">{d.title}. {d.formTitle} has {r.lines.length} lines in this table. {d.form === "051" ? "The FFIEC form is not free to test, so the file to send is a plain CSV draft with code, value and unit. Money is in whole thousands of dollars." : "The NCUA files are sent through CUOnline; this file is a plain CSV draft with code, value and unit. Money is in whole dollars."} A quarterly report is due 30 calendar days after the quarter ends. Official validity checks in data: {d.officialChecks ?? 0}.</p>
+    <p className="note">{d.title}. {d.formTitle} has {r.lines.length} lines in this table. {d.form === "051" ? "The draft files are a plain CSV with code, value and unit, and an XBRL file for the quarters whose public FFIEC taxonomy the program has. Money in the CSV is in whole thousands of dollars." : "The NCUA files are sent through CUOnline; this file is a plain CSV draft with code, value and unit. Money is in whole dollars."} A quarterly report is due 30 calendar days after the quarter ends. Official validity checks in data: {d.officialChecks ?? 0}.</p>
     {d.sendFormat && <p className="note">File to send. Accepted: {d.sendFormat.accepted} Public: {d.sendFormat.public} Missing: {d.sendFormat.missing}</p>}
     {d.preview && <p className="say wait">This is a preview for the quarter that is still running. It uses today's books. Nobody can sign it.</p>}
     {!d.preview && !d.saved && <p className="say wait">This is a draft from the books at the end of {date(d.period)}. It is not saved yet. Make the draft to keep it and sign it.</p>}
@@ -60,13 +70,15 @@ function Quarter({ id }: { id: string }): ReactNode {
     {!d.preview && <Act type="quarter.make" title={signed ? "Make an amended draft" : d.saved ? "Refresh this draft from the quarter's books" : "Make the draft"} fields={[{ name: "period", label: "Report date (quarter end)", kind: "date", value: d.period }]} />}
     {!d.preview && d.saved && !signed && d.id !== null && <Act type="quarter.sign" title="Sign this report" button="Ask to sign" fixed={{ report: d.id, fingerprint: d.fingerprint }} fields={[]} />}
     {!d.preview && d.saved && d.id !== null && <p><a href={`/api/${me.bank.id}/returns/quarter/${d.id}/draft.csv`}>Save the draft file (CSV: code, value, unit; money in {d.unit})</a></p>}
+    {!d.preview && d.saved && d.id !== null && d.xbrl && <p><a href={`/api/${me.bank.id}/returns/quarter/${d.id}/draft.xbrl`}>Save the draft as an XBRL file (FFIEC 051 taxonomy of this quarter; not checked by the CDR; its RSSD number is a stand-in, not a real one)</a></p>}
     {r.noPlace && r.noPlace.length > 0 && <><h2>Write down the place for these loans</h2>
       <p>The report splits home loans into first loans on the house and junior loans (another loan on the same house is paid first). Nobody has written it down for {r.noPlace.length} of ours, so those lines are still empty.</p>
       <Table heads={["Loan", "For"]} rows={r.noPlace.map((l) => [l.id, l.purpose])} />
       <Act type="home.place" title="Write down first or junior" fields={[{ name: "loan", label: "Loan", kind: "choice", options: r.noPlace.map((l) => [l.id, l.id] as [string, string]) }, PLACE]} /></>}
     {r.unplaced && r.unplaced.length > 0 && <><h2>Lines that fit nowhere (not placed)</h2><Table heads={["Line of the books", "Name", ">Balance"]} rows={r.unplaced.map((u) => [u.code, u.name || "(no name)", full(u.balance)])} /></>}
     <h2>Edit checks</h2>
-    <Table heads={["Check", "Result", "What it found"]} rows={r.checks.map((c) => [c.name, c.pass === true ? "OK" : c.pass === false ? "Not OK" : "Not checked", c.text])} />
+    <Table heads={["Check", "Result", "What it found"]} rows={r.checks.map((c) => [c.name, resultOf(c), c.hand ? <>{c.text}<br /><small>{c.hand.how === "passed" ? "Passed by hand" : "Explained"} by {c.hand.by}{c.hand.second_by ? ` and ${c.hand.second_by}` : ""} on {date(c.hand.day)}: {c.hand.note}</small></> : c.text])} />
+    {!d.preview && d.saved && !signed && d.id !== null && <CheckNotes report={d.id} checks={r.checks} />}
     <h2>Lines of the report</h2>
     <p><label>Schedule <select value={shown?.id ?? ""} onChange={(e) => setPick(e.target.value)}>{r.schedules.map((s) => <option key={s.id} value={s.id}>{s.id}: {s.name} ({r.lines.filter((l) => l.schedule === s.id).length} lines)</option>)}</select></label>{" "}
       <label>Search by code or name <input type="search" value={find} onChange={(e) => setFind(e.target.value)} placeholder="like RCON 2170" /></label>{" "}
@@ -133,16 +145,20 @@ function Community(): ReactNode {
 
 type OForm = "Y-6" | "Y-9SP" | "Y-10";
 /** One field at a time, so an old open page cannot write over the other fields. */
-function FillField({ form, period, fields, rows }: { form: OForm; period: string; fields: { name: string; label: string; worked: boolean }[]; rows: { name?: string; value: string; source: string }[] }): ReactNode {
-  const [name, setName] = useState("");
+function FillField({ form, period, fields, rows }: { form: OForm; period: string; fields: { name: string; label: string; worked: boolean; repeats?: boolean }[]; rows: { name?: string; value: string; source: string }[] }): ReactNode {
+  const [name, setName] = useState(""), [pick, setEntry] = useState("");
   const open = fields.filter((f) => !f.worked), field = open.find((f) => f.name === name) ?? open[0];
   if (!field) return null;
-  const row = rows.find((r) => r.name === field.name), now = row?.source === "typed by staff" ? row.value : "";
-  const shape = (x: Record<string, unknown>): object => ({ form, period, values: { [field.name]: String(x["value"] ?? "") } });
+  // A shareholder, insider or company is one entry. The next free number starts a new one.
+  const entries = [...new Set(rows.flatMap((r) => (field.repeats && r.name?.startsWith(`${field.name}#`) ? [r.name.slice(field.name.length + 1)] : [])))];
+  const next = String(1 + Math.max(0, ...entries.map((e) => Number(e) || 0))), entry = pick || entries[0] || next, key = field.repeats ? `${field.name}#${entry}` : field.name;
+  const row = rows.find((r) => r.name === key), now = row?.source === "typed by staff" ? row.value : "";
+  const shape = (x: Record<string, unknown>): object => ({ form, period, values: { [key]: String(x["value"] ?? "") } });
   return <div className="noprint">
-    <p><label>Item of {form} to fill <select value={field.name} onChange={(e) => setName(e.target.value)}>{open.map((f) => <option key={f.name} value={f.name}>{f.label}</option>)}</select></label></p>
-    <Act key={`${form} ${period} ${field.name} ${now}`} type="parent.fill" title={`Fill or correct this item of ${form}`} button="Save the item" shape={shape} fields={[{ name: "value", label: form === "Y-9SP" ? `${field.label} (amounts in thousands of dollars)` : field.label, value: now }]} />
-    {now && <Act key={`clear ${form} ${period} ${field.name}`} type="parent.fill" title={`Clear this item of ${form}`} button="Clear the item" shape={shape} fields={[]} />}
+    <p><label>Item of {form} to fill <select value={field.name} onChange={(e) => setName(e.target.value)}>{open.map((f) => <option key={f.name} value={f.name}>{f.label}</option>)}</select></label>
+      {field.repeats && <> <label>Entry <select value={entry} onChange={(e) => setEntry(e.target.value)}>{entries.map((e, i) => <option key={e} value={e}>{i + 1}</option>)}{!entries.includes(next) && <option value={next}>A new one</option>}</select></label></>}</p>
+    <Act key={`${form} ${period} ${key} ${now}`} type="parent.fill" title={`Fill or correct this item of ${form}`} button="Save the item" shape={shape} fields={[{ name: "value", label: form === "Y-9SP" ? `${field.label} (amounts in thousands of dollars)` : field.label, value: now }]} />
+    {now && <Act key={`clear ${form} ${period} ${key}`} type="parent.fill" title={`Clear this item of ${form}`} button="Clear the item" shape={shape} fields={[]} />}
   </div>;
 }
 interface ParentData {
@@ -153,7 +169,7 @@ interface ParentData {
   cityBank?: boolean;
   periods: string[];
   papers: Record<OForm, { title: string; period: string; draft: string; basis: string; filed?: { day: string; by: string | null }; rows: { name?: string; label: string; value: string; source: string; by?: string | null; day?: string | null }[]; checks?: { id: string; text: string; pass: boolean | null; detail: string }[] }>;
-  parentFields: Record<OForm, { name: string; label: string; worked: boolean }[]>;
+  parentFields: Record<OForm, { name: string; label: string; worked: boolean; repeats?: boolean }[]>;
   events: { id: number; kind: string; label: string; name: string; day: string; due: string; note: string | null; filed: string | null; filed_by: string | null; daysLeft: number; state: string }[];
   eventKinds: [string, string][];
 }
@@ -172,13 +188,13 @@ function Parent({ id }: { id: string }): ReactNode {
     <h2>What we do not have</h2><ul>{d.notHeld.map((x) => <li key={x}>{x}</li>)}</ul>
     <h2>Changes that need FR Y-10 within 30 days</h2>
     <p className="note">A top-tier holding company files FR Y-10 within 30 calendar days after one of these events. The list is from the FR Y-10 instructions.</p>
-    <Table heads={["Event", "What happened", "Day", "Due", "Days left", "State", ""]} rows={d.events.map((e) => [e.label, e.name + (e.note ? ` (${e.note})` : ""), date(e.day), date(e.due), e.filed ? "" : e.daysLeft, EV_STATE[e.state] ?? e.state, e.filed ? `${e.filed_by ?? "someone"} sent it ${date(e.filed)}` : <Act key={e.id} type="parent.filed" title={`Mark event ${e.id} as sent`} fixed={{ event: e.id }} fields={[]} button="Mark as sent" />])} />
+    <Table heads={["Event", "What happened", "Day", "Due", "Days left", "State", "Its FR Y-10", ""]} rows={d.events.map((e) => [e.label, e.name + (e.note ? ` (${e.note})` : ""), date(e.day), date(e.due), e.filed ? "" : e.daysLeft, EV_STATE[e.state] ?? e.state, <Link key="y10" page="parent" id={`E${e.id}`}>{e.filed ? "Paper as sent" : "Fill and print"}</Link>, e.filed ? `${e.filed_by ?? "someone"} sent it ${date(e.filed)}` : <Act key={e.id} type="parent.filed" title={`Mark event ${e.id} as sent`} fixed={{ event: e.id }} fields={[]} button="Mark as sent" />])} />
     <Act type="parent.event" title="Record a change in the owner company" fields={[{ name: "kind", label: "Kind of change", kind: "choice", options: d.eventKinds }, { name: "name", label: "What happened" }, { name: "day", label: "Day", kind: "date", value: d.day }, { name: "note", label: "Note", optional: true }]} />
     {d.cityBank ? null : <>
       <h2>A paper of each form to print (draft)</h2>
       <p className="note">Each paper lists every item of the form in the order of the form. The program fills what it knows; staff type the rest. A paper for a period that has ended uses the books of its last day.</p>
       <p>Period: {d.periods.map((p) => <span key={p}>{" "}<Link page="parent" id={p}>{date(p)}</Link></span>)}</p>
-      {(["Y-6", "Y-9SP", "Y-10"] as const).map((f) => { const p = d.papers[f]; return <details key={f} open={f === "Y-6"}>
+      {(["Y-6", "Y-9SP", "Y-10"] as const).map((f) => { const p = d.papers[f]; return <details key={`${f} ${p.period}`} open={id.startsWith("E") ? f === "Y-10" : f === "Y-6"}>
         <summary>{p.title} ({p.period})</summary>
         <article className="paper">
           <p className="say wait">{p.draft}</p>
