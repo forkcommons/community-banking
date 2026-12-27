@@ -41,7 +41,7 @@
       <h1>Own the program that <em>runs your bank</em>.</h1>
       <p class="lead">A small institution usually rents the program that holds its books. The seller sets the price and the pace, and leaving is hard. Community Banking is a core you can read, run on your own machine, change and keep.</p>
       <p class="actions"><a class="btn" href="demo/">Try the mock-up</a><a class="btn ghost" href="#run">Run the prototype</a></p>
-      <p class="small">A prototype with made-up data. Not for real money. The mock-up is an older, smaller picture of the idea. The prototype needs Linux and PostgreSQL.</p>
+      <p class="small">Early prototype: synthetic data only, not yet for real money. The mock-up is an early sketch you can try in your browser. The full program runs on Linux with PostgreSQL.</p>
     </div>
     <figure class="ledger">
       <figcaption><strong>Try to break the books</strong><span>Money can only move if both lines match.</span></figcaption>
@@ -85,7 +85,7 @@
 <section id="day" class="alt">
   <div class="wrap">
     <h2>A day at the bank, on one program</h2>
-    <p class="intro">These pictures are the real program, version 0.0.1, with a made-up community bank in a made-up town.</p>
+    <p class="intro">These pictures are the real program, version 0.0.1, with a synthetic community bank in a sample town.</p>
 
     <article class="step">
       <div><h3>Start with what needs a person</h3><p>The first screen shows the size of the bank, whether the books match, and a short list of work that waits.</p></div>
@@ -128,7 +128,7 @@
       <div><dt>Customers online</dt><dd>Accounts, payments, cards, papers and messages, on a phone, in English or Spanish.</dd></div>
     </dl>
     <p><a href="https://github.com/forkcommons/community-banking/blob/main/docs/manual/every-page.md">See every page, and why a bank needs it</a></p>
-    <p class="small">The links to the card network, the Federal Reserve and credit bureaus are pretend in this version. The practice data uses a made-up sanctions list; the program does not fetch the real one, so a person loads it. Report drafts are partly filled from the books; a person completes them.</p>
+    <p class="small">This version simulates the card network, the Federal Reserve and credit bureaus. Practice runs use a synthetic sanctions list, and your staff can load the real one. Report drafts are partly filled from the books; a person completes them.</p>
   </div>
 </section>
 
@@ -182,7 +182,7 @@
   <div class="wrap two">
     <div>
       <h2>Run it on your own machine</h2>
-      <p>Four made-up institutions, with about a week of work already in them. The program makes no calls to outside services.</p>
+      <p>Four sample institutions, with about a week of work already in them. The program makes no calls to outside services.</p>
       <p>You need Linux, Node 22.18 or newer, pnpm 10 and PostgreSQL 18, with a database role that can create databases.</p>
       <p><a href="https://github.com/forkcommons/community-banking/blob/main/docs/manual/technical-guide.md">Technical guide</a> &middot; <a href="https://github.com/forkcommons/community-banking/releases/tag/v0.0.1">Release 0.0.1</a></p>
       <p class="small">The practice command erases the databases <code>cb_bank</code>, <code>cb_cu</code>, <code>cb_npo</code> and <code>cb_city</code> before it fills them.</p>
@@ -233,7 +233,7 @@ pnpm start</code></pre>
   <div class="wrap narrow">
     <h2>Fair questions</h2>
     <details><summary>Why is this free?</summary><p>Because the motto of Forkcommons is <strong>Open Source the World</strong>. The source is public under the Apache License 2.0. There is no license key to expire. The program sends nothing to Forkcommons, and its log of who did what stays on your machine. You can keep running your version even if Forkcommons stops. Running it is your job: the computer, the storage, the backups, and any outside service you connect.</p></details>
-    <details><summary>Can I try it without touching anything real?</summary><p>Yes. The mock-up runs in your browser. The prototype runs on a test machine with made-up data only.</p></details>
+    <details><summary>Can I try it without touching anything real?</summary><p>Yes. The mock-up runs in your browser. The prototype runs on a test machine with synthetic data.</p></details>
     <details><summary>Can I bring our data?</summary><p>You can load a set of CSV files into a trial and compare the numbers day by day. There is no ready reader for any particular seller's old core.</p></details>
     <details><summary>Who handles backups, upgrades and support?</summary><p>You do. Scripts for backups and a load test are included. There is no upgrade path yet and no paid support. Report mistakes on GitHub.</p></details>
     <details><summary>Is it for city banks too?</summary><p>That is an extra. The practice data has one city bank, and the repository has a <a href="https://github.com/forkcommons/community-banking/blob/main/docs/public-bank-plan.md">research plan for a public bank</a>. The work is aimed at community banks, credit unions and nonprofit-owned banks.</p></details>
