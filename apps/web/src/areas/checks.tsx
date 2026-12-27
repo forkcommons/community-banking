@@ -1,21 +1,21 @@
 // Screens for checks: checks taken, checks written, returned checks, stops, pictures, matching and checkbooks.
 import { useId, useState } from "react";
 import type { ReactNode } from "react";
-import { call, date, full, newKey, toCents } from "../api.ts";
+import { call, checkList, date, full, newKey, toCents } from "../api.ts";
 import type { Outcome } from "../api.ts";
 import { Act, Link, Load, Table, Tile, useApp, useBank } from "../parts.tsx";
 import type { Field } from "../parts.tsx";
 import { webArea } from "../registry.ts";
 import type { AreaPage } from "../registry.ts";
 
-interface Setting { match_hour: number; stop_fee: number; return_fee: number; picture_limit_day: number; picture_limit_item: number; checkbook_fee: number }
+interface Setting { match_hour: number; stop_fee: number; return_fee: number; picture_limit_day: number; picture_limit_item: number; checkbook_fee: number; unseen: string }
 interface DepositCheck { id: number; day: string; deposit: string; holder: string; number: string; amount: number; kind: string; state: string; entry: number | null; hold_until: string | null; reason: string | null; returned: string | null; return_reason: string | null; fee: number; picture: boolean; front_doc: number | null; back_doc: number | null; reviewed: string | null; redeposit_of: number | null; redeposited: boolean; account_no: string }
-interface OnUs { id: number; file: number; n: number; check_no: string; account: string; amount: number; payee: string; written: string | null; day: string; state: string; reason: string | null; warning: string | null; deposit: string | null; entry: number | null; fee: number; bank_check: boolean }
+interface OnUs { id: number; file: number; n: number; check_no: string; account: string; amount: number; payee: string; written: string | null; day: string; state: string; reason: string | null; warning: string | null; deposit: string | null; entry: number | null; fee: number; bank_check: boolean; look?: boolean; doc?: number | null }
 interface Unclear { id: string; side: string; amount: number; memo: string; day: string; cleared: string | null; balance: number }
 interface Checkbook { id: number; deposit: string; holder: string; first_no: number; last_no: number; fee: number; day: string; printer: string; reference: string }
 interface Picture { id: number; day: string; deposit: string; holder: string; number: string; amount: number; state: string; front_doc: number | null; back_doc: number | null; reviewed: string | null; reviewed_by: string | null }
 interface Stop { id: number; deposit: string; holder: string; kind: string; check_no: string | null; check_from: number | null; check_to: number | null; company: string | null; amount: number | null; reason: string; day: string; end_day: string; fee: number; cancelled: string | null; renewed_from: number | null }
-interface Lists { id: number; day: string; deposit: string; holder: string; n: number; made_by: string | null }
+interface Lists { id: number; day: string; deposit: string; holder: string; n: number; made_by: string | null; sent_by: string | null }
 interface Waiting extends OnUs { holder: string | null }
 interface ChecksData { day: string; setting: Setting; deposits: DepositCheck[]; total: number; onUs: OnUs[]; waiting: OnUs[]; unclear: Unclear[]; checkbooks: Checkbook[]; pictures: Picture[] }
 interface BackData { returned: DepositCheck[]; stops: Stop[]; tasks: { id: number; text: string; due: string | null; done: string | null }[] }
@@ -99,15 +99,9 @@ function MatchForm(): ReactNode {
   const app = useApp(), id = useId(), [deposit, setDeposit] = useState(""), [lines, setLines] = useState(""), [key, setKey] = useState(() => newKey()), [busy, setBusy] = useState(false), [say, setSay] = useState<{ cls: string; text: string } | null>(null);
   if (!app.me.can.includes("match.file")) return null;
   const send = async (): Promise<void> => {
-    const items: { number: string; amount: number; payee: string }[] = [];
-    for (const raw of lines.split("\n")) {
-      const line = raw.trim(); if (!line) continue;
-      const a = line.indexOf(","), b = line.indexOf(",", a + 1);
-      if (a < 0 || b < 0) { setSay({ cls: "fail", text: "Write one check on each line like this: 5001, 125.50, Alder Bakery" }); return; }
-      const amount = toCents(line.slice(a + 1, b).trim());
-      if (amount === null) { setSay({ cls: "fail", text: `“${line.slice(a + 1, b).trim()}” is not an amount.` }); return; }
-      items.push({ number: line.slice(0, a).trim(), amount, payee: line.slice(b + 1).trim() });
-    }
+    const list = checkList(lines);
+    if ("bad" in list) { setSay({ cls: "fail", text: `Write one check on each line like this: 5001, 125.50, Alder Bakery. This line is not right: ${list.bad}` }); return; }
+    const items = list.items;
     if (!deposit.trim() || !items.length) { setSay({ cls: "fail", text: "Give the account and at least one check." }); return; }
     setBusy(true); setSay(null);
     try { const o = await call<Outcome>(app.url("commands"), { key, type: "match.file", input: { deposit: deposit.trim(), items } }); setSay(o.status === "done" ? { cls: "", text: `Done. The list has ${items.length} checks.` } : o.status === "waiting" ? { cls: "wait", text: `It waits for a second person. ${o.why ?? ""}` } : { cls: "fail", text: `Not done. ${o.error ?? ""}` }); setKey(newKey()); if (o.status === "done") { setLines(""); app.changed(); } }
@@ -116,15 +110,19 @@ function MatchForm(): ReactNode {
   };
   return <details className="act"><summary>Give the list of checks a business wrote</summary><form onSubmit={(e) => { e.preventDefault(); if (!busy) void send(); }}>
     <label htmlFor={id + "d"}>Account of the business</label><input id={id + "d"} value={deposit} onChange={(e) => { setDeposit(e.target.value); setKey(newKey()); }} placeholder="A-00012" />
-    <label htmlFor={id + "l"} className="wide">One check on each line: number, amount, payee</label><textarea id={id + "l"} rows={4} value={lines} onChange={(e) => { setLines(e.target.value); setKey(newKey()); }} placeholder="5001, 125.50, Alder Bakery" style={{ gridColumn: "1/-1", width: "100%", padding: 8, font: "inherit" }} />
+    <label className="wide">Or choose a file in the same form<input type="file" accept=".txt,.csv,text/plain,text/csv" onChange={(e) => { void e.target.files?.[0]?.text().then((t) => { setLines(t); setKey(newKey()); }); }} /></label><label htmlFor={id + "l"} className="wide">One check on each line: number, amount, payee</label><textarea id={id + "l"} rows={4} value={lines} onChange={(e) => { setLines(e.target.value); setKey(newKey()); }} placeholder="5001, 125.50, Alder Bakery" style={{ gridColumn: "1/-1", width: "100%", padding: 8, font: "inherit" }} />
     <button className="go" disabled={busy}>{busy ? "Working…" : "Send the list"}</button>
     {say && <p className={`say ${say.cls}`} role={say.cls === "fail" ? "alert" : "status"}>{say.text}</p>}
   </form></details>;
 }
 
 function DecisionActs({ o }: { o: OnUs }): ReactNode {
+  const app = useApp(), back = <Act type="check.decide" title={`Send check ${o.check_no} back`} fields={[]} fixed={{ item: o.id, pay: false }} button="Send it back" />;
+  if (o.look) return <><p className="note">First look at the signatures on this check. {o.doc ? <a href={`/api/${app.me.bank.id}/check-docs/${o.doc}`} target="_blank" rel="noopener noreferrer">Open the picture</a> : null} {o.reason?.includes("not enough money") ? "There is also not enough money: that is decided after the look." : ""}</p>
+    <Act type="check.signatures" title={`The signatures on check ${o.check_no} are right`} fields={[]} fixed={{ item: o.id, right: true }} button="They are right" />
+    <Act type="check.signatures" title={`The signatures on check ${o.check_no} are not right: send it back`} fields={[]} fixed={{ item: o.id, right: false }} button="Not right, send it back" /></>;
   const sayYes = o.state === "match" ? `Say yes to check ${o.check_no} (pay it)` : `Pay check ${o.check_no} anyway (overdraft)`;
-  return <><Act type="check.decide" title={sayYes} fields={[]} fixed={{ item: o.id, pay: true }} button="Pay it" /><Act type="check.decide" title={`Send check ${o.check_no} back`} fields={[]} fixed={{ item: o.id, pay: false }} button="Send it back" /></>;
+  return <><Act type="check.decide" title={sayYes} fields={[]} fixed={{ item: o.id, pay: true }} button="Pay it" />{back}</>;
 }
 
 interface PaidData { day: string | null; days: { day: string; n: number; amount: number }[]; rows: { id: number; day: string; check_no: string; amount: number; payee: string; deposit: string; holder: string; doc: number | null; back_doc: number | null }[]; total: number }
@@ -181,6 +179,7 @@ function ChecksPage(): ReactNode {
       { name: "pictureLimitDay", label: "Picture deposits for one customer in a day", kind: "money", value: (d.setting.picture_limit_day / 100).toFixed(2) },
       { name: "pictureLimitItem", label: "Picture deposit for one check", kind: "money", value: (d.setting.picture_limit_item / 100).toFixed(2) },
       { name: "checkbookFee", label: "Checkbook fee", kind: "money", value: (d.setting.checkbook_fee / 100).toFixed(2) },
+      { name: "unseen", label: "A check that needs a signature look, and nobody looked in time", kind: "choice", options: d.setting.unseen === "pay" ? [["pay", "Pay it"], ["return", "Send it back"]] : [["return", "Send it back"], ["pay", "Pay it"]] },
     ]} /></>}
     <h2>Take a check</h2>
     <Act type="check.in" title="Put a check in at the window" fields={checkFields} />
@@ -193,7 +192,7 @@ function ChecksPage(): ReactNode {
     <Note />
     {app.me.can.includes("check.file") && <><label className="find">Choose the daily check file<input type="file" accept=".txt,text/plain" onChange={(e) => { void e.target.files?.[0]?.text().then(setText); }} /></label>
       {text && <><p className="note">Form: first line CHECKFILE 1 {d.day}. Then one check on each line: check number|account number|amount in cents|payee|date on the check (YYYY-MM-DD). Add |bank at the end for a bank check of our own.</p><Act open key={text.length} type="check.file" title="Load this check file" fixed={{ content: text }} fields={[]} /></>}</>}
-    {d.waiting.map((o) => <section key={o.id} className="act"><h3>Check {o.check_no} of {full(o.amount)} on account {o.deposit ?? o.account}</h3><p className="note">{o.state === "match" ? `The check is not on the list that the business gave us. Say yes or no by ${hourText(d.setting.match_hour)}. No answer sends it back.` : "There is not enough money. Pay it anyway (overdraft) or send it back with a fee today. No answer sends it back."}{o.warning ? ` ${o.warning}` : ""}</p><DecisionActs o={o} /></section>)}
+    {d.waiting.map((o) => <section key={o.id} className="act"><h3>Check {o.check_no} of {full(o.amount)} on account {o.deposit ?? o.account}</h3><p className="note">{o.state === "match" ? `The check is not on the list that the business gave us. Say yes or no by ${hourText(d.setting.match_hour)}. No answer sends it back.` : o.look ? "It waits for a look at the signatures." : "There is not enough money. Pay it anyway (overdraft) or send it back with a fee today. No answer sends it back."}{o.warning ? ` ${o.warning}` : ""}</p><DecisionActs o={o} /></section>)}
     <Table heads={["#", "Day", "Check", "Account", "Payee", ">Amount", "State", "Why", "Warning", ""]} rows={d.onUs.map((o) => [o.id, date(o.day), o.check_no, o.deposit ? <Link page="people" id={o.deposit}>{o.deposit}</Link> : o.account, o.payee, full(o.amount), ONUS[o.state] ?? o.state, o.reason ?? "", o.warning ?? "", o.entry ? <Link page="books" id={`entry-${o.entry}`}>Entry</Link> : ""])} />
     <PaidChecks />
     {["manager", "operations", "auditor"].includes(app.me.role) && <SentFiles />}
@@ -249,9 +248,9 @@ function MatchPage(): ReactNode {
     <MatchForm />
     <Act type="match.choice" title="Set a business account's standing choice for a check that is not on its list" fields={[{ name: "deposit", label: "Account of the business, like A-00012" }, { name: "choice", label: "Standing choice with no answer", kind: "choice", options: [["return", "Send it back"], ["pay", "Pay it"]] }]} />
     <h2>Checks that wait for a yes or no</h2>
-    {d.waiting.length ? d.waiting.map((o) => <section key={o.id} className="act"><h3>Check {o.check_no} of {full(o.amount)} {o.state === "match" ? `for ${o.holder ?? o.deposit ?? o.account}` : "has not enough money"}</h3><p className="note">Payee on the check: {o.payee || "none"}. {o.reason ?? ""}{o.warning ? ` ${o.warning}` : ""}{o.state === "match" && o.deposit ? ` Standing choice: ${choiceOf(o.deposit) === "pay" ? "pay it" : "send it back"}.` : ""}</p><DecisionActs o={o} /></section>) : <p>No check waits.</p>}
+    {d.waiting.length ? d.waiting.map((o) => <section key={o.id} className="act"><h3>Check {o.check_no} of {full(o.amount)} {o.state === "match" ? `for ${o.holder ?? o.deposit ?? o.account}` : o.look ? "needs a look at its signatures" : "has not enough money"}</h3><p className="note">Payee on the check: {o.payee || "none"}. {o.reason ?? ""}{o.warning ? ` ${o.warning}` : ""}{o.state === "match" && o.deposit ? ` Standing choice: ${choiceOf(o.deposit) === "pay" ? "pay it" : "send it back"}.` : ""}</p><DecisionActs o={o} /></section>) : <p>No check waits.</p>}
     <h2>Lists that businesses gave us</h2>
-    <Table heads={["#", "Day", "Account", "Business", ">Checks", "Who gave it", "Standing choice"]} rows={d.lists.map((l) => [l.id, date(l.day), <Link page="people" id={l.deposit}>{l.deposit}</Link>, l.holder, l.n, l.made_by ?? "", choiceOf(l.deposit) === "pay" ? "Pay it" : "Send it back"])} />
+    <Table heads={["#", "Day", "Account", "Business", ">Checks", "Who gave it", "Standing choice"]} rows={d.lists.map((l) => [l.id, date(l.day), <Link page="people" id={l.deposit}>{l.deposit}</Link>, l.holder, l.n, l.sent_by ? `${l.sent_by}, online` : l.made_by ?? "", choiceOf(l.deposit) === "pay" ? "Pay it" : "Send it back"])} />
     <h2>Checks that were paid or sent back</h2>
     <Table heads={["#", "Day", "Check", "Account", "Payee", ">Amount", "State", "Why", "Warning"]} rows={d.recent.map((o) => [o.id, date(o.day), o.check_no, o.deposit ? <Link page="people" id={o.deposit}>{o.deposit}</Link> : o.account, o.payee, full(o.amount), ONUS[o.state] ?? o.state, o.reason ?? "", o.warning ?? ""])} />
   </>;
@@ -276,7 +275,7 @@ export default webArea({
   account: ({ id }) => <OnAccountChecks id={id} />,
   actions: {
     "check.in": "Check deposit", "check.picture": "Deposit a check by picture", "check.review": "Review a picture deposit", "check.return": "A check came back",
-    "check.file": "Load the daily check file", "check.decide": "Pay or send back a waiting check", "stop.add": "Stop a payment", "stop.renew": "Renew a stop", "stop.confirm": "Confirm a stop in writing",
+    "check.file": "Load the daily check file", "check.decide": "Pay or send back a waiting check", "check.signatures": "Say if the signatures on a check are right", "stop.add": "Stop a payment", "stop.renew": "Renew a stop", "stop.confirm": "Confirm a stop in writing",
     "stop.cancel": "Cancel a stop", "match.file": "Give a list of business checks", "match.choice": "Set a business's standing check choice", "checkbook.order": "Order checkbooks", "check.setting": "Set check limits and fees",
   },
 });

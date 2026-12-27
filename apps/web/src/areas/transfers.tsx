@@ -37,7 +37,9 @@ export function Transfers(): ReactNode {
     <h2>Could not be used</h2><Table heads={["Day", "Name", "Why", ">Amount"]} rows={d.problems.map((p) => [date(p.day), p.name, WHY[p.result] ?? "A person must look at this", full(p.amount)])} /></>;
 }
 
+interface Answerable { file: number; n: number; name: string; amount: number; reason: string; day: string }
 interface Returns {
+  dishonorReasons: [string, string][]; contestReasons: [string, string][]; toDishonor: Answerable[]; toContest: Answerable[];
   reasons: { code: string; name: string; days: number; count: "bank" | "calendar" | "file" }[]; changes: Record<string, string>; plain: string[]; total: number;
   tasks: { id: number; text: string; made: string }[];
   waiting: { file: number; n: number; name: string; company: string; amount: number; code: number; why: string | null; day: string }[];
@@ -46,10 +48,14 @@ interface Returns {
   recent: { file: number; n: number; name: string; company: string; amount: number; code: number; day: string; deposit: string }[];
   notices: { id: number; way: "in" | "out"; change: string; day: string; sent: number | null; used: string | null; target: string | null; old_account: string | null; old_routing: string | null; old_code: number | null; new_account: string | null; new_routing: string | null; new_code: number | null; applied: string | null; name: string }[];
 }
-function SendBack({ e, reasons, plain }: { e: Returns["recent"][number]; reasons: Returns["reasons"]; plain: string[] }): ReactNode {
+const DISPUTE = ["R05", "R07", "R10", "R11", "R29"];
+function Answer({ type, title, e, reasons }: { type: string; title: string; e: Answerable; reasons: [string, string][] }): ReactNode {
+  return <Act type={type} title={title} fixed={{ file: e.file, n: e.n }} fields={[{ name: "reason", label: "Reason", kind: "choice", options: reasons.map(([code, name]) => [code, `${code} ${name}`]) }, { name: "why", label: "Why" }]} />;
+}
+function SendBack({ e, reasons }: { e: Returns["recent"][number]; reasons: Returns["reasons"] }): ReactNode {
   const debit = e.code % 10 >= 6, fixed = { file: e.file, n: e.n };
   return <>{debit && <Act type="ach.dispute" title="The customer did not allow it" fixed={fixed} fields={[{ name: "reason", label: "What the customer says", kind: "choice", options: [...PERSON, ["R29", "A business: we did not allow this"]] }, { name: "way", label: "The written statement came as", kind: "choice", options: [["paper", "A paper"], ["text", "A text message"]] }, { name: "statement", label: "What the statement says" }]} />}
-    <Act type="ach.return" title="Send it back for another reason" fixed={fixed} fields={[{ name: "reason", label: "Reason", kind: "choice", options: reasons.filter((r) => plain.includes(r.code)).map((r) => [r.code, `${r.code} ${r.name}`]) }]} /></>;
+    <Act type="ach.return" title="Send it back for another reason" fixed={fixed} fields={[{ name: "reason", label: "Reason", kind: "choice", options: reasons.filter((r) => !DISPUTE.includes(r.code)).map((r) => [r.code, `${r.code} ${r.name}`]) }, { name: "request", label: "What the other bank asked in writing (needed for R06 and R31)", optional: true }]} /></>;
 }
 function ReturnsPage(): ReactNode {
   const [customer, setCustomer] = useState(""), [account, setAccount] = useState(""), [amount, setAmount] = useState(""), [from, setFrom] = useState(""), [to, setTo] = useState(""), [skip, setSkip] = useState(0);
@@ -60,16 +66,20 @@ function ReturnsPage(): ReactNode {
   const facts = (a: string | null, r: string | null, c: number | null): string => [a, r, c === null ? null : c < 30 ? "checking" : "savings"].filter((x) => x !== null && x !== "").join(", ");
   return <><h2>Waits for a person</h2><Table heads={["Since", "What", ""]} rows={d.tasks.map((t) => [date(t.made), t.text, <Act type="transfer.task-done" title="Done" fixed={{ task: t.id }} fields={[]} />])} />
     <h2>Entries that wait for a person</h2><p>Money that could not be put in an account waits in the unclear line. Send it back, or book it to the right account. Booking needs a second person.</p>
-    <Table heads={["Day", "Name", "From", "Why", ">Amount", ""]} rows={d.waiting.map((e) => [date(e.day), e.name, e.company, e.why ?? "", full(e.amount), <>{[22, 27, 32, 37].includes(e.code) && <Act type="ach.wait-return" title="Send it back" fixed={{ file: e.file, n: e.n }} fields={[{ name: "reason", label: "Reason", kind: "choice", options: d.reasons.filter((r) => d.plain.includes(r.code)).map((r) => [r.code, `${r.code} ${r.name}`]) }]} />}<Act type="ach.wait-book" title="Book it to an account" fixed={{ file: e.file, n: e.n }} fields={[{ name: "to", label: "Account number, like A-00012" }]} /></>])} />
+    <Table heads={["Day", "Name", "From", "Why", ">Amount", ""]} rows={d.waiting.map((e) => [date(e.day), e.name, e.company, e.why ?? "", full(e.amount), <>{[22, 27, 32, 37].includes(e.code) && <Act type="ach.wait-return" title="Send it back" fixed={{ file: e.file, n: e.n }} fields={[{ name: "reason", label: "Reason", kind: "choice", options: d.reasons.filter((r) => !DISPUTE.includes(r.code)).map((r) => [r.code, `${r.code} ${r.name}`]) }, { name: "request", label: "What the other bank asked in writing (needed for R06 and R31)", optional: true }]} />}<Act type="ach.wait-book" title="Book it to an account" fixed={{ file: e.file, n: e.n }} fields={[{ name: "to", label: "Account number, like A-00012" }]} /></>])} />
     <h2>Received payments</h2><p>A debit takes money from a customer. A customer who did not allow one gets the money back at once, after giving a written statement. The 60 days count from the day it settled.</p>
     <Find label="Find a customer" value={customer} set={(v) => { setCustomer(v); setSkip(0); }} />
     <Find label="Find an account" value={account} set={(v) => { setAccount(v); setSkip(0); }} />
     <Find label="Find an amount, like 125.50" value={amount} set={(v) => { setAmount(v); setSkip(0); }} />
     <div className="law"><label>From<input type="date" value={from} onChange={(e) => { setFrom(e.target.value); setSkip(0); }} /></label><label>To<input type="date" value={to} onChange={(e) => { setTo(e.target.value); setSkip(0); }} /></label></div>
-    <Table heads={["Day", "Account", "From", "Way", ">Amount", ""]} rows={d.recent.map((e) => [date(e.day), <Link page="people" id={e.deposit}>{e.deposit}</Link>, e.company, e.code % 10 >= 6 ? "Money out" : "Money in", full(e.amount), <SendBack e={e} reasons={d.reasons} plain={d.plain} />])} />
+    <Table heads={["Day", "Account", "From", "Way", ">Amount", ""]} rows={d.recent.map((e) => [date(e.day), <Link page="people" id={e.deposit}>{e.deposit}</Link>, e.company, e.code % 10 >= 6 ? "Money out" : "Money in", full(e.amount), <SendBack e={e} reasons={d.reasons} />])} />
     <More skip={skip} total={d.total} set={setSkip} />
     <h2>Sent back by us</h2><Table heads={["Day", "Name", "Why", "State", ">Amount"]} rows={d.out.map((r) => [date(r.day), r.name, `${r.reason} ${name(r.reason)}`, r.sent ? "Sent" : "Goes out tonight", full(r.amount)])} />
     <h2>Came back to us</h2><Table heads={["Number", "Name", "Why", ">Amount"]} rows={d.in.map((r) => [r.id, r.name, `${r.reason} ${name(r.reason)}`, full(r.amount)])} />
+    <h2>Returns that we can refuse</h2><p>The other bank sent our transfer back. If that was wrong (too late, a second copy, the wrong bank), we can refuse the return. We have 5 banking days.</p>
+    <Table heads={["Day", "Name", "Why it came back", ">Amount", ""]} rows={d.toDishonor.map((e) => [date(e.day), e.name, `${e.reason} ${name(e.reason)}`, full(e.amount), <Answer type="ach.dishonor" title="Refuse this return" e={e} reasons={d.dishonorReasons} />])} />
+    <h2>Our returns that the other bank refused</h2><p>If our return was right, we can say so. We have 2 banking days.</p>
+    <Table heads={["Day", "Name", "Why it was refused", ">Amount", ""]} rows={d.toContest.map((e) => [date(e.day), e.name, `${e.reason} ${d.dishonorReasons.find(([c]) => c === e.reason)?.[1] ?? ""}`, full(e.amount), <Answer type="ach.contest" title="Say our return was right" e={e} reasons={d.contestReasons} />])} />
     <h2>Notices of change</h2><p>A notice of change says: the entry worked, but correct your facts for next time. A person must say yes before we use it.</p>
     <Table heads={["Day", "Way", "Name", "What is wrong", "Old facts", "New facts", "What happened"]} rows={d.notices.map((x) => [date(x.day), x.way === "in" ? "To us" : "From us", x.name, `${x.change} ${d.changes[x.change] ?? ""}`, facts(x.old_account, x.old_routing, x.old_code), facts(x.new_account, x.new_routing, x.new_code), x.way === "in" ? <>{x.used}{!x.applied && x.target && <Act type="ach.noc-approve" title="Use this change" fixed={{ notice: x.id }} fields={[]} />}</> : x.sent ? "Sent" : "Goes out tonight"])} />
     <h2>All reasons to send back</h2><Table heads={["Code", "What it means", "Time to send it back"]} rows={d.reasons.map((r) => [r.code, r.name, r.days ? `${r.days} ${r.count === "bank" ? "banking" : "calendar"} days` : r.count === "file" ? "With the next file" : "No set limit here"])} /></>;
@@ -151,7 +161,7 @@ function OnAccount({ id }: { id: string }): ReactNode {
     <Table heads={["From", "State", "Free on", ">Amount"]} rows={d.pulls.map((p) => [p.name, ST[p.status], p.free_on ? date(p.free_on) : "", full(p.amount)])} />
     <PullAdd id={id} />
     <h2>Payments received into this account</h2><p>If a customer says they did not allow a debit, use its button here. <Link page="transfer-returns">Find an older payment</Link></p>
-    <Table heads={["Day", "From", "Way", ">Amount", ""]} rows={d.recent.map((e) => [date(e.day), e.company, e.code % 10 >= 6 ? "Money out" : "Money in", full(e.amount), <SendBack e={e} reasons={d.reasons} plain={d.plain} />])} /></>;
+    <Table heads={["Day", "From", "Way", ">Amount", ""]} rows={d.recent.map((e) => [date(e.day), e.company, e.code % 10 >= 6 ? "Money out" : "Money in", full(e.amount), <SendBack e={e} reasons={d.reasons} />])} /></>;
 }
 
 export default webArea({
@@ -167,7 +177,7 @@ export default webArea({
       words: [["Payroll", "The list of pay for the people who work at a company."], ["CSV", "A simple list in text, with commas between the parts."], ["Limit", "The most that one file, or one day, may hold without a second person."]] }) },
   ],
   actions: {
-    "transfer.cancel": "Stop a transfer before it goes", "ach.window": "Send the same-day file (pretend)", "ach.dispute": "A customer did not allow a debit", "ach.return": "Send a received entry back", "ach.wait-return": "Send a waiting entry back", "ach.wait-book": "Book a waiting entry to an account", "ach.noc-approve": "Use a change notice", "transfer.task-done": "Mark a transfer task done",
+    "transfer.cancel": "Stop a transfer before it goes", "ach.window": "Send the same-day file (pretend)", "ach.dispute": "A customer did not allow a debit", "ach.return": "Send a received entry back", "ach.wait-return": "Send a waiting entry back", "ach.wait-book": "Book a waiting entry to an account", "ach.noc-approve": "Use a change notice", "ach.dishonor": "Refuse a return", "ach.contest": "Say that our return was right", "transfer.task-done": "Mark a transfer task done",
     "repeat.add": "Set up a repeat payment", "repeat.stop": "Stop a repeat payment", "pull.add": "Record a yes to take money", "deposit.open-pull": "Open an account with money from another bank", "pull.take": "Take money from another bank", "pull.stop": "End a permission to take money",
     "company.add": "Make a company agreement", "company.stop": "Stop a company agreement", "batch.make": "Load a company file", "batch.send": "Send a company file", "batch.cancel": "Stop a company file",
   },

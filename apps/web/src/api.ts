@@ -27,6 +27,28 @@ export const date = (d: string | null | undefined): string => (d ? new Date(`${d
 export const pct = (x: number, n = 1): string => `${(x * 100).toFixed(n)}%`;
 /** Text such as "1,250.5" to cents. Anything unclear gives null. */
 export function toCents(s: string): number | null { const t = s.replace(/[$,\s]/g, ""); return /^\d+(\.\d{1,2})?$/.test(t) ? Math.round(Number(t) * 100) : null; }
+/** A list of checks that a business wrote, one check on each line. The same form for staff and online:
+ *  number, amount, payee  (an amount with a comma goes in quotes: 5001, "1,250.00", Alder)  or  number | amount | payee.
+ *  A line that can be read in two ways is refused, and named. */
+export function checkList(text: string): { items: { number: string; amount: number; payee: string }[] } | { bad: string } {
+  const items: { number: string; amount: number; payee: string }[] = [];
+  for (const [at, raw] of text.split("\n").entries()) {
+    const line = raw.trim(); if (!line) continue;
+    let number = "", amount = "", payee = "";
+    if (line.includes("|")) [number = "", amount = "", payee = ""] = [...line.split("|").slice(0, 2), line.split("|").slice(2).join("|")];
+    else {
+      const m = /^("[^"]*"|[^,"]*),\s*("[^"]*"|[^,"]*),(.*)$/.exec(line);
+      if (m) [, number = "", amount = "", payee = ""] = m;
+      // Without quotes, "1,250.00" would read as 1 and a payee that starts with 250.
+      if (!amount.trim().startsWith('"') && /^\s*\d{3}\s*([.,]|$)/.test(payee)) amount = "";
+    }
+    const bare = (s: string): string => s.trim().replace(/^"(.*)"$/, "$1").trim();
+    const money = /^\$?\s*(\d{1,3}(,\d{3})+|\d+)(\.\d{1,2})?$/.test(bare(amount)) ? toCents(bare(amount)) : null;
+    if (!bare(number) || money === null || money <= 0 || !bare(payee)) return { bad: `line ${at + 1}: ${line}` };
+    items.push({ number: bare(number), amount: money, payee: bare(payee) });
+  }
+  return { items };
+}
 /** A new key for one action. `crypto.randomUUID` works only on secure pages, and a test address on a private network is not one. */
 export function newKey(): string {
   const b = crypto.getRandomValues(new Uint8Array(16)); b[6] = (b[6]! & 15) | 64; b[8] = (b[8]! & 63) | 128;
