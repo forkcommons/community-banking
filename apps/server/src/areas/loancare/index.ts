@@ -18,6 +18,8 @@ import { setoffCommands } from "./setoff.ts";
 import { takenCommands, takenNight, takenProof } from "./taken.ts";
 import { REVIEW_LIMIT_DEFAULT, REVIEW_LIMIT_KEY, SEE, getSetting, ruleNum } from "./common.ts";
 import { practice } from "./practice.ts";
+import { staffMarks } from "../../staffmask.ts";
+import { staffAccounts } from "../../limits.ts";
 
 const lettersFor = (q: Q, about: string): Promise<{ id: number; kind: string; title: string; body: string; day: Day; sent: Day | null; way: string | null }[]> =>
   many(q, "select id, kind, title, body, day, sent, way from letter where about = $1 order by id desc limit 40", [about]);
@@ -86,8 +88,11 @@ function reads(t: Tools): void {
       rules: { cureDefault: ruleNum(rules, "cure-default-days", b.cfg.kind, d, 10), cureDays: ruleNum(rules, "cure-days", b.cfg.kind, d, 20), repoNotice: ruleNum(rules, "repo-notice-days", b.cfg.kind, d, 10), forecloseWait: ruleNum(rules, "foreclose-wait-days", b.cfg.kind, d, 120) },
     };
   });
-  t.read("loancare/bureau-files/:id", ["manager", "operations", "auditor", "lender", "compliance"], async (b, w, { params }, reply) => {
+  t.read("loancare/bureau-files/:id", ["manager", "operations", "auditor", "lender", "compliance"], async (b, w, { params, query }, reply) => {
     const f = t.need(await one<{ id: number; month: string; content: string }>(b.pool, "select id, month, content from bureau_file where id = $1", [t.skip(params["id"])]), "credit report file");
+    // The file names borrowers. A colleague among them needs a reason from a lender.
+    const marks = await staffMarks(b.pool);
+    if (marks && marks.inText.test(f.content)) await t.staffGate(b, w, (await staffAccounts(b.pool)).map((x) => x.id), query, `credit bureau file ${f.month}`);
     await t.log(b, w.id, "took a credit bureau file", f.month);
     return reply.type("text/plain").header("content-disposition", `attachment; filename="credit-report-${f.month}.txt"`).send(f.content);
   });

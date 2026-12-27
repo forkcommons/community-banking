@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { COMMANDS, run } from "../src/commands.ts";
+import { AREAS } from "../src/registry.ts";
+import { REPORTS } from "../src/reports.ts";
 import { many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import { fingerprint, hashPassword, hide, sha256, totp } from "../src/secrets.ts";
@@ -751,4 +753,80 @@ test("O3: a typed reason belongs to one signed-in person, and every query of the
       try { if (w.who) await w.who(c as never, input); if (w.read) await w.read(c as never, input); } catch (e) { assert.fail(`${type}: ${(e as Error).message}`); }
     }
   } finally { await b.pool.end(); }
+});
+
+test("O3: no list or page gives a teller or lender a colleague's name, numbers, words or amounts without a reason", async () => {
+  const b = await bank("lasta_walk", "bank", "2026-10-05");
+  const app = buildServer(new Map([[b.id, b]]));
+  try {
+    const col = await customer(b, "Quill Vantabar", "person", { phone: "303-555-0987", address: "88 Vantabar Lane" }), other = await customer(b, "Ora Else", "person");
+    const acct = await open(b, col, "checking", 9_876_543), plain = await open(b, other, "checking", 50_000);
+    await b.pool.query("update staff set customer = $1 where id = 'office'", [col]);
+    const card = (await ok<{ card: string }>(b, "teller", "card.issue", { deposit: acct })).card;
+    await ok(b, "teller", "card.activate", { card });
+    const auth = (await ok<{ auth: number }>(b, "teller", "card.pretend", { card, kind: "shop", merchant: "Vantabar Pharmacy", amount: 43_219 })).auth;
+    await ok(b, "teller", "check.in", { deposit: acct, amount: 77_773, number: "4242" });
+    const l = await loan(b, col, { amount: 1_234_567, count: 6 }), ol = await loan(b, other, { amount: 200_000, count: 6 });
+    await ok(b, "lender", "loan.fund", { loan: l, to: acct });
+    await ok(b, "lender", "loan.fund", { loan: ol, to: plain });
+    const line = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: col, kind: "business", purpose: "Vantabar pottery", limit: 654_321, rate: "9", months: 12 })).line;
+    await ok(b, "boss", "line.decide", { line, yes: true });
+    await ok(b, "teller", "line.draw", { line, amount: 222_229, to: acct });
+    const oline = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: other, kind: "business", purpose: "Else bakery", limit: 100_000, rate: "9", months: 12 })).line;
+    await ok(b, "boss", "line.decide", { line: oline, yes: true });
+    await ok(b, "teller", "line.draw", { line: oline, amount: 10_000, to: plain });
+    await ok(b, "teller", "check.in", { deposit: plain, amount: 1_100, number: "4343" });
+    const ocard = (await ok<{ card: string }>(b, "teller", "card.issue", { deposit: plain })).card;
+    await ok(b, "teller", "card.activate", { card: ocard });
+    await ok(b, "teller", "card.pretend", { card: ocard, kind: "shop", merchant: "Corner Shop", amount: 1_200 });
+    await ok(b, "teller", "complaint.add", { customer: col, how: "phone", about: "fee", what: "Vantabar says the fee was wrong.", fair: false });
+    await ok(b, "office", "box.add", { branch: "BR-01", size: "medium", rent: 5_000 }).catch(async () => { await ok(b, "office", "branch.add", { name: "Main" }); await ok(b, "office", "box.add", { branch: "BR-01", size: "medium", rent: 5_000 }); });
+    const box = (await one<{ id: string }>(b.pool, "select id::text id from box limit 1"))!.id;
+    await ok(b, "teller", "box.rentout", { box, renters: [col] });
+    await until(b, "2027-01-04");
+    await ok(b, "teller", "collect.note", { loan: l, kind: "call", time: "10:00", note: "Vantabar will pay on Friday" });
+    await ok(b, "teller", "collect.note", { loan: ol, kind: "call", time: "10:00", note: "Else will pay" });
+    const paid = (await one<{ entry: number }>(b.pool, "select l.entry::int entry from line l join entry e on e.id = l.entry where l.acct = $1 and l.amount > 1111 order by l.entry desc limit 1", [acct]))!.entry;
+    await ok(b, "teller", "dispute.open", { deposit: acct, entry: paid, amount: 1_111, happened: "2026-10-05", what: "Vantabar did not do this" });
+    assert.ok((await n(b, "letter where customer = $1 and kind = 'collect'", [col])) > 0, "the late loan has a late letter");
+
+    const column = async (sql: string): Promise<string[]> => (await many<{ v: string }>(b.pool, sql, [col])).map((r) => r.v);
+    const ids = [col, acct, l, line, box, card, String(auth), String(paid), ...(await column("select id v from complaint where customer = $1 union select id from dispute where customer = $1")),
+      ...(await column("select id::text v from letter where customer = $1 order by id desc limit 4")), ...(await column("select id::text v from statement where customer = $1 limit 2")),
+      ...(await column("select id::text v from check_item where customer = $1 union select id::text from document where about in ($1) limit 3")), "1", "2", "3"];
+    const number = (await one<{ number: string }>(b.pool, "select number from deposit where id = $1", [acct]))!.number;
+    const secret = new RegExp(`Vantabar|Quill|303-555-0987|${number}|(?<![0-9])(9876543|1234567|654321|222229|77773|43219)(?![0-9])|12,345\\.67|98,765\\.43`);
+    const leaks = new Set<string>();
+    let asked = 0;
+    for (const role of ["teller", "lender"] as const) {
+      const cookie = await signIn(app, b, role);
+      for (const url of ROUTES) {
+        const path = url.replace("/api/:bank/", ""), jobs = READS.get(path);
+        if (OUTSIDE.some((x) => x.test(url)) || !jobs || (jobs !== "all" && !jobs.includes(role))) continue;
+        let paths = [path];
+        for (const p of path.match(/:\w+/g) ?? []) paths = paths.flatMap((x) => ids.map((id) => x.replace(p, encodeURIComponent(id))));
+        if (path === "reports/:id") paths = Object.keys(Object.assign({}, REPORTS, ...AREAS.map((a) => a.reports ?? {}))).map((id) => `reports/${id}`);
+        if (!path.includes(":")) paths.push(`${path}?customer=${col}`, `${path}?deposit=${acct}`, `${path}?account=${acct}`, `${path}?about=${col}`, `${path}?loan=${l}`, `${path}?late=1`, `${path}?day=2026-10-05`, `${path}?skip=50`);
+        for (const x of paths) {
+          const r = await app.inject({ url: `/api/${b.id}/${x}`, headers: { ...HOST, cookie } });
+          asked++;
+          const found = r.statusCode === 200 ? secret.exec(r.body) : null;
+          if (found) leaks.add(`${path}: ${r.body.slice(Math.max(0, found.index - 80), found.index + 40)}`);
+        }
+        if (path === "reports/:id") for (const x of paths) {
+          const r = await app.inject({ url: `/api/${b.id}/${x}?csv=1`, headers: { ...HOST, cookie } });
+          if (r.statusCode === 200 && secret.test(r.body)) leaks.add(`${x} csv`);
+        }
+      }
+    }
+    assert.ok(asked > 500, String(asked));
+    assert.deepEqual([...leaks].slice(0, 60), []);
+    // The collections page keeps the row, with the way to open it: the loan's number. With a reason it shows.
+    const cookie = await signIn(app, b, "lender");
+    const collect = (await app.inject({ url: `/api/${b.id}/loancare/collect`, headers: { ...HOST, cookie } })).body;
+    assert.match(collect, new RegExp(`"${l}"`));
+    assert.match(collect, /Staff account/);
+    assert.match(collect, /Else will pay/, "other borrowers are as before");
+    assert.match((await app.inject({ url: `/api/${b.id}/loancare/loan/${l}?reason=Calling the borrower`, headers: { ...HOST, cookie } })).body, /Vantabar/);
+  } finally { await app.close(); await b.pool.end(); }
 });

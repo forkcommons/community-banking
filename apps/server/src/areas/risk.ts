@@ -334,7 +334,7 @@ async function spreadCalc(q: Q, bank: Bank, day: Day): Promise<object> {
     const kind = bank.cfg.kind, rwa = riskWeightedAssets(weighed, BANK_WEIGHTS), allowance = Math.max(0, -(t.get(GL.reserve) ?? 0)), ratios = capitalRatios(capital, rwa, allowance);
     const val = (rid: string, fallback: string): number => Number(ruleOn(rules, rid, kind, day)?.value ?? fallback);
     const minCet1 = val("min-cet1", "4.5"), minT1 = val("min-tier1", "6"), minTot = val("min-total", "8"), buf = val("capital-buffer", "2.5");
-    full = { applies: "full", rwa, capital, allowance, exposures: expo, offBalance: off, ratios, mins: { cet1: minCet1, tier1: minT1, total: minTot }, withBuffer: { cet1: minCet1 + buf, tier1: minT1 + buf, total: minTot + buf }, status: { cet1: against(ratios.cet1, minCet1 + buf, "min"), tier1: against(ratios.tier1, minT1 + buf, "min"), total: against(ratios.total, minTot + buf, "min") } };
+    full = { applies: "full", rwa, capital, allowance, exposures: [...expo.reduce((m, x) => m.set(x.cls, (m.get(x.cls) ?? 0) + x.amount), new Map<ExposureClass, Cents>())].map(([cls, amount]) => ({ cls, amount })), offBalance: off, ratios, mins: { cet1: minCet1, tier1: minT1, total: minTot }, withBuffer: { cet1: minCet1 + buf, tier1: minT1 + buf, total: minTot + buf }, status: { cet1: against(ratios.cet1, minCet1 + buf, "min"), tier1: against(ratios.tier1, minT1 + buf, "min"), total: against(ratios.total, minTot + buf, "min") } };
   } else if (bank.cfg.kind === "cu") {
     const nwRule = ruleOn(rules, "capital", "cu", day), nwLimit = Number(nwRule?.value ?? 7), nw = s.assets > 0 ? (capital / s.assets) * 100 : 100;
     const complex = Number(ruleOn(rules, "cu-complex", "cu", day)?.value ?? 50000000000), applies = s.assets > complex;

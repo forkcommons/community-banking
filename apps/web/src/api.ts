@@ -21,8 +21,8 @@ export function useData<T>(path: string, tick = 0): { data: T | null; error: Api
 }
 export interface Outcome { status: "waiting" | "done" | "refused" | "declined"; key: string; why?: string | null; error?: string | null; result?: Record<string, unknown> }
 
-export const full = (c: number): string => (c < 0 ? "−" : "") + "$" + Math.abs(c / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-export const short = (c: number): string => { const d = Math.abs(c) / 100, s = c < 0 ? "−" : ""; return s + (d >= 999_500 ? `$${(d / 1e6).toFixed(d >= 99_950_000 ? 0 : d >= 9_995_000 ? 1 : 2)} million` : `$${Math.round(d).toLocaleString("en-US")}`); };
+export const full = (c: number): string => c === null ? "" : (c < 0 ? "−" : "") + "$" + Math.abs(c / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const short = (c: number): string => { if (c === null) return ""; const d = Math.abs(c) / 100, s = c < 0 ? "−" : ""; return s + (d >= 999_500 ? `$${(d / 1e6).toFixed(d >= 99_950_000 ? 0 : d >= 9_995_000 ? 1 : 2)} million` : `$${Math.round(d).toLocaleString("en-US")}`); };
 export const date = (d: string | null | undefined): string => (d ? new Date(`${d.slice(0, 10)}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }) : "");
 export const pct = (x: number, n = 1): string => `${(x * 100).toFixed(n)}%`;
 /** Text such as "1,250.5" to cents. Anything unclear gives null. */

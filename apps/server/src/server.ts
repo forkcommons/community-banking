@@ -29,6 +29,7 @@ import { months, REPORTS, statement, toCsv } from "./reports.ts";
 import { hashPassword, passwordOk, sha256, show, totpStep, fingerprint } from "./secrets.ts";
 import { standing } from "./standing.ts";
 import { staffAccounts } from "./limits.ts";
+import { hideStaff, staffMarks } from "./staffmask.ts";
 import { lookSoon } from "./areas/house.ts";
 import { writeLog } from "./logfile.ts";
 
@@ -65,8 +66,7 @@ const filterOf = (query: Record<string, string | undefined>): string => {
   return [...all.filter(choice).map(([k, v]) => `${k}=${v}`), ...(words.length ? [`search ${fingerprint(JSON.stringify(words)).slice(0, 16)}`] : [])].join(" ");
 };
 /** These jobs see "Staff account" in place of the name of a colleague, and must give a reason to open one. */
-const HIDDEN_FROM: Role[] = ["teller", "lender"], STAFF_NAME = "Staff account";
-const maskNames = (x: unknown, names: ReadonlySet<string>): unknown => typeof x === "string" ? (names.has(x) ? STAFF_NAME : x) : Array.isArray(x) ? x.map((v) => maskNames(v, names)) : x && Object.getPrototypeOf(x) === Object.prototype ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, maskNames(v, names)])) : x;
+const HIDDEN_FROM: Role[] = ["teller", "lender"];
 /** A person who may still use the program today. */
 const AT_WORK = (t: string): string => `${t}.active and not coalesce((select day from bank_day) between ${t}.lock_from and ${t}.lock_to, false)`;
 
@@ -153,11 +153,11 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
       const out = await reading.run(asked, () => work(b, w, { params, query }, reply));
       // The one common line: who looked, when, which list and which filter. Never what was on it.
       if (!NO_PERSONAL.has(path) && !asked.logged) await reading.run(asked, () => log(b, w.id, "looked at a list", path.replace(/:(\w+)/g, (_, k: string) => params[k] ?? "")));
-      // A person who gave a reason to open one staff account sees it as it is.
-      // The names of colleagues as colleagues stay: only their customer records are hidden.
+      // A person who gave a reason to open one staff account sees it as it is. What a colleague did at work stays:
+      // only their customer records are hidden.
       if (!HIDDEN_FROM.includes(w.role) || path === "me" || path === "staff" || reply.sent || out === reply || opened.has(w)) return out;
-      const names = new Set((await staffAccounts(b.pool)).map((x) => x.name));
-      return names.size ? maskNames(out, names) : out;
+      const marks = await staffMarks(b.pool);
+      return marks ? hideStaff(out, marks) : out;
     });
     READS.set(path, jobs);
   };
@@ -253,7 +253,8 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
     if (r.who && !r.who.includes(w.role)) throw new BadRequest("Your job does not include this report.", 403);
     const out = await r.run(b.pool, b, from, to);
     if (query["csv"] === undefined) return out;
-    if (HIDDEN_FROM.includes(w.role)) { const names = new Set((await staffAccounts(b.pool)).map((x) => x.name)); out.rows = maskNames(out.rows, names) as typeof out.rows; }
+    const marks = HIDDEN_FROM.includes(w.role) ? await staffMarks(b.pool) : null;
+    if (marks) out.rows = hideStaff(out.rows, marks) as typeof out.rows;
     await log(b, w.id, "took a report", params["id"]!);
     return reply.type("text/csv").header("content-disposition", `attachment; filename="${params["id"]}.csv"`).send(toCsv(out));
   });

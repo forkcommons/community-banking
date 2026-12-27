@@ -890,7 +890,7 @@ export default area({
       const day = await t.today(b);
       const branch = await one<{ branch: string; name: string }>(b.pool, "select sb.branch, br.name from staff_branch sb join branch br on br.id = sb.branch where sb.staff = $1", [w.id]);
       const drawer = await one<{ id: string; limit_cents: Cents; session: number; open_total: Cents }>(b.pool, "select d.id, d.limit_cents, s.id session, s.open_total from drawer d join drawer_session s on s.drawer = d.id and s.status = 'open' where d.teller = $1", [w.id]);
-      const receipts = await many(b.pool, `select r.id, r.day, r.at, r.what, r.amount, r.last4, r.holds, br.name branch_name, st.name teller_name
+      const receipts = await many(b.pool, `select r.id, r.customer, r.day, r.at, r.what, r.amount, r.last4, r.holds, br.name branch_name, st.name teller_name
         from receipt r left join branch br on br.id = r.branch join staff st on st.id = r.teller order by r.id desc limit 50`);
       return { day, bank: b.cfg.name, branch: branch ?? null, drawer: drawer ?? null, receipts };
     });

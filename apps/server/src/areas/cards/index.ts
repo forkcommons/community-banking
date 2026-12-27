@@ -585,7 +585,7 @@ export default area({
       const returns = await many(b.pool, "select r.id, r.card, r.auth, r.deposit, r.day, r.amount, r.why, r.entry, r.settled from card_return r where ($1 = '' or r.deposit = $1) and ($2 = '' or exists (select 1 from deposit d where d.id = r.deposit and d.customer = $2)) order by r.id desc limit 60", [deposit, customer]);
       const top = await getTop(b.pool);
       const matches = await many(b.pool, "select day, items, ours, net, diffs, note, resolved, resolution from card_match order by day desc limit 30");
-      const net = await many(b.pool, "select id, day, ref, kind, amount, merchant from card_net_txn order by id desc limit 60");
+      const net = await many(b.pool, "select n.id, n.day, n.ref, n.kind, n.amount, n.merchant, (select a.deposit from card_auth a where 'auth-' || a.id = n.ref) deposit from card_net_txn n order by n.id desc limit 60");
       const credit = await many(b.pool, `select a.id, a.customer, c.name, a.partner, a.status, a.asked, a.decided, a.why, a.limit_amount "limit", a.share_percent "sharePercent", m.month, m.balance, m.income, m.share
           from card_credit_app a join customer c on c.id = a.customer left join lateral (select * from card_credit_month m where m.app = a.id order by m.month desc limit 1) m on true
           where ($1 = '' or exists (select 1 from deposit d where d.customer = a.customer and d.id = $1)) and ($2 = '' or a.customer = $2) order by a.id desc`, [deposit, customer]);
