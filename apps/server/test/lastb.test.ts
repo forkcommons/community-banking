@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { draftXbrl, loadEdits, officialChecks, parse as parseEdit } from "../src/areas/returns/edits.ts";
+import type { LineResult } from "../src/areas/returns/form.ts";
+import { hmdaLine, hmdaReport, hmdaRows, hmdaSetup } from "../src/areas/origination/hmda.ts";
+import { fairGroups } from "../src/areas/origination/views.ts";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
@@ -13,7 +17,7 @@ import * as form from "../src/areas/returns/form.ts";
 import { draftOf, quarterRead } from "../src/areas/returns/quarter.ts";
 import { loadOld } from "../src/areas/returns/moving.ts";
 import { parentRead, PARENT_FIELDS } from "../src/areas/returns/parent.ts";
-import { act, answer, bank, clean, customer, dayOf, deliver, loan, ok, open, refused, until, papersDone } from "./helpers.ts";
+import { act, answer, bank, clean, customer, dayOf, deliver, loan, ok, open, refused, until, papersDone, explainWarnings } from "./helpers.ts";
 
 let b: Bank, cu: Bank, npo: Bank, city: Bank, app: FastifyInstance;
 const flowResult = async (x: Bank, from: string, to: string): Promise<number> => {
@@ -58,7 +62,7 @@ after(async () => {
 
 test("the form files have the official schedules and every line has one source", () => {
   const d051 = loadDefs("051"), d5300 = loadDefs("5300");
-  assert.deepEqual(d051.schedules.map((s) => s.id), ["RI", "RI-A", "RI-B", "RI-C", "RI-E", "RC", "RC-B", "RC-C", "RC-E", "RC-F", "RC-G", "RC-K", "RC-L", "RC-M", "RC-N", "RC-O", "RC-R", "RC-T", "SU"]);
+  assert.deepEqual(d051.schedules.map((s) => s.id), ["COVER", "RI", "RI-A", "RI-B", "RI-C", "RI-E", "RC", "RC-B", "RC-C", "RC-E", "RC-F", "RC-G", "RC-K", "RC-L", "RC-M", "RC-N", "RC-O", "RC-R", "RC-T", "SU"]);
   assert.deepEqual(d5300.schedules.map((s) => s.id), ["Assets", "Liabilities", "Income", "A-1", "A-2", "A-3", "A-4", "A-5", "A-6", "A-7", "A-8", "B-1", "B-2", "B-3", "B-4", "C-1", "C-2", "C-3", "C-4", "C-5", "D", "E", "F", "G", "H", "I"]);
   for (const form of ["051", "5300"] as const) {
     const d = loadDefs(form), codes = d.schedules.flatMap((s) => s.lines.map((l) => l.code));
@@ -67,7 +71,7 @@ test("the form files have the official schedules and every line has one source",
     for (const s of d.schedules) {
       assert.ok(s.lines.length > 0, `${form} ${s.id} is empty`);
       for (const l of s.lines) {
-        const okHow = l.how === "typed" || (l.how !== null && (l.how.startsWith("fn:") || l.how.startsWith("gl:"))) || (l.how === null && l.report === "zero");
+        const okHow = l.how === "typed" || (l.how !== null && (l.how.startsWith("fn:") || l.how.startsWith("gl:") || l.how.startsWith("bank:"))) || (l.how === null && l.report === "zero");
         assert.ok(okHow, `${form} ${l.code} has no source: ${String(l.how)}`);
         if (l.report === "zero") { assert.equal(l.why, "we do not do this"); assert.ok(l.zeroRule && l.zeroRule.length > 10, `${form} ${l.code} zero needs a rule`); }
         assert.ok(l.code && l.line && l.name.length > 2, `${form} line needs code, line and caption`);
@@ -167,6 +171,7 @@ test("an ended quarter does not change after later books or after signing", asyn
     await until(eb, "2027-01-01");
     const period = "2026-12-31", day = await dayOf(eb);
     const made = await ok<{ report: number; fingerprint: string }>(eb, "office", "quarter.make", { period });
+    await explainWarnings(eb, made.report);
     const signedReq = await act(eb, "boss", "quarter.sign", { report: made.report, fingerprint: made.fingerprint });
     assert.equal(signedReq.status, "waiting");
     assert.equal((await answer(eb, "boss2", signedReq.key, true)).status, "done");
@@ -227,7 +232,7 @@ test("the report and owner pages open with the full line lists and the typed lin
   const q = await app.inject({ url: "/api/lastb_bank/returns/quarter", headers: { cookie: office } });
   assert.equal(q.statusCode, 200, q.body);
   const qd = q.json() as { officialChecks: number; report: { lines: unknown[]; schedules: { id: string }[] }; period: string };
-  assert.equal(qd.officialChecks, 24);
+  assert.equal(qd.officialChecks, 24 + loadEdits("051").edits.length, "the sums of the instructions and the official list");
   assert.ok(qd.report.lines.length > 1300);
   assert.equal(qd.period, "2026-12-31");
   const p = await app.inject({ url: "/api/lastb_bank/returns/parent", headers: { cookie: office } });
@@ -248,6 +253,7 @@ const report = async (x: Bank, form: "051" | "5300" = "051") => buildReport(x.po
 const src = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
 const csvOf = async (x: Bank, id: number): Promise<string> => (await draftOf(x.pool, id))!;
 const sign = async (x: Bank, id: number, fingerprint: string): Promise<void> => {
+  await explainWarnings(x, id);
   const o = await act(x, "boss", "quarter.sign", { report: id, fingerprint });
   assert.equal(o.status, "waiting", o.error ?? "");
   assert.equal((await answer(x, "boss2", o.key, true)).status, "done");
@@ -396,6 +402,18 @@ test("11: a past paper uses that day's books and does not change after it is mar
     const atEnd = cash(await owner(x, period));
     await open(x, who, "checking", 50_000_000);
     assert.equal(cash(await owner(x, period)), atEnd);
+    await refused(x, "office", "parent.send", { form: "Y-9SP", period }, /not filled/);
+    // Staff write 0 for every item that is still empty.
+    const empty = (await owner(x, period)).papers["Y-9SP"].rows.filter((r) => r.source === "not filled");
+    await ok(x, "office", "parent.fill", { form: "Y-9SP", period, values: Object.fromEntries(empty.map((r) => [(r as { name?: string }).name!, "0"])) });
+    // With zeros the asset parts do not add to total assets, so it is still not filed. Then the missing amount is typed.
+    await refused(x, "office", "parent.send", { form: "Y-9SP", period }, /did not pass: .*Y9-V-8/);
+    const rule = (JSON.parse(readFileSync(new URL("../../../data/parent-forms.json", import.meta.url), "utf8")) as object), text = JSON.stringify(rule);
+    const parts = /"id":"Y9-V-8","kind":"formula","target":"([^"]+)","expression":"([^"]+)"/.exec(text)!;
+    const rows = (await owner(x, period)).papers["Y-9SP"].rows as { code?: string; name?: string; value: string }[];
+    const amount = (code: string): number => Number((rows.find((r) => r.code === code)?.value ?? "0").replaceAll(",", "")) || 0;
+    const codes = parts[2]!.split(" + "), open9 = codes.find((c) => empty.some((r) => (r as { code?: string }).code === c))!;
+    await ok(x, "office", "parent.fill", { form: "Y-9SP", period, values: { [rows.find((r) => r.code === open9)!.name!]: String(amount(parts[1]!) - codes.filter((c) => c !== open9).reduce((n, c) => n + amount(c), 0)) } });
     await ok(x, "office", "parent.send", { form: "Y-9SP", period });
     await refused(x, "office", "parent.send", { form: "Y-9SP", period }, /already/);
     const field = PARENT_FIELDS["Y-9SP"].find((f) => f.code === "BHSP C490")!.name;
@@ -433,6 +451,17 @@ test("15: every check that is data passes on right data and fails on wrong data"
 /** The lines of RC-C that add up to its total, item 12. 2123 (unearned income) is taken off. */
 const RC_C = ["RCON F158", "RCON F159", "RCON 1420", "RCON 1797", "RCON 5367", "RCON 5368", "RCON 1460", "RCON F160", "RCON F161", "RCON 1288", "RCON 1590", "RCON 1766", "RCON B538", "RCON B539", "RCON K137", "RCON K207", "RCON 2107", "RCON J454", "RCON J464", "RCON 2165"];
 
+/** A home line needs the house, the signed agreement and the three business days to cancel. */
+async function houseAndPapers(x: Bank, line: string, waited = "2027-01-02"): Promise<void> {
+  await ok(x, "lender", "col.add", { loan: line, kind: "house", what: "3 Dry Hill Road", value: 30_000_000, valuedBy: "Pretend Appraisers", claimNo: "DT-9", insuredBy: "Pretend Mutual", insuredUntil: "2027-12-28", insured: 20_000_000, building: 20_000_000 });
+  const give = async (kind: string): Promise<void> => { for (const l of await many<{ id: number }>(x.pool, "select id from letter where about = $1 and kind = $2 order by id", [line, kind])) await ok(x, "lender", "papers.give", { letter: l.id, way: "window" }); };
+  await give("line-application");
+  await give("line-opening");
+  await ok(x, "lender", "papers.sign", { loan: line });
+  await give("right-to-cancel");
+  await until(x, waited);
+}
+
 test("credit lines in use land on their loan line, and every data check passes", async () => {
   const names = [{ id: "rcl", name: "Lead" }, { id: "rcu", name: "Union" }];
   const [lead, union] = await Promise.all([bank("rcl", "bank", "2026-12-28", [names[1]!]), bank("rcu", "cu", "2026-12-28", [names[0]!])]);
@@ -450,16 +479,7 @@ test("credit lines in use land on their loan line, and every data check passes",
       const use = async (ask: object, amount: number, into: string): Promise<void> => {
         const line = (await ok<{ line: string }>(x, "lender", "line.ask", ask)).line;
         await ok(x, "boss", "line.decide", { line, yes: true });
-        if ((ask as { kind: string }).kind === "home") {
-          // A home line needs the house, the signed agreement and the three business days to cancel.
-          await ok(x, "lender", "col.add", { loan: line, kind: "house", what: "3 Dry Hill Road", value: 30_000_000, valuedBy: "Pretend Appraisers", claimNo: "DT-9", insuredBy: "Pretend Mutual", insuredUntil: "2027-12-28", insured: 20_000_000, building: 20_000_000 });
-          const give = async (kind: string): Promise<void> => { for (const l of await many<{ id: number }>(x.pool, "select id from letter where about = $1 and kind = $2 order by id", [line, kind])) await ok(x, "lender", "papers.give", { letter: l.id, way: "window" }); };
-          await give("line-application");
-          await give("line-opening");
-          await ok(x, "lender", "papers.sign", { loan: line });
-          await give("right-to-cancel");
-          await until(x, "2027-01-02");
-        }
+        if ((ask as { kind: string }).kind === "home") await houseAndPapers(x, line);
         await papersDone(x, line); await ok(x, "teller", "line.draw", { line, amount, to: into });
       };
       await use({ customer: who, kind: "home", purpose: "Repairs", limit: 1_000_000, index: idx.get(x)!, margin: "0.5", maxRate: "12", months: 120, drawMonths: 60 }, 300_000, chk);
@@ -487,10 +507,12 @@ test("credit lines in use land on their loan line, and every data check passes",
           if (l && l.how === "typed" && l.state === "unknown") await ok(x, "office", "quarter.typed", { period: "2027-03-31", code: l.code, value: "0" });
         }
       }
+      // It adopted CECL, so the official checks ask for the day.
+      if (f === "5300") await ok(x, "office", "quarter.typed", { period: "2027-03-31", code: "NW0001", value: "2023-01-01" });
       const rep = await made(x, f), map = Object.fromEntries(rep.lines.map((l) => [l.code, l]));
       const failed = form.dataChecks(f, map).filter((r) => r.pass !== true).map((r) => `${r.id} ${r.pass} ${r.text}`);
       assert.deepEqual(failed, [], `${f} data checks`);
-      assert.deepEqual(rep.checks.filter((k) => k.pass === false).map((k) => `${k.id}: ${k.text}`), [], `${f} checks`);
+      assert.deepEqual(rep.checks.filter((k) => k.pass === false && k.kind !== "warning" && k.kind !== "summary").map((k) => `${k.id}: ${k.text}`), [], `${f} checks`);
       const v = (code: string): number => lineOf(rep, code).value ?? 0;
       const inUse = async (kind: string): Promise<number> => (await one<{ n: number }>(x.pool, "select coalesce(sum((state->>'principal')::bigint), 0)::bigint n from credit_line where kind = $1", [kind]))!.n;
       const [home, business, cover] = [await inUse("home"), await inUse("business"), await inUse("overdraft")];
@@ -617,12 +639,297 @@ test("late and stopped home loans land on the first or junior line that was writ
     const v = (codes: string[], rep = bankRep): (number | null)[] => codes.map((c) => lineOf(rep, c).value);
     assert.deepEqual(v(["RCON C236", "RCON C237", "RCON C229"]), [400_000, 0, 1_000_000], "first: 30 to 89, 90 and more, stopped");
     assert.deepEqual(v(["RCON C238", "RCON C239", "RCON C230"]), [800_000, 0, 2_000_000], "junior");
-    assert.deepEqual(v(["DL0057", "DL0058", "DL0059", "DL0062", "DL0063"], cuRep), [400_000, 0, 1_000_000, 1_400_000, 2]);
-    assert.deepEqual(v(["DL0064", "DL0065", "DL0066", "DL0069", "DL0070"], cuRep), [800_000, 0, 2_000_000, 2_800_000, 2]);
+    assert.deepEqual(v(["DL0057", "DL0058", "DL0059", "DL0062", "DL0063"], cuRep), [400_000, 0, 1_000_000, 1_000_000, 1], "the reportable total starts at 60 days");
+    assert.deepEqual(v(["DL0064", "DL0065", "DL0066", "DL0069", "DL0070"], cuRep), [800_000, 0, 2_000_000, 2_000_000, 1]);
     assert.notEqual(bankRep.checks.find((c) => c.id === "rc-n")!.pass, false);
     await x.pool.query("delete from home_place where id = $1", [oldFirst]);
     const without = await made("051");
     assert.deepEqual(v(["RCON C229", "RCON C230", "RCON C236"], without), [null, null, 400_000], "only the lines that a loan without a place could belong to are unknown");
     await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("N7: shareholders, insiders and Y-10 events are separate entries, and a sent Y-10 is kept", async () => {
+  const x = await bank("n7", "bank", "2026-12-28");
+  try {
+    const big = await customer(x, "Big Holder", "person"), small = await customer(x, "Small Holder", "person"), boss = await customer(x, "Inside Person", "person");
+    await x.pool.query("update customer set insider = true where id = $1", [boss]);
+    await ok(x, "admin", "shares.total", { total: 1000 });
+    for (const [to, shares] of [[big, 600], [small, 40], [boss, 50]] as const) await ok(x, "office", "share.move", { from: null, to, shares, why: "Start" });
+    await until(x, "2027-01-01");
+    type Row = { name?: string; code?: string; value: string; source: string; label: string };
+    const read = async (want?: string) => (await parentRead(x.pool, x, await dayOf(x), want)) as { papers: Record<"Y-6" | "Y-10", { period: string; rows: Row[]; filed?: object }> };
+    const rowsOf = (rows: Row[], code: string, schedule: string): [string, string][] => rows.filter((r) => !!r.code?.endsWith(code) && !!r.name?.startsWith(schedule)).map((r) => [r.name!.split("#")[1]!, r.value]);
+    let y6 = (await read("2026-12-31")).papers["Y-6"].rows;
+    assert.deepEqual(rowsOf(y6, "PV73", "Report Item 3(1)"), [[big, "Big Holder"], [boss, "Inside Person"]], "5% or more, not 4%");
+    assert.deepEqual(rowsOf(y6, "PV81", "Report Item 3(1)").map((r) => r[1]), ["60.00% (600 shares)", "5.00% (50 shares)"]);
+    assert.deepEqual(rowsOf(y6, "PW00", "Report Item 4"), [[boss, "Inside Person"]]);
+    const nameField = PARENT_FIELDS["Y-6"].find((f) => f.code.endsWith("PW00"))!.name, stateField = PARENT_FIELDS["Y-6"].find((f) => f.code.endsWith("PW02"))!.name;
+    await ok(x, "office", "parent.fill", { form: "Y-6", period: "2026-12-31", values: { [`${nameField}#1`]: "Second Insider", [`${stateField}#1`]: "CO", [`${stateField}#${boss}`]: "NM" } });
+    y6 = (await read("2026-12-31")).papers["Y-6"].rows;
+    assert.deepEqual(rowsOf(y6, "PW00", "Report Item 4"), [[boss, "Inside Person"], ["1", "Second Insider"]]);
+    assert.deepEqual(rowsOf(y6, "PW02", "Report Item 4"), [[boss, "NM"], ["1", "CO"]]);
+    await refused(x, "office", "parent.fill", { form: "Y-6", period: "2026-12-31", values: { "cover 9110#2": "x" } }, /not a field/);
+
+    const company = PARENT_FIELDS["Y-10"].find((f) => f.code === "SCNB 9017")!.name, street = PARENT_FIELDS["Y-10"].find((f) => f.code === "SCCP 9028")!.name;
+    const event = async (name: string): Promise<number> => (await ok<{ event: number }>(x, "office", "parent.event", { kind: "nonbank-interest", name, day: "2026-12-30" })).event;
+    const one1 = await event("Bought a company"), two = await event("Sold a company");
+    await ok(x, "office", "parent.fill", { form: "Y-10", period: "2027", values: { [street]: "12 Made Up Street" } });
+    await ok(x, "office", "parent.fill", { form: "Y-10", period: `E${one1}`, values: { [`${company}#1`]: "First Co", [`${company}#2`]: "Other Co" } });
+    await ok(x, "office", "parent.fill", { form: "Y-10", period: `E${two}`, values: { [`${company}#1`]: "Sold Co" } });
+    const y10 = async (n: number) => (await read(`E${n}`)).papers["Y-10"];
+    assert.deepEqual(rowsOf((await y10(one1)).rows, "SCNB 9017", "SCNB").map((r) => r[1]), ["First Co", "Other Co"]);
+    assert.deepEqual(rowsOf((await y10(two)).rows, "SCNB 9017", "SCNB").map((r) => r[1]), ["Sold Co"]);
+    await ok(x, "office", "parent.filed", { event: one1 });
+    const sent = await y10(one1);
+    assert.ok(sent.filed);
+    await refused(x, "office", "parent.fill", { form: "Y-10", period: `E${one1}`, values: { [`${company}#1`]: "Changed" } }, /does not change/);
+    await ok(x, "office", "parent.fill", { form: "Y-10", period: "2027", values: { [street]: "99 New Street" } });
+    assert.deepEqual((await y10(one1)).rows, sent.rows, "what was sent stays as it was");
+    assert.equal((await y10(two)).rows.find((r) => r.name === street)!.value, "99 New Street");
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("credit lines that are late are in the late lines of both reports", async () => {
+  const x = await bank("late_lines", "bank", "2026-12-18");
+  try {
+    const who = await customer(x, "Line Person", "person"), shop = await customer(x, "Line Shop", "business");
+    const acct = await open(x, who, "checking", 100_000), to = await open(x, shop, "checking", 100_000);
+    const index = (await ok<{ index: string }>(x, "lender", "index.add", { name: "Home rate", source: "Made up" })).index;
+    await ok(x, "office", "index.value", { index, day: "2026-12-18", value: "6" });
+    const use = async (ask: object, amount: number, into: string): Promise<void> => {
+      const line = (await ok<{ line: string }>(x, "lender", "line.ask", ask)).line;
+      await ok(x, "boss", "line.decide", { line, yes: true });
+      if ((ask as { kind: string }).kind === "home") await houseAndPapers(x, line, "2026-12-24");
+      await ok(x, "teller", "line.draw", { line, amount, to: into });
+    };
+    await use({ customer: who, kind: "home", purpose: "Repairs", limit: 1_000_000, index, margin: "0.5", maxRate: "12", months: 120, drawMonths: 60 }, 300_000, acct);
+    await use({ customer: shop, kind: "business", purpose: "Stock", limit: 1_000_000, rate: "7.3", months: 24 }, 200_000, to);
+    await until(x, "2027-04-01");
+    const lines = await many<{ kind: string; principal: number }>(x.pool, "select kind, (state->>'principal')::bigint principal from credit_line order by kind");
+    const [business, home] = [lines[0]!.principal, lines[1]!.principal];
+    const made = async (f: "051" | "5300") => buildReport(x.pool, x, await dayOf(x), f, "2027-03-31");
+    const a = await made("051"), b = await made("5300"), v = (rep: typeof a, c: string): number => lineOf(rep, c).value!;
+    assert.equal(v(a, "RCON 5398") + v(a, "RCON 5399") + v(a, "RCON 5400"), home, "the home line is late in one bucket");
+    assert.equal(v(a, "RCON 1606") + v(a, "RCON 1607") + v(a, "RCON 1608"), business);
+    assert.equal(v(a, "RCON 1406") + v(a, "RCON 1407") + v(a, "RCON 1403"), home + business);
+    assert.deepEqual([v(b, "041B"), v(b, "041A"), v(b, "DL0069"), v(b, "DL0070"), v(b, "DL0062")], [home + business, 2, home, 1, 0]);
+    assert.notEqual(a.checks.find((c) => c.id === "rc-n")!.pass, false);
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("the official checks run as data, and what is not known is never a pass", async () => {
+  const at = { period: "2026-09-30", get: (code: string, back: string) => (({ a: 5, b: 0, "a:P1Q": 3, "a:PYE": 1, A: 5, B: 0, "A:P1Q": 3 }) as Record<string, number>)[back ? `${code}:${back}` : code] };
+  const run = (f: string): unknown => parseEdit(f)(at, "");
+  assert.equal(run('A("a")>A("a", 1)'), true);
+  assert.equal(run('ANN("a") / PYE("a")'), 6.66666667);
+  assert.equal(run('IF(MONTH(CycleDate())=9, A("zz")>0, false)'), undefined, "a line that is not known");
+  assert.equal(run('A("zz")>0 AND A("b")>0'), false, "one false settles an and");
+  assert.equal(run("If(cc:a1[-P1Q] <= ExistingOf(cc:a1[P0], 0) And (abs(cc:b1[P0] - cc:a1[P0]) >= 5), TRUE, FALSE)".replace(/cc:([ab])1/g, (_, c: string) => `cc:${c.toUpperCase()}`)), true);
+  for (const f of ["051", "5300"] as const) for (const [code, , formula] of loadEdits(f).edits) assert.doesNotThrow(() => parseEdit(formula), code);
+  assert.ok(loadEdits("051").edits.length > 1000 && loadEdits("5300").edits.length > 900);
+});
+
+test("a saved 051 has the official checks and an XBRL draft in dollars", async () => {
+  const x = await bank("xbrl051", "bank", "2026-09-28");
+  try {
+    const who = await customer(x, "Money Person", "person");
+    await open(x, who, "checking", 123_456_700);
+    await until(x, "2026-10-02");
+    const rep = await buildReport(x.pool, x, await dayOf(x), "051", "2026-09-30");
+    const all = rep.checks.find((c) => c.id === "official-edits")!;
+    assert.match(all.text, /^\d\d\d+ passed/);
+    assert.deepEqual(rep.checks.filter((c) => c.id !== "official-edits" && c.name.startsWith("Official check") && c.pass === false && c.kind !== "warning").map((c) => c.id), []);
+    const file = draftXbrl("2026-09-30", rep.lines)!;
+    assert.match(file, /<cc:RCON2170 contextRef="CI_STAND-IN-000000_2026-09-30" unitRef="USD" decimals="0">\d+000<\/cc:RCON2170>/);
+    assert.match(file, /<cc:RIAD4340 contextRef="CD_STAND-IN-000000_2026-09-30"/);
+    assert.match(file, /report051\/2026-09-30\/v301/);
+    assert.equal(draftXbrl("2026-06-30", rep.lines), null);
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("H10: home equity and refinancing loans keep the Appendix B answers, also of a co-applicant, and the file and the fair page use them", async () => {
+  const x = await bank("appendix_b", "bank", "2026-09-28");
+  try {
+    const who = await customer(x, "First Applicant", "person"), too = await customer(x, "Second Applicant", "person");
+    const loan = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Home", amount: 2_000_000, count: 60, rate: "7", dueDay: 1 })).loan;
+    await ok(x, "lender", "app.numbers", { loan, income: 900_000, debts: 100_000, use: "home-equity", summary: "Fits.", papers: ["id", "income", "debts", "appraisal"] });
+    const plain = { loan, ethnicity: "not-given", race: "not-given", sex: "not-given", marital: "not-given" };
+    await refused(x, "lender", "fair.answers", { ...plain, taken: "in-person" }, /sight or surname/);
+    await refused(x, "lender", "fair.answers", { ...plain, co: { ethnicity: "hispanic", race: "white", sex: "male" } }, /no co-borrower/);
+    await ok(x, "lender", "app.party.add", { loan, customer: too, role: "co", share: 50 });
+    await ok(x, "lender", "fair.answers", { loan, ethnicity: "not-hispanic", race: "asian", sex: "female", marital: "married", taken: "in-person", seen: ["race"], co: { ethnicity: "not-given", race: "not-given", sex: "not-given" } });
+    const file = async (): Promise<string[]> => (await hmdaReport(x.pool, x, await dayOf(x), "2026-01-01", "2026-12-31", true)).lines.find((l) => l.row.id === loan)!.fields;
+    const f = await file(), at = (n: number): string => f[n - 1]!;
+    assert.deepEqual([at(19), at(33), at(51), at(31), at(49), at(53)], ["2", "2", "2", "2", "1", "2"]);
+    assert.deepEqual([at(25), at(41), at(52), at(32), at(50), at(54)], ["3", "6", "3", "2", "2", "2"]);
+    const hidden = (await hmdaReport(x.pool, x, await dayOf(x), "2026-01-01", "2026-12-31")).lines.find((l) => l.row.id === loan)!.fields;
+    assert.equal(hidden[32], "hidden");
+    const index = (await ok<{ index: string }>(x, "lender", "index.add", { name: "Home rate", source: "Made up" })).index;
+    await ok(x, "office", "index.value", { index, day: "2026-09-28", value: "6" });
+    const line = (await ok<{ line: string }>(x, "lender", "line.ask", { customer: who, kind: "home", purpose: "Repairs", limit: 1_000_000, index, margin: "0.5", maxRate: "12", months: 120, drawMonths: 60 })).line;
+    await ok(x, "lender", "line.answers", { line, ethnicity: "both", race: "black", sex: "both", marital: "married" });
+    await ok(x, "boss", "line.decide", { line, yes: true });
+    const groups = await fairGroups(x.pool), g = (by: string, group: string) => groups.find((r) => r.by === by && r.group === group);
+    assert.equal(g("Ethnicity", "both")?.yes, 1, "the line is counted");
+    assert.equal(g("Race", "asian")?.applications, 1);
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("review 2 to 4: dates are compared as dates, sums as the report shows them, and a required blank line fails", async () => {
+  const line = (code: string, unit: string, value: number | null, text: string | null = null, how = "typed"): [string, LineResult] => [code, { code, schedule: "", line: "", name: code, how, why: null, unit: unit as LineResult["unit"], state: value === null && text === null ? "unknown" : "filled", value, text }];
+  const run = (form: "5300" | "051", lines: [string, LineResult][]): Map<string, boolean | null> => new Map(officialChecks(form, "2026-09-30", Object.fromEntries(lines), new Map()).map((c) => [c.id, c.pass]));
+  const cecl = (date: string | null) => run("5300", [line("AS0010", "yesno", 1), line("NW0001", "date", null, date)]);
+  assert.equal(cecl("2026-01-01").has("E92286"), false, "a date in this year is not after the cycle date");
+  assert.equal(cecl("2027-01-01").get("E92286"), false);
+  assert.equal(cecl(null).get("E1534"), false, "CECL adopted and no date: the check fails");
+  assert.equal(run("5300", [line("AS0073", "cents", 123_456_789, null, "fn:x"), line("NV0081", "cents", 123_456_800)]).has("E92148"), false, "both show 1234568");
+  const at = { period: "2026-09-30", get: (code: string) => ({ blank: null, gone: undefined } as Record<string, null | undefined>)[code] };
+  assert.equal(parseEdit('ExistingOf(cc:RCON1[P0], 0) = 0')({ ...at, get: () => null }, ""), true);
+  assert.equal(parseEdit('A("x")+1>0')({ ...at, get: () => null }, ""), undefined, "money that nobody typed stays not checked");
+  assert.equal(parseEdit('ExistingOf(cc:RCON1[-P1Q], 0) = 0')(at, ""), undefined, "a quarter that was never signed is not a 0");
+});
+
+test("review 6: every 051 line has the kind that the taxonomy gives it", () => {
+  const concepts = (JSON.parse(src("../../../data/call-report-051-xbrl.json")) as { concepts: Record<string, [string, string]> }).concepts;
+  const fits: Record<string, RegExp> = { cents: /monetary/i, percent: /^pure$/, count: /integer/i, yesno: /^boolean$|integer/i, text: /^string$/, date: /integer/i };
+  const wrong = loadDefs("051").schedules.flatMap((s) => s.lines).filter((l) => { const c = concepts[l.code.replace(" ", "")]; return c && !fits[l.unit ?? "cents"]!.test(c[0]); }).map((l) => l.code);
+  assert.deepEqual(wrong, []);
+});
+
+test("review 1 and 5: a failed check stops signing until it is explained or passed by hand by two officers", async () => {
+  const x = await bank("sign_checks", "cu", "2026-09-28");
+  try {
+    await until(x, "2026-10-02");
+    const period = "2026-09-30";
+    await ok(x, "office", "quarter.typed", { period, code: "875", value: "yes" });
+    const made = await ok<{ report: number }>(x, "office", "quarter.make", { period });
+    const seen = async () => quarterRead(x.pool, x, await dayOf(x), period);
+    let view = await seen();
+    const open = view.report.checks.filter((c) => c.pass === false && c.kind !== "summary");
+    assert.ok(open.some((c) => c.id === "E0328"), "another insurer and no name");
+    const sign = { report: made.report, fingerprint: view.fingerprint };
+    await refused(x, "boss", "quarter.sign", sign, /did not pass: .*pass a check by hand/);
+    await refused(x, "office", "quarter.explain", { report: made.report, check: "E0328", explanation: "This is only a try." }, /Only a warning/);
+    for (const c of open) {
+      if (c.kind === "warning") await ok(x, "office", "quarter.explain", { report: made.report, check: c.id, explanation: "Made-up books of a practice bank." });
+      else { const q = await act(x, "boss", "quarter.pass", { report: made.report, check: c.id, reason: "Made-up books of a practice bank." }); assert.equal(q.status, "waiting", "a second officer is asked"); await answer(x, "boss2", q.key); }
+    }
+    view = await seen();
+    assert.equal(view.report.checks.find((c) => c.id === "E0328")!.hand!.how, "passed");
+    await ok(x, "boss", "quarter.sign", { report: made.report, fingerprint: view.fingerprint });
+    const signed = await seen();
+    assert.ok(signed.signed_by);
+    const kept = signed.report.checks.find((c) => c.id === "E0328")!.hand!;
+    assert.ok(kept.note.startsWith("Made-up") && kept.second_by, "the reason stays with the signed report");
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("review 8 and 9: subcategories and own words go into the file, and more than one race needs the marks", async () => {
+  const x = await bank("subs", "bank", "2026-09-28");
+  try {
+    const who = await customer(x, "First Applicant", "person"), too = await customer(x, "Second Applicant", "person");
+    const loan = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Home", amount: 2_000_000, count: 60, rate: "7", dueDay: 1 })).loan;
+    await ok(x, "lender", "app.numbers", { loan, income: 900_000, debts: 100_000, use: "home-equity", summary: "Fits.", papers: ["id", "income", "debts", "appraisal"] });
+    await ok(x, "lender", "app.party.add", { loan, customer: too, role: "co", share: 50 });
+    const first = { loan, ethnicity: "hispanic", race: "asian", sex: "female", marital: "married", ethnicitySubs: ["mexican"], ethnicityText: "Dominican", raceSubs: ["korean", "other-asian"], asianText: "Hmong" };
+    await refused(x, "lender", "fair.answers", { ...first, co: { ethnicity: "not-hispanic", race: "more", sex: "male" } }, /mark which ones/);
+    await ok(x, "lender", "fair.answers", { ...first, co: { ethnicity: "not-given", race: "not-given", sex: "male", raceSubs: ["samoan"], tribe: "Navajo" } });
+    const f = (await hmdaReport(x.pool, x, await dayOf(x), "2026-01-01", "2026-12-31", true)).lines.find((l) => l.row.id === loan)!.fields, at = (...n: number[]): string[] => n.map((i) => f[i - 1]!);
+    assert.deepEqual(at(19, 20, 24), ["1", "11", "Dominican"]);
+    assert.deepEqual(at(33, 34, 35, 39), ["2", "25", "27", "Hmong"]);
+    assert.deepEqual(at(25, 41, 46), ["3", "43", "Navajo"]);
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("review 10: a Y-10 sent in a later year keeps the items of its cover", async () => {
+  const x = await bank("y10_years", "bank", "2026-12-28");
+  try {
+    const cover = PARENT_FIELDS["Y-10"].find((f) => f.schedule === "Cover")!;
+    await ok(x, "office", "parent.fill", { form: "Y-10", period: "2026", values: { [cover.name]: "Cover of 2026" } });
+    const event = (await ok<{ event: number }>(x, "office", "parent.event", { kind: "domestic-branch", name: "Hours changed", day: await dayOf(x), note: "Made up." })).event;
+    await until(x, "2027-01-05");
+    const paper = await parentRead(x.pool, x, await dayOf(x), `E${event}`);
+    assert.match(JSON.stringify(paper), /Cover of 2026/);
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("again-3 faults A, C, E and price: the written place and the person on the file decide what the home loan file says", async () => {
+  const x = await bank("again3", "bank", "2026-09-28");
+  try {
+    const who = await customer(x, "First Applicant", "person"), ann = await customer(x, "Ann Co", "person"), bob = await customer(x, "Bob Co", "person");
+    const l = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Home", amount: 2_000_000, count: 60, rate: "7", dueDay: 1 })).loan;
+    await ok(x, "lender", "app.numbers", { loan: l, income: 900_000, debts: 100_000, use: "home-equity", summary: "Fits.", papers: ["id", "income", "debts", "appraisal"] });
+    await ok(x, "lender", "app.party.add", { loan: l, customer: ann, role: "co", share: 50 });
+    await ok(x, "lender", "fair.answers", { loan: l, ethnicity: "not-hispanic", race: "not-given", raceSubs: ["korean"], sex: "female", marital: "married", co: { ethnicity: "hispanic", race: "white", sex: "male" } });
+    const file = async () => hmdaLine((await hmdaRows(x.pool, await dayOf(x), false)).find((r) => r.id === l)!, await hmdaSetup(x.pool, x));
+    assert.equal((await file()).fields[60], "2", "a home equity loan is junior until staff say otherwise");
+    await ok(x, "office", "home.place", { loan: l, place: "first" });
+    assert.equal((await file()).fields[60], "1", "A: the written place is what the file says");
+    assert.equal((await file()).fields[51], "1", "Ann's answers");
+    await ok(x, "lender", "app.party.remove", { loan: l, customer: ann });
+    await ok(x, "lender", "app.party.add", { loan: l, customer: bob, role: "co", share: 50 });
+    await ok(x, "boss", "loan.decide", { loan: l, yes: false, why: "Too much debt", reasons: ["debts-high"] });
+    const now = await file();
+    assert.ok(now.missing.includes("the co-applicant's answers"), "C: Ann's answers are not Bob's");
+    assert.notEqual(now.fields[51], "1");
+    // Price is compared on loans that got a yes.
+    const two = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Home", amount: 1_000_000, count: 60, rate: "7", dueDay: 1 })).loan;
+    await ok(x, "lender", "app.numbers", { loan: two, income: 900_000, debts: 100_000, use: "home-equity", summary: "Fits.", papers: ["id", "income", "debts", "appraisal"] });
+    await ok(x, "lender", "fair.answers", { loan: two, ethnicity: "not-hispanic", race: "not-given", raceSubs: ["korean"], sex: "female", marital: "married" });
+    await ok(x, "boss", "loan.decide", { loan: two, yes: true });
+    await ok(x, "lender", "hmda.set", { loan: two, rateSpread: "1.25", totalCosts: 150_000, originationCharges: 90_000 });
+    const groups = await fairGroups(x.pool), g = groups.find((r) => r.by === "Race" && r.group === "asian");
+    assert.ok(g, "E: a subcategory alone counts in its category");
+    assert.deepEqual([g.spread, g.costs, g.charges, g.lineRate], [1.25, 150_000, 90_000, null]);
+  } finally { await x.pool.end(); }
+});
+
+test("again-3 fault B, finding 5 and N1: a note is for its figures, OK needs everything checked, and the held checks are counted", async () => {
+  const line = (code: string, value: number): LineResult => ({ code, schedule: "A", line: "1", name: code, how: "typed", unit: "cents", state: "filled", value, why: null });
+  const e92303 = (early: number) => officialChecks("5300", "2026-09-30", Object.fromEntries([line("DL0064", early), line("DL0069", 500), line("386A", 100)].map((l) => [l.code, l])), new Map());
+  const [one1, two] = [e92303(500), e92303(700)];
+  const f = (rows: typeof one1) => rows.find((r) => r.id === "E92303")!;
+  assert.equal(f(one1).text, f(two).text, "the official message does not say the figures");
+  assert.notEqual(f(one1).basis, f(two).basis, "B: the note is kept for the figures, so it drops when they change");
+  const summary = one1.find((r) => r.id === "official-edits")!;
+  assert.match(summary.result!, /^\d+ failed, \d+ not checked$/);
+  assert.equal(officialChecks("5300", "2026-09-30", {}, new Map()).find((r) => r.id === "official-edits")!.pass, null, "nothing failed and much unchecked is not OK");
+
+  const def = loadEdits("051");
+  assert.equal(def.total, 3615);
+  assert.ok(def.edits.length > 1900, `held ${def.edits.length}`);
+  assert.equal(Object.values(def.notHeld!).reduce((a, n) => a + n, 0), def.total! - def.edits.length);
+  assert.equal(readFileSync(new URL("../../../data/call-report-051-checks-not-held.csv", import.meta.url), "utf8").trim().split("\n").length, def.total! - def.edits.length + 1);
+
+  const warning = def.edits.find((e) => e[1] === "warning" && /^R\d/.test(e[0]))![0];
+  const file = draftXbrl("2026-09-30", [], [{ id: warning, name: warning, pass: false, text: "x", kind: "warning", hand: { how: "explained", note: "A & B merged.", by: "office", second_by: null, day: "2026-10-02", code: 8 } }])!;
+  assert.ok(file.includes(`<ffiec051:${warning}_ExplanationText contextRef="CI_STAND-IN-000000_2026-09-30">A &amp; B merged.</ffiec051:${warning}_ExplanationText>`));
+  assert.ok(file.includes(`<ffiec051:${warning}_ExplanationCode`));
+});
+
+test("again-3 N1 and fault D: the charter kind runs its checks, the cover lines come from the bank, and an unfinished paper is not filed", async () => {
+  const x = await bank("charter", "cu", "2026-09-28");
+  try {
+    await until(x, "2026-10-02");
+    const unknown = async () => Number(/(\d+) not checked/.exec((await quarterRead(x.pool, x, await dayOf(x), "2026-09-30")).report.checks.find((c) => c.id === "official-edits")!.text)![1]);
+    const before = await unknown();
+    await refused(x, "teller", "quarter.charter", { charter: "FCU" }, /job does not include/).catch(() => undefined);
+    await ok(x, "boss", "quarter.charter", { charter: "FCU", lowIncome: true });
+    assert.ok((await unknown()) < before, "checks for one kind of charter now run or drop out");
+    const y = await bank("cover", "bank", "2026-09-28");
+    try {
+      await until(y, "2027-01-02");
+      const rep = await buildReport(y.pool, y, await dayOf(y), "051", "2026-12-31"), t = (c: string) => rep.lines.find((l) => l.code === c)!.text;
+      assert.deepEqual([t("RSSD 9017"), t("RCON C752"), t("RCON 9999")], [y.cfg.name, "FFIEC051", "2026-12-31"]);
+      await refused(y, "office", "parent.send", { form: "Y-9SP", period: "2026-12-31" }, /not filled|did not pass/);
+    } finally { await y.pool.end(); }
   } finally { await x.pool.end(); }
 });

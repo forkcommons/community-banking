@@ -25,6 +25,20 @@ begin
 end $$;
 create trigger quarter_report_frozen before update or delete on quarter_report for each row execute function returns_frozen();
 
+-- What an officer wrote on a check that did not pass, before the report was signed.
+create table quarter_note (
+  id bigint generated always as identity primary key,
+  report bigint not null references quarter_report,
+  check_id text not null,
+  said text not null,
+  note text not null,
+  how text not null check (how in ('explained','passed')), code int,
+  day date not null,
+  made_by text not null references staff,
+  second_by text references staff
+);
+create index on quarter_note (report, id);
+
 -- A value that staff type for one line of a quarterly report and one quarter. The line is not worked out from the books.
 create table quarter_typed (
   id bigint generated always as identity primary key,
@@ -109,8 +123,9 @@ create table parent_typed (
 create index on parent_typed (form, period, field, id);
 -- A paper that was marked as filed is kept as it was on that day.
 create table parent_filed (
-  form text not null check (form in ('Y-6', 'Y-9SP')),
-  period date not null,
+  form text not null check (form in ('Y-6', 'Y-9SP', 'Y-10')),
+  -- A period end day, or E and the number of a recorded event for FR Y-10.
+  period text not null,
   day date not null,
   made_by text references staff,
   paper jsonb not null,
