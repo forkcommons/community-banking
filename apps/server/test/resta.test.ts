@@ -13,7 +13,7 @@ import { irisFile } from "../src/areas/letters/tax.ts";
 import { hmdaReport } from "../src/areas/origination/hmda.ts";
 import { PARENT_FIELDS, parentRead } from "../src/areas/returns/parent.ts";
 import { militaryOf, specificDays } from "../src/areas/origination/math.ts";
-import { act, answer, bank, clean, customer, dayOf, ok, open, refused, until } from "./helpers.ts";
+import { act, answer, bank, clean, customer, dayOf, ok, open, refused, until, papersDone } from "./helpers.ts";
 
 /** A path from the top folder, so that the test works from any folder. */
 const WEB = (path: string): string => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
@@ -99,7 +99,7 @@ test("M7: NAICS two-digit sector on a business customer, on the customer page, t
     const acct = await open(b, biz, "checking", 5_000_000);
     const L = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: biz, purpose: "Shop", amount: 10_000_000, rate: "7", count: 60, dueDay: 10 })).loan;
     await ok(b, "boss", "loan.decide", { loan: L, yes: true });
-    await ok(b, "lender", "loan.fund", { loan: L, to: acct });
+    await papersDone(b, L); await ok(b, "lender", "loan.fund", { loan: L, to: acct });
     const app = buildServer(new Map([["resta_naics", b]]), { web: "/nowhere" });
     const cookie = await cookieFor(b, "teller");
     const get = (p: string): ReturnType<typeof app.inject> => app.inject({ url: `/api/resta_naics/${p}`, headers: { cookie } }) as never;
@@ -229,7 +229,7 @@ test("N1: call report lines filled from existing data and the official math chec
     const bAcct = await open(b, biz, "checking", 2_000_000);
     const L = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: biz, purpose: "Business", amount: 10_000_000, rate: "7", count: 60, dueDay: 10 })).loan;
     await ok(b, "boss", "loan.decide", { loan: L, yes: true });
-    await ok(b, "lender", "loan.fund", { loan: L, to: bAcct });
+    await papersDone(b, L); await ok(b, "lender", "loan.fund", { loan: L, to: bAcct });
     const idx = (await ok<{ index: string }>(b, "lender", "index.add", { name: "Home rate", source: "Made up" })).index;
     await ok(b, "office", "index.value", { index: idx, day: "2026-12-29", value: "6" });
     const home = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: who, kind: "home", purpose: "Repairs", limit: 1_000_000, index: idx, margin: "0.5", maxRate: "12", months: 120, drawMonths: 60 })).line;
@@ -237,7 +237,7 @@ test("N1: call report lines filled from existing data and the official math chec
     const bl = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: biz, kind: "business", purpose: "Stock", limit: 1_000_000, rate: "7.3", months: 12 })).line;
     await ok(b, "boss", "line.decide", { line: bl, yes: true });
     const od = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: who, kind: "overdraft", purpose: "Cover", limit: 500_000, rate: "14", months: 24, deposit: chk })).line;
-    await ok(b, "boss", "line.decide", { line: od, yes: true });
+    await ok(b, "boss", "line.decide", { line: od, yes: true }); await papersDone(b, od);
     const line = (await ok<{ line: string }>(b, "boss", "borrow.line", { lender: "FHLB", name: "Test line", limit: 50_000_000, rate: "4.2", bondCut: 2, loanCut: 20 })).line;
     await ok(b, "boss", "borrow.take", { line, amount: 1_000_000, loans: [L], matures: "2027-06-29" });
     await until(b, "2027-01-01");
@@ -601,7 +601,7 @@ test("call report: an ended quarter does not move with today's balances, checks 
     const made = async (purpose: string): Promise<string> => {
       const l = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: biz, purpose, amount: 4_000_000, rate: "7", count: 60, dueDay: 5 })).loan;
       await ok(b, "boss", "loan.decide", { loan: l, yes: true });
-      await ok(b, "lender", "loan.fund", { loan: l, to: bAcct });
+      await papersDone(b, l); await ok(b, "lender", "loan.fund", { loan: l, to: bAcct });
       return l;
     };
     const homeLoan = await made("Home"), buildingLoan = await made("Building");
@@ -621,7 +621,7 @@ test("call report: an ended quarter does not move with today's balances, checks 
     // New money, borrowing, lines and bonds after the quarter end.
     await open(b, who, "savings", 100_000_000);
     await ok(b, "boss", "borrow.take", { line: fhlb, amount: 2_000_000, loans: [buildingLoan], matures: "2027-07-29" });
-    await ok(b, "lender", "line.draw", { line: bl, amount: 500_000, to: bAcct });
+    await papersDone(b, bl); await ok(b, "lender", "line.draw", { line: bl, amount: 500_000, to: bAcct });
     const bl2 = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: biz, kind: "business", purpose: "More", limit: 700_000, rate: "7.3", months: 12 })).line;
     await ok(b, "boss", "line.decide", { line: bl2, yes: true });
     await ok(b, "boss", "bond.buy", { issuer: "US Treasury", what: "Note", amount: 5_000_000, rate: "4", matures: "2029-12-31" });
@@ -652,7 +652,7 @@ test("risk page: manufacturing and retail are one row each, and Not known has no
       const acct = await open(b, biz, "checking", 100_000);
       const L = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: biz, purpose: "Shop", amount: 1_000_000, rate: "7", count: 60, dueDay: 10 })).loan;
       await ok(b, "boss", "loan.decide", { loan: L, yes: true });
-      await ok(b, "lender", "loan.fund", { loan: L, to: acct });
+      await papersDone(b, L); await ok(b, "lender", "loan.fund", { loan: L, to: acct });
     }
     const sp = (await app.inject({ url: "/api/resta_sect/spread", headers: { cookie: await cookieFor(b, "boss") } })).json() as { industry: { name: string; share: number; status: string; limit: number | null }[] };
     assert.deepEqual(sp.industry.map((x) => [x.name, x.share, x.status, x.limit]), [["31-33 Manufacturing", 75, "fail", 30], ["Not known", 25, "none", null]]);
@@ -679,11 +679,11 @@ test("common letters from other areas are in Spanish with the same numbers and t
         const l = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: who, purpose, amount: 1_000_000, rate: "7", count: 36, dueDay: 20 })).loan;
         await ok(b, "boss", "loan.decide", { loan: l, yes: true });
         for (const x of await many<{ id: number }>(b.pool, "select id from letter where about = $1 and sent is null and kind in ('truth-in-lending','loan-estimate')", [l])) await ok(b, "lender", "papers.give", { letter: x.id, way: "window" });
-        if (purpose === "Car") { await ok(b, "lender", "papers.sign", { loan: l }); await ok(b, "lender", "loan.fund", { loan: l, to: other }); }
+        if (purpose === "Car") { await ok(b, "lender", "papers.sign", { loan: l }); await papersDone(b, l); await ok(b, "lender", "loan.fund", { loan: l, to: other }); }
       }
       const line = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: who, kind: "business", purpose: "Stock", limit: 1_000_000, rate: "7.3", months: 24 })).line;
       await ok(b, "boss", "line.decide", { line, yes: true });
-      await ok(b, "teller", "line.draw", { line, amount: 200_000, to: acct });
+      await papersDone(b, line); await ok(b, "teller", "line.draw", { line, amount: 200_000, to: acct });
       await ok(b, "lender", "line.freeze", { line, on: true, reason: "Late on other debts" });
       await ok(b, "boss", "line.limit", { line, limit: 900_000, reason: "Late on other debts" });
       people.push(who);

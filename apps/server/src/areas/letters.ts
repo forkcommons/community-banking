@@ -230,7 +230,7 @@ async function practiceStart(k: PracticeKit): Promise<void> {
 }
 async function forgivenLoan(k: PracticeKit, customer: string, account: string): Promise<void> {
   const loan = (await k.act("demo-lender", "loan.ask", { customer, purpose: "Personal", amount: 90_000, rate: "9", count: 12, dueDay: 5 }, false))?.["loan"] as string | undefined;
-  if (!loan || !(await k.act("demo-manager", "loan.decide", { loan, yes: true }, false)) || !(await k.act("demo-lender", "loan.fund", { loan, to: account }, false))) return;
+  if (!loan || !(await k.act("demo-manager", "loan.decide", { loan, yes: true }, false)) || (await k.act("demo-lender", "papers.sign", { loan }, false), !(await k.act("demo-lender", "loan.fund", { loan, to: account }, false)))) return;
   if (await k.act("demo-lender", "loan.lose", { loan, why: "The borrower cannot pay" }, false)) await k.act("demo-lender", "tax.forgive", { loan, amount: 70_000, code: "F", what: "Personal loan" }, false);
 }
 /** Leaves one letter that waits, for a visitor to send. */

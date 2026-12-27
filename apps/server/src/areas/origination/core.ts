@@ -312,9 +312,10 @@ export async function beforeFunding(c: Ctx, loanId: string): Promise<Cents> {
   const l = await getLoan(c, loanId), f = await fileOf(c.q, loanId), b = await borrower(c, l.customer), person = b.kind === "person";
   const home = person && await homeLoan(c.q, l.id, f, person), consumerLoan = !!f && consumer(person, f.use);
   if (f) await refreshMilitary(c, l, f);
+  // Every loan, also to a business, pays out only on a signed note.
+  if (!f) throw new RuleError("The file of this application is missing.");
+  if (!f.signed) throw new RuleError("The note is not signed yet. Record the signing first.");
   if (person) {
-    if (!f) throw new RuleError("The file of this application is missing.");
-    if (!f.signed) throw new RuleError("The note is not signed yet. Record the signing first.");
     if (home && f.use !== "buy-home") {
       const got = await received(c.q, l.id, "right-to-cancel");
       if (!got) throw new RuleError("Give the borrower the notice of the right to cancel first.");

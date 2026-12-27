@@ -32,6 +32,7 @@ async function startTaken(k: PracticeKit): Promise<void> {
   if (!asked) return;
   const loan = String(asked["loan"]);
   if (!(await k.act("demo-manager", "loan.decide", { loan, yes: true }, false))) return;
+  await k.act("demo-lender", "papers.sign", { loan }, false);
   await k.act("demo-lender", "loan.fund", { loan, to: "cash" }, false);
   await k.act("demo-lender", "loan.lose", { loan, why: "The borrower cannot pay" }, false);
   await k.act("demo-lender", "taken.take", { loan, kind: "real_estate", what: "Small building and lot", value: 1_900_000, costToSell: 120_000, why: "Deed in lieu of foreclosure" }, false);

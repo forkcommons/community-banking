@@ -11,7 +11,7 @@ import { sha256 } from "../src/secrets.ts";
 import { buildServer } from "../src/server.ts";
 import { ceclNow } from "../src/areas/risk.ts";
 import { deliver } from "../src/deliver.ts";
-import { act, answer, bal, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
+import { act, answer, bal, bank, clean, customer, dayOf, loan, ok, open, refused, until, papersDone } from "./helpers.ts";
 
 let b: Bank, cbank: Bank, cub: Bank, hb: Bank, lb: Bank, pb: Bank, cashb: Bank, p1: Bank, p2: Bank, app: FastifyInstance;
 let bankMap: Map<string, Bank>;
@@ -140,7 +140,7 @@ test("M5 borrowing: line, bond cut, one acct row B-00001, interest each night, p
   await refused(b, "boss", "borrow.pay", { borrow: borrow1, amount: 1 }, /no open borrowing/);
   // A pledged loan gets a 20% cut.
   const cal = await customer(b, "Cal"), l = await loan(b, cal, { amount: 1_000_000 });
-  await ok(b, "lender", "loan.fund", { loan: l, to: "cash" });
+  await papersDone(b, l); await ok(b, "lender", "loan.fund", { loan: l, to: "cash" });
   await refused(b, "boss", "borrow.take", { line: line1, amount: 800_001, loans: [l] }, /support/);
   const b2 = (await ok<{ borrow: string }>(b, "boss", "borrow.take", { line: line1, amount: 800_000, loans: [l] })).borrow;
   assert.equal(b2, "B-00002");
@@ -153,12 +153,12 @@ test("M6 CECL: groups by WARM, late loans alone, default simple method, cecl met
   await ok(cbank, "boss", "cecl.group", { id: "commercial", name: "Business", purposes: ["Business"], historyRate: 0.5, forecast: 2, reason: "Short history: start rate is an assumption." });
   await ok(cbank, "boss", "cecl.group", { id: "residential", name: "Home", purposes: ["Home"], historyRate: 0.1, forecast: 1, reason: "Short history: start rate is an assumption." });
   const l1 = await loan(cbank, c, { amount: 10_000_000, purpose: "Business", rate: "6", count: 60, dueDay: 10 });
-  await ok(cbank, "lender", "loan.fund", { loan: l1, to: acct });
+  await papersDone(cbank, l1); await ok(cbank, "lender", "loan.fund", { loan: l1, to: acct });
   await until(cbank, "2026-12-20");
   // Default method is the old simple percent: 1.25% of $100,000 = $1,250.
   assert.equal(await bal(cbank, GL.reserve), -125_000);
   const l2 = await loan(cbank, c, { amount: 5_000_000, purpose: "Home", rate: "6", count: 60, dueDay: 10 });
-  await ok(cbank, "lender", "loan.fund", { loan: l2, to: acct });
+  await papersDone(cbank, l2); await ok(cbank, "lender", "loan.fund", { loan: l2, to: acct });
   const now = await ceclNow(cbank.pool, cbank, "2026-12-20");
   const lateRow = now.rows.find((r) => r.loan === l1)!;
   assert.equal(lateRow.individual, true); assert.equal(lateRow.allowance, 2_000_000); // 20% of $100,000
@@ -243,7 +243,7 @@ test("M4 what if rates change: real dates, 1 to 4 points at once and slowly, sto
 test("M1 and M7: full risk test, simple test, concentration by purpose, kind, place, CRE, linked borrowers, limits and report", async () => {
   const big = await customer(b, "Big Farm", "business"), shop = await customer(b, "Big Farm Shop", "business", { linkedTo: big });
   const l1 = await loan(b, big, { amount: 90_000_000, purpose: "Building" }), l2 = await loan(b, shop, { amount: 50_000_000, purpose: "Business" });
-  await ok(b, "lender", "loan.fund", { loan: l1, to: "cash" }); await ok(b, "lender", "loan.fund", { loan: l2, to: "cash" });
+  await papersDone(b, l1); await ok(b, "lender", "loan.fund", { loan: l1, to: "cash" }); await papersDone(b, l2); await ok(b, "lender", "loan.fund", { loan: l2, to: "cash" });
   // A big cost lowers the owners' money, so the linked group is now over the 15% one-borrower limit.
   await ok(b, "boss", "books.journal", { memo: "Test cost", lines: [{ account: "5100", amount: 100_000_000 }, { account: "1005", amount: -100_000_000 }] });
   const r = await get(b, "spread"); assert.equal(r.status, 200, JSON.stringify(r.body));
@@ -394,7 +394,7 @@ test("cash plan: borrowings owed, bonds and lines not counted twice, lines need 
   assert.equal(d.scenarios[0]!.sources[4]!.amount, 0, "the same bond is not also line collateral");
   // A borrowing due next month is money out, with its interest.
   const cust = await customer(cashb, "Borrower Here"), l = await loan(cashb, cust, { amount: 2_000_000, purpose: "Business" });
-  await ok(cashb, "lender", "loan.fund", { loan: l, to: "cash" });
+  await papersDone(cashb, l); await ok(cashb, "lender", "loan.fund", { loan: l, to: "cash" });
   const outBefore = ((await get(cashb, "cash-plan")).body as unknown as CashBody).scenarios[0]!;
   const typeBefore = { totalOut: (outBefore as unknown as { totalOut: number }).totalOut, yearOut: outBefore.buckets.year.out };
   const br = (await ok<{ borrow: string }>(cashb, "boss", "borrow.take", { line, amount: 1_000_000, loans: [l], matures: "2027-01-09" })).borrow;
@@ -413,7 +413,7 @@ test("partner loans: our bought parts count in income, value and cash flow; the 
   await ok(p1, "boss", "loan.decide", { loan: lid, yes: true }); await deliver(bankMap);
   const offer = (await one<{ id: string }>(p2.pool, "select id from bought where lender = 'p1' and loan = $1", [lid]))!;
   await ok(p2, "boss", "part.answer", { part: offer.id, yes: true }); await deliver(bankMap);
-  await ok(p1, "lender", "loan.fund", { loan: lid, to: acct }); await deliver(bankMap);
+  await papersDone(p1, lid); await ok(p1, "lender", "loan.fund", { loan: lid, to: acct }); await deliver(bankMap);
   const bought = await one<{ id: string; part: { principal: number }; status: string }>(p2.pool, "select id, part, status from bought where lender = 'p1' and loan = $1", [lid]);
   assert.equal(bought!.status, "active"); assert.equal(bought!.part.principal, 4_000_000);
   // p2 income and value include the bought part.

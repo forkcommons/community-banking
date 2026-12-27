@@ -13,7 +13,7 @@ import * as form from "../src/areas/returns/form.ts";
 import { draftOf, quarterRead } from "../src/areas/returns/quarter.ts";
 import { loadOld } from "../src/areas/returns/moving.ts";
 import { parentRead, PARENT_FIELDS } from "../src/areas/returns/parent.ts";
-import { act, answer, bank, clean, customer, dayOf, deliver, loan, ok, open, refused, until } from "./helpers.ts";
+import { act, answer, bank, clean, customer, dayOf, deliver, loan, ok, open, refused, until, papersDone } from "./helpers.ts";
 
 let b: Bank, cu: Bank, npo: Bank, city: Bank, app: FastifyInstance;
 const flowResult = async (x: Bank, from: string, to: string): Promise<number> => {
@@ -27,18 +27,18 @@ before(async () => {
   const chk = await open(b, ann, "checking", 2_000_000), sav = await open(b, ann, "savings", 5_000_000);
   await open(b, ann, "cd12", 1_000_000);
   const L = await loan(b, ann, { amount: 500_000, rate: "6", count: 24, purpose: "Car" });
-  await ok(b, "lender", "loan.fund", { loan: L, to: chk });
+  await papersDone(b, L); await ok(b, "lender", "loan.fund", { loan: L, to: chk });
   const biz = await customer(b, "Last B Bakery", "business");
   const ba = await open(b, biz, "checking", 1_500_000);
   const BL = await loan(b, biz, { amount: 3_000_000, rate: "7", count: 36, purpose: "Small business", dueDay: 10 });
-  await ok(b, "lender", "loan.fund", { loan: BL, to: ba });
+  await papersDone(b, BL); await ok(b, "lender", "loan.fund", { loan: BL, to: ba });
   assert.ok(chk && sav); await until(b, "2027-01-01");
 
   cu = await bank("lastb_cu", "cu", "2026-12-28");
   const mia = await customer(cu, "Last B Member", "person");
   await open(cu, mia, "share", 1_000_000); await open(cu, mia, "checking", 500_000); await open(cu, mia, "cd12", 1_000_000);
   const CL = await loan(cu, mia, { amount: 300_000, rate: "8", count: 24, purpose: "Car" });
-  await ok(cu, "lender", "loan.fund", { loan: CL, to: (await many<{ id: string }>(cu.pool, "select d.id from deposit d join product p on p.id = d.product where p.type = 'checking' limit 1"))[0]!.id });
+  await papersDone(cu, CL); await ok(cu, "lender", "loan.fund", { loan: CL, to: (await many<{ id: string }>(cu.pool, "select d.id from deposit d join product p on p.id = d.product where p.type = 'checking' limit 1"))[0]!.id });
   await until(cu, "2027-01-01");
 
   npo = await bank("lastb_npo", "npo", "2026-12-28"); npo.cfg.owner = "Last B Neighbors Fund (test)";
@@ -460,7 +460,7 @@ test("credit lines in use land on their loan line, and every data check passes",
           await give("right-to-cancel");
           await until(x, "2027-01-02");
         }
-        await ok(x, "teller", "line.draw", { line, amount, to: into });
+        await papersDone(x, line); await ok(x, "teller", "line.draw", { line, amount, to: into });
       };
       await use({ customer: who, kind: "home", purpose: "Repairs", limit: 1_000_000, index: idx.get(x)!, margin: "0.5", maxRate: "12", months: 120, drawMonths: 60 }, 300_000, chk);
       await use({ customer: shop, kind: "business", purpose: "Stock", limit: 1_000_000, rate: "7.3", months: 12 }, 200_000, to);
@@ -471,7 +471,7 @@ test("credit lines in use land on their loan line, and every data check passes",
     await deliver(banks);
     await ok(union, "boss", "part.answer", { part: (await one<{ id: string }>(union.pool, "select id from bought"))!.id, yes: true });
     await deliver(banks);
-    await ok(lead, "lender", "loan.fund", { loan: shared, to: acct });
+    await papersDone(lead, shared); await ok(lead, "lender", "loan.fund", { loan: shared, to: acct });
     await deliver(banks);
     // The credit union works out money for bad loans the CECL way, as the practice one does.
     await ok(union, "boss", "cecl.method", { method: "cecl" });
@@ -522,14 +522,14 @@ test("home loans: the place on the house is written down once, and the report us
   try {
     const who = await customer(lead, "Home Owner", "person"), acct = await open(lead, who, "checking", 100_000);
     const own = await loan(lead, who, { purpose: "Home", amount: 2_000_000 }), car = await loan(lead, who, { purpose: "Car", amount: 500_000 });
-    await ok(lead, "lender", "loan.fund", { loan: own, to: acct });
-    await ok(lead, "lender", "loan.fund", { loan: car, to: acct });
+    await papersDone(lead, own); await ok(lead, "lender", "loan.fund", { loan: own, to: acct });
+    await papersDone(lead, car); await ok(lead, "lender", "loan.fund", { loan: car, to: acct });
     const shared = await loan(lead, who, { purpose: "Home", amount: 3_000_000, parts: [{ lender: "plu", amount: 1_000_000 }] });
     await deliver(banks);
     const part = (await one<{ id: string }>(union.pool, "select id from bought"))!.id;
     await ok(union, "boss", "part.answer", { part, yes: true });
     await deliver(banks);
-    await ok(lead, "lender", "loan.fund", { loan: shared, to: acct });
+    await papersDone(lead, shared); await ok(lead, "lender", "loan.fund", { loan: shared, to: acct });
     await deliver(banks);
     let rep = await report(lead);
     assert.equal(lineOf(rep, "RCON 5367").value, null);
@@ -584,7 +584,7 @@ test("a credit union with a farm loan can finish the 5300 loan check", async () 
     await open(x, who, "share", 500);
     const acct = await open(x, who, "checking", 100_000);
     const l = await loan(x, who, { purpose: "Farm equipment", amount: 1_000_000 });
-    await ok(x, "lender", "loan.fund", { loan: l, to: acct });
+    await papersDone(x, l); await ok(x, "lender", "loan.fund", { loan: l, to: acct });
     await until(x, "2027-01-01");
     let rep = await report(x, "5300");
     assert.equal(lineOf(rep, "718A5").value, null);
@@ -602,7 +602,7 @@ test("late and stopped home loans land on the first or junior line that was writ
     const who = await customer(x, "Late Person", "person"), acct = await open(x, who, "checking", 100_000);
     const home = async (amount: number, dueDay: number, place: string): Promise<string> => {
       const l = await loan(x, who, { purpose: "Home", amount, dueDay });
-      await ok(x, "lender", "loan.fund", { loan: l, to: acct });
+      await papersDone(x, l); await ok(x, "lender", "loan.fund", { loan: l, to: acct });
       await ok(x, "lender", "home.place", { loan: l, place });
       return l;
     };

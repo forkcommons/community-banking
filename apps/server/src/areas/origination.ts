@@ -13,7 +13,7 @@ import { addLetter, addTask, finishTask, sendLetter } from "../shared.ts";
 import { aprOf, change, usd } from "../work.ts";
 import { AREA, aprMoved, asked, atNo, atWithdraw, beforeFunding, beforeYes, borrower, breaches, consumer, ensureEstimate, fileOf, firstStart, floodNeed, giveBack, homeSecured, isFlood, keepCopy, missingPapers, olderLoans, otherOwed, owedOn, paymentOf, payoutTerms, productKey, received, refreshMilitary, heldEnough, releaseDeposits, rule, tellNow, zoneOf } from "./origination/core.ts";
 import { getLine, protectLine } from "./plans/lines.ts";
-import { consumerHome, startRight } from "./plans/linepapers.ts";
+import { consumerHome, consumerOverdraft, startRight } from "./plans/linepapers.ts";
 import type { LineRow } from "./plans/lines.ts";
 import type { Collateral } from "./origination/core.ts";
 import { BREACH, isHome, PAPERS, PAPERS_ES, REASONS, REASONS_ES, scoreOf, specificDays, USES } from "./origination/math.ts";
@@ -228,10 +228,10 @@ export default area({
       run: async (c, x) => {
         if (x.loan.startsWith("R-")) {
           const line = await getLine(c, x.loan);
-          if (line.status !== "open" || !consumerHome(line)) throw new RuleError("Only an open home equity line of a person has an agreement to sign here.");
+          if (line.status !== "open") throw new RuleError("Only an open credit line has an agreement to sign.");
           if ((await fileOf(c.q, line.id))?.signed) throw new RuleError("It was signed before.");
-          if (!(await received(c.q, line.id, "line-application"))) throw new RuleError("Give the application papers of the line first.");
-          if (!(await received(c.q, line.id, "line-opening"))) throw new RuleError("Give the paper with the costs of the line first.");
+          if (consumerHome(line) && !(await received(c.q, line.id, "line-application"))) throw new RuleError("Give the application papers of the line first.");
+          if ((consumerHome(line) || consumerOverdraft(line)) && !(await received(c.q, line.id, "line-opening"))) throw new RuleError("Give the paper with the costs of the line first.");
           await c.q.query("update app_file set signed = $2 where loan = $1", [line.id, c.day]);
           await finishTask(c, AREA, `line-agreement-${line.id}`);
           await startRight(c, line, "open");

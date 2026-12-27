@@ -17,6 +17,8 @@ import { PRIME, PRIME_SOURCE, PRIME_SOURCE_ES } from "./prime.ts";
 
 /** A home equity line of a person is consumer credit on a home: 12 CFR 1026.6, 1026.15 and 1026.40 are about it. */
 export const consumerHome = (l: LineRow): boolean => l.kind === "home" && l.person;
+/** An overdraft line of a person is consumer credit that no home secures: 12 CFR 1026.6(b) is about it. Business credit is not covered (12 CFR 1026.3(a)). */
+export const consumerOverdraft = (l: LineRow): boolean => l.kind === "overdraft" && l.person;
 /** The number of months of a line, from its first day to the month in which all must be paid. */
 export const lineMonths = (l: LineRow): number => (Number(l.terms.ends.slice(0, 4)) - Number(l.terms.start.slice(0, 4))) * 12 + Number(l.terms.ends.slice(5, 7)) - Number(l.terms.start.slice(5, 7));
 /** A line in the words of a loan application: the amount is the limit. */
@@ -105,9 +107,69 @@ export async function applicationPaper(c: Ctx, l: LineRow): Promise<void> {
   await addTask(c, { area: "origination", text: "Give the home line application papers", due: c.day, who: "lender", page: "lines", about: `line-application-${l.id}` });
 }
 
-/** At the yes: what a person must be told before the first draw (12 CFR 1026.6(a)) and the agreement to sign. */
+/** What a person must get before the first draw of an overdraft line: the table of 12 CFR 1026.6(b)(2), then the rest of 1026.6(b)(3) to (5). */
+async function overdraftPaper(c: Ctx, l: LineRow): Promise<void> {
+  const b = await borrower(c, l.customer), lang = await langOf(c.q, l.customer), t = l.terms;
+  const i = l.idx ? (await one<{ name: string; source: string }>(c.q, "select name, source from rate_index where id = $1", [l.idx]))! : null;
+  const daily = (Number(t.rate) / 365).toFixed(5);
+  const pledged = (await many<{ what: string }>(c.q, "select co.what from pledge p join collateral co on co.id = p.collateral where p.loan = $1 and co.released is null order by co.id", [l.id])).map((x) => x.what);
+  await write(c, async ({ lang }) => ({ customer: l.customer, about: l.id, kind: "line-opening", title: P(lang, "What your overdraft line costs", "Lo que cuesta su línea de sobregiro"), body: [P(lang, DRAFT, DRAFT_ES),
+    P(lang, `To ${b.name}. From ${bank(c, lang)}. Line ${l.id}, limit ${money(t.limit)}. Read this before you use the line.`, `Para ${b.name}. De ${bank(c, lang)}. Línea ${l.id}, límite ${money(t.limit)}. Lea esto antes de usar la línea.`),
+    [P(lang, "INTEREST RATE AND INTEREST CHARGES", "TASA DE INTERÉS Y CARGOS POR INTERÉS"),
+      i ? P(lang, `Annual Percentage Rate (APR) for Advances: ${percent(t.rate)}. This APR will vary with the market, based on the index "${i.name}".`, `Tasa de Porcentaje Anual (APR) para Adelantos: ${percent(t.rate)}. Esta APR cambia con el mercado, según el índice "${i.name}".`)
+        : P(lang, `Annual Percentage Rate (APR) for Advances: ${percent(t.rate)}.`, `Tasa de Porcentaje Anual (APR) para Adelantos: ${percent(t.rate)}.`),
+      P(lang, "Paying Interest: There is no time without interest. Interest starts on the day money is taken.", "Cómo se paga el interés: No hay un período sin interés. El interés empieza el día en que se toma el dinero."),
+      P(lang, "FEES", "CARGOS"),
+      P(lang, "Annual Fee and other fees to have the line: None. Fee to open the line: None.", "Cargo anual y otros cargos por tener la línea: Ninguno. Cargo por abrir la línea: Ninguno."),
+      P(lang, "Minimum Interest Charge and fixed finance charge: None. Transaction Fees: None. Cash Advance Fee: None. Balance Transfer Fee: None.", "Cargo mínimo por interés y cargo financiero fijo: Ninguno. Cargos por transacción: Ninguno. Cargo por adelanto en efectivo: Ninguno. Cargo por traspasar un saldo: Ninguno."),
+      P(lang, `Penalty Fees: Late Payment: ${money(t.lateFee)}. Over-the-Credit Limit: None. Returned Payment: None.`, `Cargos de penalidad: Pago atrasado: ${money(t.lateFee)}. Pasar el límite de crédito: Ninguno. Pago devuelto: Ninguno.`),
+      P(lang, "Required insurance or debt protection: None.", "Seguro o protección de deuda obligatorios: Ninguno."),
+    ].join("\n"),
+    P(lang, "How we calculate your balance: we use the method called daily balance. It is explained below. Your right to dispute transactions is explained in this paper.", "Cómo calculamos su saldo: usamos el método llamado saldo diario. Se explica abajo. Su derecho a disputar transacciones se explica en este papel."),
+    P(lang, `Daily balance: each day we take the money in use at the end of that day and count one day of interest on it, at a periodic rate of ${daily}% a day, which is ${percent(t.rate)} a year (Annual Percentage Rate) divided by 365. This rate applies to every amount and to every way of taking money. The late fee is charged when a payment is more than ${t.graceDays} days late.`, `Saldo diario: cada día tomamos el dinero en uso al final del día y contamos un día de interés, con una tasa periódica de ${daily}% por día, que es ${percent(t.rate)} al año (Tasa de Porcentaje Anual) dividido entre 365. Esta tasa vale para cualquier cantidad y para cualquier forma de tomar dinero. El cargo por atraso se cobra cuando un pago tiene más de ${t.graceDays} días de atraso.`),
+    i ? P(lang, `The APR may go up. It is the index "${i.name}" (${i.source}) plus a margin of ${l.margin ?? "0"} points. It changes when the index changes, at most once a month, on the first of the month. ${l.max_rate ? `It is never above ${l.max_rate}%.` : "There is no limit on one change, only the limits that the law sets."} A higher rate means more interest and a larger smallest payment.`,
+        `La APR puede subir. Es el índice "${i.name}" (${i.source}) más un margen de ${l.margin ?? "0"} puntos. Cambia cuando cambia el índice, como máximo una vez al mes, el primer día del mes. ${l.max_rate ? `Nunca pasa de ${l.max_rate}%.` : "No hay límite para un solo cambio, solo los límites que pone la ley."} Una tasa más alta significa más interés y un pago mínimo mayor.`)
+      : P(lang, `This rate does not follow a public index. It stays until we change it; no special event is needed for a change. A new rate then applies to all money in use from the day of the change, and the old rate to the days before. A higher rate means more interest and a larger smallest payment.`,
+        `Esta tasa no sigue un índice público. Sigue hasta que la cambiemos; no hace falta un suceso especial para cambiarla. La tasa nueva vale entonces para todo el dinero en uso desde el día del cambio, y la anterior para los días de antes. Una tasa más alta significa más interés y un pago mínimo mayor.`),
+    payments(l, lang),
+    pledged.length ? P(lang, `We have a claim (security interest) on: ${pledged.join("; ")}.`, `Tenemos un gravamen (derecho de garantía) sobre: ${pledged.join("; ")}.`) : P(lang, "Nothing is pledged to this line.", "Nada está dado en garantía para esta línea."),
+    P(lang, `YOUR BILLING RIGHTS: KEEP THIS PAPER. If you think there is an error on your statement, write to us at ${bank(c, lang)}. Give your name and line number, the amount, and what you believe is wrong and why. Write within 60 days after the error appeared on your statement, and at least 3 business days before an automatic payment if you want to stop payment of that amount. A telephone call does not keep your rights.`,
+      `SUS DERECHOS DE FACTURACIÓN: GUARDE ESTE PAPEL. Si cree que hay un error en su estado de cuenta, escríbanos a ${bank(c, lang)}. Dé su nombre y número de línea, la cantidad, y qué cree que está mal y por qué. Escriba dentro de 60 días después de que el error apareció en su estado, y por lo menos 3 días hábiles antes de un pago automático si quiere detener el pago de esa cantidad. Una llamada no conserva sus derechos.`),
+    P(lang, "Within 30 days of getting your letter we tell you that we got it. Within 90 days we correct the error or explain why we believe the bill is right. While we look, we cannot try to collect the amount in question or report you as late on it, though interest may continue on it and it may count against your limit; you pay the rest of your balance. If we made a mistake, you pay neither that amount nor interest or fees on it. If we did not, you pay it with its interest and fees, and we tell you the amount and the day it is due.",
+      "Dentro de 30 días de recibir su carta le decimos que la recibimos. Dentro de 90 días corregimos el error o explicamos por qué creemos que la factura está bien. Mientras revisamos, no podemos tratar de cobrar la cantidad en disputa ni informar que usted está atrasado con ella, aunque el interés puede seguir sobre ella y puede contar contra su límite; usted paga el resto de su saldo. Si nos equivocamos, usted no paga esa cantidad ni su interés ni sus cargos. Si no, usted la paga con su interés y sus cargos, y le decimos la cantidad y el día en que vence."),
+    P(lang, "If you still disagree after our explanation, write to us within 10 days that you refuse to pay. Then we cannot report you as late without also reporting that you question the bill; we tell you to whom we reported, and we tell them when the matter is settled. If we do not follow these rules, you do not have to pay the first $50 of the amount in question, even if the bill is right.",
+      "Si después de nuestra explicación sigue sin estar de acuerdo, escríbanos dentro de 10 días que se niega a pagar. Entonces no podemos informar que está atrasado sin informar también que usted disputa la factura; le decimos a quién informamos y les avisamos cuando el asunto se resuelva. Si no seguimos estas reglas, no tiene que pagar los primeros $50 de la cantidad en disputa, aunque la factura esté bien."),
+  ] }), lang);
+}
+
+/** The agreement of a line that has no home equity papers: an overdraft line of a person, and every business or organization line. */
+async function plainAgreement(c: Ctx, l: LineRow): Promise<void> {
+  const b = await borrower(c, l.customer), lang = await langOf(c.q, l.customer), t = l.terms;
+  const others = await many<{ name: string; role: string }>(c.q, "select c.name, p.role from app_party p join customer c on c.id = p.customer where p.loan = $1 order by c.name", [l.id]);
+  const names = [b.name, ...others.filter((o) => o.role === "co").map((o) => o.name)];
+  const i = l.idx ? (await one<{ name: string }>(c.q, "select name from rate_index where id = $1", [l.idx]))! : null;
+  const pledged = (await many<{ what: string }>(c.q, "select co.what from pledge p join collateral co on co.id = p.collateral where p.loan = $1 and co.released is null order by co.id", [l.id])).map((x) => x.what);
+  await write(c, ({ lang }) => ({ customer: l.customer, about: l.id, kind: "line-agreement", title: P(lang, "Credit line agreement to sign", "Contrato de línea de crédito para firmar"), body: [P(lang, DRAFT, DRAFT_ES),
+    P(lang, `CREDIT LINE AGREEMENT. Line ${l.id}. ${names.join(" and ")} may take up to ${money(t.limit)} from ${bank(c, lang)} and promise to pay it back with interest.`, `CONTRATO DE LÍNEA DE CRÉDITO. Línea ${l.id}. ${names.join(" y ")} pueden tomar hasta ${money(t.limit)} de ${bank(c, lang)} y prometen devolverlo con interés.`),
+    i ? P(lang, `The rate is ${percent(t.rate)} a year today. It follows the index "${i.name}" plus a margin of ${l.margin ?? "0"} points, and can change on the first of each month.`, `La tasa hoy es ${percent(t.rate)} al año. Sigue el índice "${i.name}" más un margen de ${l.margin ?? "0"} puntos, y puede cambiar el primer día de cada mes.`)
+      : P(lang, `The rate is ${percent(t.rate)} a year. We may change it.`, `La tasa es ${percent(t.rate)} al año. Podemos cambiarla.`),
+    payments(l, lang),
+    P(lang, `A payment more than ${t.graceDays} days late has a fee of ${money(t.lateFee)}. If payments are not made, we may stop new borrowing, ask for all that is owed and use what protects the line, as the law allows.`, `Un pago con más de ${t.graceDays} días de atraso tiene un cargo de ${money(t.lateFee)}. Si no se hacen los pagos, podemos no dar más dinero, pedir todo lo que se debe y usar lo que protege la línea, como lo permite la ley.`),
+    ...(pledged.length ? [P(lang, `Protected by: ${pledged.join("; ")}.`, `Protegida por: ${pledged.join("; ")}.`)] : []),
+    ...(consumerOverdraft(l) ? [P(lang, "The paper with the costs of this line is part of this agreement.", "El papel con los costos de esta línea es parte de este contrato.")] : [P(lang, "This is credit for a business or an organization. Federal Truth in Lending rules do not cover it (12 CFR 1026.3(a)).", "Este es un crédito para un negocio o una organización. Las reglas federales de Truth in Lending no lo cubren (12 CFR 1026.3(a)).")]),
+    ...others.filter((o) => o.role === "guarantor").map((o) => P(lang, `Guarantee: ${o.name} promises to pay if the borrower does not. Signature: ______________`, `Garantía: ${o.name} promete pagar si el deudor no paga. Firma: ______________`)),
+    P(lang, "Borrower: ______________  Date: ________", "Deudor: ______________  Fecha: ________"),
+  ] }), lang);
+}
+
+/** At the yes: what a person must be told before the first draw (12 CFR 1026.6) and, for every line, the agreement to sign. */
 export async function openingPapers(c: Ctx, l: LineRow): Promise<void> {
-  if (!consumerHome(l)) return;
+  if (!consumerHome(l)) {
+    if (consumerOverdraft(l)) { await overdraftPaper(c, l); await addTask(c, { area: "origination", text: "Give the paper with the costs of the overdraft line", who: "lender", page: "lines", about: `line-opening-${l.id}` }); }
+    await plainAgreement(c, l);
+    await addTask(c, { area: "origination", text: "Give the credit line agreement to sign", who: "lender", page: "lines", about: `line-agreement-${l.id}` });
+    return;
+  }
   const b = await borrower(c, l.customer), lang = await langOf(c.q, l.customer);
   const others = await many<{ name: string; role: string }>(c.q, "select c.name, p.role from app_party p join customer c on c.id = p.customer where p.loan = $1 order by c.name", [l.id]);
   const daily = (Number(l.terms.rate) / 365).toFixed(5);
@@ -193,10 +255,11 @@ export async function notAfterDeath(c: Ctx, l: LineRow): Promise<void> {
 }
 /**
  * May money go out on this line now? Every way to money asks this: a draw at the window, the overdraft link for checks, cards and payments, and more room on the line.
- * A home line needs the house, and a person's home line the signature and the end of every time to cancel. Every building that protects a line needs its flood rules.
+ * Every line needs its signed agreement. A home line needs the house, and a person's home line also the end of every time to cancel. Every building that protects a line needs its flood rules.
  */
 export async function mayDraw(c: Ctx, l: LineRow, amount: Cents): Promise<void> {
   await notAfterDeath(c, l);
+  if (!consumerHome(l) && !(await fileOf(c.q, l.id))?.signed) throw new RuleError("The agreement of this credit line is not signed yet. Record the signing first.");
   if (l.kind === "home") {
     if (!(await houseOnFile(c, l.id))) throw new RuleError("A home equity line needs the house on file that protects it. Add it to the line first.");
     if (consumerHome(l)) {

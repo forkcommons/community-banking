@@ -19,7 +19,7 @@ import { keepReason, keptReason, reasonsFor } from "../../web/src/reasons.ts";
 import { militaryOf } from "../src/areas/origination/math.ts";
 import { hmdaReport } from "../src/areas/origination/hmda.ts";
 import { insuranceSign } from "../../web/src/areas/houseText.ts";
-import { act, answer, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
+import { act, answer, bank, clean, customer, dayOf, loan, ok, open, refused, until, papersDone } from "./helpers.ts";
 
 const HOST = { host: "bank.test", origin: "http://bank.test" };
 const session = async (b: Bank, staff: string): Promise<string> => {
@@ -63,7 +63,7 @@ test("D4: customers, loans, lines and entries have a home branch, and the branch
     const line = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: north, kind: "home", purpose: "Repairs", limit: 1_000_000, index: idx, margin: "0.5", maxRate: "12", months: 120 })).line;
     assert.equal(await inBranch(line), "BR-01");
     // A payment that the night work takes is about the loan, so it goes to its branch, not to whoever closed the day.
-    await ok(b, "lender", "loan.fund", { loan: l, to: acct });
+    await papersDone(b, l); await ok(b, "lender", "loan.fund", { loan: l, to: acct });
     await ok(b, "lender", "loan.autopay", { loan: l, deposit: acct });
     await ok(b, "teller", "branch.account", { deposit: acct, branch: "BR-02" });
     await ok(b, "boss", "branch.staff", { staff: "boss", branch: "BR-01" });
@@ -313,7 +313,7 @@ test("P3: the rule about numbers, escrow bills and small balances reach the dail
     assert.deepEqual((await rows("account kind")).filter((r) => r[0] === "min balance").map((r) => r[2]), ["$10.00"]);
     const who = await customer(b, "Escrow Ed"), acct = await open(b, who, "checking", 5_000_000);
     const home = await loan(b, who, { purpose: "Home", amount: 5_000_000, count: 120 });
-    await ok(b, "lender", "loan.fund", { loan: home, to: acct });
+    await papersDone(b, home); await ok(b, "lender", "loan.fund", { loan: home, to: acct });
     await ok(b, "teller", "loan.autopay", { loan: home, deposit: acct });
     const escrow = (await ok<{ escrow: string }>(b, "lender", "escrow.open", { loan: home, cushionMonths: 2 })).escrow;
     const item = (await ok<{ item: number }>(b, "lender", "escrow.item", { escrow, what: "City tax", payee: "Treasurer", amount: 60_000, due: "2026-11-15" })).item;
@@ -647,7 +647,7 @@ test("O5: a line paid from another customer's account, and split moves between o
     const a = await open(b, ann, "checking", 100_000), o = await open(b, bo, "checking", 500_000);
     const line = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: ann, kind: "business", purpose: "Stock", limit: 500_000, rate: "9", months: 12 })).line;
     await ok(b, "boss", "line.decide", { line, yes: true });
-    await ok(b, "teller", "line.draw", { line, amount: 300_000, to: a });
+    await papersDone(b, line); await ok(b, "teller", "line.draw", { line, amount: 300_000, to: a });
     const status = async (type: string, input: object): Promise<string> => (await act(b, "teller", type, input)).status;
     assert.equal(await status("line.pay", { line, amount: 150_000, from: o }), "waiting");
     assert.equal(await status("line.pay", { line, amount: 60_000, from: o }), "done");
@@ -715,7 +715,7 @@ test("O5: money of another customer counts together, in one visit and over the d
     const a = await open(b, ann, "checking", 2_000_000);
     await ok(b, "teller", "deposit.owner", { deposit: a, customer: bo, role: "joint" });
     const l = await loan(b, bo, { amount: 1_000_000, count: 12 });
-    await ok(b, "lender", "loan.fund", { loan: l, to: await open(b, bo, "checking", 100_000) });
+    await papersDone(b, l); await ok(b, "lender", "loan.fund", { loan: l, to: await open(b, bo, "checking", 100_000) });
     const ira = (await ok<{ deposit: string }>(b, "teller", "ira.open", { customer: bo, product: "ira", amount: 10_000, taxYear: 2026 })).deposit;
     await ok(b, "teller", "trust.open", { customer: law, product: "trust", amount: 10_000, client: "Uma" });
     const client = (await one<{ id: number }>(b.pool, "select id::int id from trust_client order by id limit 1"))!.id;

@@ -9,7 +9,7 @@ import { many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import { floodZone } from "../src/areas/origination/math.ts";
 import { PRIME_SOURCE_ES } from "../src/areas/plans/prime.ts";
-import { act, answer, bank, clean, customer, dayOf, ok, open, refused, until } from "./helpers.ts";
+import { act, answer, bank, clean, customer, dayOf, ok, open, refused, until, papersDone } from "./helpers.ts";
 import { SAME, spanishLetters, wrong } from "./spanish.ts";
 
 const FLOOD = ((): string => { for (let i = 1; ; i++) if (floodZone(`House at ${i} Willow Bank`) === "AE") return `House at ${i} Willow Bank`; })();
@@ -58,19 +58,19 @@ test("a home equity line: ask, people, house, flood, numbers, yes, sign, wait, d
     await until(b, "2026-10-13");
     await refused(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct }, /flood insurance of at least \$50,000/);
     await ok(b, "lender", "col.insure", { collateral: col.collateral, by: "Pretend Mutual", until: "2027-10-05", amount: 5_000_000 });
-    await ok(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct });
+    await papersDone(b, R); await ok(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct });
     // The house cannot be released while the line is open.
     await refused(b, "lender", "col.release", { collateral: col.collateral }, /not paid off/);
     // A higher limit needs more insurance, and a new time to cancel before the money above the old limit goes out.
     await refused(b, "lender", "line.limit", { line: R, limit: 6_000_000 }, /flood insurance/);
     await ok(b, "lender", "col.insure", { collateral: col.collateral, by: "Pretend Mutual", until: "2027-10-05", amount: 6_000_000 });
     await ok(b, "lender", "line.limit", { line: R, limit: 6_000_000 });
-    await ok(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct });
+    await papersDone(b, R); await ok(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct });
     await refused(b, "teller", "line.draw", { line: R, amount: 4_900_000, to: acct }, /notice of the right to cancel/);
     await give(b, R, "right-to-cancel");
     await refused(b, "teller", "line.draw", { line: R, amount: 4_900_000, to: acct }, /higher limit until the end of/);
     await until(b, "2026-10-19");
-    await ok(b, "teller", "line.draw", { line: R, amount: 4_900_000, to: acct });
+    await papersDone(b, R); await ok(b, "teller", "line.draw", { line: R, amount: 4_900_000, to: acct });
     await refused(b, "lender", "line.cancel", { line: R, why: "Changed my mind" }, /time to cancel has ended/);
     await clean(b);
   } finally { await b.pool.end(); }
@@ -87,7 +87,7 @@ test("a home line can be canceled in time, needs its house, and a business line 
     assert.equal((await one<{ status: string }>(b.pool, "select status from credit_line where id = $1", [R]))!.status, "closed");
     const shop = await customer(b, "Cal Works", "business"), L = await ask(b, shop, { kind: "business", limit: 1_000_000, rate: "8", months: 12 });
     await ok(b, "lender", "col.add", { loan: L, kind: "machine", what: "Press", value: 2_000_000, valuedBy: "Pretend Appraisers", claimNo: "UCC-9" });
-    await ok(b, "boss", "line.decide", { line: L, yes: true });
+    await ok(b, "boss", "line.decide", { line: L, yes: true }); await papersDone(b, L);
     assert.ok((await one<{ claim_until: string }>(b.pool, "select claim_until from collateral where kind = 'machine'"))!.claim_until);
     await clean(b);
   } finally { await b.pool.end(); }
@@ -101,7 +101,7 @@ test("a yes to a line has the same limits as a yes to a loan, and an insider lin
     const mid = await ask(b, await customer(b, "Mid Works", "business"), { kind: "business", limit: 250_000_000, rate: "8", months: 24 });
     await refused(b, "boss", "line.decide", { line: mid, yes: true }, /board/);
     await ok(b, "board", "board.yes", { about: mid });
-    await ok(b, "boss", "line.decide", { line: mid, yes: true });
+    await ok(b, "boss", "line.decide", { line: mid, yes: true }); await papersDone(b, mid);
     // A higher limit is new lending: the same votes, for the new amount.
     const waits = await act(b, "lender", "line.limit", { line: mid, limit: 280_000_000 });
     assert.equal(waits.status, "waiting");
@@ -207,13 +207,13 @@ test("a higher limit waits for the signature, has its own time and can be cancel
     await give(b, R, "right-to-cancel");
     await refused(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct }, /new claim on the home until the end of 2026-10-14/);
     await until(b, "2026-10-15");
-    await ok(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct });
+    await papersDone(b, R); await ok(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct });
     // The borrower cancels only the higher limit: it goes back, with no reason of ours.
     await ok(b, "lender", "line.limit", { line: R, limit: 2_000_000 });
     await refused(b, "teller", "line.draw", { line: R, amount: 1_500_000, to: acct }, /notice of the right to cancel/);
     await ok(b, "lender", "line.cancel", { line: R, why: "Not the higher one" });
     assert.deepEqual(await status(b, R), { status: "open", limit: 1_000_000 });
-    await ok(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct });
+    await papersDone(b, R); await ok(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct });
     await refused(b, "lender", "line.cancel", { line: R, why: "Late" }, /time to cancel has ended/);
     assert.ok(col > 0);
     await clean(b);
@@ -248,7 +248,7 @@ test("flood rules hold for every line with a building, a person's overdraft line
     const shop = await customer(b, "Flood Works", "business"), acct = await open(b, shop, "checking", 100_000);
     const L = await ask(b, shop, { kind: "business", limit: 1_000_000, rate: "8", months: 12 });
     await ok(b, "lender", "col.add", { loan: L, ...house(FLOOD), insured: 100 });
-    await ok(b, "boss", "line.decide", { line: L, yes: true });
+    await ok(b, "boss", "line.decide", { line: L, yes: true }); await papersDone(b, L);
     await refused(b, "teller", "line.draw", { line: L, amount: 100_000, to: acct }, /flood/);
     await refused(b, "lender", "line.limit", { line: L, limit: 1_500_000 }, /flood/);
     const who = await customer(b, "Ora Draft", "person", { taxId: "900151515" }), chk = await open(b, who, "checking", 10_000);
@@ -271,10 +271,10 @@ test("what protects a line must be worth enough for everything it secures, and a
     const L = await ask(b, who, { kind: "business", limit: 5_000_000, rate: "8", months: 24 });
     await ok(b, "lender", "col.pledge", { collateral: car, loan: L });
     await refused(b, "boss", "line.decide", { line: L, yes: true }, /too large for what protects it/);
-    await ok(b, "boss", "line.decide", { line: L, yes: true, exception: "Long and good history" });
+    await ok(b, "boss", "line.decide", { line: L, yes: true, exception: "Long and good history" }); await papersDone(b, L);
     const acct = await open(b, who, "checking", 3_000_000), D = await ask(b, who, { kind: "business", limit: 1_000_000, rate: "8", months: 24 });
     await ok(b, "lender", "col.add", { loan: D, kind: "deposit", what: "Money held", value: 1_000_000, valuedBy: "Books", deposit: acct });
-    await ok(b, "boss", "line.decide", { line: D, yes: true });
+    await ok(b, "boss", "line.decide", { line: D, yes: true }); await papersDone(b, D);
     const waits = await act(b, "lender", "line.limit", { line: D, limit: 5_000_000 });
     assert.equal(waits.status, "refused");
     assert.match(waits.error ?? "", /hold on the deposit/);
@@ -300,11 +300,11 @@ test("co-borrowers and guarantors count for insider and own-money rules; an insi
     const I = await ask(b, insider, { kind: "business", limit: 80_000_000, rate: "9", months: 24, lateFee: 2500 });
     await ok(b, "board", "board.yes", { about: I });
     await ok(b, "boss", "line.decide", { line: I, yes: true, why: "The usual rate here" });
-    await ok(b, "teller", "line.draw", { line: I, amount: 100_000, to: acct });
+    await papersDone(b, I); await ok(b, "teller", "line.draw", { line: I, amount: 100_000, to: acct });
     await b.pool.query("update board_yes set day = $2 where about = $1", [I, "2025-07-01"]);
     await refused(b, "teller", "line.draw", { line: I, amount: 100_000, to: acct }, /older than 14 months/);
     await ok(b, "board", "board.yes", { about: I });
-    await ok(b, "teller", "line.draw", { line: I, amount: 100_000, to: acct });
+    await papersDone(b, I); await ok(b, "teller", "line.draw", { line: I, amount: 100_000, to: acct });
     // Another borrower now pays a higher late charge. A new rate for the insider is tested on the rate, not on the late charge.
     const other = await ask(b, big, { kind: "business", limit: 100_000, rate: "8", months: 24, lateFee: 5000 });
     await ok(b, "boss", "line.decide", { line: other, yes: true });
@@ -313,6 +313,8 @@ test("co-borrowers and guarantors count for insider and own-money rules; an insi
   } finally { await b.pool.end(); }
 });
 
+/** The money in use on a line. */
+const used = async (b: Bank, line: string): Promise<number> => (await one<{ n: number }>(b.pool, "select (state->>'principal')::bigint n from credit_line where id = $1", [line]))!.n;
 /** The kinds of entry that the source writes: in a note with a memo, or given to `into` and the night's `night`. */
 function entryKinds(): Set<string> {
   const found = new Set<string>(), walk = (dir: string): void => {
@@ -342,7 +344,7 @@ test("an account whose owners act together does not pay a line without their sli
     await ok(b, "teller", "account.rights", { deposit: acct, rights: "together" });
     const R = await ask(b, who, { kind: "business", limit: 1_000_000, rate: "8", months: 12 });
     await ok(b, "boss", "line.decide", { line: R, yes: true });
-    await ok(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct });
+    await papersDone(b, R); await ok(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct });
     await refused(b, "teller", "line.pay", { line: R, amount: 50_000, from: acct }, /act together/);
     await ok(b, "teller", "account.signed", { deposit: acct, amount: 50_000 });
     await ok(b, "teller", "line.pay", { line: R, amount: 50_000, from: acct });
@@ -357,14 +359,15 @@ test("a reported death stops draws; cash from a line has the daily limit and a s
     const R = await ask(b, who, { kind: "business", limit: 2_000_000, rate: "8", months: 12 }), J = await ask(b, mate, { kind: "business", limit: 100_000, rate: "8", months: 12 });
     await ok(b, "lender", "app.party.add", { loan: J, customer: who, role: "co", share: 50 });
     await ok(b, "boss", "line.decide", { line: R, yes: true });
-    await ok(b, "boss", "line.decide", { line: J, yes: true });
+    await ok(b, "boss", "line.decide", { line: J, yes: true }); await papersDone(b, J);
     // The teller limit is $5,000 a day, for cash from accounts and lines together.
     await ok(b, "teller", "cash.out", { deposit: acct, amount: 50_000 });
+    await papersDone(b, R);
     const big = await act(b, "teller", "line.draw", { line: R, amount: 480_000, to: "cash" });
     assert.equal(big.status, "waiting");
     await answer(b, "boss", big.key);
     assert.equal((await one<{ n: number }>(b.pool, "select (state->>'principal')::bigint n from credit_line where id = $1", [R]))!.n, 480_000);
-    await ok(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct });
+    await papersDone(b, R); await ok(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct });
     await ok(b, "teller", "death.report", { customer: who, died: "2026-10-01" });
     await refused(b, "teller", "line.draw", { line: R, amount: 100, to: "cash" }, /has died/);
     await refused(b, "teller", "line.draw", { line: J, amount: 100, to: "cash" }, /has died/);
@@ -392,6 +395,55 @@ test("a canceled home line is not reported to the bureau, shows in the change li
     assert.equal(lineDate, (await one<{ d: string }>(b.pool, "select ((select decided from credit_line where id = $1) + make_interval(years => coalesce(years, 0), months => coalesce(months, 0)))::date::text d from house_keep where kind = 'Loan files'", [N]))!.d);
     const truth = (await one<{ d: string }>(b.pool, "select keep_date(null, $1, 'truth-in-lending', '2026-10-05')::text d", [who]))!.d;
     assert.equal((await one<{ d: string }>(b.pool, "select keep_date($1, $2, 'line-opening', '2026-10-05')::text d", [N, who]))!.d, truth);
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+test("a person's overdraft line gives nothing before the cost paper and the signed agreement, at the window or for a check", async () => {
+  const b = await bank("lineopen_od", "bank", "2026-10-05");
+  try {
+    const who = await customer(b, "Olga Draft", "person", { taxId: "900202020" }), acct = await open(b, who, "checking", 10_000);
+    await b.pool.query("insert into letter_pref (customer, language) values ($1, 'es')", [who]);
+    const R = await ask(b, who, { kind: "overdraft", limit: 100_000, rate: "14", months: 24, deposit: acct });
+    await ok(b, "boss", "line.decide", { line: R, yes: true });
+    const paper = await letter(b, R, "line-opening"), agreement = await letter(b, R, "line-agreement");
+    // The table of 12 CFR 1026.6(b)(2) and the statements below it.
+    for (const fact of [/Annual Percentage Rate \(APR\) for Advances: 14\.00%|Tasa de Porcentaje Anual \(APR\) para Adelantos: 14\.00%/, /Paying Interest|Cómo se paga el interés/, /\$25\.00/, /daily balance|saldo diario/, /BILLING RIGHTS|DERECHOS DE FACTURACIÓN/, /\$50/]) assert.match(paper.body, fact);
+    assert.match(agreement.body, /____/);
+    const number = (await one<{ number: string }>(b.pool, "select number from deposit where id = $1", [acct]))!.number;
+    const check = (day: string, n: string): Promise<{ paid: number }> => ok<{ paid: number }>(b, "office", "check.file", { content: `CHECKFILE 1 ${day}\n${n}|${number}|25000|Alder Bakery|${day}\n` });
+    await refused(b, "teller", "line.draw", { line: R, amount: 5_000, to: acct }, /not signed/);
+    await check("2026-10-05", "1001");
+    assert.equal(await used(b, R), 0, "no night money from an unsigned line");
+    await refused(b, "lender", "papers.sign", { loan: R }, /paper with the costs/);
+    await give(b, R, "line-opening");
+    await refused(b, "teller", "line.draw", { line: R, amount: 5_000, to: acct }, /not signed/);
+    await ok(b, "lender", "papers.sign", { loan: R });
+    await papersDone(b, R); await ok(b, "teller", "line.draw", { line: R, amount: 5_000, to: acct });
+    await check("2026-10-05", "1002");
+    assert.equal(await used(b, R), 15_000, "after the signing the night can use the line");
+    await clean(b);
+  } finally { await b.pool.end(); }
+});
+
+test("a business loan and a business line pay out only on the signed note or agreement, with no cost paper", async () => {
+  const b = await bank("lineopen_biz", "bank", "2026-10-05");
+  try {
+    const shop = await customer(b, "Signed Shop", "business"), acct = await open(b, shop, "checking", 10_000);
+    const L = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: shop, purpose: "Ovens", amount: 1_000_000, rate: "7", count: 24, dueDay: 5 })).loan;
+    await ok(b, "boss", "loan.decide", { loan: L, yes: true });
+    const R = await ask(b, shop, { kind: "business", limit: 500_000, rate: "8", months: 12 });
+    await ok(b, "boss", "line.decide", { line: R, yes: true });
+    await refused(b, "lender", "loan.fund", { loan: L, to: acct }, /not signed/);
+    await refused(b, "teller", "line.draw", { line: R, amount: 5_000, to: acct }, /not signed/);
+    await refused(b, "lender", "line.limit", { line: R, limit: 600_000 }, /signed agreement/);
+    assert.match((await letter(b, L, "note")).body, /PROMISSORY NOTE/);
+    assert.match((await letter(b, R, "line-agreement")).body, /1026\.3\(a\)/);
+    assert.equal((await one<{ n: number }>(b.pool, "select count(*)::int n from letter where about in ($1,$2) and kind in ('line-opening','truth-in-lending')", [L, R]))!.n, 0);
+    await ok(b, "lender", "papers.sign", { loan: L });
+    await ok(b, "lender", "papers.sign", { loan: R });
+    await papersDone(b, L); await ok(b, "lender", "loan.fund", { loan: L, to: acct });
+    await papersDone(b, R); await ok(b, "teller", "line.draw", { line: R, amount: 5_000, to: acct });
     await clean(b);
   } finally { await b.pool.end(); }
 });

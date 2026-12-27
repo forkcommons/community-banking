@@ -391,7 +391,7 @@ export const lineCommands: Commands = {
         const by = (await one<{ decided_by: string | null }>(c.q, "select decided_by from command where key = $1", [c.command]))?.decided_by;
         if (by) await mayApprove({ ...c, staff: by }, { id: l.id, customer: l.customer, own_part: x.limit, asked_by: c.staff }, `${l.id} limit ${x.limit}`);
         // A higher limit of a home line waits for the signature, so that its own time to cancel cannot stand in for the line's.
-        if (consumerHome(l) && !(await fileOf(c.q, l.id))?.signed) throw new RuleError("Record the signed agreement of this home line before its limit goes up.");
+        if (!(await fileOf(c.q, l.id))?.signed) throw new RuleError(`Record the signed agreement of this ${l.kind === "home" ? "home line" : "line"} before its limit goes up.`);
         await militaryLine(c, l.customer, l.kind, l.deposit, mostRate(s.rate, l.max_rate), l.id);
         await floodReady(c, l.id, x.limit - s.limit);
         await coveredEnough(c, l.id, x.limit, x.exception);
@@ -461,7 +461,12 @@ export const lineCommands: Commands = {
   }),
   "line.close": def({
     title: "Close a credit line", who: LENDERS, input: z.strictObject({ line: id }),
-    run: async (c, x) => { const l = await getLine(c, x.line); await move(c, l, { type: "close", day: state(l).day }, GL.fed, { kind: "loan-change", memo: `Line ${l.id}` }); return { line: l.id }; },
+    run: async (c, x) => {
+      const l = await getLine(c, x.line);
+      await move(c, l, { type: "close", day: state(l).day }, GL.fed, { kind: "loan-change", memo: `Line ${l.id}` });
+      for (const about of [`line-opening-${l.id}`, `line-agreement-${l.id}`]) await finishTask(c, "origination", about);
+      return { line: l.id };
+    },
   }),
   "line.lose": def({
     title: "Write off a credit line", who: LENDERS, input: z.strictObject({ line: id, why: text }), second: () => "A write-off needs a second person.",

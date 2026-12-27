@@ -184,8 +184,9 @@ export class Practice {
     if (whoKind?.kind === "person") {
       if (kind === "cu") await this.act(b, "demo-lender", "col.add", { loan, kind: "car", what: "Practice car", value: amount * 2, valuedBy: "Price book" }, false);
       for (const x of await many<{ id: number }>(b.pool, "select id from letter where about = $1 and sent is null and kind = 'truth-in-lending' order by id", [loan])) await this.act(b, "demo-lender", "papers.give", { letter: x.id, way: "online" }, false);
-      await this.act(b, "demo-lender", "papers.sign", { loan }, false);
     }
+    // Every loan, also to a business, needs its signed note.
+    await this.act(b, "demo-lender", "papers.sign", { loan }, false);
     // A bank that pays out in cash can run short in its vault. Then the loan waits.
     if (!(await this.act(b, "demo-lender", "loan.fund", { loan, to: who.id }, who.id !== "cash"))) return;
     if (who.id !== "cash") await this.act(b, "demo-teller", "loan.autopay", { loan, deposit: who.id });
@@ -213,7 +214,7 @@ export class Practice {
       await this.act(lead, "demo-manager", "loan.decide", { loan, yes: true }); await deliver();
       for (const k of parts) { const x = this.banks.get(k)!, offer = await one<{ id: string }>(x.pool, "select id from bought where lender = $1 and loan = $2", [s.lead, loan]); await this.act(x, "demo-manager", "part.answer", { part: offer!.id, yes: true }); }
       await deliver();
-      await this.act(lead, "demo-lender", "loan.fund", { loan, to: deposit }); await this.act(lead, "demo-teller", "loan.autopay", { loan, deposit }); await deliver();
+      await this.act(lead, "demo-lender", "papers.sign", { loan }, false); await this.act(lead, "demo-lender", "loan.fund", { loan, to: deposit }); await this.act(lead, "demo-teller", "loan.autopay", { loan, deposit }); await deliver();
     }
   }
   /** Leaves some work open, so that a visitor has something to do. */
