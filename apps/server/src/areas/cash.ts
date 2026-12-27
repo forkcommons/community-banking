@@ -883,7 +883,7 @@ export default area({
           from entry e join line l on l.entry = e.id left join deposit_branch db on db.deposit = l.acct left join loan_branch lb on lb.acct = l.acct
             left join branch br on br.id = coalesce(e.branch, db.branch, lb.branch, head_office())
           where e.day between $1 and $2 group by 1, 2 order by 1`, [from, to]);
-        return { title: "Money moved for each branch", note: "Each entry keeps the branch where staff made it. Night work and online banking go to the home branch of the account, and the bank's own books to the head office. One side of each entry is the money moved.", heads: ["Branch", "Name", "Entries", "$Money moved"], rows: rows.map((r) => [r.branch, r.name, r.entries, r.moved]) };
+        return { title: "Money moved for each branch", note: "Each entry keeps the branch where staff made it. Night work and online banking go to the home branch of the account, and the bank's own books to the head office. One side of each entry is the money moved. A night entry over several branches counts in each, so the counts can add to more than the number of entries.", heads: ["Branch", "Name", "Entries that touch this branch", "$Money moved"], rows: rows.map((r) => [r.branch, r.name, r.entries, r.moved]) };
       },
     },
   },

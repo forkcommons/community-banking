@@ -34,7 +34,7 @@ export const RETURN_REASONS: readonly ReturnReason[] = [
   two("R13", "Wrong routing number"), two("R14", "The person who managed the money for another has died"), two("R15", "The account owner has died"),
   two("R16", "Account frozen"), two("R17", "The entry has an error"), two("R20", "This kind of account cannot take transfers"),
   two("R21", "The company ID is not valid"), two("R22", "The person's ID is not valid"),
-  two("R23", "The receiver refuses the money"), two("R24", "The same entry came twice"), two("R29", "A business says: we did not allow this"), { code: "R31", name: "The sending bank agrees to take it back", days: 0, count: "bank" },
+  { code: "R23", name: "The receiver refuses the money", days: 0, count: "bank" }, two("R24", "The same entry came twice"), two("R29", "A business says: we did not allow this"), { code: "R31", name: "The sending bank agrees to take it back", days: 0, count: "bank" },
   sixty("R33", "A check that was turned into an entry is sent back"), sixty("R37", "The paper check was already paid another way"),
   sixty("R38", "A stop payment was placed on the paper check"), two("R39", "The paper check used for this entry is not valid"),
   next("R18", "The settlement day in the file is not possible"), next("R19", "The amount field has an error"), next("R25", "The payment note has an error"), next("R26", "A field that must be there is empty or wrong"),

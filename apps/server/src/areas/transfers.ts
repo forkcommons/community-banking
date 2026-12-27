@@ -209,13 +209,15 @@ const commands = {
     return {};
   } }),
   "ach.wait-return": def({ title: "Send a waiting entry back", who: OFFICE, input: z.strictObject({ file: ref, n: ref, reason: z.string().regex(/^R\d\d$/), request: z.string().trim().min(10).max(2000).optional() }), run: async (c, x) => {
-    const row = await one<{ wait_item: string | null; code: number; day: Day; secc: string | null }>(c.q, "select i.wait_item, i.code, i.secc, f.day from ach_item i join ach_file f on f.id = i.file where i.file = $1 and i.n = $2 for update of i", [x.file, x.n]);
+    const row = await one<{ wait_item: string | null; code: number; day: Day; secc: string | null; account: string }>(c.q, "select i.wait_item, i.code, i.secc, i.account, f.day from ach_item i join ach_file f on f.id = i.file where i.file = $1 and i.n = $2 for update of i", [x.file, x.n]);
     if (!row?.wait_item) throw new RuleError("This received entry is not waiting for a person.");
     if (![22, 27, 32, 37].includes(row.code)) throw new RuleError("This entry cannot be sent back. Book it to the right account instead.");
     await mayReturn(c, x.reason, row, x.request);
     const entry = await clearWait(c, row.wait_item, GL.fed, `Returned received entry ${x.file}-${x.n}: ${x.reason}`);
     await c.q.query("update ach_item set result = $3, returned = $3, entry = $4, wait_item = null where file = $1 and n = $2", [x.file, x.n, x.reason, entry]);
-    await c.q.query("insert into ach_back (file, n, reason, day) values ($1,$2,$3,$4)", [x.file, x.n, x.reason, c.day]);
+    const owner = (await one<{ customer: string }>(c.q, "select customer from deposit where number = $1", [row.account]))?.customer ?? null;
+    const paper = x.request ? await addDocument(c, { customer: owner, about: `return-${x.file}-${x.n}`, name: "What the other bank asked", type: "text/plain", data: Buffer.from(x.request).toString("base64") }) : null;
+    await c.q.query("insert into ach_back (file, n, reason, day, statement, entry) values ($1,$2,$3,$4,$5,$6)", [x.file, x.n, x.reason, c.day, paper, entry]);
     await finishTask(c, "transfers", `item-${x.file}-${x.n}`);
     return { entry };
   } }),
