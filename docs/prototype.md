@@ -9,7 +9,7 @@ You need Linux, Node 22.18 or newer, pnpm 10 and PostgreSQL 18. Your Linux user 
 ```
 pnpm install
 export CB_SECRET_KEY=$(openssl rand -hex 32)    # keep this key; it opens the tax numbers
-pnpm practice                                    # makes four institutions and runs 90 days; about 3 minutes
+pnpm practice                                    # makes four institutions and runs 90 days; about 12 minutes
 pnpm build:web
 pnpm start                                       # http://127.0.0.1:4170/
 ```

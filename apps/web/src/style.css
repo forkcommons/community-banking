@@ -67,3 +67,5 @@ header .me{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--so
 .skip{position:absolute;left:-9999px}.skip:focus{position:static;margin:6px 12px}
 /* The lines at the top of every page are in the language of the page below them. */
 .only-es{display:none}html[lang=es] .only-es{display:inline}html[lang=es] .only-en{display:none}
+pre{max-width:100%;overflow-x:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:480px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.tile strong{font-size:17px;overflow-wrap:anywhere}}

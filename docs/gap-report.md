@@ -450,7 +450,7 @@ These pages were collected in December 2026. I did not open each one a second ti
 - **The networks are pretend:** cards, ACH, wires, instant payments, the Fed, credit bureaus, sanctions, military, flood and fraud lists, and the offices that get reports.
 - **Spanish** was not checked by a translator.
 - **Screens** were not tested with a real screen reader.
-- **Quarterly report checks.** {{NOT_HELD}} of 3,615 official 051 checks are not run. The list, with the reason for each, is in [data/call-report-051-checks-not-held.csv](../data/call-report-051-checks-not-held.csv).
+- **Quarterly report checks.** 1,613 of 3,615 official 051 checks are not run. The list, with the reason for each, is in [data/call-report-051-checks-not-held.csv](../data/call-report-051-checks-not-held.csv).
 - **The XBRL file** of the 051 was not checked by an official tool. It can be made for only two quarters (September and December 2026), with a stand-in bank number.
 - **The 5300 upload format** is not public, so the program does not make that file.
 - **No upgrade path** for an existing database. A new version needs a new database.
