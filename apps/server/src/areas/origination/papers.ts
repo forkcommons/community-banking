@@ -76,19 +76,54 @@ export const cancelNotice = (c: Ctx, l: LoanRow, b: Borrower, days: number, lang
   P(lang, `To cancel, tell us in writing at ${creditor(c, lang)}. If you cancel, the claim on your home ends and you owe no charge.`, `Para cancelar, avísenos por escrito en ${creditor(c, lang)}. Si cancela, el gravamen sobre su casa termina y usted no debe ningún cargo.`),
   P(lang, "I CANCEL.  Signature: ______________  Date: ________", "CANCELO.  Firma: ______________  Fecha: ________")];
 
-export const note = (c: Ctx, l: LoanRow, b: Borrower, others: { name: string; role: string }[], lang: Lang = "en"): string[] => [P(lang, DRAFT, DRAFT_ES), P(lang, `PROMISSORY NOTE (promise to pay). Loan ${l.id}.`, `PAGARÉ (promesa de pago). Préstamo ${l.id}.`),
-  P(lang, `For value received, ${[b.name, ...others.filter((o) => o.role === "co").map((o) => o.name)].join(" and ")} ${others.some((o) => o.role === "co") ? "promise" : "promises"} to pay ${creditor(c, lang)} ${usd(l.terms.principal)} with interest at ${Number(l.terms.rate).toFixed(3)}% a year.`, `Por el valor recibido, ${[b.name, ...others.filter((o) => o.role === "co").map((o) => o.name)].join(" y ")} ${others.some((o) => o.role === "co") ? "prometen" : "promete"} pagar a ${creditor(c, lang)} ${usd(l.terms.principal)} con interés de ${Number(l.terms.rate).toFixed(3)}% al año.`),
+/** One signature line for each person who borrows and for each who promises to pay. */
+export const signLines = (lang: Lang, borrowers: string[], guarantors: string[]): string[] => [
+  ...guarantors.map((g) => P(lang, `Guarantee: ${g} promises to pay if the borrower does not. Signature: ______________  Date: ________`, `Garantía: ${g} promete pagar si el deudor no paga. Firma: ______________  Fecha: ________`)),
+  ...borrowers.map((n) => P(lang, `Borrower: ${n}. Signature: ______________  Date: ________`, `Deudor: ${n}. Firma: ______________  Fecha: ________`)),
+];
+const DAYS: Record<string, [string, string]> = {
+  "actual/365": ["Interest is counted for each day that passes: one day is 1/365 of a year's interest.", "El interés se cuenta por cada día que pasa: un día es 1/365 del interés de un año."],
+  "actual/360": ["Interest is counted for each day that passes: one day is 1/360 of a year's interest, so 365 days cost 365/360 of the yearly rate, more than the rate says.", "El interés se cuenta por cada día que pasa: un día es 1/360 del interés de un año, así que 365 días cuestan 365/360 de la tasa anual, más de lo que dice la tasa."],
+  "actual/actual": ["Interest is counted for each day that passes: one day is 1/365 of a year's interest, or 1/366 in a leap year.", "El interés se cuenta por cada día que pasa: un día es 1/365 del interés de un año, o 1/366 en año bisiesto."],
+  "30/360": ["Interest is counted with months of 30 days and years of 360 days, so each full month has the same interest.", "El interés se cuenta con meses de 30 días y años de 360 días, así que cada mes completo tiene el mismo interés."],
+};
+export interface NoteFloat { name: string; margin: string; cap_each: string | null; cap_life: string | null; floor: string; round: string; start_rate: string; next_change: string; every: number }
+function rateWords(l: LoanRow, f: NoteFloat | undefined, lang: Lang): string {
+  const rate = Number(l.terms.rate).toFixed(3);
+  if (!f) return P(lang, `This is a fixed rate: it is ${rate}% for the whole loan, unless a change is agreed or a law makes it lower.`, `Esta es una tasa fija: es ${rate}% durante todo el préstamo, salvo que se acuerde un cambio o una ley la baje.`);
+  const more = [
+    Number(f.round) > 0 ? P(lang, `It is rounded to the nearest ${f.round} of a point.`, `Se redondea al ${f.round} de punto más cercano.`) : "",
+    f.cap_each !== null ? P(lang, `It moves at most ${Number(f.cap_each)} points in one change.`, `Se mueve como máximo ${Number(f.cap_each)} puntos en un cambio.`) : "",
+    f.cap_life !== null ? P(lang, `It is never more than ${Number(f.cap_life)} points above the first rate of ${Number(f.start_rate).toFixed(3)}%.`, `Nunca pasa de ${Number(f.cap_life)} puntos sobre la primera tasa de ${Number(f.start_rate).toFixed(3)}%.`) : P(lang, "There is no highest rate other than what the law sets.", "No hay una tasa máxima aparte de la que pone la ley."),
+    P(lang, `It is never below ${Number(f.floor)}%.`, `Nunca baja de ${Number(f.floor)}%.`),
+  ].filter(Boolean).join(" ");
+  return P(lang, `This rate moves. It follows the public rate "${f.name}" plus a margin of ${Number(f.margin)} points. The first change can be on ${f.next_change}, then every ${f.every} months. ${more} The payment changes with the rate.`, `Esta tasa cambia. Sigue el índice "${f.name}" más un margen de ${Number(f.margin)} puntos. El primer cambio puede ser el ${f.next_change}, y después cada ${f.every} meses. ${more} El pago cambia con la tasa.`);
+}
+const feeWords = (l: LoanRow, extras: Cents, lang: Lang): string[] => [
+  ...(l.fee > 0 ? [P(lang, `A fee of ${usd(l.fee)} is taken from the loan on the day it is paid out.`, `Un cargo de ${usd(l.fee)} se descuenta del préstamo el día en que se entrega.`)] : []),
+  ...(extras > 0 ? [P(lang, `Other charges of ${usd(extras)} are also taken from the loan on that day.`, `Ese día también se descuentan del préstamo otros cargos de ${usd(extras)}.`)] : []),
+];
+/** Writes the note from the loan as it is now: its people, its rate, how days count, and what is taken at the payout. */
+export async function writeNote(c: Ctx, l: LoanRow, b: Borrower, extras: Cents = 0): Promise<void> {
+  const others = (await c.q.query<{ name: string; role: string }>("select c.name, p.role from app_party p join customer c on c.id = p.customer where p.loan = $1 order by c.name", [l.id])).rows;
+  const float = (await c.q.query<NoteFloat>("select i.name, f.margin, f.cap_each, f.cap_life, f.floor, f.round, f.start_rate, f.next_change, f.every from loan_float f join rate_index i on i.id = f.idx where f.loan = $1", [l.id])).rows[0];
+  const lang = await langOf(c.q, l.customer);
+  await write(c, ({ lang }) => ({ customer: l.customer, about: l.id, kind: "note", title: P(lang, "Note to sign", "Pagaré para firmar"), body: note(c, l, b, others, lang, { float, extras }) }), lang);
+}
+
+export const note = (c: Ctx, l: LoanRow, b: Borrower, others: { name: string; role: string }[], lang: Lang = "en", more: { float?: NoteFloat | undefined; extras?: Cents } = {}): string[] => [P(lang, DRAFT, DRAFT_ES), P(lang, `PROMISSORY NOTE (promise to pay). Loan ${l.id}.`, `PAGARÉ (promesa de pago). Préstamo ${l.id}.`),
+  P(lang, `For value received, ${[b.name, ...others.filter((o) => o.role === "co").map((o) => o.name)].join(" and ")} ${others.some((o) => o.role === "co") ? "promise" : "promises"} to pay ${creditor(c, lang)} ${usd(l.terms.principal)} with interest, ${more.float ? "today " : ""}at ${Number(l.terms.rate).toFixed(3)}% a year.`, `Por el valor recibido, ${[b.name, ...others.filter((o) => o.role === "co").map((o) => o.name)].join(" y ")} ${others.some((o) => o.role === "co") ? "prometen" : "promete"} pagar a ${creditor(c, lang)} ${usd(l.terms.principal)} con interés, ${more.float ? "hoy " : ""}de ${Number(l.terms.rate).toFixed(3)}% al año.`),
+  rateWords(l, more.float, lang), P(lang, ...DAYS[l.terms.basis]!), ...feeWords(l, more.extras ?? 0, lang),
   P(lang, `Payments: ${planOf(l, lang)} A payment more than ${l.terms.graceDays} days late has a fee of ${usd(l.terms.lateFee)}. You may pay early at no cost.`, `Pagos: ${planOf(l, lang)} Un pago con más de ${l.terms.graceDays} días de atraso tiene un cargo de ${usd(l.terms.lateFee)}. Puede pagar antes sin costo.`),
   P(lang, "If payments are not made, the lender may ask for all that is owed and use what protects the loan, as the law allows.", "Si no se hacen los pagos, el prestamista puede pedir todo lo que se debe y usar lo que protege el préstamo, como lo permite la ley."),
-  ...others.filter((o) => o.role === "guarantor").map((o) => P(lang, `Guarantee: ${o.name} promises to pay if the borrower does not. Signature: ______________`, `Garantía: ${o.name} promete pagar si el deudor no paga. Firma: ______________`)),
-  P(lang, "Borrower: ______________  Date: ________", "Deudor: ______________  Fecha: ________")];
+  ...signLines(lang, [b.name, ...others.filter((o) => o.role === "co").map((o) => o.name)], others.filter((o) => o.role === "guarantor").map((o) => o.name))];
 
 /** The papers that go out at the yes. A loan to a person always needs its papers and its note. */
 export async function costPapers(c: Ctx, l: LoanRow, f: AppFile, b: Borrower): Promise<void> {
   const lang = await langOf(c.q, l.customer);
   const add = (kind: string, words: (lang: Lang) => { title: string; body: string[] }): Promise<number> => write(c, ({ lang }) => ({ customer: l.customer, about: l.id, kind, ...words(lang) }), lang);
   const cancelDays = await rule(c, "cancel-days");
-  const person = b.kind === "person", others = (await c.q.query<{ name: string; role: string }>("select c.name, p.role from app_party p join customer c on c.id = p.customer where p.loan = $1 order by c.name", [l.id])).rows;
+  const person = b.kind === "person";
   if (consumer(person, f.use)) {
     if (isHome(f.use) || await homeSecured(c.q, l.id)) {
       await add("closing-disclosure", (lang) => ({ title: P(lang, "Closing Disclosure", "Declaración de cierre (Closing Disclosure)"), body: disclosure(c, l, b, f, lang) }));
@@ -97,6 +132,6 @@ export async function costPapers(c: Ctx, l: LoanRow, f: AppFile, b: Borrower): P
     } else await add("truth-in-lending", (lang) => ({ title: P(lang, "What this loan costs", "Lo que cuesta este préstamo"), body: truthPaper(c, l, b, lang) }));
     await c.q.query("update app_file set disclosed_apr = $2, disclosed_product = $3, disclosed_first_due = $4, disclosed_day = $5 where loan = $1", [l.id, aprOf(l.terms, l.fee), productKey(l, f), l.terms.firstDue, c.day]);
   }
-  await add("note", (lang) => ({ title: P(lang, "Note to sign", "Pagaré para firmar"), body: note(c, l, b, others, lang) }));
+  await writeNote(c, l, b, f.add_ons);
 }
 export { specificDays };

@@ -33,6 +33,12 @@ export function Bars({ values, names, tips, label }: { values: number[]; names: 
   </svg>;
 }
 
+/** Recording a signature. With more than one person on the paper, each is ticked: not all signed means not signed. */
+export function Sign({ loan, borrower, title, others }: { loan: string; borrower: string; title: string; others: { customer: string; name: string }[] }): ReactNode {
+  return <Act type="papers.sign" title={title} button="Record the signing" fields={others.length ? [{ name: "borrower", label: "The borrower signed", kind: "check" }, ...others.map((p): Field => ({ name: `s_${p.customer}`, label: `${p.name} signed`, kind: "check" }))] : []}
+    shape={(x) => (others.length ? { loan, signers: [...(x["borrower"] ? [borrower] : []), ...others.filter((p) => x[`s_${p.customer}`]).map((p) => p.customer)] } : { loan })} fixed={{}} />;
+}
+
 export interface Field { name: string; label: string; kind?: "password" | "money" | "text" | "number" | "date" | "choice" | "check"; options?: [string, string][]; value?: string; optional?: boolean }
 /** A form for one action. It sends the same key again after a lost connection, so nothing happens twice. */
 export function Act({ type, title, fields, fixed, open, shape, button }: { type: string; title: string; fields: Field[]; fixed?: object; open?: boolean; shape?: (x: Record<string, unknown>) => object; button?: string }): ReactNode {

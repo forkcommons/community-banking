@@ -16,7 +16,7 @@ import { ceclNow } from "../src/areas/risk.ts";
 import riskArea from "../src/areas/risk.ts";
 import { protectedOf } from "../src/areas/loancare/setoff.ts";
 import { guaranteed } from "../src/loans.ts";
-import { act, bal, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
+import { act, bal, bank, clean, customer, dayOf, loan, ok, open, refused, until, papersDone } from "./helpers.ts";
 
 const FAR = routing("99000099"), F8 = FAR.slice(0, 8);
 const number = (b: Bank, id: string): Promise<string> => one<{ number: string }>(b.pool, "select number from deposit where id = $1", [id]).then((r) => r!.number);
@@ -28,7 +28,7 @@ const inside = <T>(b: Bank, work: (c: Ctx) => Promise<T>): Promise<T> => tx(b.po
 async function covered(x: Bank, name: string, balance = 10_000, limit = 300_000): Promise<{ who: string; acct: string; line: string; number: string }> {
   const who = await customer(x, name, "business"), acct = await open(x, who, "checking", balance);
   const line = (await ok<{ line: string }>(x, "lender", "line.ask", { customer: who, kind: "overdraft", purpose: "Cover", limit, rate: "14", months: 24, deposit: acct })).line;
-  await ok(x, "boss", "line.decide", { line, yes: true });
+  await ok(x, "boss", "line.decide", { line, yes: true }); await papersDone(x, line);
   return { who, acct, line, number: await number(x, acct) };
 }
 
@@ -89,7 +89,7 @@ test("wire 2: a sweep pays down the business credit line or loan it names", asyn
     const lineAcct = await open(x, lineOwner, "checking", 500_000);
     const line = (await ok<{ line: string }>(x, "lender", "line.ask", { customer: lineOwner, kind: "business", purpose: "Stock", limit: 1_000_000, rate: "8", months: 24 })).line;
     await ok(x, "boss", "line.decide", { line, yes: true });
-    await ok(x, "teller", "line.draw", { line, amount: 300_000, to: lineAcct });
+    await papersDone(x, line); await ok(x, "teller", "line.draw", { line, amount: 300_000, to: lineAcct });
     await ok(x, "teller", "sweep.set", { deposit: lineAcct, other: line, target: 600_000 });
     await ok(x, "boss", "day.close", { day: "2026-10-01" });
     const lp = await linePrincipal(x, line);
@@ -102,7 +102,7 @@ test("wire 2: a sweep pays down the business credit line or loan it names", asyn
     const loanAcct = await open(x, loanOwner, "checking", 100_000);
     const loanId = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: loanOwner, purpose: "Work", amount: 1_000_000, rate: "6", count: 12, dueDay: 1 })).loan;
     await ok(x, "boss", "loan.decide", { loan: loanId, yes: true });
-    await ok(x, "lender", "loan.fund", { loan: loanId, to: loanAcct });
+    await papersDone(x, loanId); await ok(x, "lender", "loan.fund", { loan: loanId, to: loanAcct });
     await ok(x, "teller", "sweep.set", { deposit: loanAcct, other: loanId, target: 300_000 });
     await ok(x, "boss", "day.close", { day: "2026-10-02" });
     const st = await loanState(x, loanId);
@@ -206,7 +206,7 @@ test("wire 5: bank checks go through writeBankCheck, and a zero part writes no c
     // A service-rate refund with no deposit account goes out as a bank check.
     const vet = await customer(x, "Mil Vet", "person", { born: "1980-01-01" });
     const l = await loan(x, vet, { rate: "9", amount: 10_000_000, count: 60, dueDay: 1 });
-    await ok(x, "lender", "loan.fund", { loan: l, to: "cash" });
+    await papersDone(x, l); await ok(x, "lender", "loan.fund", { loan: l, to: "cash" });
     await until(x, "2026-10-03");
     const refund = await ok<{ givenBack: number }>(x, "lender", "loan.service-rate", { loan: l, from: "2026-10-02" });
     assert.ok(refund.givenBack > 0);
@@ -425,7 +425,7 @@ test("wire 12: the reserve is not counted on the government-promised part in bot
     const l = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Farm", amount: principal, rate: "6", count: 60, dueDay: 1 })).loan;
     await ok(x, "lender", "loan.guarantee", { loan: l, program: "fsa", percent: "90", number: "FSA-TEST-1" });
     await ok(x, "boss", "loan.decide", { loan: l, yes: true });
-    await ok(x, "lender", "loan.fund", { loan: l, to: acct });
+    await papersDone(x, l); await ok(x, "lender", "loan.fund", { loan: l, to: acct });
     return { x, loanId: l, principal };
   };
   // Simple percent way.
@@ -687,7 +687,7 @@ test("smaller 3 and 4: the reserve takes the promised percent of our part only, 
     const l = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Farm", amount: 1_000_000, rate: "6", count: 60, dueDay: 1 })).loan;
     await ok(x, "lender", "loan.guarantee", { loan: l, program: "fsa", percent: "90", number: "FSA-TEST-2" });
     await ok(x, "boss", "loan.decide", { loan: l, yes: true });
-    await ok(x, "lender", "loan.fund", { loan: l, to: acct });
+    await papersDone(x, l); await ok(x, "lender", "loan.fund", { loan: l, to: acct });
     await x.pool.query("update loan set weights = '[60, 40]' where id = $1", [l]);
     assert.equal(await guaranteed(x.pool), 540_000);
     const fees: Record<string, unknown> = await import("../src/fees.ts");

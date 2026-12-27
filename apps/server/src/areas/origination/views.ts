@@ -56,7 +56,8 @@ export function fairReads({ read, log, today, need, staffGate, hide, hidden }: T
     const parties = await many(b.pool, "select p.customer, c.name, p.role, p.share, p.benefit, p.common, p.spouse, p.joint from app_party p join customer c on c.id = p.customer where p.loan = $1 order by c.name", [l.id]);
     const letters = teller ? [] : await many(b.pool, "select id, kind, title, body, day, sent, way from letter where about = $1 or about in (select 'col-' || collateral from pledge where loan = $1) order by id desc limit 30", [l.id]);
     const shown = f && teller ? { ...f, score: null, income: null, debts: null, business_cash: null, payment: null, dti: null, dscr: null, summary: null, exceptions: [], military: false, mapr: null } : f ?? null;
-    return { loan: l.id, status: l.status, kind: l.kind, file: shown, parties, letters, things: await collateralList(b, l.id), missing: ["asked", "approved"].includes(l.status) ? await missing(b, l, f) : [],
+    const toSign = !!f && !f.signed && (l.status === "approved" || (l.status === "active" && !!(await one(b.pool, "select 1 from loan_help where new_loan = $1", [l.id]))));
+    return { loan: l.id, status: l.status, kind: l.kind, customer: l.customer, toSign, file: shown, parties, letters, things: await collateralList(b, l.id), missing: ["asked", "approved"].includes(l.status) ? await missing(b, l, f) : [],
       reasons: f?.reasons?.map((r) => REASONS[r] ?? r) ?? [], clocks: await many(b.pool, "select text, due from task where area = 'origination' and done is null and about like '%' || $1 order by due", [l.id]) };
   });
   read("line-papers/:id", SEE, async (b, w, { params, query }) => {
@@ -66,7 +67,9 @@ export function fairReads({ read, log, today, need, staffGate, hide, hidden }: T
     const teller = w.role === "teller", f = await fileOf(b.pool, l.id);
     const parties = await many<{ score: number | null }>(b.pool, "select p.customer, c.name, p.role, p.share, p.score, p.spouse, p.joint from app_party p join customer c on c.id = p.customer where p.loan = $1 order by c.name", [l.id]);
     const letters = teller ? [] : await many(b.pool, "select id, kind, title, body, day, sent, way from letter where about = $1 or about in (select 'col-' || collateral from pledge where loan = $1) order by id desc limit 30", [l.id]);
-    return { id: l.id, person: l.person, score: teller ? null : f?.score ?? null, signed: f?.signed ?? null, parties: teller ? parties.map((p) => ({ ...p, score: null })) : parties, letters, things: await collateralList(b, l.id), toDo: await drawStops(b, l.id),
+    const state = (await one<{ state: { limit: number } | null }>(b.pool, "select state from credit_line where id = $1", [l.id]))!.state, raised = !!f?.signed_limit && (state?.limit ?? 0) > f.signed_limit;
+    const noPapers = l.status === "open" && !f?.signed && !(await one(b.pool, "select 1 from letter where about = $1 and kind = 'line-agreement' limit 1", [l.id]));
+    return { id: l.id, customer: l.customer, noPapers, toSign: l.status === "open" && !noPapers && (!f?.signed || raised), person: l.person, score: teller ? null : f?.score ?? null, signed: f?.signed ?? null, parties: teller ? parties.map((p) => ({ ...p, score: null })) : parties, letters, things: await collateralList(b, l.id), toDo: await drawStops(b, l.id),
       reasons: f?.reasons?.map((r) => REASONS[r] ?? r) ?? [], clocks: await many(b.pool, "select text, due from task where area = 'origination' and done is null and about like '%' || $1 order by due", [l.id]) };
   });
   read("applications", SEE, async (b, w) => {

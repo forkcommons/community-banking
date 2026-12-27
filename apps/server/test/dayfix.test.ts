@@ -15,7 +15,7 @@ import { sha256 } from "../src/secrets.ts";
 import { buildServer } from "../src/server.ts";
 import { exportAll, importAll } from "../src/portable.ts";
 import { Readable } from "node:stream";
-import { act, answer, bal, bank, clean, customer, dayOf, ok, open, refused } from "./helpers.ts";
+import { act, answer, bal, bank, clean, customer, dayOf, ok, open, papersDone, refused } from "./helpers.ts";
 
 let b: Bank, d: Bank, app: FastifyInstance;
 let annAcct = "", benAcct = "", ann = "", ben = "";
@@ -797,6 +797,7 @@ test("review 12: a transfer paid from an overdraft line is paid from it again wh
   const who = await customer(b, "Line Draft", "person", { taxId: "900818181" }), acct = await open(b, who, "checking", 10_000);
   const od = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: who, kind: "overdraft", purpose: "Cover", limit: 300_000, rate: "14", months: 24, deposit: acct })).line;
   await ok(b, "boss", "line.decide", { line: od, yes: true });
+  await papersDone(b, od);
   const day = await dayOf(b);
   const r = (await ok<{ repeat: number }>(b, "teller", "repeat.add", { deposit: acct, name: "Bo", routing: FAR, account: "5550001", type: "checking", amount: 50_000, every: "month", first: day, consentWay: "online", consent: "Confirmed online" })).repeat;
   await ok(b, "boss", "day.close", { day });

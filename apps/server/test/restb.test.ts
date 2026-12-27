@@ -11,7 +11,7 @@ import { packetNumbers } from "../src/areas/board.ts";
 import { militaryOf } from "../src/areas/origination/math.ts";
 import { sha256 } from "../src/secrets.ts";
 import { buildServer } from "../src/server.ts";
-import { act, answer, bal, bank, clean, customer, dayOf, ok, open, refused, until } from "./helpers.ts";
+import { act, answer, bal, bank, clean, customer, dayOf, ok, open, refused, until, papersDone } from "./helpers.ts";
 
 let b: Bank, app: FastifyInstance;
 before(async () => { b = await bank("restb", "bank", "2026-10-01"); app = buildServer(new Map([["restb", b]]), { web: "/nowhere" }); });
@@ -31,7 +31,7 @@ const approveAndPay = async (l: string, to: string): Promise<void> => {
   const papers = await many<{ id: number }>(b.pool, "select id from letter where about = $1 and sent is null and kind in ('truth-in-lending','closing-disclosure','right-to-cancel','loan-estimate') order by id", [l]);
   for (const x of papers) await ok(b, "lender", "papers.give", { letter: x.id, way: "window" });
   await ok(b, "lender", "papers.sign", { loan: l });
-  await ok(b, "lender", "loan.fund", { loan: l, to });
+  await papersDone(b, l); await ok(b, "lender", "loan.fund", { loan: l, to });
 };
 const taxWith = (want: boolean, from: number): string => { for (let i = from; ; i++) if (militaryOf(String(i)) === want) return String(i); };
 
@@ -334,7 +334,7 @@ test("review 9: taking off a late fee needs a second person above the same amoun
   await approveAndPay(l, acct);
   const R = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: wes, kind: "business", purpose: "Stock", limit: 500_000, rate: "7", months: 24 })).line;
   await ok(b, "boss", "line.decide", { line: R, yes: true });
-  await ok(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct });
+  await papersDone(b, R); await ok(b, "teller", "line.draw", { line: R, amount: 100_000, to: acct });
   await ok(b, "teller", "cash.out", { deposit: acct, amount: Math.abs(await bal(b, acct)) });
   for (let i = 0; i < 80; i++) await next();
   const fees = async (table: string, id: string): Promise<number> => Number((await one<{ f: string }>(b.pool, `select state->>'fees' f from ${table} where id = $1`, [id]))!.f);

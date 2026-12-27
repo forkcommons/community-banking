@@ -1,4 +1,5 @@
 // Practice data: loans with other plans, rates that move, credit lines, a building loan, government loans and a sale.
+import { onPaper } from "../origination/core.ts";
 import { practiceSector } from "../../naics.ts";
 import { addDays, addMonths, isBusinessDay } from "@cb/engine";
 import type { Cents, Day, Kind } from "@cb/engine";
@@ -21,6 +22,7 @@ async function lend(k: PracticeKit, who: { id: string; to: string }, ask: object
   const loan = made(await k.act("demo-lender", "loan.ask", { customer: who.id, ...ask }), "loan");
   await before?.(loan);
   if (!(await k.act("demo-manager", "loan.decide", { loan, yes: true }, false))) return null;
+  await k.act("demo-lender", "papers.sign", { loan, signers: await onPaper(k.b.pool, loan) }, false);
   await k.act("demo-lender", "loan.fund", { loan, to: who.to });
   if (who.to !== "cash") await k.act("demo-teller", "loan.autopay", { loan, deposit: who.to });
   return loan;
@@ -28,7 +30,11 @@ async function lend(k: PracticeKit, who: { id: string; to: string }, ask: object
 async function creditLine(k: PracticeKit, who: { id: string }, ask: object, draw: Cents, to: string, before?: (line: string) => Promise<unknown>): Promise<string> {
   const line = made(await k.act("demo-lender", "line.ask", { customer: who.id, ...ask }), "line");
   await before?.(line);
-  if (await k.act("demo-manager", "line.decide", { line, yes: true }, false)) await k.act("demo-teller", "line.draw", { line, amount: draw, to }, false);
+  if (!(await k.act("demo-manager", "line.decide", { line, yes: true }, false))) return line;
+  // The paper with the costs is given (a person's overdraft line has one) and the agreement signed before any money goes out.
+  await givePapers(k, line);
+  await k.act("demo-lender", "papers.sign", { loan: line, signers: await onPaper(k.b.pool, line) }, false);
+  await k.act("demo-teller", "line.draw", { line, amount: draw, to }, false);
   return line;
 }
 /** Gives the papers of a line that still wait. The agreement is signed, not handed over. */
@@ -43,7 +49,7 @@ async function homeLine(k: PracticeKit, who: { id: string; to: string }, ask: ob
   await givePapers(k, line);
   if (!(await k.act("demo-manager", "line.decide", { line, yes: true }, false))) return;
   await givePapers(k, line);
-  await k.act("demo-lender", "papers.sign", { loan: line }, false);
+  await k.act("demo-lender", "papers.sign", { loan: line, signers: await onPaper(k.b.pool, line) }, false);
   await givePapers(k, line);
 }
 const floodHouse = (): string => { for (let i = 400; ; i++) if (floodZone(`House at ${i} Cottonwood Lane`) === "AE") return `House at ${i} Cottonwood Lane`; };

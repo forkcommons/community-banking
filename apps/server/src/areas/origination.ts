@@ -13,7 +13,7 @@ import { addLetter, addTask, finishTask, sendLetter } from "../shared.ts";
 import { aprOf, change, usd } from "../work.ts";
 import { AREA, aprMoved, asked, atNo, atWithdraw, beforeFunding, beforeYes, borrower, breaches, consumer, ensureEstimate, fileOf, firstStart, floodNeed, giveBack, homeSecured, isFlood, keepCopy, missingPapers, olderLoans, otherOwed, owedOn, paymentOf, payoutTerms, productKey, received, refreshMilitary, heldEnough, releaseDeposits, rule, tellNow, zoneOf } from "./origination/core.ts";
 import { getLine, protectLine } from "./plans/lines.ts";
-import { consumerHome, startRight } from "./plans/linepapers.ts";
+import { consumerHome, consumerOverdraft, startRight } from "./plans/linepapers.ts";
 import type { LineRow } from "./plans/lines.ts";
 import type { Collateral } from "./origination/core.ts";
 import { BREACH, isHome, PAPERS, PAPERS_ES, REASONS, REASONS_ES, scoreOf, specificDays, USES } from "./origination/math.ts";
@@ -26,6 +26,20 @@ import { practice } from "./origination/practice.ts";
 
 const cents = z.number().int().min(0).max(100_000_000_000), reasons = z.array(z.string().max(40)).min(1).max(4);
 const PAPER_KINDS = ["loan-estimate", "closing-disclosure", "right-to-cancel", "truth-in-lending", "note", "no-letter", "counteroffer", "incomplete", "flood-notice", "release", "flood-short", "flood-forced", "line-application", "line-opening", "line-agreement"];
+/** Everyone on the paper must sign it, and the record names them. Not all signed means not signed. */
+async function everyoneSigned(c: Ctx, loan: string, borrowedBy: string, signers: string[] | undefined): Promise<string[]> {
+  const more = await many<{ customer: string; name: string }>(c.q, "select p.customer, k.name from app_party p join customer k on k.id = p.customer where p.loan = $1 order by k.name", [loan]);
+  const need = [borrowedBy, ...more.map((x) => x.customer)];
+  if (!signers) {
+    if (need.length === 1) return need;
+    throw new RuleError("Name everyone who signed: the borrower, every co-borrower and every guarantor. Not all signed means not signed.");
+  }
+  const other = signers.find((s) => !need.includes(s));
+  if (other) throw new RuleError(`${other} is not on this paper.`);
+  const missing = need.find((n) => !signers.includes(n));
+  if (missing) throw new RuleError(`${(await borrower(c, missing)).name} has not signed. Not all signed means not signed.`);
+  return need;
+}
 const stillAsked = async (c: Ctx, loan: string): Promise<LoanRow> => { const l = await getLoan(c, loan); if (l.status !== "asked") throw new RuleError("This loan was decided before."); return l; };
 /** A loan or a credit line that a person can still add to: the same words for both. A line that is open counts as "active". */
 interface Target { id: string; customer: string; status: string; asked: Day; line?: LineRow }
@@ -256,31 +270,45 @@ export default area({
       },
     }),
     "papers.sign": def({
-      title: "Record that the note or agreement was signed", who: LENDERS, input: z.strictObject({ loan: id }),
+      title: "Record that the note or agreement was signed", who: LENDERS, input: z.strictObject({ loan: id, signers: z.array(id).max(30).optional() }),
       run: async (c, x) => {
         if (x.loan.startsWith("R-")) {
           const line = await getLine(c, x.loan);
-          if (line.status !== "open" || !consumerHome(line)) throw new RuleError("Only an open home equity line of a person has an agreement to sign here.");
-          if ((await fileOf(c.q, line.id))?.signed) throw new RuleError("It was signed before.");
-          if (!(await received(c.q, line.id, "line-application"))) throw new RuleError("Give the application papers of the line first.");
-          if (!(await received(c.q, line.id, "line-opening"))) throw new RuleError("Give the paper with the costs of the line first.");
-          await c.q.query("update app_file set signed = $2 where loan = $1", [line.id, c.day]);
+          if (line.status !== "open") throw new RuleError("Only an open credit line has an agreement to sign.");
+          const before = await fileOf(c.q, line.id), limit = line.state!.limit, change = !!before?.signed;
+          if (change && limit <= (before!.signed_limit ?? limit)) throw new RuleError("It was signed before.");
+          if (!(await one(c.q, "select 1 from letter where about = $1 and kind = 'line-agreement' limit 1", [line.id]))) throw new RuleError("Make the papers of this line first: it has no agreement to sign.");
+          if (!change) {
+            if (consumerHome(line)) {
+              // Mailed home line application papers count from the third business day (12 CFR 1026.40(h)). The other line papers have no such rule: they count from the day given.
+              const got = await received(c.q, line.id, "line-application");
+              if (!got) throw new RuleError("Give the application papers of the line first.");
+              if (got > c.day) throw new RuleError(`The application papers were mailed. Signing can be on ${got} at the earliest.`);
+            }
+            if ((consumerHome(line) || consumerOverdraft(line)) && !(await received(c.q, line.id, "line-opening"))) throw new RuleError("Give the paper with the costs of the line first.");
+          }
+          const who = await everyoneSigned(c, line.id, line.customer, x.signers);
+          await c.q.query("update app_file set signed = $2, signed_limit = $3, signed_by = $4 where loan = $1", [line.id, c.day, limit, JSON.stringify(who)]);
           await finishTask(c, AREA, `line-agreement-${line.id}`);
-          await startRight(c, line, "open");
+          if (!change) await startRight(c, line, "open");
           return { loan: line.id };
         }
         const l = await getLoan(c, x.loan), f = await fileOf(c.q, x.loan);
-        if (l.status !== "approved" || !f) throw new RuleError("Only an approved loan with its papers can be signed.");
+        // A loan with new terms pays the old one off at once, and its note is signed after.
+        const help = l.status === "active" && !!(await one(c.q, "select 1 from loan_help where new_loan = $1", [l.id]));
+        if (!(l.status === "approved" || help) || !f) throw new RuleError("Only an approved loan with its papers can be signed.");
         if (f.signed) throw new RuleError("It was signed before.");
         const person = (await borrower(c, l.customer)).kind === "person";
-        if (consumer(person, f.use) && (isHome(f.use) || await homeSecured(c.q, l.id))) {
+        if (!help && consumer(person, f.use) && (isHome(f.use) || await homeSecured(c.q, l.id))) {
           const le = await received(c.q, l.id, "loan-estimate"), cd = await received(c.q, l.id, "closing-disclosure");
           const first = (from: Day | null, days: number, what: string): void => { if (!from) throw new RuleError(`Give the ${what} first.`); const ok = specificDays(from, days); if (c.day < ok) throw new RuleError(`The ${what} is too new. Signing can be on ${ok} at the earliest.`); };
           const sent = (await one<{ sent: Day | null }>(c.q, "select sent from letter where about = $1 and kind = 'loan-estimate' order by id limit 1", [l.id]))?.sent ?? null;
           first(le && sent, await rule(c, "estimate-before"), "Loan Estimate");
           first(cd, await rule(c, "closing-before"), "Closing Disclosure");
-        } else if (consumer(person, f.use) && !(await received(c.q, l.id, "truth-in-lending"))) throw new RuleError("Give the paper that says what the loan costs first.");
-        await c.q.query("update app_file set signed = $2 where loan = $1", [l.id, c.day]);
+        } else if (!help && consumer(person, f.use) && !(await received(c.q, l.id, "truth-in-lending"))) throw new RuleError("Give the paper that says what the loan costs first.");
+        const who = await everyoneSigned(c, l.id, l.customer, x.signers);
+        await c.q.query("update app_file set signed = $2, signed_by = $3 where loan = $1", [l.id, c.day, JSON.stringify(who)]);
+        await finishTask(c, AREA, `note-${l.id}`);
         return { loan: l.id };
       },
     }),

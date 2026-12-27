@@ -41,12 +41,19 @@ export const customer = async (b: Bank, name: string, kind = "person", more: obj
 export const open = async (b: Bank, who: string, product: string, amount: number): Promise<string> => (await ok<{ deposit: string }>(b, "teller", "deposit.open", { customer: who, product, amount })).deposit;
 export const bal = async (b: Bank, id: string): Promise<number> => (await one<{ balance: number }>(b.pool, "select balance from acct where id = $1", [id]))!.balance;
 export const clean = async (b: Bank): Promise<void> => assert.deepEqual(await proof(b.pool, true), []);
-/** A loan to a person needs its cost paper given and its note signed before the money goes out. */
-export const papersDone = async (b: Bank, l: string): Promise<void> => {
-  if ((await one<{ kind: string }>(b.pool, "select c.kind from customer c join loan n on n.customer = c.id where n.id = $1", [l]))!.kind !== "person") return;
-  const papers = await many<{ id: number }>(b.pool, "select id from letter where about = $1 and sent is null and kind in ('truth-in-lending','closing-disclosure','right-to-cancel','loan-estimate') order by id", [l]);
+/**
+ * Before money goes out: the cost paper of the law is given (where there is one) and the note or agreement is recorded as signed.
+ * Takes a loan or a credit line that has its yes. Does nothing when it was signed already.
+ */
+export const papersDone = async (b: Bank, id: string): Promise<void> => {
+  // A line whose limit went past what was signed for has a change to sign.
+  if (await one(b.pool, "select 1 from app_file f left join credit_line l on l.id = f.loan where f.loan = $1 and f.signed is not null and (f.signed_limit is null or coalesce((l.state->>'limit')::bigint, 0) <= f.signed_limit)", [id])) return;
+  // Signing a change needs no other paper first. Notices of a right to cancel are left for the test to give.
+  const change = await one(b.pool, "select 1 from app_file where loan = $1 and signed is not null", [id]);
+  const papers = change ? [] : await many<{ id: number }>(b.pool, "select id from letter where about = $1 and sent is null and kind in ('truth-in-lending','closing-disclosure','right-to-cancel','loan-estimate','line-application','line-opening') order by id", [id]);
   for (const x of papers) await ok(b, "lender", "papers.give", { letter: x.id, way: "window" });
-  await ok(b, "lender", "papers.sign", { loan: l });
+  const signers = (await many<{ customer: string }>(b.pool, "select customer from loan where id = $1 union select customer from credit_line where id = $1 union select customer from app_party where loan = $1", [id])).map((x) => x.customer);
+  await ok(b, "lender", "papers.sign", { loan: id, signers });
 };
 export const loan = async (b: Bank, who: string, more: object = {}): Promise<string> => {
   const l = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: who, purpose: "Shop", amount: 10_000_000, rate: "6", count: 60, dueDay: 1, ...more })).loan;

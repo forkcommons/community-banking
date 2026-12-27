@@ -21,6 +21,8 @@ alter table credit_line add column may_refuse boolean;
 create function line_may_refuse() returns trigger language plpgsql as $$ begin new.may_refuse := coalesce(new.may_refuse, new.kind <> 'business'); return new; end $$;
 create trigger line_may_refuse before insert on credit_line for each row execute function line_may_refuse();
 alter table credit_line alter column may_refuse set not null;
+-- A higher rate on a person's overdraft line waits 45 days after the written notice went out (12 CFR 1026.9(c)(2)).
+alter table credit_line add column next_rate jsonb;
 create index on credit_line (customer);
 create trigger line_in_branch after insert on credit_line for each row execute function loan_home();
 create unique index on credit_line (deposit) where status = 'open' and kind = 'overdraft';

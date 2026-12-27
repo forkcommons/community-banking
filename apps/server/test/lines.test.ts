@@ -44,7 +44,7 @@ async function line(x: Bank, who: string, kind: string, limit: number, more: obj
     await ok(x, "lender", "papers.sign", { loan: id });
     await give("right-to-cancel");
     await until(x, "2026-10-01");
-  }
+  } else await papersDone(x, id);
   return id;
 }
 
@@ -60,16 +60,16 @@ test("a home line, a business line and an overdraft line are counted in every pa
   const biz = await line(b, bw, "business", 10_000_000);
   const od = await line(b, ow, "overdraft", 300_000, { deposit: oa, months: 24 });
   const lost = await line(b, lw, "business", 200_000);
-  await ok(b, "teller", "line.draw", { line: home, amount: 10_000_000, to: ha });
-  await ok(b, "teller", "line.draw", { line: biz, amount: 5_000_000, to: ba });
-  await ok(b, "teller", "line.draw", { line: od, amount: 200_000, to: oa });
-  await ok(b, "teller", "line.draw", { line: lost, amount: 200_000, to: la });
+  await papersDone(b, home); await ok(b, "teller", "line.draw", { line: home, amount: 10_000_000, to: ha });
+  await papersDone(b, biz); await ok(b, "teller", "line.draw", { line: biz, amount: 5_000_000, to: ba });
+  await papersDone(b, od); await ok(b, "teller", "line.draw", { line: od, amount: 200_000, to: oa });
+  await papersDone(b, lost); await ok(b, "teller", "line.draw", { line: lost, amount: 200_000, to: la });
   await ok(b, "lender", "line.lose", { line: lost, why: "Gone" });
   // A building loan with nothing drawn yet is a promise too.
   const build = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: bw, purpose: "Barn", amount: 4_000_000, rate: "7", count: 24, dueDay: 1, plan: { kind: "build", months: 9 } })).loan;
   await ok(b, "boss", "loan.decide", { loan: build, yes: true });
   await ok(b, "lender", "build.budget", { loan: build, items: [{ what: "All", amount: 4_000_000 }] });
-  await ok(b, "lender", "loan.fund", { loan: build, to: ba });
+  await papersDone(b, build); await ok(b, "lender", "loan.fund", { loan: build, to: ba });
 
   // The home and business lines pay their bills. The overdraft line does not.
   const pay = async (): Promise<void> => {
@@ -274,13 +274,13 @@ test("a credit union: the factors, the place on the house, a raised limit, small
   await ok(cu, "office", "index.value", { index, day: "2026-09-25", value: "6" });
   const home = await line(cu, person, "home", 10_000_000, { index, margin: "1", maxRate: "12", purpose: "Landscaping" });
   const biz = await line(cu, shop, "business", 5_000_000);
-  await ok(cu, "teller", "line.draw", { line: home, amount: 100_000, to: pa });
-  await ok(cu, "teller", "line.draw", { line: biz, amount: 100_000, to: sa });
+  await papersDone(cu, home); await ok(cu, "teller", "line.draw", { line: home, amount: 100_000, to: pa });
+  await papersDone(cu, biz); await ok(cu, "teller", "line.draw", { line: biz, amount: 100_000, to: sa });
   const cabin = (await ok<{ loan: string }>(cu, "lender", "loan.ask", { customer: person, purpose: "Cabin", amount: 3_000_000, rate: "7", count: 24, dueDay: 1, plan: { kind: "build", months: 9 } })).loan;
   await ok(cu, "boss", "loan.decide", { loan: cabin, yes: true });
   await papersDone(cu, cabin);
   await ok(cu, "lender", "build.budget", { loan: cabin, items: [{ what: "All", amount: 3_000_000 }] });
-  await ok(cu, "lender", "loan.fund", { loan: cabin, to: pa });
+  await papersDone(cu, cabin); await ok(cu, "lender", "loan.fund", { loan: cabin, to: pa });
 
   // Conversion factors of 12 CFR 702.104(c)(4): consumer 10%, commercial 50%, a line that we can stop 0%.
   const factors = async (): Promise<Record<string, [number, string]>> => Object.fromEntries((await offBalance(cu.pool, cu, await dayOf(cu))).map((o) => [o.id, [o.factor, o.cls]]));
@@ -454,7 +454,7 @@ async function shared(x: Bank, name: string): Promise<{ loan: string; line: stri
   const loan = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Machines", amount: 2_000_000, rate: "7", count: 24, dueDay: 1 })).loan;
   const thing = (await ok<{ collateral: number }>(x, "lender", "col.add", { loan, kind: "machine", what: "Press", value: 5_000_000, valuedBy: "Pretend Appraisers", claimNo: "UCC-1" })).collateral;
   await ok(x, "boss", "loan.decide", { loan, yes: true });
-  await ok(x, "lender", "loan.fund", { loan, to: acct });
+  await papersDone(x, loan); await ok(x, "lender", "loan.fund", { loan, to: acct });
   const id = await line(x, who, "business", 500_000);
   await ok(x, "lender", "col.pledge", { collateral: thing, loan: id });
   await ok(x, "teller", "line.draw", { line: id, amount: 200_000, to: acct });

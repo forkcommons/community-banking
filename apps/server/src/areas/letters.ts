@@ -247,7 +247,14 @@ async function practiceStart(k: PracticeKit): Promise<void> {
 }
 async function forgivenLoan(k: PracticeKit, customer: string, account: string): Promise<void> {
   const loan = (await k.act("demo-lender", "loan.ask", { customer, purpose: "Personal", amount: 90_000, rate: "9", count: 12, dueDay: 5 }, false))?.["loan"] as string | undefined;
-  if (!loan || !(await k.act("demo-manager", "loan.decide", { loan, yes: true }, false)) || !(await k.act("demo-lender", "loan.fund", { loan, to: account }, false))) return;
+  if (!loan) return;
+  await k.act("demo-lender", "app.numbers", { loan, use: "personal", income: 900_000, debts: 45_000, summary: "Steady work for five years. The payment fits the income.", papers: ["id", "income", "debts"] }, false);
+  if (!(await k.act("demo-manager", "loan.decide", { loan, yes: true }, false))) return;
+  // A person signs only after getting the paper that says what the loan costs.
+  const costs = await one<{ id: number }>(k.b.pool, "select id from letter where about = $1 and kind = 'truth-in-lending'", [loan]);
+  if (costs) await k.act("demo-lender", "papers.give", { letter: Number(costs.id), way: "window" }, false);
+  await k.act("demo-lender", "papers.sign", { loan }, false);
+  if (!(await k.act("demo-lender", "loan.fund", { loan, to: account }, false))) return;
   if (await k.act("demo-lender", "loan.lose", { loan, why: "The borrower cannot pay" }, false)) await k.act("demo-lender", "tax.forgive", { loan, amount: 70_000, code: "F", what: "Personal loan" }, false);
 }
 /** Leaves one letter that waits, for a visitor to send. */

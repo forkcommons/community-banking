@@ -9,7 +9,7 @@ import { borrowerOther } from "../src/loans.ts";
 import { buildServer } from "../src/server.ts";
 import { sha256 } from "../src/secrets.ts";
 import { standing } from "../src/standing.ts";
-import { act, answer, bal, bank, clean, customer, dayOf, deliver, ok, open, refused, until } from "./helpers.ts";
+import { act, answer, bal, bank, clean, customer, dayOf, deliver, ok, open, refused, until, papersDone } from "./helpers.ts";
 
 let b: Bank, lead: Bank, union: Bank, rates: Bank;
 const news = (): Promise<number> => deliver(new Map([[lead.id, lead], [union.id, union]]));
@@ -24,7 +24,7 @@ async function paid(x: Bank, name: string, more: object, before?: (l: string) =>
   const l = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Work", amount: 1_200_000, rate: "6", count: 12, dueDay: 5, ...more })).loan;
   await before?.(l);
   await ok(x, "boss", "loan.decide", { loan: l, yes: true });
-  await ok(x, "lender", "loan.fund", { loan: l, to: acct });
+  await papersDone(x, l); await ok(x, "lender", "loan.fund", { loan: l, to: acct });
   return { who, acct, l };
 }
 
@@ -51,10 +51,10 @@ test("a building loan pays out in steps, after an inspection and a second person
   const who = await customer(b, "Builder", "business"), acct = await open(b, who, "checking", 100_000);
   const l = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: who, purpose: "Barn", amount: 5_000_000, rate: "7", count: 24, dueDay: 1, plan: { kind: "build", months: 3 } })).loan;
   await ok(b, "boss", "loan.decide", { loan: l, yes: true });
-  await refused(b, "lender", "loan.fund", { loan: l, to: acct }, /budget/);
+  await papersDone(b, l); await refused(b, "lender", "loan.fund", { loan: l, to: acct }, /budget/);
   await refused(b, "lender", "build.budget", { loan: l, items: [{ what: "All", amount: 4_000_000 }] }, /add up/);
   await ok(b, "lender", "build.budget", { loan: l, items: [{ what: "Floor", amount: 2_000_000 }, { what: "Roof", amount: 3_000_000 }] });
-  await ok(b, "lender", "loan.fund", { loan: l, to: acct });
+  await papersDone(b, l); await ok(b, "lender", "loan.fund", { loan: l, to: acct });
   assert.equal(await bal(b, l), 0); assert.equal(await bal(b, acct), -100_000);
   await refused(b, "lender", "build.draw", { loan: l, n: 1, amount: 1, to: acct }, /inspection/);
   await ok(b, "lender", "build.inspect", { loan: l, note: "Floor poured", items: [{ n: 1, done: 1_000_000 }] });
@@ -115,9 +115,9 @@ test("credit lines: borrow, pay back, borrow again, bill, late fee, freeze and c
   const own = (await ok<{ line: string }>(b, "boss", "line.ask", ask)).line;
   await refused(b, "boss", "line.decide", { line: own, yes: true }, /second person/);
   await ok(b, "boss", "line.decide", { line: R, yes: true });
-  await refused(b, "teller", "line.draw", { line: R, amount: 1_000_001, to: acct }, /limit/);
+  await papersDone(b, R); await refused(b, "teller", "line.draw", { line: R, amount: 1_000_001, to: acct }, /limit/);
   await assert.rejects(act(b, "board", "line.draw", { line: R, amount: 100, to: acct }), /job/);
-  await ok(b, "teller", "line.draw", { line: R, amount: 500_000, to: acct });
+  await papersDone(b, R); await ok(b, "teller", "line.draw", { line: R, amount: 500_000, to: acct });
   assert.equal(await bal(b, R), 500_000); assert.equal(await bal(b, acct), -1_500_000);
   await tx(b.pool, async (qq) => assert.equal(await borrowerOther({ q: qq, bank: b, day, staff: "system", command: null }, who), 1_000_000, "the unused part counts"));
   await until(b, "2027-09-01");
@@ -132,7 +132,7 @@ test("credit lines: borrow, pay back, borrow again, bill, late fee, freeze and c
   const owe = (await q<{ n: number }>(b, "select ((state->>'principal')::bigint + round((state->>'accrued')::numeric) + (state->>'fees')::bigint)::bigint n from credit_line where id = $1", [R])).n;
   await ok(b, "teller", "line.pay", { line: R, amount: owe, from: acct });
   assert.equal(await bal(b, R), 0);
-  await ok(b, "teller", "line.draw", { line: R, amount: 1000, to: acct });
+  await papersDone(b, R); await ok(b, "teller", "line.draw", { line: R, amount: 1000, to: acct });
   await ok(b, "lender", "line.freeze", { line: R, on: true });
   await refused(b, "teller", "line.draw", { line: R, amount: 1000, to: acct }, /frozen/);
   await refused(b, "lender", "line.close", { line: R }, /paid/);
@@ -151,7 +151,7 @@ test("home equity and overdraft lines", async () => {
   await refused(b, "lender", "line.rate", { line: home, rate: "8" }, /public rate/);
   await ok(b, "lender", "line.freeze", { line: home, on: true, reason: "value" });
   const od = (await ok<{ line: string }>(b, "lender", "line.ask", { customer: who, kind: "overdraft", purpose: "Cover", limit: 50_000, rate: "14", months: 24, deposit: acct })).line;
-  await ok(b, "boss", "line.decide", { line: od, yes: true });
+  await ok(b, "boss", "line.decide", { line: od, yes: true }); await papersDone(b, od);
   await tx(b.pool, async (qq) => {
     const c = { q: qq, bank: b, day: (await one<{ day: string }>(qq, "select day from bank_day"))!.day, staff: "system", command: null };
     assert.equal(await coverFromLine(c, acct, 90_000), 0, "more than the line can cover");
@@ -173,7 +173,7 @@ test("government loans: the promised part, the limit, the fees and the monthly r
   await refused(b, "lender", "loan.guarantee", { loan: l, program: "sba", percent: "75", number: "1234567001", firstFee: 5_375_001 }, /53,750/);
   await ok(b, "lender", "loan.guarantee", { loan: l, program: "sba", percent: "75", number: "1234567001", firstFee: 500_000, yearly: "0.55" });
   await ok(b, "boss", "loan.decide", { loan: l, yes: true });
-  await ok(b, "lender", "loan.fund", { loan: l, to: acct });
+  await papersDone(b, l); await ok(b, "lender", "loan.fund", { loan: l, to: acct });
   await ok(b, "lender", "gov.first-fee", { loan: l, charge: true, from: acct });
   const payout = (await q<{ day: string }>(b, "select day from bank_day")).day, month = payout.slice(0, 7);
   await until(b, "2027-11-02");
@@ -245,9 +245,9 @@ test("autopay and an incoming transfer use an overdraft line, and a block never 
     const make = async (name: string, block?: "in" | "out") => {
       const who = await customer(x, name, "business"), acct = await open(x, who, "checking", 10_000), save = await open(x, who, "savings", 10_000);
       const l = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Work", amount: 1_200_000, rate: "6", count: 12, dueDay: 1 })).loan;
-      await ok(x, "boss", "loan.decide", { loan: l, yes: true }); await ok(x, "lender", "loan.fund", { loan: l, to: save });
+      await ok(x, "boss", "loan.decide", { loan: l, yes: true }); await papersDone(x, l); await ok(x, "lender", "loan.fund", { loan: l, to: save });
       const od = (await ok<{ line: string }>(x, "lender", "line.ask", { customer: who, kind: "overdraft", purpose: "Cover", limit: 300_000, rate: "14", months: 24, deposit: acct })).line;
-      await ok(x, "boss", "line.decide", { line: od, yes: true });
+      await ok(x, "boss", "line.decide", { line: od, yes: true }); await papersDone(x, od);
       await ok(x, "teller", "loan.autopay", { loan: l, deposit: acct });
       if (block) await x.pool.query("insert into block (deposit, way, kind, why, from_day) values ($1,$2,'test','A court order',(select day from bank_day))", [acct, block]);
       return { who, acct, l, od };
@@ -263,11 +263,11 @@ test("autopay and an incoming transfer use an overdraft line, and a block never 
     assert.equal((await q<{ n: number }>(x, "select count(*) n from task where area = 'lending' and text like 'Automatic payment%' and done is null")).n, 1, "the close notes the block on money out");
     const achWho = await customer(x, "Ach Block", "business"), achAcct = await open(x, achWho, "checking", 10_000);
     const aod = (await ok<{ line: string }>(x, "lender", "line.ask", { customer: achWho, kind: "overdraft", purpose: "Cover", limit: 300_000, rate: "14", months: 24, deposit: achAcct })).line;
-    await ok(x, "boss", "line.decide", { line: aod, yes: true });
+    await ok(x, "boss", "line.decide", { line: aod, yes: true }); await papersDone(x, aod);
     await x.pool.query("insert into block (deposit, way, kind, why, from_day) values ($1,'in','test','A court order',(select day from bank_day))", [achAcct]);
     const payWho = await customer(x, "Ach Cover", "business"), payAcct = await open(x, payWho, "checking", 10_000);
     const pod = (await ok<{ line: string }>(x, "lender", "line.ask", { customer: payWho, kind: "overdraft", purpose: "Cover", limit: 300_000, rate: "14", months: 24, deposit: payAcct })).line;
-    await ok(x, "boss", "line.decide", { line: pod, yes: true });
+    await ok(x, "boss", "line.decide", { line: pod, yes: true }); await papersDone(x, pod);
     const goodWho = await customer(x, "Ach Good", "business"), goodAcct = await open(x, goodWho, "checking", 10_000);
     const num = async (id: string): Promise<string> => (await q<{ number: string }>(x, "select number from deposit where id = $1", [id])).number;
     const day = await dayOf(x), far = routing("99000098");
@@ -292,7 +292,7 @@ test("a rate letter shows the balance after the payments before the change day a
     const who = await customer(x, "Letter Pay", "business"), acct = await open(x, who, "checking", 2_000_000);
     const l = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Rate", amount: 1_200_000, rate: "6", count: 12, dueDay: 1 })).loan;
     await ok(x, "lender", "loan.float", { loan: l, index: idx, margin: "1", firstChange: "2027-04-15", every: 12, capEach: "5", floor: "0", round: "0" });
-    await ok(x, "boss", "loan.decide", { loan: l, yes: true }); await ok(x, "lender", "loan.fund", { loan: l, to: acct });
+    await ok(x, "boss", "loan.decide", { loan: l, yes: true }); await papersDone(x, l); await ok(x, "lender", "loan.fund", { loan: l, to: acct });
     await ok(x, "teller", "loan.autopay", { loan: l, deposit: acct });
     await until(x, "2027-02-05");
     const row = await q<{ body: string; day: string }>(x, "select body, day from letter where about = $1 and kind = 'rate'", [l]);
@@ -311,7 +311,7 @@ test("an interest-only loan gets the rate letters and the new interest amount", 
     const who = await customer(x, "IO Owner", "business"), acct = await open(x, who, "checking", 2_000_000);
     const l = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Rate", amount: 1_200_000, rate: "6", count: 12, dueDay: 1, plan: { kind: "interest-only", months: 6 } })).loan;
     await ok(x, "lender", "loan.float", { loan: l, index: idx, margin: "1", firstChange: "2027-02-15", every: 12, capEach: "5", floor: "0", round: "0" });
-    await ok(x, "boss", "loan.decide", { loan: l, yes: true }); await ok(x, "lender", "loan.fund", { loan: l, to: acct });
+    await ok(x, "boss", "loan.decide", { loan: l, yes: true }); await papersDone(x, l); await ok(x, "lender", "loan.fund", { loan: l, to: acct });
     await ok(x, "teller", "loan.autopay", { loan: l, deposit: acct });
     await until(x, "2027-03-02");
     const row = await q<{ body: string }>(x, "select body from letter where about = $1 and kind = 'rate'", [l]);
@@ -336,7 +336,7 @@ test("paying out a loan later moves the first rate change so the letters can go 
     await ok(x, "boss", "loan.decide", { loan: l, yes: true });
     const payDay = addDays("2026-10-01", 120);
     await until(x, payDay);
-    await ok(x, "lender", "loan.fund", { loan: l, to: acct });
+    await papersDone(x, l); await ok(x, "lender", "loan.fund", { loan: l, to: acct });
     const next = (await q<{ d: string }>(x, "select next_change d from loan_float where loan = $1", [l])).d;
     assert.ok(next >= addDays(payDay, 225), `the first change is ${next}, which leaves time for the early letter`);
     await clean(x);
@@ -404,7 +404,7 @@ test("the first government fee can charge only the borrower's account, and needs
     const other = await customer(x, "Fee Other", "business"), otherAcct = await open(x, other, "checking", 5_000_000);
     const l = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Fee", amount: 200_000_000, rate: "8", count: 120, dueDay: 1 })).loan;
     await ok(x, "lender", "loan.guarantee", { loan: l, program: "sba", percent: "75", number: "1234567001", firstFee: 600_000, yearly: "0.55" });
-    await ok(x, "boss", "loan.decide", { loan: l, yes: true }); await ok(x, "lender", "loan.fund", { loan: l, to: acct });
+    await ok(x, "boss", "loan.decide", { loan: l, yes: true }); await papersDone(x, l); await ok(x, "lender", "loan.fund", { loan: l, to: acct });
     await refused(x, "lender", "gov.first-fee", { loan: l, charge: true, from: otherAcct }, /own/);
     const o = await act(x, "lender", "gov.first-fee", { loan: l, charge: true, from: acct });
     assert.equal(o.status, "waiting", "above the teller limit needs a second person");
@@ -424,7 +424,7 @@ test("the yearly government fee starts on the payout day and is not lost after a
     const oct = await q<{ fee: number; data: { closing: number } }>(x, "select fee, data from gov_report where loan = $1 and month = '2026-10'", [l]);
     assert.equal(oct.fee, 0); assert.equal(oct.data.closing, 0);
     await until(x, "2026-11-02");
-    await ok(x, "lender", "loan.fund", { loan: l, to: acct });
+    await papersDone(x, l); await ok(x, "lender", "loan.fund", { loan: l, to: acct });
     await until(x, "2026-12-01");
     const nov = await q<{ fee: number }>(x, "select fee from gov_report where loan = $1 and month = '2026-11'", [l]);
     assert.equal(nov.fee, Math.round((75_000_000 * 0.55 * 29) / 36500), "29 days from November 2 to November 30");
@@ -498,7 +498,7 @@ test("a building loan with no draws ends when the building time ends", async () 
     const who = await customer(x, "No Draw Builder", "business"), acct = await open(x, who, "checking", 100_000);
     const l = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Barn", amount: 2_000_000, rate: "7", count: 24, dueDay: 1, plan: { kind: "build", months: 2 } })).loan;
     await ok(x, "lender", "build.budget", { loan: l, items: [{ what: "All", amount: 2_000_000 }] });
-    await ok(x, "boss", "loan.decide", { loan: l, yes: true }); await ok(x, "lender", "loan.fund", { loan: l, to: acct });
+    await ok(x, "boss", "loan.decide", { loan: l, yes: true }); await papersDone(x, l); await ok(x, "lender", "loan.fund", { loan: l, to: acct });
     await until(x, "2026-12-02");
     assert.equal((await q<{ status: string }>(x, "select status from loan where id = $1", [l])).status, "paid");
     await clean(x);
@@ -511,7 +511,7 @@ test("the rules page counts a government guarantee and unused credit lines as ap
     const a = await customer(x, "Gov Limit", "business"), aAcct = await open(x, a, "checking", 1_000_000);
     const l = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: a, purpose: "Big", amount: 200_000_000, rate: "8", count: 120, dueDay: 1 })).loan;
     await ok(x, "lender", "loan.guarantee", { loan: l, program: "sba", percent: "75", number: "1234567020" });
-    await ok(x, "boss", "loan.decide", { loan: l, yes: true }); await ok(x, "lender", "loan.fund", { loan: l, to: aAcct });
+    await ok(x, "boss", "loan.decide", { loan: l, yes: true }); await papersDone(x, l); await ok(x, "lender", "loan.fund", { loan: l, to: aAcct });
     const day = await dayOf(x), rules = await loadRules(x.pool, "bank");
     let s = await standing(x.pool);
     assert.equal(s.topBorrower.cents, 50_000_000, "the 75% promise covers 150,000,000 of the 200,000,000 loan");
@@ -531,7 +531,7 @@ test("a written-off line moves on, a stopped line needs a resume, and a late bui
   try {
     const who = await customer(x, "Lost Line", "business"), acct = await open(x, who, "checking", 100_000);
     const R = (await ok<{ line: string }>(x, "lender", "line.ask", { customer: who, kind: "business", purpose: "Stock", limit: 500_000, rate: "7", months: 12 })).line;
-    await ok(x, "boss", "line.decide", { line: R, yes: true }); await ok(x, "teller", "line.draw", { line: R, amount: 200_000, to: acct });
+    await ok(x, "boss", "line.decide", { line: R, yes: true }); await papersDone(x, R); await ok(x, "teller", "line.draw", { line: R, amount: 200_000, to: acct });
     await ok(x, "lender", "line.lose", { line: R, why: "Shop closed" });
     const lostDay = (await q<{ d: string }>(x, "select state->>'day' d from credit_line where id = $1", [R])).d;
     await until(x, "2026-10-11");
@@ -540,7 +540,7 @@ test("a written-off line moves on, a stopped line needs a resume, and a late bui
     assert.equal(last.type, "pay"); assert.equal(last.day, await dayOf(x)); assert.notEqual(last.day, lostDay);
     const w2 = await customer(x, "Stop Line", "business"), a2 = await open(x, w2, "checking", 100_000);
     const R2 = (await ok<{ line: string }>(x, "lender", "line.ask", { customer: w2, kind: "business", purpose: "Stock", limit: 500_000, rate: "7", months: 12, dueDay: 25 })).line;
-    await ok(x, "boss", "line.decide", { line: R2, yes: true }); await ok(x, "teller", "line.draw", { line: R2, amount: 400_000, to: a2 });
+    await ok(x, "boss", "line.decide", { line: R2, yes: true }); await papersDone(x, R2); await ok(x, "teller", "line.draw", { line: R2, amount: 400_000, to: a2 });
     await until(x, "2027-04-01");
     const lineS = async (id: string): Promise<{ day: string; stopped: boolean; principal: number; owed: { due: string; amount: number; paid: number }[] }> => (await q<{ s: { day: string; stopped: boolean; principal: number; owed: { due: string; amount: number; paid: number }[] } }>(x, "select state s from credit_line where id = $1", [id])).s;
     let s2 = await lineS(R2);
@@ -555,11 +555,11 @@ test("a written-off line moves on, a stopped line needs a resume, and a late bui
     assert.equal(o.status, "waiting", "turning interest back on needs a second person");
     assert.equal((await answer(x, "boss2", o.key)).status, "done");
     s2 = await lineS(R2); assert.equal(s2.stopped, false);
-    await ok(x, "teller", "line.draw", { line: R2, amount: 1_000, to: a2 });
+    await papersDone(x, R2); await ok(x, "teller", "line.draw", { line: R2, amount: 1_000, to: a2 });
     const bWho = await customer(x, "Late Builder", "business"), bAcct = await open(x, bWho, "checking", 100_000);
     const bl = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: bWho, purpose: "Barn", amount: 5_000_000, rate: "7", count: 24, dueDay: 15, plan: { kind: "build", months: 3 } })).loan;
     await ok(x, "lender", "build.budget", { loan: bl, items: [{ what: "Floor", amount: 2_000_000 }, { what: "Roof", amount: 3_000_000 }] });
-    await ok(x, "boss", "loan.decide", { loan: bl, yes: true }); await ok(x, "lender", "loan.fund", { loan: bl, to: bAcct });
+    await ok(x, "boss", "loan.decide", { loan: bl, yes: true }); await papersDone(x, bl); await ok(x, "lender", "loan.fund", { loan: bl, to: bAcct });
     await ok(x, "lender", "build.inspect", { loan: bl, note: "Floor poured", items: [{ n: 1, done: 1_000_000 }] });
     await ok(x, "lender", "build.draw", { loan: bl, n: 1, amount: 1_000_000, to: bAcct });
     const due = (await state(x, bl)).owed[0]!.due;
