@@ -1080,7 +1080,7 @@ export default area({
           // About 8 checks drawn on us each business day.
           for (let i = 0; i < 8; i++) {
             const a = d.pick(accts), free = Math.max(0, a.free), no = pickNo(a);
-            const amount = d.next() < 0.08 ? free + d.int(5_000, 80_000) : d.int(1_000, Math.max(2_000, Math.min(150_000, Math.floor(free * 0.12) || 5_000)));
+            const amount = d.next() < 0.08 && free < 10_000_000 ? free + d.int(5_000, 80_000) : d.int(1_000, Math.max(2_000, Math.min(150_000, Math.floor(free * 0.12) || 5_000)));
             const written = d.next() < 0.03 ? addMonths(k.day, -7) : k.day;
             lines.push(`${no}|${a.number}|${amount}|${d.pick(payees)}|${written}`);
           }
@@ -1148,9 +1148,9 @@ export default area({
       // Leave one picture deposit for a visitor to review and one check that waits for a decision.
       const no = `E${k.day.replaceAll("-", "")}${d.int(100, 999)}`;
       await k.act("demo-teller", "check.picture", { deposit: acct.id, amount: Math.min(35_000, s.picture_limit_item), number: no, front: { data: TINY_PNG, type: "image/png", name: `front ${no}.png` }, back: { data: TINY_PNG, type: "image/png", name: `back ${no}.png` } }, false);
-      const accts = await many<{ id: string }>(k.b.pool, "select d.id from deposit d join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings')" + NORMAL + " order by d.id limit 1");
+      const accts = await many<{ id: string; has: Cents }>(k.b.pool, "select d.id, greatest(-a.balance, 0)::bigint has from deposit d join acct a on a.id = d.id join product p on p.id = d.product where d.status = 'open' and p.type in ('checking', 'savings')" + NORMAL + " order by d.id limit 1");
       if (accts.length) {
-        const a = accts[0]!, large = 900_000_000; // more than any balance, so it waits for a person
+        const a = accts[0]!, large = a.has + 1_000_000; // more than is there, so it waits for a person
         await k.act("demo-operations", "check.file", { content: `CHECKFILE 1 ${k.day}\n9099|${(await one<{ number: string }>(k.b.pool, "select number from deposit where id = $1", [a.id]))!.number}|${large}|Leave For Visitor|${k.day}\n` }, false);
       }
     },
