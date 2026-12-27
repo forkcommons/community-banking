@@ -155,48 +155,50 @@ function shockPath(shock: number, mode: "once" | "slow", month: number): number 
 }
 const marketBase = (curve: readonly CurvePoint[]): number => Number(curveYield(curve, 1));
 const zeroFloor = (x: Decimal): Decimal => (x.isNegative() ? dec(0) : x);
-function projectedIncome(items: readonly RateItem[], input: ShockInput, shock: number): Cents {
-  const base = marketBase(input.curve), a = input.assumptions;
-  let income = dec(0);
+const MONTHS = 24;
+/** What the items earn or pay in each month, summed once, so that many rate changes can be tested fast. */
+interface IncomeParts { fixed: Decimal[]; again: Record<"loan" | "bond", Decimal[]>; fed: Decimal; reset: Map<string, { beta: number; rate: Decimal; bal: Decimal[] }> }
+const zeros = (): Decimal[] => Array.from({ length: MONTHS + 1 }, () => dec(0));
+function incomeParts(items: readonly RateItem[], day: Day, a: RateAssumptions): IncomeParts {
+  // fixed: balance times the old rate. again: money lent again at the new rate. reset: money whose own rate moves.
+  const p: IncomeParts = { fixed: zeros(), again: { loan: zeros(), bond: zeros() }, fed: dec(0), reset: new Map() };
   for (const it of items) {
     const bal = dec(it.balance), rate = dec(it.rate);
     if (it.kind === "cash") continue;
+    if (it.kind === "fed") { p.fed = p.fed.plus(bal); continue; }
     if (it.kind === "loan" || it.kind === "bond") {
-      const n = monthsTo(input.day, it.matures), beta = it.kind === "loan" ? a.loanBeta : a.bondBeta;
-      for (let k = 1; k <= input.months; k++) {
-        const again = zeroFloor(dec(base).plus(dec(shockPath(shock, input.mode, k)).times(beta)));
-        if (n === 0 || k > n) {
-          income = income.plus(bal.times(again).div(100).div(12));
-        } else if (it.kind === "loan") {
-          const left = bal.times(n - k + 1).div(n);
-          // Principal that is paid back is lent again at the new rate from that month on.
-          income = income.plus(left.times(rate).div(100).div(12)).plus(bal.minus(left).times(again).div(100).div(12));
-        } else {
-          income = income.plus(bal.times(rate).div(100).div(12));
-        }
+      const n = monthsTo(day, it.matures), again = p.again[it.kind];
+      for (let k = 1; k <= MONTHS; k++) {
+        // Principal that is paid back is lent again at the new rate from that month on.
+        const left = n === 0 || k > n ? dec(0) : it.kind === "loan" ? bal.times(n - k + 1).div(n) : bal;
+        p.fixed[k] = p.fixed[k]!.plus(left.times(rate)); again[k] = again[k]!.plus(bal.minus(left));
       }
-    } else if (it.kind === "fed") {
-      for (let k = 1; k <= input.months; k++) income = income.plus(bal.times(zeroFloor(dec(shockPath(shock, input.mode, k)))).div(100).div(12));
-    } else {
-      const beta = it.kind === "checking" ? a.betaChecking : it.kind === "savings" ? a.betaSavings : 1;
-      const n = isNmd(it.kind) ? 0 : monthsTo(input.day, it.matures);
-      for (let k = 1; k <= input.months; k++) {
-        const r = zeroFloor(n === 0 || k > n ? rate.plus(dec(shockPath(shock, input.mode, k)).times(beta)) : rate);
-        income = income.minus(bal.times(r).div(100).div(12));
-      }
+      continue;
     }
+    const beta = it.kind === "checking" ? a.betaChecking : it.kind === "savings" ? a.betaSavings : 1, n = isNmd(it.kind) ? 0 : monthsTo(day, it.matures), key = `${beta} ${it.rate}`;
+    const r = p.reset.get(key) ?? { beta, rate, bal: zeros() }; p.reset.set(key, r);
+    for (let k = 1; k <= MONTHS; k++) if (n === 0 || k > n) r.bal[k] = r.bal[k]!.plus(bal); else p.fixed[k] = p.fixed[k]!.minus(bal.times(zeroFloor(rate)));
   }
-  return toCents(income);
+  return p;
+}
+function projectedIncome(p: IncomeParts, base: number, a: RateAssumptions, shock: number, mode: "once" | "slow", months: number): Cents {
+  let t = dec(0);
+  for (let k = 1; k <= months; k++) {
+    const move = dec(shockPath(shock, mode, k));
+    t = t.plus(p.fixed[k]!).plus(p.fed.times(zeroFloor(move)));
+    for (const kind of ["loan", "bond"] as const) t = t.plus(p.again[kind][k]!.times(zeroFloor(dec(base).plus(move.times(kind === "loan" ? a.loanBeta : a.bondBeta)))));
+    for (const r of p.reset.values()) t = t.minus(r.bal[k]!.times(zeroFloor(r.rate.plus(move.times(r.beta)))));
+  }
+  return toCents(t.div(100).div(12));
 }
 interface Flow { year: number; amount: Cents }
-function annualFlows(items: readonly RateItem[], input: ShockInput, shock: number, shocked: boolean): { assets: Flow[]; liabilities: Flow[]; fed: Cents } {
+function annualFlows(items: readonly RateItem[], day: Day, a: RateAssumptions, shock: number, shocked: boolean): { assets: Flow[]; liabilities: Flow[]; fed: Cents } {
   const assets: Flow[] = [], liabilities: Flow[] = [];
   let fed = 0;
-  const a = input.assumptions;
   for (const it of items) {
     const bal = dec(it.balance), rate = dec(it.rate);
     if (it.kind === "fed" || it.kind === "cash") { fed += it.balance; continue; }
-    const n = isNmd(it.kind) ? Math.max(1, Math.ceil(a.nmdLife)) : Math.max(1, Math.round(Math.max(0, daysBetween(input.day, it.matures ?? input.day)) / 365));
+    const n = isNmd(it.kind) ? Math.max(1, Math.ceil(a.nmdLife)) : Math.max(1, Math.round(Math.max(0, daysBetween(day, it.matures ?? day)) / 365));
     const addFlow = (list: Flow[], year: number, amount: Decimal): void => { list.push({ year, amount: toCents(amount) }); };
     const beta = it.kind === "checking" ? a.betaChecking : it.kind === "savings" ? a.betaSavings : 0;
     const depRate = zeroFloor(shocked && isNmd(it.kind) ? rate.plus(dec(shock).times(beta)) : rate);
@@ -219,25 +221,40 @@ function annualFlows(items: readonly RateItem[], input: ShockInput, shock: numbe
   }
   return { assets, liabilities, fed };
 }
-const pv = (flows: readonly Flow[], ratePct: number): Cents => toCents(flows.reduce((t, f) => t.plus(dec(f.amount).div(dec(1).plus(dec(ratePct).div(100)).pow(f.year))), dec(0)));
-export function rateWhatIf(input: ShockInput): ShockResult {
-  const baseIncome = projectedIncome(input.items, input, 0), shockedIncome = projectedIncome(input.items, input, input.shock);
-  const baseMarket = marketBase(input.curve), spread = input.assumptions.discountSpread;
-  const base = annualFlows(input.items, input, 0, false), shock = annualFlows(input.items, input, input.shock, true);
-  const baseRate = Math.max(0, baseMarket + spread), shockRate = Math.max(0, baseMarket + input.shock + spread);
-  const baseAssets = pv(base.assets, baseRate) + base.fed, baseLiab = pv(base.liabilities, baseRate);
-  const shockAssets = pv(shock.assets, shockRate) + shock.fed, shockLiab = pv(shock.liabilities, shockRate);
-  const eveBase = baseAssets - baseLiab, eveShock = shockAssets - shockLiab;
-  const fall = (before: Cents, after: Cents): number => (before > 0 ? ((before - after) / before) * 100 : after < before ? 100 : 0);
-  const eveDeltaPct = fall(eveBase, eveShock);
-  return {
-    incomeBase: baseIncome, incomeShock: shockedIncome, incomeDelta: shockedIncome - baseIncome,
-    eveBase, eveShock, eveDelta: eveShock - eveBase, eveDeltaPct,
-    nevRatio: shockAssets > 0 ? (eveShock / shockAssets) * 100 : 0,
-    baseNevRatio: baseAssets > 0 ? (eveBase / baseAssets) * 100 : 0,
-    nevSensitivity: fall(eveBase, eveShock),
+/** The flows of one year are added first (whole cents), then one division for each year. */
+function pv(flows: readonly Flow[], ratePct: number): Cents {
+  const years = new Map<number, Cents>();
+  for (const f of flows) years.set(f.year, (years.get(f.year) ?? 0) + f.amount);
+  const growth = dec(1).plus(dec(ratePct).div(100));
+  return toCents([...years].reduce((t, [year, amount]) => t.plus(dec(amount).div(growth.pow(year))), dec(0)));
+}
+/** Tests of many rate changes on the same items. The slow part is done one time. */
+export function rateTests(input: Omit<ShockInput, "shock" | "mode" | "months">): (shock: number, mode: "once" | "slow", months: 12 | 24) => ShockResult {
+  const { items, day, assumptions: a } = input, baseMarket = marketBase(input.curve), spread = a.discountSpread, parts = incomeParts(items, day, a);
+  // Only the money without an end date pays another rate after a change, so the rest is worked out once.
+  const open = items.filter((it) => isNmd(it.kind)), rest = annualFlows(items.filter((it) => !isNmd(it.kind)), day, a, 0, false);
+  const value = (shock: number, shocked: boolean): { assets: Cents; liab: Cents } => {
+    const rate = Math.max(0, baseMarket + shock + spread);
+    return { assets: pv(rest.assets, rate) + rest.fed, liab: pv([...rest.liabilities, ...annualFlows(open, day, a, shock, shocked).liabilities], rate) };
+  };
+  const known = new Map<number, { assets: Cents; liab: Cents }>(), before = value(0, false);
+  return (shock, mode, months) => {
+    const after = known.get(shock) ?? value(shock, true); known.set(shock, after);
+    const baseIncome = projectedIncome(parts, baseMarket, a, 0, mode, months), shockedIncome = projectedIncome(parts, baseMarket, a, shock, mode, months);
+    const baseAssets = before.assets, baseLiab = before.liab, shockAssets = after.assets, shockLiab = after.liab;
+    const eveBase = baseAssets - baseLiab, eveShock = shockAssets - shockLiab;
+    const fall = (before: Cents, after: Cents): number => (before > 0 ? ((before - after) / before) * 100 : after < before ? 100 : 0);
+    const eveDeltaPct = fall(eveBase, eveShock);
+    return {
+      incomeBase: baseIncome, incomeShock: shockedIncome, incomeDelta: shockedIncome - baseIncome,
+      eveBase, eveShock, eveDelta: eveShock - eveBase, eveDeltaPct,
+      nevRatio: shockAssets > 0 ? (eveShock / shockAssets) * 100 : 0,
+      baseNevRatio: baseAssets > 0 ? (eveBase / baseAssets) * 100 : 0,
+      nevSensitivity: fall(eveBase, eveShock),
+    };
   };
 }
+export const rateWhatIf = (input: ShockInput): ShockResult => rateTests(input)(input.shock, input.mode, input.months);
 // NCUA supervisory test in simple form: +300 points shock. NCUA SL 22-01: low is above 7% and below 40%; high is below 4% or above 65%.
 export const NEV_TEST = { shock: 3, lowRatio: 7, lowSensitivity: 40, moderateRatio: 4, moderateSensitivity: 65 } as const;
 export type NevClass = "low" | "moderate" | "high";

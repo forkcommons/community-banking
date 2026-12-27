@@ -175,11 +175,8 @@ export default area({
     });
     t.read("returns/quarter", [...BOARD], async (b, _w, r) => {
       const d = await t.today(b), x = await quarterRead(b.pool, b, d, r.query["period"] as Day | undefined);
-      return {
-        period: x.period, form: x.form, title: x.title, preview: x.preview, lastEnded: x.lastEnded, due: x.due, unit: x.unit, officialChecks: x.officialChecks, xbrl: x.xbrl, sendFormat: x.sendFormat, periods: x.periods,
-        versions: x.versions, report: x.report, saved: x.saved, id: x.id, signed_by: x.signed_by, signed_day: x.signed_day, second_by: x.second_by, amends: x.amends, fingerprint: x.fingerprint,
-        formTitle: formFor(b.cfg.kind) === "5300" ? "NCUA 5300" : "FFIEC 051"
-      };
+      const { view: _view, ...rest } = x;
+      return { ...rest, formTitle: formFor(b.cfg.kind) === "5300" ? "NCUA 5300" : "FFIEC 051" };
     });
     t.read("returns/quarter/:id/draft.csv", ["manager", "operations", "compliance", "auditor"], async (b, w, r, reply) => {
       const csv = await draftOf(b.pool, t.skip(r.params["id"]));

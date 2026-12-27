@@ -1,5 +1,5 @@
 // Risk: bonds, cash plan, what-if rates, borrowing, money for bad loans (CECL), concentration and the full owners' money test.
-import { add, addBusinessDays, addDays, addMonths, against, BANK_WEIGHTS, bondQuote, bondValue, capitalRatios, ceclCalc, checkAll, creClass, loanPurpose, CU_WEIGHTS, curveYield, daysBetween, daysLate, dec, exposureClass, GL, isBusinessDay, isMonthEnd, maturity, MADE_UP_CURVE, NEV_TEST, nevClass, nightInterest, RATE_DEFAULTS, rateWhatIf, riskWeightedAssets, RuleError, ruleOn, schedule, split, toCents, warmYears, yearOf } from "@cb/engine";
+import { add, addBusinessDays, addDays, addMonths, against, BANK_WEIGHTS, bondQuote, bondValue, capitalRatios, ceclCalc, checkAll, creClass, loanPurpose, CU_WEIGHTS, curveYield, daysBetween, daysLate, dec, exposureClass, GL, isBusinessDay, isMonthEnd, maturity, MADE_UP_CURVE, NEV_TEST, nevClass, nightInterest, RATE_DEFAULTS, rateTests, riskWeightedAssets, RuleError, ruleOn, schedule, split, toCents, warmYears, yearOf } from "@cb/engine";
 import type { Cents, CeclGroup, CurvePoint, Day, ExposureClass, LoanState, LoanTerms, RateAssumptions, RateItem } from "@cb/engine";
 import { z } from "zod";
 import { BOSSES, date, def, id, longText, money, rate, text } from "../define.ts";
@@ -735,7 +735,7 @@ export default area({
       const fed = Math.max(0, trial_.get(GL.fed) ?? 0), cash = Math.max(0, trial_.get(GL.cash) ?? 0);
       if (fed > 0) items.push({ kind: "fed", balance: fed, rate: "0", name: "Money at the Federal Reserve", group: "Federal Reserve" });
       if (cash > 0) items.push({ kind: "cash", balance: cash, rate: "0", name: "Cash in the vault and drawers", group: "Vault" });
-      const run = (shock: number, mode: "once" | "slow", months: 12 | 24) => rateWhatIf({ day, shock, mode, months, curve, assumptions: assume.value, items });
+      const run = rateTests({ day, curve, assumptions: assume.value, items });
       const base12 = run(0, "once", 12), base24 = run(0, "once", 24);
       const rows = [-4, -3, -2, -1, 1, 2, 3, 4].map((shock) => {
         const r12 = run(shock, "once", 12), r24 = run(shock, "once", 24), s12 = run(shock, "slow", 12), s24 = run(shock, "slow", 24);
