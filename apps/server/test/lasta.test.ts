@@ -900,6 +900,10 @@ test("O3: no list or page gives a teller or lender a colleague's name, numbers, 
       assert.match(helped, new RegExp(`"${hard}"`));
       const moved = (await one<{ id: number }>(b.pool, "select e.id::int id from entry e join line x on x.entry = e.id where x.acct = $1 and x.amount = -44444", [acct]))!.id;
       assert.equal((await as(t, `entries/${moved}`)).status, 403);
+      const move = (JSON.parse((await as(t, "entries")).body) as { rows: { id: number; memo: string; amount: number | null }[] }).rows.find((x) => x.id === moved)!;
+      assert.deepEqual([move.memo, move.amount], ["Staff account", null], "money moved into a colleague's account");
+      const sba = (JSON.parse(gone) as { rows: (string | number | null)[][] }).rows.find((x) => x[2] === gov)!;
+      assert.deepEqual(sba.slice(3).filter((x) => x !== null && x !== "" && x !== "Staff account"), [], "nothing of the government loan but its numbers");
       assert.equal((await as(t, `window/receipt/${receipt}`)).status, 403, "the joint owner counts");
       const open_ = await as(t, `window/receipt/${receipt}?reason=Printing it again`);
       assert.equal(open_.status, 200);
