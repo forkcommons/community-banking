@@ -69,8 +69,8 @@ test("D4: customers, loans, lines and entries have a home branch, and the branch
     await ok(b, "boss", "branch.staff", { staff: "boss", branch: "BR-01" });
     await until(b, "2026-11-05");
     assert.deepEqual([...new Set(await branchOfEntry(b, "kind = 'loan-pay' and memo like 'Automatic payment%'", []))], ["BR-02"]);
-    // A night's interest here touches one loan, so it goes to that loan's branch.
-    assert.deepEqual([...new Set(await branchOfEntry(b, "kind = 'loan-interest'", []))], ["BR-02"]);
+    // A night's interest is one total in the bank's own books. It touches no customer account, so it is the head office's.
+    assert.deepEqual([...new Set(await branchOfEntry(b, "kind = 'loan-interest'", []))], ["BR-01"]);
     // Online banking: the command is made by the program's own name, which has no branch.
     const savings = await open(b, north, "savings", 100_000);
     await b.pool.query("update deposit_branch set branch = 'BR-01' where deposit = $1", [savings]);

@@ -573,7 +573,7 @@ test("A5/C10: a paper check above a signer's limit, or on a together account, wa
 
 test("E7: a business sends its check list online, by a member with that right, and staff see it", async () => {
   const h = await holder(d, "Online List", 500_000, "business"), person = await holder(d, "Just A Person", 500_000);
-  const owner = await online(h.id, "owner", h.acct), may = await online(h.id, "member", h.acct), mayNot = await online(h.id, "member", h.acct);
+  const owner = await online(h.id, "owner", h.acct), may = await online(h.id, "member", h.acct, 0), mayNot = await online(h.id, "member", h.acct, 0);
   await d.pool.query('update online_right set may_pay = false where "user" = $1', [`U-${String(100 + n).padStart(5, "0")}`]);
   const send = async (cookie: string, account: string, items: object[]): Promise<{ statusCode: number; body: string; json: () => any }> => {
     const key = randomUUID(), input = { account, items }, r = await post(cookie, "my/do/check.list", { key, input });
