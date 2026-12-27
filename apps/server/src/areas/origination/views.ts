@@ -6,6 +6,9 @@ import type { Bank, Q } from "../../db.ts";
 import type { Role } from "../../define.ts";
 import type { Tools } from "../../registry.ts";
 import type { Report } from "../../reports.ts";
+import type { Ctx } from "../../ledger.ts";
+import { getLine } from "../plans/lines.ts";
+import { mayDraw } from "../plans/linepapers.ts";
 import { breaches, fileOf, missingPapers, owedOn } from "./core.ts";
 import type { AppFile, Collateral } from "./core.ts";
 import { hmdaFileText, hmdaReport as buildHmda } from "./hmda.ts";
@@ -54,6 +57,15 @@ export function fairReads({ read, log, today, need }: Tools): void {
     return { loan: l.id, status: l.status, kind: l.kind, file: shown, parties, letters, things: await collateralList(b, l.id), missing: ["asked", "approved"].includes(l.status) ? await missing(b, l, f) : [],
       reasons: f?.reasons?.map((r) => REASONS[r] ?? r) ?? [], clocks: await many(b.pool, "select text, due from task where area = 'origination' and done is null and about like '%' || $1 order by due", [l.id]) };
   });
+  read("line-papers/:id", SEE, async (b, w, { params }) => {
+    const l = need(await one<{ id: string; kind: string; status: string; person: boolean }>(b.pool, "select l.id, l.kind, l.status, c.kind = 'person' person from credit_line l join customer c on c.id = l.customer where l.id = $1", [params["id"]]), "credit line");
+    await log(b, w.id, "looked at a loan file", l.id);
+    const teller = w.role === "teller", f = await fileOf(b.pool, l.id);
+    const parties = await many<{ score: number | null }>(b.pool, "select p.customer, c.name, p.role, p.share, p.score, p.spouse, p.joint from app_party p join customer c on c.id = p.customer where p.loan = $1 order by c.name", [l.id]);
+    const letters = teller ? [] : await many(b.pool, "select id, kind, title, body, day, sent, way from letter where about = $1 or about in (select 'col-' || collateral from pledge where loan = $1) order by id desc limit 30", [l.id]);
+    return { id: l.id, person: l.person, score: teller ? null : f?.score ?? null, signed: f?.signed ?? null, parties: teller ? parties.map((p) => ({ ...p, score: null })) : parties, letters, things: await collateralList(b, l.id), toDo: await drawStops(b, l.id),
+      reasons: f?.reasons?.map((r) => REASONS[r] ?? r) ?? [], clocks: await many(b.pool, "select text, due from task where area = 'origination' and done is null and about like '%' || $1 order by due", [l.id]) };
+  });
   read("applications", SEE, async (b, w) => {
     await log(b, w.id, "looked at the loan desk");
     const rows = await many<Open>(b.pool, `${OPEN} where l.status in ('asked','approved') or exists (select 1 from letter x where x.about = l.id and x.sent is null and x.kind in ('no-letter','counteroffer','incomplete')) order by l.asked, l.id limit 100`), out: object[] = [];
@@ -86,6 +98,19 @@ export function fairReads({ read, log, today, need }: Tools): void {
     await log(b, w.id, "took the home loan data file", String(year));
     return reply.type("text/plain").header("content-disposition", `attachment; filename="hmda-lar-${year}-draft.txt"`).send(f.text);
   });
+}
+
+/** What still stops money from going out of a home equity line, in the words of the refusal, or null. It changes nothing. */
+async function drawStops(b: Bank, line: string): Promise<string | null> {
+  const q = await b.pool.connect();
+  try {
+    await q.query("begin");
+    const c: Ctx = { q, bank: b, day: (await one<{ day: Day }>(q, "select day from bank_day"))!.day, staff: "system", command: null }, l = await getLine(c, line);
+    if (l.status !== "open") return null;
+    await mayDraw(c, l, 1);
+    return null;
+  } catch (e) { if (e instanceof RuleError) return e.message; throw e; }
+  finally { await q.query("rollback"); q.release(); }
 }
 
 /** Below this many applications, a difference between groups can be chance. */

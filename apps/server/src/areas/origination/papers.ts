@@ -3,6 +3,7 @@ import { schedule } from "@cb/engine";
 import type { Cents } from "@cb/engine";
 import type { Ctx } from "../../ledger.ts";
 import type { LoanRow } from "../../loans.ts";
+import type { Application } from "./core.ts";
 import { addTask } from "../../shared.ts";
 import { aprOf, usd } from "../../work.ts";
 import { langOf, write } from "../letters/core.ts";
@@ -20,11 +21,12 @@ const creditor = (c: Ctx, lang: Lang): string => `${c.bank.cfg.name}, 1 Main Str
 const equal = (c: Ctx, lang: Lang): string => P(lang,
   `The federal Equal Credit Opportunity Act bars lenders from treating an applicant worse because of race, color, religion, national origin, sex, marital status or age (if the applicant can sign a contract), because income comes from public assistance, or because the applicant used a right under the Consumer Credit Protection Act. The federal agency that watches this lender: ${AGENCY(c.bank.cfg.kind)}.`,
   `La ley federal de Igualdad de Oportunidades de Crédito (Equal Credit Opportunity Act) prohíbe que los prestamistas traten a un solicitante peor por su raza, color, religión, origen nacional, sexo, estado civil o edad (si el solicitante puede firmar un contrato), porque su ingreso viene de asistencia pública, o porque el solicitante usó un derecho de la Ley de Protección de Crédito al Consumidor. La agencia federal que vigila a este prestamista: ${AGENCY(c.bank.cfg.kind)}.`);
-const terms = (l: LoanRow, lang: Lang): string => P(lang, `${usd(l.terms.principal)} at ${Number(l.terms.rate).toFixed(2)}% for ${l.terms.count} months, for: ${l.purpose}`, `${usd(l.terms.principal)} con ${Number(l.terms.rate).toFixed(2)}% por ${l.terms.count} meses, para: ${l.purpose}`);
+const terms = (l: Application, lang: Lang): string => P(lang, `${usd(l.terms.principal)} at ${Number(l.terms.rate).toFixed(2)}% for ${l.terms.count} months, for: ${l.purpose}`, `${usd(l.terms.principal)} con ${Number(l.terms.rate).toFixed(2)}% por ${l.terms.count} meses, para: ${l.purpose}`);
 
-export const noLetter = (c: Ctx, l: LoanRow, b: Borrower, f: AppFile, reasons: string[], lang: Lang = "en"): string[] => [
+const lineAsked = (l: Application, lang: Lang): string => P(lang, `We are not able to open the credit line that you asked for: a limit of ${usd(l.terms.principal)} at ${Number(l.terms.rate).toFixed(2)}% for ${l.terms.count} months, for: ${l.purpose}. Application ${l.id}.`, `No podemos abrir la línea de crédito que usted pidió: un límite de ${usd(l.terms.principal)} con ${Number(l.terms.rate).toFixed(2)}% por ${l.terms.count} meses, para: ${l.purpose}. Solicitud ${l.id}.`);
+export const noLetter = (c: Ctx, l: Application, b: Borrower, f: AppFile, reasons: string[], lang: Lang = "en"): string[] => [
   P(lang, `To ${b.name}. From ${creditor(c, lang)}.`, `Para ${b.name}. De ${creditor(c, lang)}.`),
-  P(lang, `We are not able to make the loan that you asked for: ${terms(l, lang)}. Application ${l.id}.`, `No podemos hacer el préstamo que usted pidió: ${terms(l, lang)}. Solicitud ${l.id}.`),
+  l.id.startsWith("R-") ? lineAsked(l, lang) : P(lang, `We are not able to make the loan that you asked for: ${terms(l, lang)}. Application ${l.id}.`, `No podemos hacer el préstamo que usted pidió: ${terms(l, lang)}. Solicitud ${l.id}.`),
   P(lang, `The main reasons:\n${reasons.map((r, i) => `${i + 1}. ${r}`).join("\n")}`, `Las razones principales:\n${reasons.map((r, i) => `${i + 1}. ${r}`).join("\n")}`),
   ...scoreBlock(f, lang), equal(c, lang),
 ];

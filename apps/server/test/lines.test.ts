@@ -20,7 +20,7 @@ import { bal, bank, clean, customer, dayOf, ok, open, papersDone, refused, until
 let b: Bank, np: Bank, cu: Bank;
 let app: ReturnType<typeof buildServer>;
 before(async () => {
-  [b, np, cu] = await Promise.all([bank("lines", "bank", "2026-10-01"), bank("linesnpo", "npo", "2026-10-01"), bank("linescu", "cu", "2026-10-01")]);
+  [b, np, cu] = await Promise.all([bank("lines", "bank", "2026-09-25"), bank("linesnpo", "npo", "2026-09-25"), bank("linescu", "cu", "2026-09-25")]);
   app = buildServer(new Map([[b.id, b], [np.id, np], [cu.id, cu]]), { web: "/nowhere" });
 });
 after(async () => { await app.close(); for (const x of [b, np, cu]) await x.pool.end(); });
@@ -33,13 +33,22 @@ const otherAssets = async (x: Bank): Promise<number> => (await one<{ n: number }
 const lineState = async (x: Bank, id: string): Promise<LineState> => (await one<{ state: LineState }>(x.pool, "select state from credit_line where id = $1", [id]))!.state;
 async function line(x: Bank, who: string, kind: string, limit: number, more: object = {}): Promise<string> {
   const id = (await ok<{ line: string }>(x, "lender", "line.ask", { customer: who, kind, purpose: kind === "home" ? "Repairs" : kind === "business" ? "Business" : "Cover", limit, months: 60, ...(kind === "home" ? {} : { rate: "9" }), ...more })).line;
+  if (kind === "home") await ok(x, "lender", "col.add", { loan: id, kind: "house", what: "3 Dry Hill Road", value: 60_000_000, valuedBy: "Pretend Appraisers", claimNo: "DT-9", insuredBy: "Pretend Mutual", insuredUntil: "2027-12-28", insured: 60_000_000, building: 40_000_000 });
   await ok(x, "boss", "line.decide", { line: id, yes: true });
+  if (kind === "home") {
+    // A home line gives no money before the papers are given and signed, and the three days to cancel are over.
+    const give = async (paper: string): Promise<void> => { for (const l of await many<{ id: number }>(x.pool, "select id from letter where about = $1 and kind = $2 and sent is null order by id", [id, paper])) await ok(x, "lender", "papers.give", { letter: l.id, way: "window" }); };
+    await give("line-application"); await give("line-opening");
+    await ok(x, "lender", "papers.sign", { loan: id });
+    await give("right-to-cancel");
+    await until(x, "2026-10-01");
+  }
   return id;
 }
 
 test("a home line, a business line and an overdraft line are counted in every part", async () => {
   const index = (await ok<{ index: string }>(b, "lender", "index.add", { name: "Test rate", source: "Made up" })).index;
-  await ok(b, "office", "index.value", { index, day: "2026-10-01", value: "6" });
+  await ok(b, "office", "index.value", { index, day: "2026-09-25", value: "6" });
   const hw = await customer(b, "Hana Home", "person", { address: "12 Mesa Street, Vista Verde" }), ha = await open(b, hw, "checking", 2_000_000);
   const bw = await customer(b, "Bolt Works", "business"), ba = await open(b, bw, "checking", 2_000_000);
   const ow = await customer(b, "Otto Over", "person"), oa = await open(b, ow, "checking", 10_000);
@@ -259,7 +268,7 @@ test("a credit union: the factors, the place on the house, a raised limit, small
   const [person] = await member("Pia Member"), pa = await open(cu, person, "checking", 1_000_000);
   const [shop] = await member("Shop Member", "business"), sa = await open(cu, shop, "checking", 1_000_000);
   const index = (await ok<{ index: string }>(cu, "lender", "index.add", { name: "Test rate", source: "Made up" })).index;
-  await ok(cu, "office", "index.value", { index, day: "2026-10-01", value: "6" });
+  await ok(cu, "office", "index.value", { index, day: "2026-09-25", value: "6" });
   const home = await line(cu, person, "home", 10_000_000, { index, margin: "1", maxRate: "12", purpose: "Landscaping" });
   const biz = await line(cu, shop, "business", 5_000_000);
   await ok(cu, "teller", "line.draw", { line: home, amount: 100_000, to: pa });
