@@ -52,11 +52,20 @@ const linePayment = (limit: Cents, rate: string, t: { minPercent: string; minAmo
 const answers = {
   ethnicity: z.enum(["hispanic", "not-hispanic", "both", "not-given"]), race: z.enum(["native", "asian", "black", "pacific", "white", "more", "not-given"]), sex: z.enum(["female", "male", "both", "not-given"]),
   races: z.array(z.enum(["native", "asian", "black", "pacific", "white"])).min(1).max(5).optional(),
+  // The subcategories and the applicant's own words, as Appendix B (instructions 8 and 9) asks: only the applicant gives them.
+  ethnicitySubs: z.array(z.enum(["mexican", "puerto-rican", "cuban", "other-hispanic"])).optional(),
+  raceSubs: z.array(z.enum(["asian-indian", "chinese", "filipino", "japanese", "korean", "vietnamese", "other-asian", "native-hawaiian", "guamanian", "samoan", "other-pacific"])).optional(),
+  ethnicityText: z.string().trim().max(100).optional(), tribe: z.string().trim().max(100).optional(), asianText: z.string().trim().max(100).optional(), pacificText: z.string().trim().max(100).optional(),
   taken: z.enum(["in-person", "remote"]).default("remote"), seen: z.array(z.enum(["ethnicity", "race", "sex"])).optional(),
 };
 const MARITAL = z.enum(["married", "unmarried", "separated", "not-given"]);
-function checkAnswers(x: { ethnicity: string; race: string; sex: string; taken: string; seen?: string[] | undefined }): void {
-  if (x.taken === "in-person" && [x.ethnicity, x.race, x.sex].includes("not-given")) throw new RuleError("The application was taken in person. What the applicant does not say is noted by sight or surname: choose it and mark it as noted.");
+type Answers = z.infer<z.ZodObject<typeof answers>>;
+const detailOf = (x: Answers): Record<string, unknown> => ({ ethnicitySubs: x.ethnicitySubs, raceSubs: x.raceSubs, ethnicityText: x.ethnicityText || undefined, tribe: x.tribe || undefined, asianText: x.asianText || undefined, pacificText: x.pacificText || undefined });
+function checkAnswers(x: Answers): void {
+  const ownEthnicity = !!(x.ethnicitySubs?.length || x.ethnicityText), ownRace = !!(x.raceSubs?.length || x.tribe || x.asianText || x.pacificText);
+  if (x.race === "more" && !x.races?.length) throw new RuleError("The race is \"more than one\": mark which ones.");
+  if ((x.seen?.includes("ethnicity") && ownEthnicity) || (x.seen?.includes("race") && ownRace)) throw new RuleError("By sight or surname only the main categories are noted, not a subcategory.");
+  if (x.taken === "in-person" && [ownEthnicity ? "" : x.ethnicity, ownRace ? "" : x.race, x.sex].includes("not-given")) throw new RuleError("The application was taken in person. What the applicant does not say is noted by sight or surname: choose it and mark it as noted.");
   if (x.seen?.length && x.taken !== "in-person") throw new RuleError("Sight or surname is used only for an application taken in person.");
   if ((x.seen?.includes("ethnicity") && x.ethnicity === "both") || (x.seen?.includes("sex") && x.sex === "both")) throw new RuleError("By sight or surname, choose one.");
 }
@@ -362,11 +371,11 @@ export default area({
         if (x.co) {
           if (!other) throw new RuleError("This application has no co-borrower. Add the person first.");
           checkAnswers(x.co);
-          co = { ethnicity: x.co.ethnicity, race: x.co.race, sex: x.co.sex, races: x.co.race === "more" ? x.co.races : undefined, taken: x.co.taken, seen: x.co.seen, age: other.born ? Math.floor(daysBetween(other.born, f.asked) / 365.25) : null };
+          co = { ...detailOf(x.co), ethnicity: x.co.ethnicity, race: x.co.race, sex: x.co.sex, races: x.co.race === "more" ? x.co.races : undefined, taken: x.co.taken, seen: x.co.seen, age: other.born ? Math.floor(daysBetween(other.born, f.asked) / 365.25) : null };
         }
         const born = (await one<{ born: Day | null }>(c.q, "select born from customer where id = $1", [l.customer]))?.born;
-        await c.q.query("insert into app_fair (loan, ethnicity, race, sex, marital, age, day, races, taken, seen, co) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) on conflict (loan) do update set ethnicity = $2, race = $3, sex = $4, marital = $5, age = $6, day = $7, races = $8, taken = $9, seen = $10, co = coalesce($11, app_fair.co)",
-          [l.id, x.ethnicity, x.race, x.sex, x.marital, born ? Math.floor(daysBetween(born, f.asked) / 365.25) : null, c.day, x.race === "more" && x.races ? x.races.join(",") : null, x.taken, x.seen?.join(",") || null, co]);
+        await c.q.query("insert into app_fair (loan, ethnicity, race, sex, marital, age, day, races, taken, seen, co, detail) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) on conflict (loan) do update set ethnicity = $2, race = $3, sex = $4, marital = $5, age = $6, day = $7, races = $8, taken = $9, seen = $10, co = coalesce($11, app_fair.co), detail = $12",
+          [l.id, x.ethnicity, x.race, x.sex, x.marital, born ? Math.floor(daysBetween(born, f.asked) / 365.25) : null, c.day, x.race === "more" && x.races ? x.races.join(",") : null, x.taken, x.seen?.join(",") || null, co, detailOf(x)]);
         return { loan: l.id };
       },
     }),
@@ -394,8 +403,8 @@ export default area({
         checkAnswers(x);
         const l = await homeLine(c, x.line, "line_fair");
         const born = (await one<{ born: Day | null }>(c.q, "select born from customer where id = $1", [l.customer]))?.born;
-        await c.q.query("insert into line_fair (line, ethnicity, race, sex, marital, age, day, races, taken, seen) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict (line) do update set ethnicity = $2, race = $3, sex = $4, marital = $5, age = $6, day = $7, races = $8, taken = $9, seen = $10",
-          [l.id, x.ethnicity, x.race, x.sex, x.marital, born ? Math.floor(daysBetween(born, l.asked) / 365.25) : null, c.day, x.race === "more" && x.races ? x.races.join(",") : null, x.taken, x.seen?.join(",") || null]);
+        await c.q.query("insert into line_fair (line, ethnicity, race, sex, marital, age, day, races, taken, seen, detail) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) on conflict (line) do update set ethnicity = $2, race = $3, sex = $4, marital = $5, age = $6, day = $7, races = $8, taken = $9, seen = $10, detail = $11",
+          [l.id, x.ethnicity, x.race, x.sex, x.marital, born ? Math.floor(daysBetween(born, l.asked) / 365.25) : null, c.day, x.race === "more" && x.races ? x.races.join(",") : null, x.taken, x.seen?.join(",") || null, detailOf(x)]);
         return { line: l.id };
       },
     }),

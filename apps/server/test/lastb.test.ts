@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { draftXbrl, loadEdits, parse as parseEdit } from "../src/areas/returns/edits.ts";
+import { draftXbrl, loadEdits, officialChecks, parse as parseEdit } from "../src/areas/returns/edits.ts";
+import type { LineResult } from "../src/areas/returns/form.ts";
 import { hmdaReport } from "../src/areas/origination/hmda.ts";
 import { fairGroups } from "../src/areas/origination/views.ts";
 import { randomUUID } from "node:crypto";
@@ -16,7 +17,7 @@ import * as form from "../src/areas/returns/form.ts";
 import { draftOf, quarterRead } from "../src/areas/returns/quarter.ts";
 import { loadOld } from "../src/areas/returns/moving.ts";
 import { parentRead, PARENT_FIELDS } from "../src/areas/returns/parent.ts";
-import { act, answer, bank, clean, customer, dayOf, deliver, loan, ok, open, refused, until } from "./helpers.ts";
+import { act, answer, bank, clean, customer, dayOf, deliver, loan, ok, open, refused, until, explainWarnings } from "./helpers.ts";
 
 let b: Bank, cu: Bank, npo: Bank, city: Bank, app: FastifyInstance;
 const flowResult = async (x: Bank, from: string, to: string): Promise<number> => {
@@ -170,6 +171,7 @@ test("an ended quarter does not change after later books or after signing", asyn
     await until(eb, "2027-01-01");
     const period = "2026-12-31", day = await dayOf(eb);
     const made = await ok<{ report: number; fingerprint: string }>(eb, "office", "quarter.make", { period });
+    await explainWarnings(eb, made.report);
     const signedReq = await act(eb, "boss", "quarter.sign", { report: made.report, fingerprint: made.fingerprint });
     assert.equal(signedReq.status, "waiting");
     assert.equal((await answer(eb, "boss2", signedReq.key, true)).status, "done");
@@ -251,6 +253,7 @@ const report = async (x: Bank, form: "051" | "5300" = "051") => buildReport(x.po
 const src = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
 const csvOf = async (x: Bank, id: number): Promise<string> => (await draftOf(x.pool, id))!;
 const sign = async (x: Bank, id: number, fingerprint: string): Promise<void> => {
+  await explainWarnings(x, id);
   const o = await act(x, "boss", "quarter.sign", { report: id, fingerprint });
   assert.equal(o.status, "waiting", o.error ?? "");
   assert.equal((await answer(x, "boss2", o.key, true)).status, "done");
@@ -480,10 +483,12 @@ test("credit lines in use land on their loan line, and every data check passes",
           if (l && l.how === "typed" && l.state === "unknown") await ok(x, "office", "quarter.typed", { period: "2027-03-31", code: l.code, value: "0" });
         }
       }
+      // It adopted CECL, so the official checks ask for the day.
+      if (f === "5300") await ok(x, "office", "quarter.typed", { period: "2027-03-31", code: "NW0001", value: "2023-01-01" });
       const rep = await made(x, f), map = Object.fromEntries(rep.lines.map((l) => [l.code, l]));
       const failed = form.dataChecks(f, map).filter((r) => r.pass !== true).map((r) => `${r.id} ${r.pass} ${r.text}`);
       assert.deepEqual(failed, [], `${f} data checks`);
-      assert.deepEqual(rep.checks.filter((k) => k.pass === false).map((k) => `${k.id}: ${k.text}`), [], `${f} checks`);
+      assert.deepEqual(rep.checks.filter((k) => k.pass === false && k.kind !== "warning" && k.kind !== "summary").map((k) => `${k.id}: ${k.text}`), [], `${f} checks`);
       const v = (code: string): number => lineOf(rep, code).value ?? 0;
       const inUse = async (kind: string): Promise<number> => (await one<{ n: number }>(x.pool, "select coalesce(sum((state->>'principal')::bigint), 0)::bigint n from credit_line where kind = $1", [kind]))!.n;
       const [home, business, cover] = [await inUse("home"), await inUse("business"), await inUse("overdraft")];
@@ -711,10 +716,10 @@ test("a saved 051 has the official checks and an XBRL draft in dollars", async (
     const rep = await buildReport(x.pool, x, await dayOf(x), "051", "2026-09-30");
     const all = rep.checks.find((c) => c.id === "official-edits")!;
     assert.match(all.text, /^\d\d\d+ passed/);
-    assert.deepEqual(rep.checks.filter((c) => c.id !== "official-edits" && c.name.startsWith("Official check") && c.pass === false).map((c) => c.id), []);
+    assert.deepEqual(rep.checks.filter((c) => c.id !== "official-edits" && c.name.startsWith("Official check") && c.pass === false && c.kind !== "warning").map((c) => c.id), []);
     const file = draftXbrl("2026-09-30", rep.lines)!;
-    assert.match(file, /<cc:RCON2170 contextRef="CI_000000_2026-09-30" unitRef="USD" decimals="0">\d+000<\/cc:RCON2170>/);
-    assert.match(file, /<cc:RIAD4340 contextRef="CD_000000_2026-09-30"/);
+    assert.match(file, /<cc:RCON2170 contextRef="CI_STAND-IN-000000_2026-09-30" unitRef="USD" decimals="0">\d+000<\/cc:RCON2170>/);
+    assert.match(file, /<cc:RIAD4340 contextRef="CD_STAND-IN-000000_2026-09-30"/);
     assert.match(file, /report051\/2026-09-30\/v301/);
     assert.equal(draftXbrl("2026-06-30", rep.lines), null);
     await clean(x);
@@ -746,6 +751,87 @@ test("H10: home equity and refinancing loans keep the Appendix B answers, also o
     const groups = await fairGroups(x.pool), g = (by: string, group: string) => groups.find((r) => r.by === by && r.group === group);
     assert.equal(g("Ethnicity", "both")?.yes, 1, "the line is counted");
     assert.equal(g("Race", "asian")?.applications, 1);
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("review 2 to 4: dates are compared as dates, sums as the report shows them, and a required blank line fails", async () => {
+  const line = (code: string, unit: string, value: number | null, text: string | null = null, how = "typed"): [string, LineResult] => [code, { code, schedule: "", line: "", name: code, how, why: null, unit: unit as LineResult["unit"], state: value === null && text === null ? "unknown" : "filled", value, text }];
+  const run = (form: "5300" | "051", lines: [string, LineResult][]): Map<string, boolean | null> => new Map(officialChecks(form, "2026-09-30", Object.fromEntries(lines), new Map()).map((c) => [c.id, c.pass]));
+  const cecl = (date: string | null) => run("5300", [line("AS0010", "yesno", 1), line("NW0001", "date", null, date)]);
+  assert.equal(cecl("2026-01-01").has("E92286"), false, "a date in this year is not after the cycle date");
+  assert.equal(cecl("2027-01-01").get("E92286"), false);
+  assert.equal(cecl(null).get("E1534"), false, "CECL adopted and no date: the check fails");
+  assert.equal(run("5300", [line("AS0073", "cents", 123_456_789, null, "fn:x"), line("NV0081", "cents", 123_456_800)]).has("E92148"), false, "both show 1234568");
+  const at = { period: "2026-09-30", get: (code: string) => ({ blank: null, gone: undefined } as Record<string, null | undefined>)[code] };
+  assert.equal(parseEdit('ExistingOf(cc:RCON1[P0], 0) = 0')({ ...at, get: () => null }, ""), true);
+  assert.equal(parseEdit('A("x")+1>0')({ ...at, get: () => null }, ""), undefined, "money that nobody typed stays not checked");
+  assert.equal(parseEdit('ExistingOf(cc:RCON1[-P1Q], 0) = 0')(at, ""), undefined, "a quarter that was never signed is not a 0");
+});
+
+test("review 6: every 051 line has the kind that the taxonomy gives it", () => {
+  const concepts = (JSON.parse(src("../../../data/call-report-051-xbrl.json")) as { concepts: Record<string, [string, string]> }).concepts;
+  const fits: Record<string, RegExp> = { cents: /monetary/i, percent: /^pure$/, count: /integer/i, yesno: /^boolean$|integer/i, text: /^string$/, date: /integer/i };
+  const wrong = loadDefs("051").schedules.flatMap((s) => s.lines).filter((l) => { const c = concepts[l.code.replace(" ", "")]; return c && !fits[l.unit ?? "cents"]!.test(c[0]); }).map((l) => l.code);
+  assert.deepEqual(wrong, []);
+});
+
+test("review 1 and 5: a failed check stops signing until it is explained or passed by hand by two officers", async () => {
+  const x = await bank("sign_checks", "cu", "2026-09-28");
+  try {
+    await until(x, "2026-10-02");
+    const period = "2026-09-30";
+    await ok(x, "office", "quarter.typed", { period, code: "875", value: "yes" });
+    const made = await ok<{ report: number }>(x, "office", "quarter.make", { period });
+    const seen = async () => quarterRead(x.pool, x, await dayOf(x), period);
+    let view = await seen();
+    const open = view.report.checks.filter((c) => c.pass === false && c.kind !== "summary");
+    assert.ok(open.some((c) => c.id === "E0328"), "another insurer and no name");
+    const sign = { report: made.report, fingerprint: view.fingerprint };
+    await refused(x, "boss", "quarter.sign", sign, /did not pass: .*pass a check by hand/);
+    await refused(x, "office", "quarter.explain", { report: made.report, check: "E0328", explanation: "This is only a try." }, /Only a warning/);
+    for (const c of open) {
+      if (c.kind === "warning") await ok(x, "office", "quarter.explain", { report: made.report, check: c.id, explanation: "Made-up books of a practice bank." });
+      else { const q = await act(x, "boss", "quarter.pass", { report: made.report, check: c.id, reason: "Made-up books of a practice bank." }); assert.equal(q.status, "waiting", "a second officer is asked"); await answer(x, "boss2", q.key); }
+    }
+    view = await seen();
+    assert.equal(view.report.checks.find((c) => c.id === "E0328")!.hand!.how, "passed");
+    await ok(x, "boss", "quarter.sign", { report: made.report, fingerprint: view.fingerprint });
+    const signed = await seen();
+    assert.ok(signed.signed_by);
+    const kept = signed.report.checks.find((c) => c.id === "E0328")!.hand!;
+    assert.ok(kept.note.startsWith("Made-up") && kept.second_by, "the reason stays with the signed report");
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("review 8 and 9: subcategories and own words go into the file, and more than one race needs the marks", async () => {
+  const x = await bank("subs", "bank", "2026-09-28");
+  try {
+    const who = await customer(x, "First Applicant", "person"), too = await customer(x, "Second Applicant", "person");
+    const loan = (await ok<{ loan: string }>(x, "lender", "loan.ask", { customer: who, purpose: "Home", amount: 2_000_000, count: 60, rate: "7", dueDay: 1 })).loan;
+    await ok(x, "lender", "app.numbers", { loan, income: 900_000, debts: 100_000, use: "home-equity", summary: "Fits.", papers: ["id", "income", "debts", "appraisal"] });
+    await ok(x, "lender", "app.party.add", { loan, customer: too, role: "co", share: 50 });
+    const first = { loan, ethnicity: "hispanic", race: "asian", sex: "female", marital: "married", ethnicitySubs: ["mexican"], ethnicityText: "Dominican", raceSubs: ["korean", "other-asian"], asianText: "Hmong" };
+    await refused(x, "lender", "fair.answers", { ...first, co: { ethnicity: "not-hispanic", race: "more", sex: "male" } }, /mark which ones/);
+    await ok(x, "lender", "fair.answers", { ...first, co: { ethnicity: "not-given", race: "not-given", sex: "male", raceSubs: ["samoan"], tribe: "Navajo" } });
+    const f = (await hmdaReport(x.pool, x, await dayOf(x), "2026-01-01", "2026-12-31", true)).lines.find((l) => l.row.id === loan)!.fields, at = (...n: number[]): string[] => n.map((i) => f[i - 1]!);
+    assert.deepEqual(at(19, 20, 24), ["1", "11", "Dominican"]);
+    assert.deepEqual(at(33, 34, 35, 39), ["2", "25", "27", "Hmong"]);
+    assert.deepEqual(at(25, 41, 46), ["3", "43", "Navajo"]);
+    await clean(x);
+  } finally { await x.pool.end(); }
+});
+
+test("review 10: a Y-10 sent in a later year keeps the items of its cover", async () => {
+  const x = await bank("y10_years", "bank", "2026-12-28");
+  try {
+    const cover = PARENT_FIELDS["Y-10"].find((f) => f.schedule === "Cover")!;
+    await ok(x, "office", "parent.fill", { form: "Y-10", period: "2026", values: { [cover.name]: "Cover of 2026" } });
+    const event = (await ok<{ event: number }>(x, "office", "parent.event", { kind: "domestic-branch", name: "Hours changed", day: await dayOf(x), note: "Made up." })).event;
+    await until(x, "2027-01-05");
+    const paper = await parentRead(x.pool, x, await dayOf(x), `E${event}`);
+    assert.match(JSON.stringify(paper), /Cover of 2026/);
     await clean(x);
   } finally { await x.pool.end(); }
 });

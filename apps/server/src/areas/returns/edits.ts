@@ -12,7 +12,8 @@ export function loadEdits(form: FormId): EditDef {
   return d;
 }
 
-export type Value = number | string | boolean | undefined;
+/** undefined: a fact the program does not have. null: a number line of this report that nobody typed. "": a text or date line left blank. */
+export type Value = number | string | boolean | null | undefined;
 type Node = (at: Scope, back: string) => Value;
 /** `get` gives the value of an item now (back "") or in an earlier quarter ("P1Q", "P2Q", "PYE", "P1Y/-06-end"). */
 export interface Scope { period: Day; get: (code: string, back: string) => Value }
@@ -35,7 +36,7 @@ function tokens(src: string): Tok[] {
   return out;
 }
 const tidy = (n: number): number | undefined => (Number.isFinite(n) ? Math.round(n * 1e8) / 1e8 : undefined);
-const truth = (v: Value): boolean | undefined => (v === undefined ? undefined : typeof v === "string" ? undefined : !!v);
+const truth = (v: Value): boolean | undefined => (v === undefined || v === null || typeof v === "string" ? undefined : !!v);
 /** One false settles an "and" and one true settles an "or", even when something else is not known. */
 const join = (all: boolean) => (xs: Node[]): Node => (s, b) => {
   let unknown = false;
@@ -48,7 +49,9 @@ const math = (xs: Node[], f: (...n: number[]) => number): Node => (s, b) => { co
 function compare(op: string, l: Node, r: Node): Node {
   return (s, back) => {
     const a = l(s, back), b = r(s, back);
-    if (a === undefined || b === undefined) return undefined;
+    if (a === undefined || b === undefined || a === null || b === null) return undefined;
+    // Against "" a line only is or is not blank. A blank date has no order against a date.
+    if ((a === "" && typeof b !== "string") || (b === "" && typeof a !== "string")) return op === "=" ? false : op === "<>" ? true : undefined;
     const x = typeof a === "string" || typeof b === "string" ? String(a).toUpperCase() : Number(a), y = typeof a === "string" || typeof b === "string" ? String(b).toUpperCase() : Number(b);
     return op === "=" ? x === y : op === "<>" ? x !== y : op === "<" ? x < y : op === ">" ? x > y : op === "<=" ? x <= y : x >= y;
   };
@@ -108,19 +111,21 @@ export function parse(src: string): Node {
       case "OR": return or(args);
       case "NOT": return (s, b) => { const v = truth(a(s, b)); return v === undefined ? undefined : !v; };
       case "IF": return (s, b) => { const v = truth(a(s, b)); if (v !== undefined) return (v ? b2 : c)(s, b); const y = b2(s, b); return y === c(s, b) ? y : undefined; };
-      case "EXISTINGOF": return (s, b) => a(s, b);
-      case "EXISTSNONEMPTY": return (s, b) => { const v = a(s, b); return v === undefined ? undefined : v !== ""; };
+      // The second value is used when the line is left blank, as the FFIEC writes it.
+      case "EXISTINGOF": return (s, b) => { const v = a(s, b); return (v === null || v === "") && b2 ? b2(s, b) : v; };
+      case "EXISTSNONEMPTY": return (s, b) => { const v = a(s, b); return v === undefined || v === null ? undefined : v !== ""; };
       case "ABS": return math(args, Math.abs);
       case "TODATE": return (s, b) => { const v = a(s, b), m = /^(\d+)\/(\d+)\/(\d{4})$/.exec(String(v)); return m ? Number(m[3]) * 10000 + Number(m[1]) * 100 + Number(m[2]) : num(v); };
       case "MIN": return math(args, Math.min);
       case "MAX": return math(args, Math.max);
       case "TRUNCATE": return math(args, Math.trunc);
-      case "LEN": return (s, b) => { const v = a(s, b); return v === undefined ? undefined : String(v).length; };
-      case "UPPER": return (s, b) => { const v = a(s, b); return v === undefined ? undefined : String(v).toUpperCase(); };
+      case "LEN": return (s, b) => { const v = a(s, b); return v === undefined || v === null ? undefined : String(v).length; };
+      case "UPPER": return (s, b) => { const v = a(s, b); return v === undefined || v === null ? v : String(v).toUpperCase(); };
       case "MONTH": case "MONTHOF": return (s) => month(s.period);
       case "YEAROF": return (s) => Number(s.period.slice(0, 4));
       case "DAYOF": return (s) => Number(s.period.slice(8));
-      case "CYCLEDATE": return (s) => s.period;
+      // A date is the number yyyymmdd, as the date lines are.
+      case "CYCLEDATE": return (s) => Number(s.period.replaceAll("-", ""));
       default: throw new Error(`The formula uses ${x.v}, which this program does not know.`);
     }
   };
@@ -131,13 +136,14 @@ export function parse(src: string): Node {
   return out;
 }
 
-/** A line's value as the report would be sent: the 051 in dollars rounded to thousands, the 5300 in dollars, rates as fractions. */
+/** A line's value as it stands on the report: the 051 in whole thousands (given in dollars), the 5300 in whole dollars, rates as fractions. */
 export function sentValue(form: FormId, l: LineResult | undefined): Value {
-  if (!l || l.state === "unknown") return undefined;
-  if (l.unit === "text" || l.unit === "date") return l.text == null ? undefined : l.unit === "date" ? Number(l.text.replaceAll("-", "")) : l.text;
-  if (l.value === null) return undefined;
-  if (l.unit === "cents") return form === "051" ? Math.round(l.value / 100_000) * 1000 : tidy(l.value / 100);
-  if (l.unit === "percent") return tidy(l.value / 100);
+  if (!l) return undefined;
+  const words = l.unit === "text" || l.unit === "date";
+  if (l.state === "unknown" || (words ? l.text == null : l.value === null)) return l.how === "typed" ? (words ? "" : null) : undefined;
+  if (words) return l.unit === "date" ? Number(l.text!.replaceAll("-", "")) : l.text!;
+  if (l.unit === "cents") return form === "051" ? Math.round(l.value! / 100_000) * 1000 : Math.round(l.value! / 100);
+  if (l.unit === "percent") return tidy(l.value! / 100);
   return l.unit === "yesno" && form === "5300" ? (l.value ? "YES" : "NO") : l.value;
 }
 const quarterBack = (period: Day, back: string): Day => {
@@ -154,7 +160,11 @@ const quarterBack = (period: Day, back: string): Day => {
  * `earlier` holds the lines of the signed reports of earlier quarters.
  */
 export function officialChecks(form: FormId, period: Day, map: Record<string, LineResult>, earlier: Map<Day, Record<string, LineResult>>): CheckResult[] {
-  const get = (code: string, back: string): Value => sentValue(form, (back ? earlier.get(quarterBack(period, back)) : map)?.[form === "051" ? `${code.slice(0, 4)} ${code.slice(4)}` : code]);
+  const get = (code: string, back: string): Value => {
+    const v = sentValue(form, (back ? earlier.get(quarterBack(period, back)) : map)?.[form === "051" ? `${code.slice(0, 4)} ${code.slice(4)}` : code]);
+    // RIAD 9106 is the date of push-down accounting. A bank that had none leaves it blank, and the checks read that as 0.
+    return form === "051" && code === "RIAD9106" && (v === null || v === "") ? 0 : v;
+  };
   const out: CheckResult[] = [];
   let passed = 0, failed = 0, warned = 0, unknown = 0;
   for (const [code, kind, formula, message, types] of loadEdits(form).edits) {
@@ -165,9 +175,9 @@ export function officialChecks(form: FormId, period: Day, map: Record<string, Li
     // NCUA writes what is wrong; the FFIEC writes what must be right.
     if (v === (form === "051")) { passed++; continue; }
     if (kind === "error") failed++; else warned++;
-    out.push({ id: code, name: `Official check ${code}${kind === "warning" ? " (warning)" : ""}`, pass: kind === "error" ? false : null, text: `${kind === "warning" ? "To explain: " : ""}${message}` });
+    out.push({ id: code, name: `Official check ${code}${kind === "warning" ? " (warning)" : ""}`, pass: false, text: message, ...(kind === "warning" ? { kind } : {}) });
   }
-  out.push({ id: "official-edits", name: `The official ${form === "051" ? "FFIEC 051" : "NCUA 5300"} checks on lines of this report`, pass: failed === 0, text: `${passed} passed, ${failed} not passed, ${warned} warnings to explain, ${unknown} not checked (a line, or a signed earlier quarter, is not known).` });
+  out.push({ id: "official-edits", name: `The official ${form === "051" ? "FFIEC 051" : "NCUA 5300"} checks on lines of this report`, pass: failed + warned === 0, kind: "summary", text: `${passed} passed, ${failed} not passed, ${warned} warnings to explain, ${unknown} not checked (a value, a signed earlier quarter or the kind of charter is not known).` });
   return out;
 }
 
@@ -185,10 +195,10 @@ const xml = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", 
 export function draftXbrl(period: Day, lines: LineResult[]): string | null {
   const t = xbrlFacts(), tax = t.periods[period];
   if (!tax) return null;
-  const rssd = "000000", ci = `CI_${rssd}_${period}`, cd = `CD_${rssd}_${period}`;
+  const rssd = "STAND-IN-000000", ci = `CI_${rssd}_${period}`, cd = `CD_${rssd}_${period}`;
   const facts = lines.flatMap((l) => {
     const name = l.code.replace(" ", ""), c = t.concepts[name], v = sentValue("051", l);
-    if (!c || v === undefined || v === "") return [];
+    if (!c || v === undefined || v === null || v === "") return [];
     const [type, when] = c, context = `contextRef="${when === "duration" ? cd : ci}"`;
     const [attrs, value] = type === "boolean" ? ["", v ? "true" : "false"] : type === "string" ? ["", xml(String(v))]
       : /monetary/i.test(type) ? [' unitRef="USD" decimals="0"', String(v)] : type === "pure" ? [' unitRef="PURE" decimals="8"', String(v)] : [' unitRef="NON-MONETARY" decimals="0"', String(v)];
@@ -197,6 +207,7 @@ export function draftXbrl(period: Day, lines: LineResult[]): string | null {
   const context = (id: string, when: string): string => `  <context id="${id}"><entity><identifier scheme="https://www.cdr.ffiec.gov/cdr">${rssd}</identifier></entity><period>${when}</period></context>`;
   return ['<?xml version="1.0" encoding="utf-8"?>',
     "<!-- A draft of a made-up bank. It is not a filing, and no XBRL checker or the CDR has read it. -->",
+    "<!-- The identifier STAND-IN-000000 is a stand-in, not a real RSSD number. -->",
     `<xbrl xmlns="http://www.xbrl.org/2003/instance" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:iso4217="http://www.xbrl.org/2003/iso4217" xmlns:ffieci="https://www.cdr.ffiec.gov/cdr" xmlns:cc="https://www.cdr.ffiec.gov/xbrl/call/concepts" xmlns:ffiec051="${tax.namespace}">`,
     `  <link:schemaRef xlink:type="simple" xlink:href="${tax.schema}"/>`,
     '  <link:schemaRef xlink:type="simple" xlink:href="concepts.xsd"/>',

@@ -1386,7 +1386,7 @@
      "line": "RI-9 7.",
      "name": "OTHER EXPLANATIONS",
      "how": "typed",
-     "unit": "cents"
+     "unit": "yesno"
     }
    ]
   },
@@ -1710,7 +1710,7 @@
      "line": "RC-2 M.1.",
      "name": "AUDIT INDICATOR",
      "how": "typed",
-     "unit": "count"
+     "unit": "text"
     },
     {
      "code": "RCON 8678",
@@ -5452,7 +5452,7 @@
      "line": "RC-28 M.3.",
      "name": "LEGAL TITLE AND FDIC CERTIFICATE NUMBER OF PARENT INSTITUTION",
      "how": "typed",
-     "unit": "text"
+     "unit": "count"
     }
    ]
   },
@@ -5754,7 +5754,7 @@
      "line": "RC-31 33. column B",
      "name": "Trading assets and trading liabilities (Schedule HC; sum of items 5 and 15)",
      "how": "typed",
-     "unit": "cents"
+     "unit": "percent"
     },
     {
      "code": "RCOA KX79",
@@ -5789,7 +5789,7 @@
      "line": "RC-31 34.d. column B",
      "name": "Total off-balance sheet exposures (sum of items 15a through 15.c)",
      "how": "typed",
-     "unit": "cents"
+     "unit": "percent"
     },
     {
      "code": "RCOA S540",
@@ -8546,14 +8546,14 @@
      "line": "RC-47 1.",
      "name": "FIDUCIARY POWERS GRANTED BUT NOT EXERCISED",
      "how": "typed",
-     "unit": "cents"
+     "unit": "yesno"
     },
     {
      "code": "RCON A346",
      "line": "RC-47 2.",
      "name": "FIDUCIARY POWERS GRANTED AND EXERCISED BUT NO DOLLAR VALUES TO REPORT",
      "how": "typed",
-     "unit": "cents"
+     "unit": "yesno"
     },
     {
      "code": "RCON B867",
@@ -8812,7 +8812,7 @@
      "line": "RC-47 897 column D",
      "name": "TOTAL FIDUCIARY ACCOUNTS - NON-MANAGED ACCOUNTS",
      "how": "typed",
-     "unit": "cents"
+     "unit": "count"
     },
     {
      "code": "RCON B898",
@@ -9756,14 +9756,14 @@
      "line": "SU-3 6979",
      "name": "NO COMMENT ON THE BANK MANAGEMENT STATEMENT",
      "how": "typed",
-     "unit": "cents"
+     "unit": "yesno"
     },
     {
      "code": "TEXT 6980",
      "line": "SU-3",
      "name": "BANK MANAGEMENT STATEMENT",
      "how": "typed",
-     "unit": "cents"
+     "unit": "text"
     }
    ]
   }

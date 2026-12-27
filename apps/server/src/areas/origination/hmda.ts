@@ -30,7 +30,7 @@ export interface HmdaRow {
   id: string; customer: string; name: string; born: Day | null; status: string; purpose: string; fee: Cents; principal: Cents; rate: string; count: number; start: Day;
   asked: Day; decided: Day | null; outcome: string | null; use: string | null; income: Cents | null; dti: string | null; score: number | null; reasons: string[] | null;
   value: Cents | null; what: string | null; ethnicity: string | null; race: string | null; sex: string | null; age: number | null; co: boolean; values: Record<string, unknown>;
-  kind: string; races: string | null; taken: string | null; seen: string | null; co_answers: CoAnswers | null; co_kind: string | null; co_born: Day | null; asked_amount: Cents | null; canceled: Day | null; closed_incomplete: boolean; cltv_debt: Cents | null; line: boolean;
+  kind: string; races: string | null; taken: string | null; seen: string | null; co_answers: CoAnswers | null; co_kind: string | null; co_born: Day | null; detail: Subs | null; asked_amount: Cents | null; canceled: Day | null; closed_incomplete: boolean; cltv_debt: Cents | null; line: boolean;
 }
 export interface HmdaLine { row: HmdaRow; uli: string; action: string | null; actionDate: Day | null; fields: string[]; missing: string[] }
 export interface HmdaCheck { id: string; name: string; pass: boolean | null; text: string }
@@ -40,7 +40,9 @@ export interface HmdaReport {
   rows: (string | number | null)[][]; heads: string[];
   counts: { lines: number; filed: number; missing: number };
 }
-interface CoAnswers { ethnicity: string; race: string; sex: string; races?: string[]; seen?: string[]; age: number | null }
+interface Subs { ethnicitySubs?: string[]; raceSubs?: string[]; ethnicityText?: string; tribe?: string; asianText?: string; pacificText?: string }
+const subCode: Record<string, string> = { mexican: "11", "puerto-rican": "12", cuban: "13", "other-hispanic": "14", "asian-indian": "21", chinese: "22", filipino: "23", japanese: "24", korean: "25", vietnamese: "26", "other-asian": "27", "native-hawaiian": "41", guamanian: "42", samoan: "43", "other-pacific": "44" };
+interface CoAnswers extends Subs { ethnicity: string; race: string; sex: string; races?: string[]; seen?: string[]; age: number | null }
 const ethCode: Record<string, string> = { hispanic: "1", "not-hispanic": "2", "not-given": "3" };
 const raceCode: Record<string, string> = { native: "1", asian: "2", black: "3", pacific: "4", white: "5", "not-given": "6" };
 const sexCode: Record<string, string> = { male: "1", female: "2", "not-given": "3", both: "6" };
@@ -68,7 +70,7 @@ export async function hmdaRows(q: Q, to: Day, lines: boolean): Promise<HmdaRow[]
     f.asked, f.decided, f.outcome, f.use, f.income, f.dti, f.score, f.reasons, f.asked_amount, f.canceled, f.closed_incomplete, f.cltv_debt, false line,
     (select sum(co.value)::bigint from pledge p join collateral co on co.id = p.collateral where p.loan in ${AND_LATER} and co.kind in ('house','land')) value,
     (select co.what from pledge p join collateral co on co.id = p.collateral where p.loan in ${AND_LATER} and co.kind = 'house' order by co.id limit 1) what,
-    x.ethnicity, x.race, x.races, x.sex, x.age, x.taken, x.seen, x.co co_answers, coalesce(h.values, '{}') values,
+    x.ethnicity, x.race, x.races, x.sex, x.age, x.taken, x.seen, x.co co_answers, x.detail, coalesce(h.values, '{}') values,
     (select c2.kind from app_party a join customer c2 on c2.id = a.customer where a.loan in ${AND_LATER} and a.role = 'co' order by a.added, a.customer limit 1) co_kind,
     (select c2.born from app_party a join customer c2 on c2.id = a.customer where a.loan in ${AND_LATER} and a.role = 'co' order by a.added, a.customer limit 1) co_born,
     exists (select 1 from app_party a where a.loan in ${AND_LATER} and a.role = 'co') co
@@ -79,7 +81,7 @@ export async function hmdaRows(q: Q, to: Day, lines: boolean): Promise<HmdaRow[]
   const open = await many<HmdaRow>(q, `select l.id, l.customer, c.name, c.born, c.kind, l.status, l.purpose, 0::bigint fee, (l.terms->>'limit')::bigint principal, l.terms->>'rate' rate,
     ((extract(year from age((l.terms->>'ends')::date, (l.terms->>'start')::date)) * 12) + extract(month from age((l.terms->>'ends')::date, (l.terms->>'start')::date)))::int count, (l.terms->>'start')::date start,
     l.asked, l.decided, null outcome, 'home-equity' use, f.income, f.dti, null score, null reasons, null asked_amount, null canceled, false closed_incomplete, f.house_debt cltv_debt, true line,
-    f.value, null what, x.ethnicity, x.race, x.races, x.sex, x.age, x.taken, x.seen, null co_answers, coalesce(h.values, '{}') values, null co_kind, null co_born, false co
+    f.value, null what, x.ethnicity, x.race, x.races, x.sex, x.age, x.taken, x.seen, null co_answers, x.detail, coalesce(h.values, '{}') values, null co_kind, null co_born, false co
     from credit_line l join customer c on c.id = l.customer left join line_file f on f.line = l.id left join line_fair x on x.line = l.id left join hmda_data h on h.loan = l.id where l.kind = 'home' and l.asked <= $1 order by l.id`, [to]);
   return [...loans, ...open];
 }
@@ -146,15 +148,21 @@ export function hmdaLine(r: HmdaRow, setup: HmdaSetup): HmdaLine {
   set(10, money(amount)); set(11, a); set(12, actionDate ? ymd(actionDate) : ""); set(13, street || "NA"); set(14, city || "NA"); set(15, state || "NA"); set(16, zip || "NA"); set(17, county || "NA"); set(18, tract || "NA");
   // Appendix B: a person's answers as given (3 and 6: not provided by mail, internet or telephone), and whether they were noted by sight or surname.
   // An applicant that is not a person has the "not applicable" codes. With no co-applicant each co field says so.
-  const about = (first: { eth: number; race: number; sex: number; seenEth: number; seenRace: number; seenSex: number }, a: { ethnicity: string | null; race: string | null; sex: string | null; races: string[]; seen: string[] } | null, is: "person" | "not-person" | "none"): void => {
+  const about = (first: { eth: number; race: number; sex: number; seenEth: number; seenRace: number; seenSex: number; ethText: number; raceText: number }, a: (Subs & { ethnicity: string | null; race: string | null; sex: string | null; races: string[]; seen: string[] }) | null, is: "person" | "not-person" | "none"): void => {
     if (is !== "person") { set(first.eth, is === "none" ? "5" : "4"); set(first.race, is === "none" ? "8" : "7"); set(first.sex, is === "none" ? "5" : "4"); for (const n of [first.seenEth, first.seenRace, first.seenSex]) set(n, is === "none" ? "4" : "3"); return; }
-    if (a?.ethnicity === "both") { set(first.eth, "1"); set(first.eth + 1, "2"); } else set(first.eth, ethCode[a?.ethnicity ?? ""] ?? "3");
-    if (a?.race === "more") a.races.slice(0, 5).forEach((x, i) => set(first.race + i, raceCode[x]!)); else set(first.race, raceCode[a?.race ?? ""] ?? "6");
+    // The main categories first, then the subcategories, five at most. "Not provided" only when nothing at all was given.
+    const eth = [...(a?.ethnicity === "both" ? ["1", "2"] : a && ethCode[a.ethnicity ?? ""] && a.ethnicity !== "not-given" ? [ethCode[a.ethnicity!]!] : []), ...(a?.ethnicitySubs ?? []).map((x) => subCode[x]!)];
+    const race = [...(a?.race === "more" ? a.races.map((x) => raceCode[x]!) : a?.race && a.race !== "not-given" ? [raceCode[a.race]!] : []), ...(a?.raceSubs ?? []).map((x) => subCode[x]!)];
+    if (!eth.length && !a?.ethnicityText) eth.push("3");
+    if (!race.length && !a?.tribe && !a?.asianText && !a?.pacificText) race.push("6");
+    eth.slice(0, 5).forEach((x, i) => set(first.eth + i, x));
+    race.slice(0, 5).forEach((x, i) => set(first.race + i, x));
+    set(first.ethText, a?.ethnicityText ?? ""); [a?.tribe, a?.asianText, a?.pacificText].forEach((x, i) => set(first.raceText + i, x ?? ""));
     set(first.sex, sexCode[a?.sex ?? ""] ?? "3");
     set(first.seenEth, a?.seen.includes("ethnicity") ? "1" : "2"); set(first.seenRace, a?.seen.includes("race") ? "1" : "2"); set(first.seenSex, a?.seen.includes("sex") ? "1" : "2");
   };
-  about({ eth: 19, race: 33, sex: 51, seenEth: 31, seenRace: 49, seenSex: 53 }, { ethnicity: r.ethnicity, race: r.race, sex: r.sex, races, seen: (r.seen ?? "").split(",") }, natural ? "person" : "not-person");
-  about({ eth: 25, race: 41, sex: 52, seenEth: 32, seenRace: 50, seenSex: 54 }, other ? { ethnicity: other.ethnicity, race: other.race, sex: other.sex, races: other.races ?? [], seen: other.seen ?? [] } : null, !r.co ? "none" : coNatural ? "person" : "not-person");
+  about({ eth: 19, race: 33, sex: 51, seenEth: 31, seenRace: 49, seenSex: 53, ethText: 24, raceText: 38 }, { ...r.detail, ethnicity: r.ethnicity, race: r.race, sex: r.sex, races, seen: (r.seen ?? "").split(",") }, natural ? "person" : "not-person");
+  about({ eth: 25, race: 41, sex: 52, seenEth: 32, seenRace: 50, seenSex: 54, ethText: 30, raceText: 46 }, other ? { ...other, races: other.races ?? [], seen: other.seen ?? [] } : null, !r.co ? "none" : coNatural ? "person" : "not-person");
   const coAge = other?.age ?? (r.co_born ? Math.floor(daysBetween(r.co_born, r.asked) / 365.25) : null);
   set(55, !natural || age === null ? "8888" : String(age)); set(56, !r.co ? "9999" : !coNatural || coAge === null ? "8888" : String(coAge)); set(57, income); set(58, a === "1" ? pick("purchaser", "0") : "0");
   set(59, made && !business ? rateSpread || "NA" : "NA");

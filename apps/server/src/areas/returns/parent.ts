@@ -159,7 +159,15 @@ async function paperOf(q: Q, bank: Bank, day: Day, form: ParentFormId, period: s
     }
   }
   // A recorded event of FR Y-10 has its own entries. The items of the cover page are kept by year.
-  const own = await typedOf(q, form, period), typed = form === "Y-10" && period.startsWith("E") ? new Map([...(await typedOf(q, form, day.slice(0, 4))), ...own]) : own;
+  const own = await typedOf(q, form, period);
+  let typed = own;
+  if (form === "Y-10" && period.startsWith("E")) {
+    // The newest year that has a value for a cover item counts, so an event sent in a later year keeps its cover.
+    const years = await many<{ period: string }>(q, "select distinct period from parent_typed where form = $1 and period ~ '^[0-9]{4}$' and period <= $2 order by period", [form, day.slice(0, 4)]);
+    let cover: typeof own = new Map();
+    for (const y of years) cover = new Map([...cover, ...(await typedOf(q, form, y.period))]);
+    typed = new Map([...cover, ...own]);
+  }
   const program = form === "Y-6" ? await prefill(q, ownerOf(bank), period) : new Map<string, Entry[]>();
   const rows: PaperRow[] = [];
   const add = (f: ParentField, name: string, label: string, w: string | undefined): void => {

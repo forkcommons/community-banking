@@ -19,7 +19,8 @@ export interface FormDef { form: FormId; title: string; source: string; note: st
 export interface LineResult { code: string; schedule: string; line: string; name: string; how: string | null; why: string | null; unit: Unit; state: "filled" | "zero" | "unknown"; value: number | null; /** What a line of words or a date says. */ text?: string | null; note?: string; zeroRule?: string; typed_by?: string | null; typed_day?: Day | null; history?: Earlier[] }
 export interface Earlier { value: number | null; text: string | null; day: Day; made_by: string | null }
 const numberOf = (x: number | null | undefined): number | null => x ?? null;
-export interface CheckResult { id: string; name: string; pass: boolean | null; text: string }
+/** pass: true passed, false failed, null not checked. A failed warning needs a written explanation; `hand` is what an officer wrote. */
+export interface CheckResult { id: string; name: string; pass: boolean | null; text: string; kind?: "warning" | "summary"; hand?: { how: "explained" | "passed"; note: string; by: string; second_by: string | null; day: Day } }
 export interface Unplaced { code: string; name: string; balance: Cents }
 export interface NoPlace { id: string; purpose: string }
 export interface ReportData { noPlace?: NoPlace[]; form: FormId; title: string; source: string; period: Day; day: Day; schedules: { id: string; name: string }[]; lines: LineResult[]; checks: CheckResult[]; unplaced: Unplaced[]; counts: { filled: number; zero: number; unknown: number } }
@@ -248,7 +249,7 @@ const F: Record<string, (c: Calc) => Promise<number | null> | number | null> = {
   depositLargeCount: (c) => c.deposits.filter((d) => d.balance > 25_000_000).length,
   commonEquityTier1: (c) => c.tot.ownersMoney,
   tier1Capital: (c) => c.tot.ownersMoney,
-  leverageRatio: (c) => { const a = c.avgTotal(); return a && a > 0 ? r4((c.tot.ownersMoney / a) * 100) : null; },
+  leverageRatio: (c) => { const a = inThousands(c.avgTotal() ?? 0); return a > 0 ? r4((inThousands(c.tot.ownersMoney) / a) * 100) : null; },
   // 051 RC-C loan groups
   rcFarmland: (c) => (c.group("farm") > 0 ? null : 0),
   rcHomeFirst: (c) => c.homeLoans(false),
@@ -463,9 +464,11 @@ function exposuresOf(c: Calc): { cls: ExposureClass; amount: Cents }[] {
   return out;
 }
 function rwaOf(c: Calc): Cents { return riskWeightedAssets(exposuresOf(c), BANK_WEIGHTS); }
+/** The 051 shows money in whole thousands, and its checks divide what it shows. So its ratios come from those amounts. */
+const inThousands = (n: Cents): Cents => Math.round(n / 100_000) * 100_000;
 function ratiosOf(c: Calc): { cet1: number; tier1: number; total: number } {
   const rwa = rwaOf(c), allowance = Math.max(0, -(c.t.get("1290") ?? 0));
-  return capitalRatios(c.tot.ownersMoney, rwa, allowance);
+  return capitalRatios(inThousands(c.tot.ownersMoney), inThousands(rwa), inThousands(allowance));
 }
 /** What was owed on each borrowing on that day, from its own account in the books. */
 const borrowRows = async (q: Q, lens: string | "other", day: Day): Promise<{ drawn: Cents; matures: Day | null; opened: Day }[]> =>
@@ -647,7 +650,7 @@ export function checksFor(form: FormId, map: Record<string, LineResult>, c: Pick
     const rwa = v("RCOA A223"), kw03 = v("RCOA KW03"), p859 = v("RCOA P859"), p8274 = v("RCOA 8274"), lev = v("RCOA 7204"), p793 = v("RCOA P793"), t1r = v("RCOA 7206"), tcr = v("RCOA 7205");
     if (rwa === null || kw03 === null || p859 === null || p8274 === null || lev === null || p793 === null || t1r === null || tcr === null) out.push({ id: "rc-r-ratios", name: "RC-R ratios come from the capital lines", pass: null, text: "A capital line is not known." });
     else {
-      const allow = Math.max(0, -(c.t.get("1290") ?? 0)), expLev = kw03 > 0 ? r4((p859 / kw03) * 100) : 0, expCet = rwa > 0 ? r4((p859 / rwa) * 100) : 0, expT1 = rwa > 0 ? r4((p8274 / rwa) * 100) : 0, expTot = rwa > 0 ? r4(((p8274 + Math.min(allow, rwa * 0.0125)) / rwa) * 100) : 0;
+      const allow = inThousands(Math.max(0, -(c.t.get("1290") ?? 0))), [k, p, r, t] = [kw03, p859, rwa, p8274].map(inThousands) as [number, number, number, number], expLev = k > 0 ? r4((p / k) * 100) : 0, expCet = r > 0 ? r4((p / r) * 100) : 0, expT1 = r > 0 ? r4((t / r) * 100) : 0, expTot = r > 0 ? r4(((t + Math.min(allow, r * 0.0125)) / r) * 100) : 0;
       const close = (a: number, b: number): boolean => Math.abs(a - b) < 0.01;
       out.push({ id: "rc-r-ratios", name: "RC-R ratios come from the capital lines", pass: close(lev, expLev) && close(p793, expCet) && close(t1r, expT1) && close(tcr, expTot), text: `Leverage ${lev}% (${expLev}%), CET1 ${p793}% (${expCet}%), Tier 1 ${t1r}% (${expT1}%), total ${tcr}% (${expTot}%).` });
     }

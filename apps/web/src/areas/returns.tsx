@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ReactNode } from "react";
 import { date, full } from "../api.ts";
 import { Act, Link, Load, Table, Tile, useApp, useBank } from "../parts.tsx";
+import type { Field } from "../parts.tsx";
 import { webArea } from "../registry.ts";
 import "./returns.css";
 import type { AreaPage } from "../registry.ts";
@@ -9,13 +10,22 @@ import type { AreaPage } from "../registry.ts";
 type Unit = "cents" | "percent" | "count" | "yesno" | "text" | "date";
 interface QEarlier { value: number | null; text: string | null; day: string; made_by: string | null }
 interface QLine { code: string; schedule: string; line: string; name: string; how: string | null; why: string | null; unit: Unit; state: "filled" | "zero" | "unknown"; value: number | null; text?: string | null; history?: QEarlier[]; note?: string; zeroRule?: string; typed_by?: string | null; typed_day?: string | null }
-interface QCheck { id: string; name: string; pass: boolean | null; text: string }
+interface QCheck { id: string; name: string; pass: boolean | null; text: string ; kind?: string; hand?: { how: string; note: string; by: string; second_by: string | null; day: string } }
 interface QReport { noPlace?: { id: string; purpose: string }[];  form: string; title: string; source: string; period: string; day: string; schedules: { id: string; name: string }[]; lines: QLine[]; checks: QCheck[]; unplaced?: { code: string; name: string; balance: number }[]; counts: { filled: number; zero: number; unknown: number } }
 interface QuarterData { period: string; form: string; title: string; formTitle: string; preview: boolean; lastEnded: string; due: string; unit: string; officialChecks?: number; xbrl?: boolean; sendFormat?: { accepted: string; public: string; missing: string } | null; periods: { period: string; ended: boolean; saved: boolean; signed: boolean; version: number | null }[]; versions: { id: number; version: number; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null }[]; report: QReport; saved: boolean; id: number | null; signed_by: string | null; signed_day: string | null; second_by: string | null; amends: number | null; fingerprint: string; changed?: string[] }
 const show = (unit: Unit, value: number | null, text?: string | null): string => unit === "text" ? text ?? "" : unit === "date" ? date(text) : value === null ? "" : unit === "cents" ? full(value) : unit === "percent" ? `${value}%` : unit === "yesno" ? (value ? "Yes" : "No") : value.toLocaleString("en-US");
 const empty = (l: QLine): boolean => l.value === null && !l.text;
 const val = (l: QLine): string => (l.state === "zero" ? (l.unit === "yesno" ? "No (we do not do this)" : "0 (we do not do this)") : l.how === "typed" && empty(l) ? "still to type" : l.state === "unknown" || empty(l) ? "not known" : show(l.unit, l.value, l.text));
 /** The saved value as a person would type it. */
+const resultOf = (c: QCheck): string => (c.pass === true ? "OK" : c.pass === null ? "Not checked" : c.hand?.how === "passed" ? "Not OK, passed by hand" : c.kind === "warning" ? (c.hand ? "Explained" : "To explain") : "Not OK");
+/** A warning takes a written explanation; a failed check can be passed by hand by two officers. Signing waits for this. */
+function CheckNotes({ report, checks }: { report: number; checks: QCheck[] }): ReactNode {
+  const open = checks.filter((c) => c.pass === false && c.kind !== "summary");
+  const pick = (list: QCheck[]): Field => ({ name: "check", label: "Check", kind: "choice", options: list.map((c) => [c.id, c.name] as [string, string]) });
+  const warnings = open.filter((c) => c.kind === "warning"), errors = open.filter((c) => c.kind !== "warning");
+  return <>{warnings.length > 0 && <Act type="quarter.explain" title="Explain a warning" fixed={{ report }} fields={[pick(warnings), { name: "explanation", label: "Why the figure is right" }]} />}
+    {errors.length > 0 && <Act type="quarter.pass" title="Pass a failed check by hand (a second officer must say yes)" fixed={{ report }} fields={[pick(errors), { name: "reason", label: "Why the check does not apply or is read wrongly" }]} />}</>;
+}
 const inputOf = (l: QLine): string => l.text ?? (l.value === null ? "" : l.unit === "cents" ? (l.value / 100).toFixed(2) : l.unit === "yesno" ? (l.value ? "yes" : "no") : String(l.value));
 const HOW_TO: Record<Unit, string> = { cents: "an amount in dollars, like 125.50", percent: "a percent, like 4.5", count: "a count, like 3", yesno: "yes or no", text: "words", date: "a date" };
 
@@ -60,14 +70,15 @@ function Quarter({ id }: { id: string }): ReactNode {
     {!d.preview && <Act type="quarter.make" title={signed ? "Make an amended draft" : d.saved ? "Refresh this draft from the quarter's books" : "Make the draft"} fields={[{ name: "period", label: "Report date (quarter end)", kind: "date", value: d.period }]} />}
     {!d.preview && d.saved && !signed && d.id !== null && <Act type="quarter.sign" title="Sign this report" button="Ask to sign" fixed={{ report: d.id, fingerprint: d.fingerprint }} fields={[]} />}
     {!d.preview && d.saved && d.id !== null && <p><a href={`/api/${me.bank.id}/returns/quarter/${d.id}/draft.csv`}>Save the draft file (CSV: code, value, unit; money in {d.unit})</a></p>}
-    {!d.preview && d.saved && d.id !== null && d.xbrl && <p><a href={`/api/${me.bank.id}/returns/quarter/${d.id}/draft.xbrl`}>Save the draft as an XBRL file (FFIEC 051 taxonomy of this quarter; not checked by the CDR)</a></p>}
+    {!d.preview && d.saved && d.id !== null && d.xbrl && <p><a href={`/api/${me.bank.id}/returns/quarter/${d.id}/draft.xbrl`}>Save the draft as an XBRL file (FFIEC 051 taxonomy of this quarter; not checked by the CDR; its RSSD number is a stand-in, not a real one)</a></p>}
     {r.noPlace && r.noPlace.length > 0 && <><h2>Write down the place for these loans</h2>
       <p>The report splits home loans into first loans on the house and junior loans (another loan on the same house is paid first). Nobody has written it down for {r.noPlace.length} of ours, so those lines are still empty.</p>
       <Table heads={["Loan", "For"]} rows={r.noPlace.map((l) => [l.id, l.purpose])} />
       <Act type="home.place" title="Write down first or junior" fields={[{ name: "loan", label: "Loan", kind: "choice", options: r.noPlace.map((l) => [l.id, l.id] as [string, string]) }, PLACE]} /></>}
     {r.unplaced && r.unplaced.length > 0 && <><h2>Lines that fit nowhere (not placed)</h2><Table heads={["Line of the books", "Name", ">Balance"]} rows={r.unplaced.map((u) => [u.code, u.name || "(no name)", full(u.balance)])} /></>}
     <h2>Edit checks</h2>
-    <Table heads={["Check", "Result", "What it found"]} rows={r.checks.map((c) => [c.name, c.pass === true ? "OK" : c.pass === false ? "Not OK" : "Not checked", c.text])} />
+    <Table heads={["Check", "Result", "What it found"]} rows={r.checks.map((c) => [c.name, resultOf(c), c.hand ? <>{c.text}<br /><small>{c.hand.how === "passed" ? "Passed by hand" : "Explained"} by {c.hand.by}{c.hand.second_by ? ` and ${c.hand.second_by}` : ""} on {date(c.hand.day)}: {c.hand.note}</small></> : c.text])} />
+    {!d.preview && d.saved && !signed && d.id !== null && <CheckNotes report={d.id} checks={r.checks} />}
     <h2>Lines of the report</h2>
     <p><label>Schedule <select value={shown?.id ?? ""} onChange={(e) => setPick(e.target.value)}>{r.schedules.map((s) => <option key={s.id} value={s.id}>{s.id}: {s.name} ({r.lines.filter((l) => l.schedule === s.id).length} lines)</option>)}</select></label>{" "}
       <label>Search by code or name <input type="search" value={find} onChange={(e) => setFind(e.target.value)} placeholder="like RCON 2170" /></label>{" "}

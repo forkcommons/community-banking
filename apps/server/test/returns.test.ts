@@ -17,7 +17,7 @@ import { buildReport, draftCsv, loadDefs, quarterEndOf, signedPrior } from "../s
 import { communityRead, placeOf } from "../src/areas/returns/community.ts";
 import { parentRead } from "../src/areas/returns/parent.ts";
 import { compareOld, loadOld, movingRead } from "../src/areas/returns/moving.ts";
-import { act, answer, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
+import { act, answer, bank, clean, customer, dayOf, loan, ok, open, refused, until, explainWarnings } from "./helpers.ts";
 
 let b: Bank, cu: Bank, npo: Bank, q2: Bank, mb: Bank, mb2: Bank, mb3: Bank, app: FastifyInstance;
 let ann = "", chk = "", sav = "", L = "", biz = "", bizAcct = "", SL = "", BL = "";
@@ -136,6 +136,7 @@ test("FFIEC 051: the draft is filled from the books at the end of the quarter, c
 
   // Signing needs two different managers and the fingerprint of the content.
   await refused(b, "boss", "quarter.sign", { report: made.report, fingerprint: "wrong" }, /changed|fingerprint/i);
+  await explainWarnings(b, made.report);
   const first = await act(b, "boss", "quarter.sign", { report: made.report, fingerprint: made.fingerprint });
   assert.equal(first.status, "waiting", JSON.stringify(first));
   await assert.rejects(answer(b, "boss", first.key, true), /second person/i);
@@ -151,6 +152,7 @@ test("FFIEC 051: the draft is filled from the books at the end of the quarter, c
   const amend = await ok<{ report: number; version: number; amended: boolean; fingerprint: string }>(b, "office", "quarter.make", { period: "2026-12-31" });
   assert.equal(amend.version, 2); assert.equal(amend.amended, true); assert.notEqual(amend.report, made.report);
   assert.equal((await one<{ amends: number }>(b.pool, "select amends from quarter_report where id = $1", [amend.report]))!.amends, made.report);
+  await explainWarnings(b, amend.report);
   const second = await act(b, "boss", "quarter.sign", { report: amend.report, fingerprint: amend.fingerprint }); assert.equal(second.status, "waiting");
   assert.equal((await answer(b, "boss2", second.key, true)).status, "done");
 });
@@ -194,6 +196,7 @@ test("NCUA 5300: the credit union report uses account codes and the same checks"
 test("the last quarter check compares only with the signed report for the quarter just before", async () => {
   await until(q2, "2027-04-01");
   const m1 = await ok<{ report: number; fingerprint: string }>(q2, "office", "quarter.make", { period: "2027-03-31" });
+  await explainWarnings(q2, m1.report);
   const req = await act(q2, "boss", "quarter.sign", { report: m1.report, fingerprint: m1.fingerprint });
   assert.equal((await answer(q2, "boss2", req.key, true)).status, "done");
   await until(q2, "2027-07-01");
@@ -366,16 +369,19 @@ test("a changed quarterly report cannot be signed by an old yes (fingerprint)", 
     await open(fp, who, "savings", 1_000_000);
     await until(fp, "2027-01-01");
     const made = await ok<{ report: number; version: number; fingerprint: string }>(fp, "office", "quarter.make", { period: "2026-12-31" });
+    await explainWarnings(fp, made.report);
     const first = await act(fp, "boss", "quarter.sign", { report: made.report, fingerprint: made.fingerprint });
     assert.equal(first.status, "waiting");
     // The books at the quarter end change, and the draft is refreshed in place.
-    await fp.pool.query("update day_balance set balance = balance + 1000 where day = '2026-12-31' and gl = '1000'");
+    // Money moves between two cash lines, so the books still add up and no check fails.
+    await fp.pool.query("update day_balance set balance = balance + case gl when '1000' then 1000 else -1000 end where day = '2026-12-31' and gl in ('1000','1010')");
     const again = await ok<{ report: number; version: number; fingerprint: string }>(fp, "office", "quarter.make", { period: "2026-12-31" });
     assert.equal(again.report, made.report); assert.equal(again.version, 1); assert.notEqual(again.fingerprint, made.fingerprint);
     const yes = await answer(fp, "boss2", first.key, true);
     assert.equal(yes.status, "refused");
     assert.match(yes.error ?? "", /changed/i);
     assert.equal((await one<{ signed_by: string | null }>(fp.pool, "select signed_by from quarter_report where id = $1", [made.report]))!.signed_by, null);
+    await explainWarnings(fp, again.report);
     const second = await act(fp, "boss", "quarter.sign", { report: again.report, fingerprint: again.fingerprint });
     assert.equal(second.status, "waiting");
     assert.equal((await answer(fp, "boss2", second.key, true)).status, "done");
