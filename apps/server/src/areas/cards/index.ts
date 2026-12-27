@@ -48,11 +48,11 @@ const getDispute = async (c: Ctx, dispute: string): Promise<DisputeRow> => {
 };
 
 /** Orders a card at the pretend maker and writes the letter to the customer. */
-async function orderCard(c: Ctx, x: { deposit: { id: string; number: string; customer: string }; limits: TopRow; replaces?: string; replaceWhy?: "lost" | "damaged" | "endsSoon" }): Promise<{ id: string; letter: number }> {
+async function orderCard(c: Ctx, x: { deposit: { id: string; number: string; customer: string }; limits: TopRow; holder?: number | null; replaces?: string; replaceWhy?: "lost" | "damaged" | "endsSoon" }): Promise<{ id: string; letter: number }> {
   const n = (await one<{ n: number }>(c.q, "select nextval('card_no') n"))!.n, cardId = `K-${String(n).padStart(5, "0")}`;
   const number = cardNumber(n), last4 = number.slice(-4), ends = addMonths(c.day, 48);
-  await c.q.query("insert into card (id, number_secret, last4, deposit, status, ordered, ends, replaces, replace_why, limit_atm, limit_shop, limit_online) values ($1,$2,$3,$4,'ordered',$5,$6,$7,$8,$9,$10,$11)",
-    [cardId, hide(number), last4, x.deposit.id, c.day, ends, x.replaces ?? null, x.replaceWhy ?? null, x.limits.atm, x.limits.shop, x.limits.online]);
+  await c.q.query("insert into card (id, number_secret, last4, deposit, status, ordered, ends, replaces, replace_why, limit_atm, limit_shop, limit_online, holder) values ($1,$2,$3,$4,'ordered',$5,$6,$7,$8,$9,$10,$11,coalesce($12, (select holder from card where id = $7)))",
+    [cardId, hide(number), last4, x.deposit.id, c.day, ends, x.replaces ?? null, x.replaceWhy ?? null, x.limits.atm, x.limits.shop, x.limits.online, x.holder ?? null]);
   const lang = await langOf(c.q, x.deposit.customer);
   const letter = await write(c, ({ es }) => ({
     customer: x.deposit.customer, about: cardId, kind: "card", title: es ? "Su nueva tarjeta de débito está en camino" : "Your new debit card is on the way",
@@ -118,14 +118,17 @@ export default area({
   secrets: { card: { number_secret: "card_number" } },
   commands: {
     "card.issue": def({
-      title: "Order a debit card", who: TELLERS, input: z.strictObject({ deposit: id }),
+      title: "Order a debit card", who: TELLERS, input: z.strictObject({ deposit: id, holder: z.number().int().positive().optional() }),
       run: async (c, x) => {
         if (c.bank.cfg.kind === "city") throw new RuleError("The city bank does not offer debit cards.");
         const d = await getDeposit(c, x.deposit);
         if (d.type === "certificate") throw new RuleError("A certificate cannot have a debit card. Choose a checking or savings account.");
         if (await one(c.q, "select 1 from cust_account where deposit = $1 and together", [d.id])) throw new RuleError("The owners of this account must act together. A debit card cannot be made for an account like this.");
         if (await one(c.q, "select 1 from card where deposit = $1 and status in ('ordered','active','locked')", [d.id])) throw new RuleError("This account has a card already. Replace it or close it first.");
-        const top = await getTop(c.q), r = await orderCard(c, { deposit: d, limits: { atm: Math.min(30_000, top.atm), shop: Math.min(100_000, top.shop), online: Math.min(50_000, top.online) } });
+        // On a business account the card is for one signer, and that signer's limit holds for the card too.
+        const signers = (await many<{ id: number }>(c.q, "select id from signer where deposit = $1 and active order by id", [d.id])).map((s) => s.id);
+        if (x.holder !== undefined && !signers.includes(x.holder)) throw new RuleError("That person does not sign for this account.");
+        const top = await getTop(c.q), r = await orderCard(c, { deposit: d, holder: x.holder ?? (signers.length === 1 ? signers[0]! : null), limits: { atm: Math.min(30_000, top.atm), shop: Math.min(100_000, top.shop), online: Math.min(50_000, top.online) } });
         return { card: r.id, letter: r.letter };
       },
     }),

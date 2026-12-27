@@ -52,7 +52,7 @@ test("branches: two branches, staff and customers belong to one, and the report 
   assert.ok((north![2] as number) >= 2, "the lender made the entries at the north branch");
   assert.ok((north![3] as number) > 0);
   assert.ok(rep.rows.some((r) => r[0] === "BR-01"));
-  assert.deepEqual(rep.heads, ["Branch", "Name", "Entries", "$Money moved"]);
+  assert.deepEqual(rep.heads, ["Branch", "Name", "Entries that touch this branch", "$Money moved"]);
   const money = north![3] as number, csv = toCsv(rep);
   assert.ok(!csv.split("\r\n")[0]!.includes(">"), "the CSV header has no column mark");
   assert.ok(csv.includes((money / 100).toFixed(2)), "the CSV shows dollars and cents");

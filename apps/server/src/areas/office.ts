@@ -4,7 +4,7 @@ import type { Day } from "@cb/engine";
 import { z } from "zod";
 import { ADMIN, BOSSES, date, def, text } from "../define.ts";
 import { post } from "../ledger.ts";
-import { one } from "../db.ts";
+import { many, one } from "../db.ts";
 import { closeDay } from "../close.ts";
 import { hashPassword, hide, newTotpSecret } from "../secrets.ts";
 import { area } from "../registry.ts";
@@ -41,9 +41,11 @@ export default area({ id: "office", commands: {
       const r = await c.q.query("insert into staff (id, name, role, password, totp, active, must_change) values ($1,$2,$3,$4,$5,false,true) on conflict do nothing", [x.id, x.name, x.role, hashPassword(x.password), hide(secret)]);
       if (!r.rowCount) throw new RuleError("That name is taken.");
       await noteChange(c, "staff", x.id, "added as", null, x.role);
-      // The branch that was asked for on the form, else the branch of the person who adds them. A bank with neither leaves it empty, and the staff page lists them.
-      if (x.branch && !(await one(c.q, "select 1 from branch where id = $1", [x.branch]))) throw new RuleError("There is no branch with that number.");
-      const branch = x.branch ?? (await one<{ branch: string }>(c.q, "select branch from staff_branch where staff = $1", [c.staff]))?.branch;
+      // Every new person has a branch. With one branch there is nothing to choose. A bank that has no branch yet leaves it empty, and the staff page lists them.
+      const all = (await many<{ id: string }>(c.q, "select id from branch order by id")).map((b) => b.id);
+      if (x.branch && !all.includes(x.branch)) throw new RuleError("There is no branch with that number.");
+      const branch = x.branch ?? (all.length === 1 ? all[0] : undefined);
+      if (!branch && all.length) throw new RuleError("Choose a branch for this person.");
       if (branch) {
         await c.q.query("insert into staff_branch (staff, branch) values ($1,$2)", [x.id, branch]);
         await noteChange(c, "branch of a staff member", x.id, "branch", null, branch);

@@ -6,6 +6,8 @@ import type { Outcome } from "../api.ts";
 import { Act, Link, Load, Table, useApp, useBank } from "../parts.tsx";
 import type { Field } from "../parts.tsx";
 import { webArea } from "../registry.ts";
+const holderField = { name: "holder", label: "Business account with signers: the signer number of the card holder", optional: true };
+const holderNumber = ({ holder, ...x }: Record<string, unknown>): object => ({ ...x, ...(holder ? { holder: Number(holder) } : {}) });
 import type { Explainer, Kind } from "../words.ts";
 
 interface CardLine { id: string; last4: string; deposit: string; account_no: string; customer: string; holder: string; status: string; ordered: string; activated: string | null; ends: string; replaces: string | null; replace_why: string | null; locked: string | null; lock_why: string | null; closed: string | null; limitAtm: number; limitShop: number; limitOnline: number }
@@ -71,7 +73,7 @@ function Cards({ id }: { id: string }): ReactNode {
     <p className="note">Bank-wide daily top: cash machine {full(d.top.atm)}, shop {full(d.top.shop)}, online {full(d.top.online)}. A card limit above a top needs a second person.</p>
     <p className="note">Every debit card must work on at least two card networks that are not owned by the same company (12 CFR 235.7). A small bank with less than $10 billion in assets is free from the card fee cap in 12 CFR 235.3. We keep card records for at least two years (12 CFR 1005.13(b)(1)). We do not pay an overdraft from a card or cash machine unless the customer said yes first (12 CFR 1005.17).</p>
     <h2>Make a card</h2>
-    <Act type="card.issue" title="Order a debit card" fields={[{ name: "deposit", label: "Account number, like A-00001" }]} />
+    <Act type="card.issue" title="Order a debit card" shape={holderNumber} fields={[{ name: "deposit", label: "Account number, like A-00001" }, holderField]} />
     {opts.length > 0 && <>
       <Act type="card.activate" title="Turn a card on" fields={[cardField]} />
       <Act type="card.lock" title="Lock a card" fields={[cardField, { name: "why", label: "Why (you can skip this)", optional: true }]} />
@@ -183,7 +185,7 @@ function AccountCards({ id }: { id: string }): ReactNode {
   return <section>
     <h2>Cards for this account</h2>
     <p className="note">The card network is pretend. Card numbers start with 999999, end with a check digit, and are kept locked. Only the last four show. No PIN and no security code are kept. A hold ends by itself after 5 days.</p>
-    <Act type="card.issue" title="Order a debit card" fixed={{ deposit: id }} fields={[]} button="Order a debit card" />
+    <Act type="card.issue" title="Order a debit card" fixed={{ deposit: id }} shape={holderNumber} fields={[holderField]} button="Order a debit card" />
     {opts.length > 0 && <>
       <Act type="card.activate" title="Turn a card on" fields={[cardField]} />
       <Act type="card.lock" title="Lock a card" fields={[cardField, { name: "why", label: "Why (you can skip this)", optional: true }]} />

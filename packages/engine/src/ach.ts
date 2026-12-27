@@ -34,14 +34,25 @@ export const RETURN_REASONS: readonly ReturnReason[] = [
   two("R13", "Wrong routing number"), two("R14", "The person who managed the money for another has died"), two("R15", "The account owner has died"),
   two("R16", "Account frozen"), two("R17", "The entry has an error"), two("R20", "This kind of account cannot take transfers"),
   two("R21", "The company ID is not valid"), two("R22", "The person's ID is not valid"),
-  two("R23", "The receiver refuses the money"), two("R24", "The same entry came twice"), two("R29", "A business says: we did not allow this"), { code: "R31", name: "The sending bank agrees to take it back", days: 0, count: "bank" },
+  { code: "R23", name: "The receiver refuses the money", days: 0, count: "bank" }, two("R24", "The same entry came twice"), two("R29", "A business says: we did not allow this"), { code: "R31", name: "The sending bank agrees to take it back", days: 0, count: "bank" },
   sixty("R33", "A check that was turned into an entry is sent back"), sixty("R37", "The paper check was already paid another way"),
   sixty("R38", "A stop payment was placed on the paper check"), two("R39", "The paper check used for this entry is not valid"),
   next("R18", "The settlement day in the file is not possible"), next("R19", "The amount field has an error"), next("R25", "The payment note has an error"), next("R26", "A field that must be there is empty or wrong"),
   next("R27", "The trace number has an error"), next("R28", "The check digit of the routing number is wrong"), next("R30", "The bank that received does not take part in check truncation"), next("R32", "The bank that received cannot settle the entry"),
   next("R34", "A regulator limits what the bank that received may do"), next("R35", "Debits are not allowed for this kind of entry"), next("R36", "Credits are not allowed for this kind of entry"),
 ];
-export const RETURN_REASON: Record<string, string> = Object.fromEntries(RETURN_REASONS.map((r) => [r.code, r.name]));
+// Codes and time limits of the two steps after a return: https://www.moderntreasury.com/learn/ach-return-code-reference
+/** The sending bank says that a return was wrong. */
+export const DISHONOR_REASONS: readonly (readonly [string, string])[] = [
+  ["R61", "The return went to the wrong bank"], ["R62", "It returns a reversal or a debit made in error"], ["R67", "The same return came twice"],
+  ["R68", "The return came too late"], ["R69", "A field in the return is wrong"], ["R70", "This return was not allowed, or we did not ask for it"],
+];
+/** The bank that sent the return says that it was right after all. */
+export const CONTEST_REASONS: readonly (readonly [string, string])[] = [
+  ["R71", "The refusal of the return went to the wrong bank"], ["R72", "The refusal of the return came too late"], ["R73", "The return was on time"],
+  ["R74", "The return is now corrected"], ["R75", "The return was not a second copy"], ["R76", "The return had no errors"], ["R77", "We do not accept the refusal of code R62"],
+];
+export const RETURN_REASON: Record<string, string> = Object.fromEntries([...RETURN_REASONS.map((r) => [r.code, r.name]), ...DISHONOR_REASONS, ...CONTEST_REASONS]);
 export const CHANGE_CODES: Record<string, string> = {
   C01: "Wrong account number", C02: "Wrong routing number", C03: "Wrong routing number and account number", C04: "Wrong name", C05: "Wrong kind of account (checking or savings)",
   C06: "Wrong account number and kind", C07: "Wrong routing number, account number and kind", C08: "Wrong routing number of a foreign payment", C09: "Wrong ID number",

@@ -371,7 +371,7 @@ test("money from another bank keeps the signed yes, has a day limit, and asks a 
   await clean(b);
 });
 
-test("received payments can be searched and paged, the account page has the buttons, and R31 cannot be chosen", async () => {
+test("received payments can be searched and paged, the account page has the buttons, and R31 needs its conditions", async () => {
   const who = await customer(b, "Search Person"), acct = await open(b, who, "checking", 100_000), day = await dayOf(b), no = await number(acct);
   const items = Array.from({ length: 65 }, (_, i) => entry(27, no, 1_000 + i, { name: `SEARCH ${i}`, trace: F8 + String(9_000_000 + i).padStart(7, "0") }));
   const f = await load(items);
@@ -388,7 +388,7 @@ test("received payments can be searched and paged, the account page has the butt
     assert.ok(found.notices.some((x) => x.old_account === "5550001" && x.new_account === "999888"), "a notice shows the old and new number");
     const acc = (await app.get(`account-transfers/${acct}`)).json() as { recent: { n: number }[]; plain: string[]; reasons: unknown[] };
     assert.equal(acc.recent.length, 50); assert.ok(acc.recent.some((x) => x.n === 65)); assert.ok(acc.reasons.length > 0);
-    await refused(b, "office", "ach.return", { file: f.file, n: 1, reason: "R31" }, /dispute|another|another one/);
+    await refused(b, "office", "ach.return", { file: f.file, n: 1, reason: "R31" }, /written request/);
   } finally { await app.close(); }
   await clean(b);
 });
