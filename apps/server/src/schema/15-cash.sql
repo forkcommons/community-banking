@@ -326,6 +326,8 @@ create table receipt (
   what text not null,
   kind text,
   lines jsonb,
-  command uuid references command
+  command uuid references command,
+  -- The accounts and loans that the visit touched. A joint owner of one of them counts.
+  accounts text[] not null default '{}'
 );
 create index on receipt (day, id);

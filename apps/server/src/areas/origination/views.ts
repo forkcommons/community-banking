@@ -47,6 +47,9 @@ async function collateralList(b: Bank, loan?: string): Promise<object[]> {
   return out;
 }
 
+/** A thing that protects a loan can belong to someone who is not on the loan. */
+const THING_HIDE = "owner_name what value owed ltv claim_no insured_by insured building";
+
 export function fairReads({ read, log, today, need, staffGate, hide, hidden }: Tools): void {
   read("loan-file/:id", SEE, async (b, w, { params, query }) => {
     const l = need(await one<Open & { customer: string }>(b.pool, `${OPEN.replace("select l.id,", "select l.customer, l.id,")} where l.id = $1`, [params["id"]]), "loan");
@@ -54,10 +57,13 @@ export function fairReads({ read, log, today, need, staffGate, hide, hidden }: T
     await log(b, w.id, "looked at a loan file", l.id);
     const f = await fileOf(b.pool, l.id), teller = w.role === "teller";
     const parties = await many(b.pool, "select p.customer, c.name, p.role, p.share, p.benefit, p.common, p.spouse, p.joint from app_party p join customer c on c.id = p.customer where p.loan = $1 order by c.name", [l.id]);
-    const letters = teller ? [] : await many(b.pool, "select id, kind, title, body, day, sent, way from letter where about = $1 or about in (select 'col-' || collateral from pledge where loan = $1) order by id desc limit 30", [l.id]);
+    const things = await collateralList(b, l.id) as { id: number; owner: string; deposit: string | null; loans: string[] }[];
+    // A letter about a thing names what it is, so it follows the thing's owner.
+    const letters = teller ? [] : await many<{ about: string | null }>(b.pool, "select id, about, kind, title, body, day, sent, way from letter where about = $1 or about in (select 'col-' || collateral from pledge where loan = $1) order by id desc limit 30", [l.id]);
+    await hide(b, w, [letters, (x) => things.filter((t) => `col-${t.id}` === x.about).map((t) => t.owner), "title body"], [things, (x) => [x.owner, x.deposit, x.loans], THING_HIDE]);
     const shown = f && teller ? { ...f, score: null, income: null, debts: null, business_cash: null, payment: null, dti: null, dscr: null, summary: null, exceptions: [], military: false, mapr: null } : f ?? null;
     const toSign = !!f && !f.signed && (l.status === "approved" || (l.status === "active" && !!(await one(b.pool, "select 1 from loan_help where new_loan = $1", [l.id]))));
-    return { loan: l.id, status: l.status, kind: l.kind, customer: l.customer, toSign, file: shown, parties, letters, things: await collateralList(b, l.id), missing: ["asked", "approved"].includes(l.status) ? await missing(b, l, f) : [],
+    return { loan: l.id, status: l.status, kind: l.kind, customer: l.customer, toSign, file: shown, parties, letters, things, missing: ["asked", "approved"].includes(l.status) ? await missing(b, l, f) : [],
       reasons: f?.reasons?.map((r) => REASONS[r] ?? r) ?? [], clocks: await many(b.pool, "select text, due from task where area = 'origination' and done is null and about like '%' || $1 order by due", [l.id]) };
   });
   read("line-papers/:id", SEE, async (b, w, { params, query }) => {
@@ -66,10 +72,13 @@ export function fairReads({ read, log, today, need, staffGate, hide, hidden }: T
     await log(b, w.id, "looked at a loan file", l.id);
     const teller = w.role === "teller", f = await fileOf(b.pool, l.id);
     const parties = await many<{ score: number | null }>(b.pool, "select p.customer, c.name, p.role, p.share, p.score, p.spouse, p.joint from app_party p join customer c on c.id = p.customer where p.loan = $1 order by c.name", [l.id]);
-    const letters = teller ? [] : await many(b.pool, "select id, kind, title, body, day, sent, way from letter where about = $1 or about in (select 'col-' || collateral from pledge where loan = $1) order by id desc limit 30", [l.id]);
+    const things = await collateralList(b, l.id) as { id: number; owner: string; deposit: string | null; loans: string[] }[];
+    // A letter about a thing names what it is, so it follows the thing's owner.
+    const letters = teller ? [] : await many<{ about: string | null }>(b.pool, "select id, about, kind, title, body, day, sent, way from letter where about = $1 or about in (select 'col-' || collateral from pledge where loan = $1) order by id desc limit 30", [l.id]);
+    await hide(b, w, [letters, (x) => things.filter((t) => `col-${t.id}` === x.about).map((t) => t.owner), "title body"], [things, (x) => [x.owner, x.deposit, x.loans], THING_HIDE]);
     const state = (await one<{ state: { limit: number } | null }>(b.pool, "select state from credit_line where id = $1", [l.id]))!.state, raised = !!f?.signed_limit && (state?.limit ?? 0) > f.signed_limit;
     const noPapers = l.status === "open" && !f?.signed && !(await one(b.pool, "select 1 from letter where about = $1 and kind = 'line-agreement' limit 1", [l.id]));
-    return { id: l.id, customer: l.customer, noPapers, toSign: l.status === "open" && !noPapers && (!f?.signed || raised), person: l.person, score: teller ? null : f?.score ?? null, signed: f?.signed ?? null, parties: teller ? parties.map((p) => ({ ...p, score: null })) : parties, letters, things: await collateralList(b, l.id), toDo: await drawStops(b, l.id),
+    return { id: l.id, customer: l.customer, noPapers, toSign: l.status === "open" && !noPapers && (!f?.signed || raised), person: l.person, score: teller ? null : f?.score ?? null, signed: f?.signed ?? null, parties: teller ? parties.map((p) => ({ ...p, score: null })) : parties, letters, things, toDo: await drawStops(b, l.id),
       reasons: f?.reasons?.map((r) => REASONS[r] ?? r) ?? [], clocks: await many(b.pool, "select text, due from task where area = 'origination' and done is null and about like '%' || $1 order by due", [l.id]) };
   });
   read("applications", SEE, async (b, w) => {
@@ -84,7 +93,7 @@ export function fairReads({ read, log, today, need, staffGate, hide, hidden }: T
     return shown;
   });
   read("collateral", SEE, async (b, w) => { await log(b, w.id, "looked at what protects the loans"); const out = { day: await today(b), rows: await collateralList(b) };
-      await hide(b, w, [out.rows, (x) => [x.owner, x.deposit, x.loans], "owner_name what value owed ltv claim_no insured_by insured building"]);
+      await hide(b, w, [out.rows, (x) => [x.owner, x.deposit, x.loans], THING_HIDE]);
       return out; });
   read("fair", FAIR, async (b, w) => {
     await log(b, w.id, "looked at the fair-treatment figures");

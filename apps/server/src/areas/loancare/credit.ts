@@ -149,7 +149,7 @@ export const bureauCommands = {
       const rules = await loadRules(c.q, c.bank.cfg.kind), days = ruleNum(rules, "dispute-days", c.bank.cfg.kind, c.day, 30);
       const due = addDays(c.day, days);
       const row = await one<{ id: number }>(c.q, "insert into bureau_dispute (loan, day, what, due, by) values ($1,$2,$3,$4,$5) returning id", [x.loan, c.day, x.what, due, c.staff]);
-      await addTask(c, { area: "bureau", text: `Answer credit report dispute ${row!.id} for ${creditName(known)}, due ${due} (15 USC 1681s-2)`, due, who: "lender", page: "grades", about: `dispute:${row!.id}` });
+      await addTask(c, { area: "bureau", text: `Answer credit report dispute ${row!.id} for ${creditName(known)}, due ${due} (15 USC 1681s-2)`, due, who: "lender", page: "grades", about: `dispute:${row!.id}`, whose: [x.loan] });
       return { dispute: row!.id, due };
     },
   }),

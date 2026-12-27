@@ -44,7 +44,7 @@ export async function write(c: Ctx, make: Built, lang: Lang = "en"): Promise<num
 /** A letter with a last day to send it. `finishTask` runs when it goes out. */
 export async function writeBy(c: Ctx, l: Built, due: Day, task: string, lang: Lang = "en"): Promise<number> {
   const id = await write(c, l, lang);
-  await addTask(c, { area: "letters", text: task, due, who: "operations", page: "letters", about: `letter:${id}` });
+  await addTask(c, { area: "letters", text: task, due, who: "operations", page: "letters", about: `letter:${id}`, whose: [(await one<{ customer: string | null }>(c.q, "select customer from letter where id = $1", [id]))?.customer] });
   return id;
 }
 

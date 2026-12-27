@@ -2,7 +2,7 @@
 import type { Hide } from "../limits.ts";
 import { addDays, addMonths, GL, RuleError, ruleOn } from "@cb/engine";
 import type { Cents, Day } from "@cb/engine";
-import { noteChange, otherOwner, overToday } from "../limits.ts";
+import { noteChange, otherOwner, overToday, theirNumbers } from "../limits.ts";
 import { z } from "zod";
 import { BOSSES, BadRequest, date, def, from, id, money, TELLERS, text } from "../define.ts";
 import type { Role } from "../define.ts";
@@ -587,7 +587,7 @@ export default area({
       title: "Void a bank check or money order", who: TELLERS, input: z.strictObject({ number: checkNumber, why: text }),
       second: () => "Voiding a bank check needs a second person.",
       run: async (c, x) => {
-        const b = await one<{ number: string; amount: Cents; status: string; from_account: string | null; made_for: string | null }>(c.q, "select number, amount, status, from_account, made_for from bank_check where number = $1 for update", [x.number]);
+        const b = await one<{ number: string; amount: Cents; status: string; from_account: string | null; made_for: string | null; buyer: string | null }>(c.q, "select number, amount, status, from_account, made_for, buyer from bank_check where number = $1 for update", [x.number]);
         if (!b) throw new RuleError(`There is no bank check ${x.number}.`);
         if (b.status === "lost") throw new RuleError("This check was reported lost. Follow the lost check steps instead.");
         if (b.status !== "issued" && b.status !== "unclaimed") throw new RuleError(`Bank check ${x.number} is ${b.status}. It cannot be voided.`);
@@ -598,7 +598,7 @@ export default area({
           entry = await post(c, { kind: "bank-check-void", memo: `Bank check ${x.number} voided: ${x.why}`, customer }, [[GL.bankChecks, b.amount], [b.from_account, -b.amount]]);
         } else if (b.made_for) {
           // Nobody paid cash for this check, so nobody gets cash. The money waits for a person.
-          const memo = `Bank check ${x.number} voided: ${x.why}. It was written for ${b.made_for}.`, item = await unclear(c, "in", b.amount, memo, b.made_for);
+          const memo = `Bank check ${x.number} voided: ${x.why}. It was written for ${b.made_for}.`, item = await unclear(c, "in", b.amount, memo, b.made_for, [b.buyer, b.from_account]);
           entry = await post(c, { kind: "bank-check-void", memo }, [[GL.bankChecks, b.amount], [item, -b.amount]]);
           await addTask(c, { area: "cash", text: `Find the right place for ${usd(b.amount)} of the voided bank check ${x.number}`, due: c.day, who: "operations", page: "unclear", about: item });
         } else {
@@ -612,7 +612,7 @@ export default area({
     "bankcheck.lost": def({
       title: "Report a bank check lost", who: TELLERS, input: z.strictObject({ number: checkNumber, why: text.optional() }),
       run: async (c, x) => {
-        const b = await one<{ number: string; status: string; day: Day }>(c.q, "select number, status, day from bank_check where number = $1 for update", [x.number]);
+        const b = await one<{ number: string; status: string; day: Day; buyer: string | null; from_account: string | null }>(c.q, "select number, status, day, buyer, from_account from bank_check where number = $1 for update", [x.number]);
         if (!b) throw new RuleError(`There is no bank check ${x.number}.`);
         if (b.status === "lost") throw new RuleError("This check was reported lost before.");
         if (b.status !== "issued") throw new RuleError(`Bank check ${x.number} is ${b.status}. It cannot be reported lost.`);
@@ -621,7 +621,7 @@ export default area({
         const ninty = addDays(b.day, days);
         const wait = ninty > c.day ? ninty : c.day;
         await c.q.query("update bank_check set status = 'lost', lost_day = $2, wait_until = $3 where number = $1", [x.number, c.day, wait]);
-        await addTask(c, { area: "cash", text: "Lost bank check waiting time ends", due: wait, who: "teller", page: "bank-checks", about: x.number });
+        await addTask(c, { area: "cash", text: "Lost bank check waiting time ends", due: wait, who: "teller", page: "bank-checks", about: x.number, whose: [b.buyer, b.from_account] });
         return { check: x.number, waitUntil: wait };
       },
     }),
@@ -783,8 +783,8 @@ export default area({
         const holds = await activeHolds(c.q, [...new Set(deposits)], c.day);
         const branch = await branchOf(c, c.staff);
         const amount = Math.abs(total);
-        const receipt = await one<{ id: number }>(c.q, "insert into receipt (day, branch, teller, customer, last4, amount, holds, what, kind, lines, command) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id",
-          [c.day, branch, c.staff, x.customer, lines.find((l) => l.last4)?.last4 ?? null, amount, JSON.stringify(holds.map((h) => ({ on: h.on, amount: h.amount }))), "One customer visit", "visit", JSON.stringify(lines), c.command]);
+        const receipt = await one<{ id: number }>(c.q, "insert into receipt (day, branch, teller, customer, last4, amount, holds, what, kind, lines, command, accounts) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id",
+          [c.day, branch, c.staff, x.customer, lines.find((l) => l.last4)?.last4 ?? null, amount, JSON.stringify(holds.map((h) => ({ on: h.on, amount: h.amount }))), "One customer visit", "visit", JSON.stringify(lines), c.command, [...deposits, ...x.steps.flatMap((s) => (s.type === "loan.pay" ? [s.loan] : []))]]);
         return { receipt: receipt!.id, amount, lines, results };
       },
     }),
@@ -865,6 +865,7 @@ export default area({
   reports: {
     "books-branch": {
       title: "The books by branch and by department",
+      nobody: "Totals of the books for each branch and department.",
       run: async (q, _bank, from, to) => {
         // Debit is plus in the ledger. Debts, owners' money and income are shown with the sign turned, as in the books.
         const rows = await many<{ branch: string; dept: string; code: string; name: string; amount: Cents }>(q, `select coalesce(br.name, 'Whole bank') branch, coalesce(d.dept, 'No department') dept, g.code, g.name,
@@ -878,6 +879,7 @@ export default area({
     },
     "branch-money": {
       title: "Money moved for each branch",
+      nobody: "Counts and totals for each branch.",
       run: async (q, bank, from, to) => {
         const rows = await many<{ branch: string; name: string; entries: number; moved: Cents }>(q, `select coalesce(br.id, 'Whole bank') branch, coalesce(br.name, 'Whole bank') name, count(distinct e.id)::int entries,
             coalesce(sum(case when l.amount > 0 then l.amount else 0 end), 0)::bigint moved
@@ -902,19 +904,22 @@ export default area({
       const day = await t.today(b);
       const branch = await one<{ branch: string; name: string }>(b.pool, "select sb.branch, br.name from staff_branch sb join branch br on br.id = sb.branch where sb.staff = $1", [w.id]);
       const drawer = await one<{ id: string; limit_cents: Cents; session: number; open_total: Cents }>(b.pool, "select d.id, d.limit_cents, s.id session, s.open_total from drawer d join drawer_session s on s.drawer = d.id and s.status = 'open' where d.teller = $1", [w.id]);
-      const receipts = await many(b.pool, `select r.id, r.customer, r.day, r.at, r.what, r.amount, r.last4, r.holds, br.name branch_name, st.name teller_name
+      const receipts = await many(b.pool, `select r.id, r.customer, r.accounts, r.day, r.at, r.what, r.amount, r.last4, r.holds, br.name branch_name, st.name teller_name
         from receipt r left join branch br on br.id = r.branch join staff st on st.id = r.teller order by r.id desc limit 50`);
       const out = { day, bank: b.cfg.name, branch: branch ?? null, drawer: drawer ?? null, receipts };
-      await t.hide(b, w, [out.receipts, (x) => [x.customer], "amount last4 holds"]);
+      await t.hide(b, w, [out.receipts, (x) => [x.customer, x.accounts], "amount last4 holds"]);
+      for (const x of out.receipts) delete x["accounts"];
       return out;
     });
     t.read("window/receipt/:id", VIEWERS, async (b, w, { params, query }) => {
       const id = Number(params["id"]);
       if (!Number.isSafeInteger(id)) throw new BadRequest("There is no such receipt.", 404);
-      const r = t.need(await one(b.pool, `select r.id, r.day, r.at, r.what, r.kind, r.amount, r.last4, r.holds, r.lines, r.customer, r.command,
+      const r = t.need(await one(b.pool, `select r.id, r.day, r.at, r.what, r.kind, r.amount, r.last4, r.holds, r.lines, r.customer, r.accounts, r.command,
           br.name branch_name, st.name teller_name, c.name customer_name
         from receipt r left join branch br on br.id = r.branch join staff st on st.id = r.teller left join customer c on c.id = r.customer where r.id = $1`, [id]), "receipt");
-        if (r["customer"]) await t.staffGate(b, w, [r["customer"] as string], query, `receipt ${id}`);
+        const records = [r["customer"], ...(r["accounts"] as string[])].filter((x): x is string => !!x);
+        if ((await theirNumbers(b.pool, records)).size) await t.staffGate(b, w, await t.hidden(b, w), query, `receipt ${id}`);
+      delete r["accounts"];
       await t.log(b, w.id, "looked at a receipt", String(id));
       return { ...r, bank: b.cfg.name };
     });

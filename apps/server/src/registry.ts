@@ -61,7 +61,8 @@ export interface Area {
   reads?: (t: Tools) => void;
   /** Web addresses that are not simple reads, such as sign-in for customers. */
   routes?: (app: FastifyInstance, banks: ReadonlyMap<string, Bank>, t: Tools) => void;
-  reports?: Record<string, { title: string; who?: Role[]; run: (q: Q, bank: Bank, from: Day, to: Day) => Promise<Report> }>;
+  /** A report that a teller or lender can open hides colleagues (`own` in what it gives), or says in `nobody` why it shows no person. */
+  reports?: Record<string, { title: string; who?: Role[]; nobody?: string; run: (q: Q, bank: Bank, from: Day, to: Day) => Promise<Report> }>;
   look?: (c: Ctx, x: Look) => Promise<void>;
   /** Runs after a refusal that carried a Hold, outside the rolled-back part of the action. */
   held?: (c: Ctx, data: unknown) => Promise<void>;

@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { routing, writeAch } from "@cb/engine";
 import { COMMANDS, run } from "../src/commands.ts";
 import { AREAS } from "../src/registry.ts";
 import { REPORTS } from "../src/reports.ts";
@@ -12,6 +13,7 @@ import type { Bank } from "../src/db.ts";
 import { fingerprint, hashPassword, hide, sha256, totp } from "../src/secrets.ts";
 import { exportAll } from "../src/portable.ts";
 import { writeLog } from "../src/logfile.ts";
+import { hideRows } from "../src/limits.ts";
 import { translate } from "../src/areas/online/es.ts";
 import { buildServer, NO_PERSONAL, READS, ROUTES } from "../src/server.ts";
 import { WATCHED } from "../src/changes.ts";
@@ -798,23 +800,59 @@ test("O3: no list or page gives a teller or lender a colleague's name, numbers, 
     const box = (await one<{ id: string }>(b.pool, "select id::text id from box limit 1"))!.id;
     await ok(b, "teller", "box.rentout", { box, renters: [col] });
     await ok(b, "teller", "transfer.send", { deposit: acct, amount: 6_543, name: "Vantabar Landlord", routing: "091000019", account: "5550001", type: "checking" });
+    // More than the insured limit, so the insurance report has a row.
+    await open(b, col, "savings", 30_000_000);
+    // A colleague is only the joint owner of this account, and takes part in a visit at the window.
+    const joint = await open(b, other, "checking", 40_000);
+    await ok(b, "teller", "deposit.owner", { deposit: joint, customer: col, role: "joint" });
+    const receipt = (await ok<{ receipt: number }>(b, "teller", "cash.in", { deposit: joint, amount: 66_666 })).receipt;
+    // A colleague's house stands behind the loan of another person. The colleague is off the application again, so
+    // the file asks for no reason. A colleague's loan stands behind a borrowing.
+    const theirs = (await ok<{ loan: string }>(b, "lender", "loan.ask", { customer: other, purpose: "Shop", amount: 300_000, rate: "6", count: 6, dueDay: 1 })).loan;
+    await ok(b, "lender", "app.party.add", { loan: theirs, customer: col, role: "guarantor", share: 100 });
+    await ok(b, "lender", "col.add", { loan: theirs, owner: col, kind: "house", what: "12 Vantabar Row", value: 30_303_000, valuedBy: "Pretend Appraisers", building: 20_000_000 });
+    await ok(b, "lender", "app.party.remove", { loan: theirs, customer: col });
+    const borrowLine = (await ok<{ line: string }>(b, "boss", "borrow.line", { lender: "FHLB", limit: 50_000_000, rate: "4.5", bondCut: 2, loanCut: 20 })).line;
+    const borrowed = await act(b, "boss", "borrow.take", { line: borrowLine, amount: 100_000, loans: [l], matures: "2027-12-01" });
+    if (borrowed.status === "waiting") assert.equal((await answer(b, "boss2", borrowed.key)).status, "done");
+    else assert.equal(borrowed.status, "done", borrowed.error ?? "");
+    // A government loan and a loan with new terms, for the two reports.
+    const gov = await loan(b, col, { amount: 2_000_000, count: 24 });
+    await ok(b, "lender", "loan.guarantee", { loan: gov, program: "sba", percent: "75", number: "1234567001" });
+    await ok(b, "lender", "loan.fund", { loan: gov, to: acct });
+    const hard = await loan(b, col, { amount: 800_000, count: 12 });
+    await ok(b, "lender", "loan.fund", { loan: hard, to: acct });
+    await ok(b, "lender", "help.terms", { loan: hard, extendMonths: 12 });
     await until(b, "2027-01-04");
+    // A returned check makes a task with the amount and the account. A payment from another bank that fits nothing
+    // waits as an unclear item with the name and the amount.
+    const item = (await one<{ id: number }>(b.pool, "select id::int id from check_item where deposit = $1 and number = '4242'", [acct]))!.id;
+    const back = (await ok<{ fee: number }>(b, "boss", "check.return", { check: item, reason: "Not enough money" }));
+    // A move into a colleague's account that is done, after the month's statements: in the other person's own
+    // statement it would be that person's own money.
+    await ok(b, "teller", "move", { from: plain, to: acct, amount: 44_444 });
+    const far = routing("99100001"), today = await dayOf(b);
+    await ok(b, "office", "ach.receive", { content: writeAch({ to: b.cfg.routing, from: far, toName: "T", fromName: "F", day: today, modifier: "A", batches: [{ company: "Pay Co", companyId: "1", kind: "PPD", what: "PAY", effective: today, odfi: far.slice(0, 8), entries: [
+      { code: 21, routing: b.cfg.routing, account: (await one<{ number: string }>(b.pool, "select number from deposit where id = $1", [acct]))!.number, amount: 88_888, id: "x", name: "Vantabar Payee", trace: `${far.slice(0, 8)}0000001`, returns: { reason: "R01", trace: `${far.slice(0, 8)}0000002` } },
+    ] }] }) });
+    assert.equal(await n(b, "unclear where memo ilike 'Vantabar Payee%' and whose = $1", [[acct]]), 1, "the item says whose it is");
+    assert.ok((await n(b, "task where area = 'checks' and about = $1 and $2 = any(whose)", [`return-${item}`, acct])) === 1, "the task says whose it is");
     await ok(b, "boss", "card.return", { auth, amount: 3_333, why: "Vantabar brought the goods back" });
     await ok(b, "boss", "bureau.make", {});
     assert.equal((await act(b, "teller", "move", { from: acct, to: plain, amount: 150_001 })).status, "waiting");
     await ok(b, "teller", "collect.note", { loan: l, kind: "call", time: "10:00", note: "Vantabar will pay on Friday" });
     await ok(b, "teller", "collect.note", { loan: ol, kind: "call", time: "10:00", note: "Else will pay" });
-    const paid = (await one<{ entry: number }>(b.pool, "select l.entry::int entry from line l join entry e on e.id = l.entry where l.acct = $1 and l.amount > 1111 order by l.entry desc limit 1", [acct]))!.entry;
+    const paid = (await one<{ entry: number }>(b.pool, "select l.entry::int entry from line l join entry e on e.id = l.entry where l.acct = $1 and l.amount > 1111 and e.day = '2026-10-05' order by l.entry desc limit 1", [acct]))!.entry;
     await ok(b, "teller", "dispute.open", { deposit: acct, entry: paid, amount: 1_111, happened: "2026-10-05", what: "Vantabar did not do this" });
     assert.ok((await n(b, "letter where customer = $1 and kind = 'collect'", [col])) > 0, "the late loan has a late letter");
 
     const column = async (sql: string): Promise<string[]> => (await many<{ v: string }>(b.pool, sql, [col])).map((r) => r.v);
-    const ids = [col, acct, l, line, box, card, String(auth), String(paid), ...(await column("select id v from complaint where customer = $1 union select id from dispute where customer = $1")),
+    const ids = [theirs, col, acct, l, line, box, card, String(auth), String(paid), ...(await column("select id v from complaint where customer = $1 union select id from dispute where customer = $1")),
       ...(await column("select id::text v from letter where customer = $1 order by id desc limit 4")), ...(await column("select id::text v from statement where customer = $1 limit 2")),
-      ...(await column("select id::text v from check_item where customer = $1 union select id::text from document where about in ($1) limit 3")), "1", "2", "3"];
+      ...(await column("select id::text v from check_item where customer = $1 union select id::text from document where about in ($1) limit 3")), "1", "2", "3", ol, oline, joint, String(receipt), String(paid + 1)];
     const number = (await one<{ number: string }>(b.pool, "select number from deposit where id = $1", [acct]))!.number;
     const balance = (await one<{ b: number }>(b.pool, "select (-balance)::int b from acct where id = $1", [acct]))!.b;
-    const secret = new RegExp(`Vantabar|Quill|303-555-0987|${number}|(?<![0-9])(${balance}|9876543|1234567|654321|222229|77773|43219|150001)(?![0-9])|12,345\\.67|98,765\\.43`);
+    const secret = new RegExp(`Vantabar|VANTABAR|Quill|303-555-0987|${number}|from account ${acct}(?![0-9])|(?<![0-9])(${balance}|9876543|1234567|654321|222229|77773|43219|150001|30000000|66666|44444|30303000)(?![0-9])|12,345\\.67|98,765\\.43|${((77_773 + back.fee) / 100).toFixed(2).replace(".", "\\.")}`);
     const sorted = Object.values(SORTED).join(" ").split(/\s+/);
     const unsorted = [...READS].filter(([path, jobs]) => (jobs === "all" || jobs.includes("teller") || jobs.includes("lender")) && sorted.filter((x) => x === path).length !== 1).map(([path]) => path);
     assert.deepEqual(unsorted, [], "a person sorts each new page into SORTED: does it list customers, is it one record, or does it show nobody?");
@@ -827,7 +865,7 @@ test("O3: no list or page gives a teller or lender a colleague's name, numbers, 
         if (OUTSIDE.some((x) => x.test(url)) || !jobs || (jobs !== "all" && !jobs.includes(role))) continue;
         let paths = [path];
         for (const p of path.match(/:\w+/g) ?? []) paths = paths.flatMap((x) => ids.map((id) => x.replace(p, encodeURIComponent(id))));
-        if (path === "reports/:id") paths = Object.keys(Object.assign({}, REPORTS, ...AREAS.map((a) => a.reports ?? {}))).map((id) => `reports/${id}`);
+        if (path === "reports/:id") paths = Object.keys(Object.assign({}, REPORTS, ...AREAS.map((a) => a.reports ?? {}))).flatMap((id) => [`reports/${id}`, `reports/${id}?from=2026-01-01`]);
         if (!path.includes(":")) paths.push(`${path}?customer=${col}`, `${path}?deposit=${acct}`, `${path}?account=${acct}`, `${path}?about=${col}`, `${path}?loan=${l}`, `${path}?late=1`, `${path}?day=2026-10-05`, `${path}?skip=50`,
           ...["Quill", "Vantabar", "pottery", col, acct, number, number.slice(0, 6), l, line].map((f) => `${path}?find=${f}`), `${path}?customer=Quill`, `${path}?amount=${balance}`, `${path}?amount=150001`);
         for (const x of paths) {
@@ -837,13 +875,61 @@ test("O3: no list or page gives a teller or lender a colleague's name, numbers, 
           if (found) leaks.add(`${path}: ${r.body.slice(Math.max(0, found.index - 80), found.index + 40)}`);
         }
         if (path === "reports/:id") for (const x of paths) {
-          const r = await app.inject({ url: `/api/${b.id}/${x}?csv=1`, headers: { ...HOST, cookie } });
+          const r = await app.inject({ url: `/api/${b.id}/${x}${x.includes("?") ? "&" : "?"}csv=1`, headers: { ...HOST, cookie } });
           if (r.statusCode === 200 && secret.test(r.body)) leaks.add(`${x} csv`);
         }
       }
     }
     assert.ok(asked > 500, String(asked));
     assert.deepEqual([...leaks].slice(0, 60), []);
+    // A report that a teller or lender can open hides colleagues, or says why it shows no person.
+    const unsafe: string[] = [];
+    for (const [id, r] of Object.entries(Object.assign({}, REPORTS, ...AREAS.map((a) => a.reports ?? {})) as typeof REPORTS)) {
+      if (r.who && !r.who.includes("teller") && !r.who.includes("lender")) continue;
+      if (!r.nobody && !(await r.run(b.pool, b, "2026-01-01", "2027-12-31")).own) unsafe.push(id);
+    }
+    assert.deepEqual(unsafe, [], "give each of these `own`, or `nobody` with the reason");
+    {
+      const as = async (who: string, url: string): Promise<{ status: number; body: string }> => { const r = await app.inject({ url: `/api/${b.id}/${url}`, headers: { ...HOST, cookie: who } }); return { status: r.statusCode, body: r.body }; };
+      const t = await signIn(app, b, "teller"), lender = await signIn(app, b, "lender");
+      // The rows are there, so the walk really looked at them. Their words and amounts are not.
+      const insured = (await as(t, "reports/insurance")).body, gone = (await as(lender, "reports/sba-1502?from=2026-01-01")).body, helped = (await as(lender, "reports/help-watch?from=2026-01-01")).body;
+      assert.match(insured, new RegExp(`\\["${col}","Staff account",null,null`));
+      assert.match(insured, /\["All together","",null,null,""\]/);
+      assert.match(gone, new RegExp(`"${gov}"`));
+      assert.match(helped, new RegExp(`"${hard}"`));
+      const moved = (await one<{ id: number }>(b.pool, "select e.id::int id from entry e join line x on x.entry = e.id where x.acct = $1 and x.amount = -44444", [acct]))!.id;
+      assert.equal((await as(t, `entries/${moved}`)).status, 403);
+      assert.equal((await as(t, `window/receipt/${receipt}`)).status, 403, "the joint owner counts");
+      const open_ = await as(t, `window/receipt/${receipt}?reason=Printing it again`);
+      assert.equal(open_.status, 200);
+      assert.match(open_.body, /66666/);
+      const bonds = JSON.parse((await as(t, "bonds")).body) as { borrows: { capacity: number | null; collateral: { loans: { principal: number | null }[] } }[] };
+      assert.deepEqual(bonds.borrows.map((x) => [x.capacity, x.collateral.loans.map((y) => y.principal)]), [[null, [null]]]);
+      for (const url of [`loan-file/${theirs}`]) {
+        const things = (JSON.parse((await as(lender, url)).body) as { things: { owner_name: string; value: number | null }[] }).things;
+        assert.deepEqual(things.map((x) => [x.owner_name, x.value]), [["Staff account", null]], url);
+      }
+      const waits = (await one<{ id: string; entry: number }>(b.pool, "select u.id, l.entry::int entry from unclear u join line l on l.acct = u.id where u.memo ilike 'Vantabar Payee%' limit 1"))!;
+      for (const url of ["unclear", "checks"]) {
+        const all = JSON.parse((await as(t, url)).body) as { items?: { id: string; memo: string; amount: number | null }[]; unclear?: { id: string; memo: string; amount: number | null }[] };
+        const item = (all.items ?? all.unclear)!.find((x) => x.id === waits.id)!;
+        assert.deepEqual([item.memo, item.amount], ["Staff account", null], url);
+      }
+      const entry = (JSON.parse((await as(t, "entries")).body) as { rows: { id: number; memo: string; amount: number | null }[] }).rows.find((x) => x.id === waits.entry)!;
+      assert.deepEqual([entry.memo, entry.amount], ["Staff account", null]);
+      assert.equal((await as(t, `entries/${waits.entry}`)).status, 403);
+      // The work of a hidden row can still be done: a manager sees it all.
+      const boss = await signIn(app, b, "boss");
+      assert.match((await as(boss, "checks-back")).body, new RegExp(`from account ${acct}`));
+      assert.match((await as(boss, `loan-file/${theirs}`)).body, /12 Vantabar Row/);
+    }
+    // A hidden list stays a list, and a hidden day stays empty, so that no page breaks or shows "Invalid Date".
+    const row = { customer: col, born: "1980-02-03", steps: [{ step: "notice" }], name: "Quill" };
+    await hideRows(b.pool, [[[row], (x) => [x.customer], "born steps name"]]);
+    assert.deepEqual([row.born, row.steps, row.name], [null, [], "Staff account"]);
+    // A stored picture is opened through the page, which can ask for the reason. A bare link cannot.
+    assert.doesNotMatch(readFileSync(new URL("../../web/src/areas/checks.tsx", import.meta.url), "utf8"), /<a href=\{`[^`]*check-docs/);
     // The collections page keeps the row, with the way to open it: the loan's number. With a reason it shows.
     const cookie = await signIn(app, b, "lender");
     const collect = (await app.inject({ url: `/api/${b.id}/loancare/collect`, headers: { ...HOST, cookie } })).body;
