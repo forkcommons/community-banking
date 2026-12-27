@@ -439,7 +439,8 @@ const certificate = async (k: PracticeKit, who: string, value: number): Promise<
 };
 async function practiceStart(k: PracticeKit): Promise<void> {
   // A person who left.
-  await k.act("demo-admin", "staff.add", { id: "pat.quill", name: "Pat Quill", role: "teller", password: "practice-only-password" });
+  const branch = (await one<{ id: string }>(k.b.pool, "select id from branch order by id limit 1"))?.id;
+  await k.act("demo-admin", "staff.add", { id: "pat.quill", name: "Pat Quill", role: "teller", password: "practice-only-password", ...(branch ? { branch } : {}) });
   await k.act("demo-manager", "staff.start", { staff: "pat.quill" });
   await k.act("demo-manager", "staff.off", { staff: "pat.quill", why: "Moved to another town" });
   await k.act("demo-admin", "limit.set", { staff: "demo-lender", what: "waive", amount: 5_000 });

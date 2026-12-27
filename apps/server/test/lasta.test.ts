@@ -69,8 +69,8 @@ test("D4: customers, loans, lines and entries have a home branch, and the branch
     await ok(b, "boss", "branch.staff", { staff: "boss", branch: "BR-01" });
     await until(b, "2026-11-05");
     assert.deepEqual([...new Set(await branchOfEntry(b, "kind = 'loan-pay' and memo like 'Automatic payment%'", []))], ["BR-02"]);
-    // A night's interest is one total over all loans. It is about no one account, so it is for the whole bank.
-    assert.deepEqual([...new Set(await branchOfEntry(b, "kind = 'loan-interest'", []))], [null]);
+    // A night's interest here touches one loan, so it goes to that loan's branch.
+    assert.deepEqual([...new Set(await branchOfEntry(b, "kind = 'loan-interest'", []))], ["BR-02"]);
     // Online banking: the command is made by the program's own name, which has no branch.
     const savings = await open(b, north, "savings", 100_000);
     await b.pool.query("update deposit_branch set branch = 'BR-01' where deposit = $1", [savings]);
@@ -418,7 +418,7 @@ test("joined 6: a language chosen in online banking is in the daily change list"
   } finally { await app.close(); await b.pool.end(); }
 });
 
-test("D4: a new staff member gets the branch on the form, or the adder's, and staff without one can be seen", async () => {
+test("D4: a new staff member must have a branch when the bank has several, and staff without one can be seen", async () => {
   const b = await bank("lasta_staffbr", "bank", "2026-10-05");
   try {
     const add = (id: string, more: object = {}): Promise<unknown> => ok(b, "admin", "staff.add", { id, name: id, role: "teller", password: "a long password 1", ...more });
@@ -426,10 +426,10 @@ test("D4: a new staff member gets the branch on the form, or the adder's, and st
     await add("early.bird");
     assert.equal(await branch("early.bird"), null, "a bank with no branch yet");
     await ok(b, "office", "branch.add", { name: "Main" });
+    await add("only.one");
+    assert.equal(await branch("only.one"), "BR-01", "the only branch is chosen");
     await ok(b, "office", "branch.add", { name: "North" });
-    await ok(b, "boss", "branch.staff", { staff: "admin", branch: "BR-02" });
-    await add("new.one");
-    assert.equal(await branch("new.one"), "BR-02", "the adder's branch");
+    await refused(b, "admin", "staff.add", { id: "new.one", name: "x", role: "teller", password: "a long password 1" }, /Choose a branch/);
     await add("new.two", { branch: "BR-01" });
     assert.equal(await branch("new.two"), "BR-01", "the branch asked for on the form");
     await refused(b, "admin", "staff.add", { id: "new.three", name: "x", role: "teller", password: "a long password 1", branch: "BR-09" }, /no branch/);

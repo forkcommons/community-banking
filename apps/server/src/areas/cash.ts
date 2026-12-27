@@ -150,6 +150,15 @@ export default area({
         return { branch: bid };
       },
     }),
+    "branch.head": def({
+      title: "Choose the head office", who: BOSSES, input: z.strictObject({ branch: branchId }),
+      run: async (c, x) => {
+        if (!(await one(c.q, "select 1 from branch where id = $1", [x.branch]))) throw new RuleError(`There is no branch ${x.branch}.`);
+        await c.q.query("update branch set head = false where head");
+        await c.q.query("update branch set head = true where id = $1", [x.branch]);
+        return { branch: x.branch };
+      },
+    }),
     "branch.staff": def({
       title: "Put a staff member at a branch", who: BOSSES, input: z.strictObject({ staff: text, branch: branchId }),
       run: async (c, x) => {
@@ -860,19 +869,21 @@ export default area({
         const rows = await many<{ branch: string; dept: string; code: string; name: string; amount: Cents }>(q, `select coalesce(br.name, 'Whole bank') branch, coalesce(d.dept, 'No department') dept, g.code, g.name,
             sum(case when g.grp in ('asset','cost') then l.amount else -l.amount end)::bigint amount
           from entry e join line l on l.entry = e.id join acct a on a.id = l.acct join gl g on g.code = a.gl
-            left join branch br on br.id = e.branch left join entry_dept d on d.entry = e.id
+            left join deposit_branch db on db.deposit = l.acct left join loan_branch lb on lb.acct = l.acct
+            left join branch br on br.id = coalesce(e.branch, db.branch, lb.branch, head_office()) left join entry_dept d on d.entry = e.id
           where e.day between $1 and $2 group by 1, 2, 3, 4 having sum(l.amount) <> 0 order by 1, 2, 3`, [from, to]);
-        return { title: "The books by branch and by department", note: "What changed on each line of the books from the first day to the last day. Start before the bank opened to see the totals. An entry belongs to the branch where staff made it. Night work and online banking go to the home branch of the account. The rest is for the whole bank.", heads: ["Branch", "Department", "Line", "Name", "$Change"], rows: rows.map((r) => [r.branch, r.dept, r.code, r.name, r.amount]) };
+        return { title: "The books by branch and by department", note: "What changed on each line of the books from the first day to the last day. Start before the bank opened to see the totals. An entry belongs to the branch where staff made it. Night work and online banking go to the home branch of the account, and the bank's own books to the head office.", heads: ["Branch", "Department", "Line", "Name", "$Change"], rows: rows.map((r) => [r.branch, r.dept, r.code, r.name, r.amount]) };
       },
     },
     "branch-money": {
       title: "Money moved for each branch",
       run: async (q, bank, from, to) => {
-        const rows = await many<{ branch: string; name: string; entries: number; moved: Cents }>(q, `select coalesce(e.branch, 'Whole bank') branch, coalesce(br.name, 'Whole bank') name, count(distinct e.id)::int entries,
+        const rows = await many<{ branch: string; name: string; entries: number; moved: Cents }>(q, `select coalesce(br.id, 'Whole bank') branch, coalesce(br.name, 'Whole bank') name, count(distinct e.id)::int entries,
             coalesce(sum(case when l.amount > 0 then l.amount else 0 end), 0)::bigint moved
-          from entry e join line l on l.entry = e.id left join branch br on br.id = e.branch
+          from entry e join line l on l.entry = e.id left join deposit_branch db on db.deposit = l.acct left join loan_branch lb on lb.acct = l.acct
+            left join branch br on br.id = coalesce(e.branch, db.branch, lb.branch, head_office())
           where e.day between $1 and $2 group by 1, 2 order by 1`, [from, to]);
-        return { title: "Money moved for each branch", note: "Each entry keeps the branch where staff made it. Night work and online banking go to the home branch of the account. Entries about no one account are for the whole bank. One side of each entry is the money moved.", heads: ["Branch", "Name", "Entries", "$Money moved"], rows: rows.map((r) => [r.branch, r.name, r.entries, r.moved]) };
+        return { title: "Money moved for each branch", note: "Each entry keeps the branch where staff made it. Night work and online banking go to the home branch of the account, and the bank's own books to the head office. One side of each entry is the money moved.", heads: ["Branch", "Name", "Entries", "$Money moved"], rows: rows.map((r) => [r.branch, r.name, r.entries, r.moved]) };
       },
     },
   },

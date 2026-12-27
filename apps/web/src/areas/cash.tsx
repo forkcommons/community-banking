@@ -113,6 +113,7 @@ function Cash(): ReactNode {
     <h2>Branches</h2>
     <Table heads={["Branch", "Name", "Address", ">Drawers"]} rows={d.branches.map((br) => [br.id, br.name, br.address ?? "", d.drawers.filter((x) => x.branch === br.id).length])} />
     <Act type="branch.add" title="Add a branch" fields={[{ name: "name", label: "Name" }, { name: "address", label: "Address", optional: true }]} />
+    <Act type="branch.head" title="Choose the head office (it keeps the bank's own books)" fields={[{ name: "branch", label: "Branch", kind: "choice", options: branchOpts }]} />
     <Act type="branch.staff" title="Put a staff member at a branch" fields={[{ name: "staff", label: "Staff member", kind: "choice", options: d.staff.map((s) => [s.id, `${s.name} (${s.branch_name ?? "no branch"})`]) }, { name: "branch", label: "Branch", kind: "choice", options: branchOpts }]} />
     <Act type="branch.customer" title="Set a customer's home branch" fields={[{ name: "customer", label: "Customer number, like C-00012" }, { name: "branch", label: "Branch", kind: "choice", options: branchOpts }]} />
 
@@ -355,7 +356,7 @@ export default webArea({
   loan: ({ id }) => <HomeBranch id={id} of="loan" />,
   actions: {
     "branch.account": "Set an account's home branch", "branch.loan": "Set the home branch of a loan or credit line",
-    "branch.add": "Add a branch", "branch.staff": "Put a staff member at a branch", "branch.customer": "Set a customer's home branch", "cash.setting": "Change a cash limit",
+    "branch.add": "Add a branch", "branch.head": "Choose the head office", "branch.staff": "Put a staff member at a branch", "branch.customer": "Set a customer's home branch", "cash.setting": "Change a cash limit",
     "drawer.add": "Add a teller drawer", "drawer.open": "Open a drawer with a count", "drawer.close": "Close a drawer with a count",
     "vault.count": "Count the vault", "vault.confirm": "Confirm the vault count", "vault.move": "Move cash between the vault and a drawer",
     "cash.order": "Order cash from the Federal Reserve", "cash.arrive": "Count cash that arrived", "cash.ship": "Ship cash to the Federal Reserve", "cash.confirm": "Record the Fed's confirmation of shipped cash", "cash.case": "Close a cash difference case", "cash.ship.undo": "Cancel a cash shipment",
