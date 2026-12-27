@@ -609,13 +609,14 @@ export default area({
       const prices = await many(q, "select bp.bond, bp.day, bp.price, bp.value, bp.gain, b.issuer, b.what from bond_price bp join bond b on b.id = bp.bond order by bp.day desc, bp.bond limit 60");
       const trades = await many(q, "select id, bond, day, side, issuer, what, rate, matures, face, price, value, accrued, gain, cost, book, made_by, entry from bond_trade order by day desc, id desc limit 50");
       const lines = await many<LineRow & { used: Cents }>(q, "select l.*, coalesce((select sum(drawn) from borrow x where x.line = l.id and x.closed is null), 0)::bigint used from risk_line l order by l.id");
-      const borrowRows = await many<BorrowRow>(q, "select * from borrow order by closed nulls first, id desc limit 30"), borrows = await Promise.all(borrowRows.map((x) => borrowDetails(q, x, curve, day)));
+      const borrowRows = await many<BorrowRow>(q, "select * from borrow order by closed nulls first, id desc limit 30"), borrows = await Promise.all(borrowRows.map((x) => borrowDetails(q, x, curve, day))) as (object & { collateral: { loans: { id: string }[] } })[];
       const loans = (await many<{ id: string; borrower: string; weights: number[]; state: LoanState }>(q, "select l.id, c.name borrower, l.weights, l.state || jsonb_build_object('owed', l.owed) state from loan l join customer c on c.id = l.customer where l.status = 'active' order by l.id")).map((l) => ({ id: l.id, borrower: l.borrower, principal: split(l.state.principal, l.weights)[0]! })).filter((l) => l.principal > 0);
       const cover = await publicCover(q, b, day);
       const safeRows = bonds.filter((x) => x.gl === GL.safeBonds && (!x.pledged || x.pledged === "public"));
       const safeTotal = safeRows.reduce((n, x) => n + x.amount, 0), pledgedPublic = safeRows.filter((x) => x.pledged === "public").reduce((n, x) => n + x.amount, 0);
       const out = { day, curve, bonds, prices, trades, lines: lines.map((l) => ({ ...l, available: Math.max(0, l.limit_amount - l.used) })), borrows, loans, public: { need: cover?.need ?? 0, pledged: pledgedPublic, safeTotal, rule: cover ? { cite: cover.cite, url: cover.url, value: cover.value } : null }, pretend: "The Federal Home Loan Bank and the Federal Reserve are pretend. No message goes to them." };
-      await t.hide(b, w, [out.loans, (x) => [x.id], "borrower principal"]);
+      // The borrowing first: its total is that of the collateral, and the numbers of the loans are still there to judge it.
+      await t.hide(b, w, [out.borrows, (x) => x.collateral.loans.map((l: { id: string }) => l.id), "capacity missing"], [out.borrows.flatMap((x) => x.collateral.loans), (x) => [x.id], "id principal support"], [out.loans, (x) => [x.id], "borrower principal"]);
       return out;
     });
     t.read("cash-plan", SEES, async (b, w) => {
@@ -764,7 +765,7 @@ export default area({
     });
   },
   reports: {
-    "bond-valuation": { title: "Bonds: cost and value", who: SEES, run: async (q, _bank, _from, to) => {
+    "bond-valuation": { title: "Bonds: cost and value", nobody: "Our own bonds. No customer is in it.", who: SEES, run: async (q, _bank, _from, to) => {
       const curve = await dbCurve(q), rows = await many<BondRow>(q, "select * from bond where amount > 0 order by id");
       return { title: "Bonds: cost and value", note: "The books hold a bond at face plus the premium or discount not yet counted (for a bond bought here), or at its cost. A change in market value is shown here and is not in the books. When a bond is sold, the gain or loss goes into the books.", heads: ["Bond", "Issuer", "What", "Kind", "Matures", "$Face", "$Cost", ">Price", "$Value", "$Change in value"], rows: rows.map((x) => { const price = priceOf(curve, x.rate, x.matures, to), v = bondText(x, price); return [x.id, x.issuer, x.what, x.book === "sale" ? "For sale" : "Hold to end", x.matures, x.amount, x.cost > 0 ? x.cost : x.amount, Number(price), v.value, v.gain]; }) };
     } },

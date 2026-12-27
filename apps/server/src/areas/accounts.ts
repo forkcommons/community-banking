@@ -165,7 +165,7 @@ export default area({ id: "accounts", commands: {
       if (dst.type === "certificate") throw new RuleError("You cannot add money to a certificate.");
       const entry = await post(c, { kind: "move", memo: `Moved from ${x.from} to ${x.to}`, customer: src.customer }, [[x.from, x.amount], [x.to, -x.amount]]);
       await publicMoneyOk(c, dst);
-      const receipt = await windowReceipt(c, { what: "Money moved between accounts", amount: x.amount, deposit: x.from });
+      const receipt = await windowReceipt(c, { what: "Money moved between accounts", amount: x.amount, deposit: x.from, also: [x.to] });
       return { entry, receipt };
     },
   }),

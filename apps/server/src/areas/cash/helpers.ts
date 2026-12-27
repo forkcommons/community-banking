@@ -71,6 +71,8 @@ export interface ReceiptInput {
   customer?: string | null;
   holds?: { on: Day; amount: Cents }[] | null;
   lines?: object[] | null;
+  /** Other accounts that the money went to. */
+  also?: string[];
 }
 /** Writes the receipt that a customer gets after a window action. A visit makes its own single receipt. */
 export async function windowReceipt(c: Ctx, r: ReceiptInput): Promise<number | null> {
@@ -87,8 +89,8 @@ export async function windowReceipt(c: Ctx, r: ReceiptInput): Promise<number | n
   if (!customer && r.loan) customer = (await one<{ customer: string }>(c.q, "select customer from loan where id = $1", [r.loan]))?.customer ?? null;
   const holds = r.holds ?? (deposit ? await activeHolds(c.q, [deposit], c.day) : []);
   const branch = await branchOf(c, c.staff);
-  const id = await one<{ id: number }>(c.q, "insert into receipt (day, branch, teller, customer, last4, amount, holds, what, kind, lines, command) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id",
-    [c.day, branch, c.staff, customer, last4, r.amount, JSON.stringify(holds.map((h) => ({ on: h.on, amount: h.amount }))), r.what, r.kind ?? null, r.lines ? JSON.stringify(r.lines) : null, c.command]);
+  const id = await one<{ id: number }>(c.q, "insert into receipt (day, branch, teller, customer, last4, amount, holds, what, kind, lines, command, accounts) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id",
+    [c.day, branch, c.staff, customer, last4, r.amount, JSON.stringify(holds.map((h) => ({ on: h.on, amount: h.amount }))), r.what, r.kind ?? null, r.lines ? JSON.stringify(r.lines) : null, c.command, [deposit, r.loan, ...(r.also ?? [])].filter((x) => !!x)]);
   return id?.id ?? null;
 }
 

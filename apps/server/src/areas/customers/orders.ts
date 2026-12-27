@@ -98,9 +98,9 @@ export const orderCommands = {
           T("For money above the protected amount, you may claim more protection from the creditor who started the order: fill in an exemption claim form, or contact the court or the creditor.", "Para el dinero por encima de la cantidad protegida, puede pedir más protección al acreedor que inició la orden: llene un formulario de reclamo de exención, o comuníquese con el tribunal o con el acreedor."),
           T("You may talk to a lawyer or a legal aid service about this.", "Puede hablar de esto con un abogado o con un servicio de ayuda legal.")] }), lang);
         await c.q.query("update cust_order set letter = $2 where id = $1", [n, letter]);
-        await addTask(c, { area: "customers", text: "Send the letter about protected money", due: addBusinessDays(c.day, await rule(c, "garnish-notice")), who: "operations", page: "blocks", about: `order-${n}` });
+        await addTask(c, { area: "customers", text: "Send the letter about protected money", due: addBusinessDays(c.day, await rule(c, "garnish-notice")), who: "operations", page: "blocks", about: `order-${n}`, whose: [d.customer] });
       }
-      if (g.held > 0) await addTask(c, { area: "customers", text: "Pay a levy", due: addBusinessDays(payAfter ?? c.day, 5), who: "operations", page: "blocks", about: `order-${n}` });
+      if (g.held > 0) await addTask(c, { area: "customers", text: "Pay a levy", due: addBusinessDays(payAfter ?? c.day, 5), who: "operations", page: "blocks", about: `order-${n}`, whose: [d.customer] });
       return { order: n, protected: g.protected, held: g.held, notice: tell };
     },
   }),

@@ -155,7 +155,7 @@ export default area({
       ...(s ? [{ text: `${s} ${s === 1 ? "statement waits" : "statements wait"} to be sent`, page: "statements", who: WRITERS }] : []),
     ];
   },
-  reports: { complaints: { title: "Complaints by month", run: async (q) => complaintReport(q, (await one<{ day: string }>(q, "select day from bank_day"))!.day) } },
+  reports: { complaints: { title: "Complaints by month", nobody: "Counts for each month and subject.", run: async (q) => complaintReport(q, (await one<{ day: string }>(q, "select day from bank_day"))!.day) } },
   reads: (t) => {
     t.read("letters", SEE, async (b, w, { query }) => {
       const show = query["show"] === "sent" || query["show"] === "waiting" ? query["show"] : "";

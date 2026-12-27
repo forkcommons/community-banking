@@ -6,6 +6,7 @@ import type { Outcome } from "../api.ts";
 import { Act, Link, Load, Table, Tile, useApp, useBank } from "../parts.tsx";
 import type { Field } from "../parts.tsx";
 import { webArea } from "../registry.ts";
+import { ViewFile } from "../pages.tsx";
 import type { AreaPage } from "../registry.ts";
 
 interface Setting { match_hour: number; stop_fee: number; return_fee: number; picture_limit_day: number; picture_limit_item: number; checkbook_fee: number; unseen: string }
@@ -118,7 +119,7 @@ function MatchForm(): ReactNode {
 
 function DecisionActs({ o }: { o: OnUs }): ReactNode {
   const app = useApp(), back = <Act type="check.decide" title={`Send check ${o.check_no} back`} fields={[]} fixed={{ item: o.id, pay: false }} button="Send it back" />;
-  if (o.look) return <><p className="note">First look at the signatures on this check. {o.doc ? <a href={`/api/${app.me.bank.id}/check-docs/${o.doc}`} target="_blank" rel="noopener noreferrer">Open the picture</a> : null} {o.reason?.includes("not enough money") ? "There is also not enough money: that is decided after the look." : ""}</p>
+  if (o.look) return <><div className="note">First look at the signatures on this check. {o.doc ? <ViewFile href={`/api/${app.me.bank.id}/check-docs/${o.doc}`}>Open the picture</ViewFile> : null} {o.reason?.includes("not enough money") ? "There is also not enough money: that is decided after the look." : ""}</div>
     <Act type="check.signatures" title={`The signatures on check ${o.check_no} are right`} fields={[]} fixed={{ item: o.id, right: true }} button="They are right" />
     <Act type="check.signatures" title={`The signatures on check ${o.check_no} are not right: send it back`} fields={[]} fixed={{ item: o.id, right: false }} button="Not right, send it back" /></>;
   const sayYes = o.state === "match" ? `Say yes to check ${o.check_no} (pay it)` : `Pay check ${o.check_no} anyway (overdraft)`;
@@ -131,7 +132,7 @@ function PaidChecks({ deposit }: { deposit?: string }): ReactNode {
   const app = useApp(), [day, setDay] = useState(""), [skip, setSkip] = useState(0);
   const { data: d, error } = useBank<PaidData>(`checks-paid?deposit=${deposit ?? ""}&day=${day}&skip=${skip}`);
   if (!d) return <Load error={error} />;
-  const copy = (doc: number, label: string): ReactNode => <a href={`/api/${app.me.bank.id}/check-docs/${doc}`} target="_blank" rel="noopener noreferrer">{label}</a>;
+  const copy = (doc: number, label: string): ReactNode => <ViewFile href={`/api/${app.me.bank.id}/check-docs/${doc}`}>{label}</ViewFile>;
   return <>
     <h2>{deposit ? "Checks paid from this account" : "Copies of paid checks"}</h2>
     {d.days.length === 0 ? <p>No check was paid yet.</p> : <>
@@ -169,6 +170,8 @@ function ChecksPage(): ReactNode {
     { name: "number", label: "Check number (you can skip this)", optional: true },
     { name: "doubtful", label: "Why you doubt this check will be paid (you can skip this)", optional: true },
   ];
+  // A colleague's picture is not loaded with the list: it opens with a reason.
+  const picture = (p: Picture, doc: number, side: string): ReactNode => { const href = `/api/${app.me.bank.id}/check-docs/${doc}`; return p.holder === "Staff account" ? <ViewFile href={href}>{side} of the check</ViewFile> : <img src={href} alt={`${side} of the check`} width={70} />; };
   return <>
     <div className="tiles"><Tile label="Checks taken" value={d.total.toLocaleString()} /><Tile label="Picture limit for each check" value={full(d.setting.picture_limit_item)} note={`Each customer each day: ${full(d.setting.picture_limit_day)}`} /><Tile label="Returned item fee" value={full(d.setting.return_fee)} note={`Stop payment fee: ${full(d.setting.stop_fee)}`} /><Tile label="Set hour for a business list" value={hourText(d.setting.match_hour)} note="No answer sends the check back" /></div>
     <Note />
@@ -185,7 +188,7 @@ function ChecksPage(): ReactNode {
     <Act type="check.in" title="Put a check in at the window" fields={checkFields} />
     <PictureForm day={d.day} />
     <h2>Picture deposits to review</h2>
-    {d.pictures.length ? <Table heads={["Number", "Day", "Account", "Person", "Check", ">Amount", "State", "Front", "Back", ""]} rows={d.pictures.map((p) => [p.id, date(p.day), <Link page="people" id={p.deposit}>{p.deposit}</Link>, p.holder, p.number, full(p.amount), STATE[p.state] ?? p.state, p.front_doc ? <img src={`/api/${app.me.bank.id}/check-docs/${p.front_doc}`} alt="Front of the check" width={70} /> : "", p.back_doc ? <img src={`/api/${app.me.bank.id}/check-docs/${p.back_doc}`} alt="Back of the check" width={70} /> : "", p.reviewed ? `Reviewed ${date(p.reviewed)} by ${p.reviewed_by ?? ""}` : !p.reviewed && <Act type="check.review" title="Mark reviewed" fields={[]} fixed={{ check: p.id }} button="Reviewed" />])} /> : <p>No picture deposits yet.</p>}
+    {d.pictures.length ? <Table heads={["Number", "Day", "Account", "Person", "Check", ">Amount", "State", "Front", "Back", ""]} rows={d.pictures.map((p) => [p.id, date(p.day), <Link page="people" id={p.deposit}>{p.deposit}</Link>, p.holder, p.number, full(p.amount), STATE[p.state] ?? p.state, p.front_doc ? picture(p, p.front_doc, "Front") : "", p.back_doc ? picture(p, p.back_doc, "Back") : "", p.reviewed ? `Reviewed ${date(p.reviewed)} by ${p.reviewed_by ?? ""}` : !p.reviewed && <Act type="check.review" title="Mark reviewed" fields={[]} fixed={{ check: p.id }} button="Reviewed" />])} /> : <p>No picture deposits yet.</p>}
     <h2>Checks that customers put in</h2>
     <Table heads={["#", "Day", "Account", "Person", "Check", "Kind", ">Amount", "State", "Free on", "Longer hold or return", ""]} rows={d.deposits.map((c) => [c.id, date(c.day), <Link page="people" id={c.deposit}>{c.deposit}</Link>, c.holder, c.number, KIND[c.kind] ?? c.kind, full(c.amount), STATE[c.state] ?? c.state, c.hold_until ? date(c.hold_until) : "", <>{c.reason ?? ""}{c.returned ? ` Came back ${date(c.returned)}: ${c.return_reason ?? ""} (fee ${full(c.fee)})` : ""}{c.redeposit_of ? ` Second deposit of check ${c.redeposit_of}` : ""}</>, c.entry ? <Link page="books" id={`entry-${c.entry}`}>Entry</Link> : ""])} />
     <h2>Checks that our customers wrote</h2>

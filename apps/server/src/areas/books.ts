@@ -26,7 +26,7 @@ export default area({
     t.read("book-lines", "all", async (b) => ({ depts: DEPTS, rows: (await many<{ code: string }>(b.pool, "select g.code, g.name, g.grp \"group\", g.by_hand, g.active, m.under, a.balance, exists (select 1 from line l where l.acct = a.id) used from gl g left join gl_more m on m.code = g.code left join acct a on a.id = g.code order by g.code")).map((r) => ({ ...r, main: MAIN.has(r.code) })) }));
     t.read("unclear", OFFICE_SEE.concat("teller"), async (b, w) => {
       const out = { items: await unclearList(b.pool, await t.today(b)), staff: await many(b.pool, "select id, name from staff where active and role <> 'system' order by id"), targets: await many(b.pool, "select code, name from gl where by_hand and active and code not in ('1400','2380') order by code") };
-      await t.hide(b, w, [out.items, (x) => [x.about], "memo amount"]);
+      await t.hide(b, w, [out.items, (x) => [x.about, x.id], "memo amount"]);
       return out;
     });
     t.read("match", OFFICE_SEE, async (b, _w, { query }) => {
@@ -46,14 +46,14 @@ export default area({
     });
   },
   reports: {
-    "books-on-day": { title: "The books on a past day", run: async (q, _b, _from, to): Promise<Report> => {
+    "books-on-day": { title: "The books on a past day", nobody: "Totals for each line of the books.", run: async (q, _b, _from, to): Promise<Report> => {
       // The last closed day up to the chosen one.
       const d = (await many<{ day: string | null }>(q, "select max(day) as day from close_log where day <= $1", [to]))[0]!.day;
       if (!d) return { title: "The books on a past day", note: "No day is closed yet.", heads: ["Code", "Name", "$Amount"], rows: [] };
       return { title: `The books at the end of ${d}`, note: "These totals were saved when the day closed.", heads: ["Code", "Name", "$Amount"], rows: (await booksOn(q, d)).rows.map((r) => [r.code, r.name, r.amount]) };
     } },
-    budget: { title: "Actual against budget", run: async (q, _b, from, to): Promise<Report> => ({ title: "Actual against budget", note: "The budget counts whole months. The actual numbers count the days that you chose.", heads: ["Code", "Line", "$Budget", "$Actual", "$Actual less budget"], rows: (await budgetLines(q, monthStart(from), to)).map((r) => [r.code, r.name, r.budget, r.actual, r.actual - r.budget]) }) },
-    departments: { title: "Entries by department", run: async (q, _b, from, to): Promise<Report> => {
+    budget: { title: "Actual against budget", nobody: "Totals for each line of the books.", run: async (q, _b, from, to): Promise<Report> => ({ title: "Actual against budget", note: "The budget counts whole months. The actual numbers count the days that you chose.", heads: ["Code", "Line", "$Budget", "$Actual", "$Actual less budget"], rows: (await budgetLines(q, monthStart(from), to)).map((r) => [r.code, r.name, r.budget, r.actual, r.actual - r.budget]) }) },
+    departments: { title: "Entries by department", nobody: "Totals of costs for each department.", run: async (q, _b, from, to): Promise<Report> => {
       const rows = await many<{ dept: string; code: string; name: string; amount: number }>(q, "select d.dept, g.code, g.name, sum(l.amount)::bigint amount from entry_dept d join entry e on e.id = d.entry join line l on l.entry = e.id join acct a on a.id = l.acct join gl g on g.code = a.gl where g.grp = 'cost' and e.day between $1 and $2 group by 1, 2, 3 order by 1, 2", [from, to]);
       return { title: "Costs by department", note: "Only entries and bills that have a department. It is a tag, not a second set of books.", heads: ["Department", "Code", "Line", "$Amount"], rows: [...rows.map((r) => [r.dept, r.code, r.name, r.amount]), ["All", "", "", add(rows.map((r) => r.amount))]] };
     } },

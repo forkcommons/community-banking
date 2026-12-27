@@ -235,6 +235,19 @@ export function SaveFile({ href, name, children }: { href: string; name: string;
   };
   return <><button className="link" onClick={() => save("")}>{children}</button>{error && <AskReason error={error} set={save} />}</>;
 }
+/** Shows a stored picture or paper on the page. Where it is a colleague's, a teller or lender is asked for the reason first. */
+export function ViewFile({ href, children }: { href: string; children: ReactNode }): ReactNode {
+  const [error, setError] = useState<ApiError | null>(null), [file, setFile] = useState<{ url: string; type: string } | null>(null);
+  const open = (why: string): void => {
+    void fetch(`${href}${why ? `?reason=${encodeURIComponent(why)}` : ""}`).then(async (r) => {
+      if (!r.ok) { setError(new ApiError(r.status, ((await r.json().catch(() => ({}))) as { error?: string }).error ?? "Something went wrong.")); return; }
+      const data = await r.blob();
+      setFile({ url: URL.createObjectURL(data), type: data.type }); setError(null);
+    }, () => setError(new ApiError(0, "The server did not answer. Try again.")));
+  };
+  return <><button className="link" onClick={() => open("")}>{children}</button>{error && <AskReason error={error} set={open} />}
+    {file && (file.type.startsWith("image/") ? <img src={file.url} alt="The stored picture" style={{ display: "block", maxWidth: "100%" }} /> : <a href={file.url} target="_blank" rel="noopener noreferrer">Show the file</a>)}</>;
+}
 export function Staff(): ReactNode {
   const app = useApp(), { data: d, error } = useBank<{ id: string; name: string; role: string; off: string | null; fresh: boolean; waits: boolean; branch: string | null }[]>("staff"), [code, setCode] = useState(""), branches = useBank<{ id: string; name: string }[]>("branches");
   const see = (id: string): void => { call<{ code: string }>(app.url(`staff/${id}/code`)).then((x) => setCode(`${id}: ${x.code}`), (e: Error) => setCode(e.message)); };

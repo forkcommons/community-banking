@@ -28,7 +28,7 @@ import { exportAll } from "./portable.ts";
 import { months, REPORTS, statement, toCsv } from "./reports.ts";
 import { hashPassword, passwordOk, sha256, show, totpStep, fingerprint } from "./secrets.ts";
 import { standing } from "./standing.ts";
-import { hideRows, STAFF_NAME, staffAccounts, touches } from "./limits.ts";
+import { hideRows, STAFF_NAME, staffAccounts, theirNumbers, touches } from "./limits.ts";
 import type { Hide } from "./limits.ts";
 import { lookSoon } from "./areas/house.ts";
 import { writeLog } from "./logfile.ts";
@@ -252,13 +252,14 @@ export function buildServer(banks: ReadonlyMap<string, Bank>, options: { secureC
   read("books", "all", async (b) => { const t = await trial(b.pool), gl = await many<{ code: string; name: string; group: Group }>(b.pool, 'select code, name, grp "group" from gl order by code'); return { rows: gl.map((a) => ({ ...a, amount: (t.get(a.code) ?? 0) * sign(a.group) })), totals: totals(t, await overdrawn(b.pool)), proof: await proof(b.pool), sum: add([...t.values()]) }; });
   read("entries", SEE, async (b, w, { query }) => {
     const rows = await many<{ customer: string | null; accts?: string[] }>(b.pool, `select (select array_agg(l.acct) from line l where l.entry = e.id) accts, e.id, e.day, e.kind, e.memo, e.customer, e.undoes, x.made_by, x.decided_by, (select sum(l.amount)::bigint from line l where l.entry = e.id and l.amount > 0) amount, exists (select 1 from entry u where u.undoes = e.id) undone from entry e left join command x on x.key = e.command where ($1 = '' or exists (select 1 from line l join acct a on a.id = l.acct where l.entry = e.id and a.gl = $1)) order by e.id desc limit ${PAGE} offset $2`, [query["gl"] ?? "", skip(query["skip"])]);
-    // An entry that names a customer is that customer's row. One that names none is judged by the accounts it moved.
-    await hide(b, w, [rows, (e) => (e.customer ? [e.customer] : e.accts ?? []), "memo amount"]);
+    // An entry is a colleague's when its customer is one, or any account in its lines. A line of the books itself has no dash.
+    await hide(b, w, [rows, (e) => [e.customer, ...(e.accts ?? []).filter((a: string) => a.includes("-"))], "memo amount"]);
     for (const e of rows) delete e.accts;
     return { rows };
   });
   read("entries/:id", SEE, async (b, w, { params, query }) => { const id = Number(params["id"]); if (!Number.isSafeInteger(id)) throw new BadRequest("There is no such entry.", 404);
-    await reasonFor(b, w, (await many<{ c: string }>(b.pool, "select customer c from entry where id = $1 and customer is not null union select d.customer from line l join deposit d on d.id = l.acct where l.entry = $1 union select o.customer from line l join deposit_owner o on o.deposit = l.acct where l.entry = $1 union select n.customer from line l join loan n on n.id = l.acct where l.entry = $1", [id])).map((x) => x.c), query, `entry ${id}`);
+    const records = (await many<{ n: string }>(b.pool, "select customer n from entry where id = $1 and customer is not null union select acct from line where entry = $1 and acct like '%-%'", [id])).map((x) => x.n);
+    if ((await theirNumbers(b.pool, records)).size) await reasonFor(b, w, await hidden(b, w), query, `entry ${id}`);
     return { ...need(await one(b.pool, "select e.id, e.day, e.kind, e.memo, e.undoes, e.at, x.made_by, x.decided_by from entry e left join command x on x.key = e.command where e.id = $1", [id]), "entry"), lines: await many(b.pool, "select l.acct, g.name, l.amount from line l join acct a on a.id = l.acct join gl g on g.code = a.gl where l.entry = $1 order by l.amount desc limit 200", [id]) }; });
   read("staff", "all", async (b, w) => many(b.pool, "select s.id, name, role, active, off, lock_from, lock_to, not active and off is null and totp_step = 0 and password is not null waits, coalesce(active and totp_step = 0 and code_for = $1, false) fresh, sb.branch from staff s left join staff_branch sb on sb.staff = s.id where role <> 'system' order by s.id", [w.id]));
   // Only the second person, who let them start or said yes to a new phone, can see the phone code, and only until the first sign-in with it.

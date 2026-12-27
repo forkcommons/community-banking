@@ -429,7 +429,7 @@ export default area({
         join deposit d on d.id = l.acct join customer c on c.id = d.customer where ${where} order by f.day desc, i.file desc, i.n desc limit ${t.PAGE} offset $9`, [...args, t.skip(query["skip"])]);
       const out = {
         reasons: RETURN_REASONS, changes: CHANGE_CODES, plain: PLAIN, total: recent[0]?.total ?? 0,
-        tasks: await many(b.pool, "select id, text, made, about from task where area = 'transfers' and done is null order by id"),
+        tasks: await many(b.pool, "select id, text, made, about, whose from task where area = 'transfers' and done is null order by id"),
         waiting: await many(b.pool, "select i.account acct_no, i.file, i.n, i.name, i.company, i.amount, i.code, i.wait_note why, f.day from ach_item i join ach_file f on f.id = i.file where i.wait_item is not null order by i.file, i.n limit 100"),
         out: await many(b.pool, "select i.account acct_no, b.id, b.reason, b.day, b.sent, i.name, i.amount from ach_back b join ach_item i on i.file = b.file and i.n = b.n order by b.id desc limit 50"),
         in: await many(b.pool, "select deposit, id, name, amount, why reason from transfer where status = 'returned' order by id desc limit 50"),
@@ -437,7 +437,7 @@ export default area({
         ...(await dishonorReads(b.pool)),
         notices: await many(b.pool, "select i.account acct_no, o.id, o.way, o.change, o.day, o.sent, o.used, o.target, o.old_account, o.old_routing, o.old_code, o.new_account, o.new_routing, o.new_code, o.applied, i.name from ach_noc o join ach_item i on i.file = o.file and i.n = o.n order by o.id desc limit 50"),
       };
-      await t.hide(b, w, [out.recent, (x) => [x.deposit], "name company amount"], [out.waiting, (x) => [x.acct_no], "name company amount why"], [out.out, (x) => [x.acct_no], "name amount"], [out.in, (x) => [x.deposit], "name amount reason"], [out.toDishonor, (x) => [x.acct_no], "name amount"], [out.toContest, (x) => [x.acct_no], "name amount"], [out.notices, (x) => [x.acct_no, x.old_account, x.new_account], "name old_account new_account"], [out.tasks, (x) => [x.about], "text"]); for (const x of [...out.waiting, ...out.out, ...out.toDishonor, ...out.toContest, ...out.notices]) delete x["acct_no"];
+      await t.hide(b, w, [out.recent, (x) => [x.deposit], "name company amount"], [out.waiting, (x) => [x.acct_no], "name company amount why"], [out.out, (x) => [x.acct_no], "name amount"], [out.in, (x) => [x.deposit], "name amount reason"], [out.toDishonor, (x) => [x.acct_no], "name amount"], [out.toContest, (x) => [x.acct_no], "name amount"], [out.notices, (x) => [x.acct_no, x.old_account, x.new_account], "name old_account new_account"], [out.tasks, (x) => [x.about, x.whose], "text"]); for (const x of out.tasks) delete x["whose"]; for (const x of [...out.waiting, ...out.out, ...out.toDishonor, ...out.toContest, ...out.notices]) delete x["acct_no"];
       return out;
     });
     t.read("account-transfers/:id", SEE, async (b, w, { params, query }) => {

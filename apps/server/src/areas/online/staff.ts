@@ -25,9 +25,9 @@ const image = z.strictObject({ data: z.string().min(8).max(PICTURE_LETTERS, TOO_
 export const NEVER = "2999-12-31";
 /** A picture deposit that nobody looked at after two days gets a task. The money stays held. */
 export async function pictureTasks(c: Ctx, day: Day): Promise<void> {
-  for (const d of await many<{ id: number; amount: number; reviewed: Day | null; state: string; old: boolean }>(c.q, "select i.id, i.amount, i.reviewed, i.state, o.day <= $1::date - 2 old from online_deposit o join check_item i on i.id = o.check_item", [day])) {
+  for (const d of await many<{ id: number; deposit: string; amount: number; reviewed: Day | null; state: string; old: boolean }>(c.q, "select i.id, i.deposit, i.amount, i.reviewed, i.state, o.day <= $1::date - 2 old from online_deposit o join check_item i on i.id = o.check_item", [day])) {
     if (d.reviewed || d.state === "returned" || d.state === "cancelled") await finishTask(c, "online", `picture-${d.id}`);
-    else if (d.old) await addTask(c, { area: "online", text: `Look at the pictures of a check of ${usd(d.amount)} from online banking. The money waits until you do.`, due: day, who: "teller", page: "checks", about: `picture-${d.id}` });
+    else if (d.old) await addTask(c, { area: "online", text: `Look at the pictures of a check of ${usd(d.amount)} from online banking. The money waits until you do.`, due: day, who: "teller", page: "checks", about: `picture-${d.id}`, whose: [d.deposit] });
   }
 }
 /** What the bank reads before it says yes to a list: the list of that request, the amount, and both people. */

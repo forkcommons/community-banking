@@ -1,7 +1,9 @@
 -- Things that every area uses: tasks with a due date, letters, papers and blocks on accounts.
 create table task (
   id bigint generated always as identity primary key, area text not null, text text not null, due date,
-  who text not null, page text not null, about text, made date not null, done date, done_by text references staff
+  who text not null, page text not null, about text, made date not null, done date, done_by text references staff,
+  -- Whose record the words are about (customer, account, loan and line numbers), so that a colleague's can be hidden.
+  whose text[] not null default '{}'
 );
 create index on task (due) where done is null;
 create index on task (area, about);

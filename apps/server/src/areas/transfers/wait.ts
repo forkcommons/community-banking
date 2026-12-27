@@ -7,8 +7,8 @@ import { clearItem, unclear } from "../../unclear.ts";
 
 export interface Parked { id: string; entry: number }
 /** Posts the money to an unclear item and links the received entry to it. */
-export async function park(c: Ctx, file: number, n: number, side: "in" | "out", amount: Cents, memo: string, other: string = GL.fed): Promise<Parked> {
-  const v = side === "in" ? amount : -amount, id = await unclear(c, side, amount, memo, `ach-${file}-${n}`);
+export async function park(c: Ctx, file: number, n: number, side: "in" | "out", amount: Cents, memo: string, other: string = GL.fed, of: unknown[] = []): Promise<Parked> {
+  const v = side === "in" ? amount : -amount, id = await unclear(c, side, amount, memo, `ach-${file}-${n}`, of);
   const entry = await post(c, { kind: "unclear", memo: `Unclear item ${id}: ${memo}` }, [[other, v], [id, -v]]);
   await c.q.query("update ach_item set wait_item = $3, wait_note = $4, entry = $5 where file = $1 and n = $2", [file, n, id, memo, entry]);
   return { id, entry };

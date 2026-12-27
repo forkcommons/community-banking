@@ -8,6 +8,8 @@ create table unclear (
   owner text,
   cleared date,
   cleared_entry bigint references entry,
-  about text
+  about text,
+  -- Whose money it is, as far as the program knows: record numbers.
+  whose text[] not null default '{}'
 );
 create sequence unclear_no;
