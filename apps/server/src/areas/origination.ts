@@ -11,11 +11,12 @@ import type { LoanRow } from "../loans.ts";
 import { area } from "../registry.ts";
 import { addLetter, addTask, finishTask, sendLetter } from "../shared.ts";
 import { aprOf, change, usd } from "../work.ts";
-import { AREA, aprMoved, asked, atNo, atWithdraw, beforeFunding, beforeYes, borrower, breaches, consumer, ensureEstimate, fileOf, firstStart, floodNeed, giveBack, homeSecured, isFlood, keepCopy, missingPapers, olderLoans, otherOwed, owedOn, paymentOf, payoutTerms, productKey, received, refreshMilitary, releaseDeposits, rule, tellNow, zoneOf } from "./origination/core.ts";
+import { AREA, aprMoved, asked, atNo, atWithdraw, beforeFunding, beforeYes, borrower, breaches, consumer, ensureEstimate, fileOf, firstStart, floodNeed, giveBack, homeSecured, isFlood, keepCopy, missingPapers, olderLoans, otherOwed, owedOn, paymentOf, payoutTerms, productKey, received, refreshMilitary, heldEnough, releaseDeposits, rule, tellNow, zoneOf } from "./origination/core.ts";
 import { getLine, protectLine } from "./plans/lines.ts";
+import { consumerHome, startRight } from "./plans/linepapers.ts";
 import type { LineRow } from "./plans/lines.ts";
 import type { Collateral } from "./origination/core.ts";
-import { BREACH, isHome, PAPERS, PAPERS_ES, REASONS, REASONS_ES, specificDays, USES } from "./origination/math.ts";
+import { BREACH, isHome, PAPERS, PAPERS_ES, REASONS, REASONS_ES, scoreOf, specificDays, USES } from "./origination/math.ts";
 import { langOf, wordsOf, write } from "./letters/core.ts";
 import type { Lang, Words } from "./letters/core.ts";
 import { counterLetter, disclosure, truthPaper } from "./origination/papers.ts";
@@ -24,10 +25,31 @@ import { hmdaFileSetup, saveHmdaData } from "./origination/hmda.ts";
 import { practice } from "./origination/practice.ts";
 
 const cents = z.number().int().min(0).max(100_000_000_000), reasons = z.array(z.string().max(40)).min(1).max(4);
-const PAPER_KINDS = ["loan-estimate", "closing-disclosure", "right-to-cancel", "truth-in-lending", "note", "no-letter", "counteroffer", "incomplete", "flood-notice", "release", "flood-short", "flood-forced"];
+const PAPER_KINDS = ["loan-estimate", "closing-disclosure", "right-to-cancel", "truth-in-lending", "note", "no-letter", "counteroffer", "incomplete", "flood-notice", "release", "flood-short", "flood-forced", "line-application", "line-opening", "line-agreement"];
 const stillAsked = async (c: Ctx, loan: string): Promise<LoanRow> => { const l = await getLoan(c, loan); if (l.status !== "asked") throw new RuleError("This loan was decided before."); return l; };
+/** A loan or a credit line that a person can still add to: the same words for both. A line that is open counts as "active". */
+interface Target { id: string; customer: string; status: string; asked: Day; line?: LineRow }
+async function target(c: Ctx, idText: string): Promise<Target> {
+  if (!idText.startsWith("R-")) return getLoan(c, idText);
+  const l = await getLine(c, idText);
+  return { id: l.id, customer: l.customer, asked: l.asked, status: l.status === "open" ? "active" : l.status, line: l };
+}
+/** A person's home can protect only a home equity line, which has the papers and the time to cancel. An overdraft line of a person cannot take it. */
+function homeAllowed(l: Target, kind: string): void {
+  if ((kind === "house" || kind === "land") && l.line?.kind === "overdraft" && l.line.person) throw new RuleError("A person's overdraft line cannot be protected by a home or land. Ask for a home equity line, which has the papers and the time to cancel.");
+}
+/** A claim on a home added after the signature has its own notice and three business days (12 CFR 1026.15(a)(1)). */
+async function newHomeClaim(c: Ctx, l: Target, kind: string, collateral: number): Promise<void> {
+  if ((kind === "house" || kind === "land") && l.line && l.line.status === "open" && (await fileOf(c.q, l.id))?.signed) await startRight(c, l.line, "house", { collateral });
+}
+/** The loan or line must still wait for its answer. */
+async function stillOpen(c: Ctx, idText: string): Promise<Target> {
+  const l = await target(c, idText);
+  if (l.status !== "asked") throw new RuleError(`This ${idText.startsWith("R-") ? "line" : "loan"} was decided before.`);
+  return l;
+}
 const things = async (c: Ctx, idNo: number): Promise<Collateral> => { const x = await one<Collateral>(c.q, "select * from collateral where id = $1 for update", [idNo]); if (!x || x.released) throw new RuleError("There is no such thing, or our claim on it was released."); return x; };
-const onFile = async (c: Ctx, l: LoanRow): Promise<string[]> => [l.customer, ...(await many<{ customer: string }>(c.q, "select customer from app_party where loan = $1", [l.id])).map((p) => p.customer)];
+const onFile = async (c: Ctx, l: Target): Promise<string[]> => [l.customer, ...(await many<{ customer: string }>(c.q, "select customer from app_party where loan = $1", [l.id])).map((p) => p.customer)];
 const thing = z.number().int().positive();
 
 async function setHold(c: Ctx, deposit: string, amount: Cents, what: string, old: number | null): Promise<number> {
@@ -37,9 +59,9 @@ async function setHold(c: Ctx, deposit: string, amount: Cents, what: string, old
   return (await one<{ id: number }>(c.q, "insert into hold (deposit, amount, until, why) values ($1,$2,'2099-12-31',$3) returning id", [d.id, amount, `It protects a loan: ${what}`]))!.id;
 }
 /** A flood zone building needs a notice before the money goes out. */
-async function floodNotice(c: Ctx, idNo: number, customer: string, what: string): Promise<void> {
+async function floodNotice(c: Ctx, idNo: number, customer: string, what: string, line = false): Promise<void> {
   const lang = await langOf(c.q, customer);
-  await write(c, ({ T }) => ({ customer, about: `col-${idNo}`, kind: "flood-notice", title: T("Your building is in a flood zone", "Su edificio está en una zona de inundación"), body: [T(`PRACTICE DRAFT. The flood map (pretend) puts this building in a high-risk flood area: ${what}.`, `BORRADOR DE PRÁCTICA. El mapa de inundaciones (ficticio) pone este edificio en una zona de alto riesgo de inundación: ${what}.`), T("The law says that you must have flood insurance for as long as the loan lasts, at least for what you owe, up to the value of the building and the most that the federal program sells.", "La ley dice que usted debe tener seguro contra inundaciones mientras dure el préstamo, por lo menos por lo que debe, hasta el valor del edificio y el máximo que vende el programa federal."), T("You can buy it from the National Flood Insurance Program or from a private insurer. Federal disaster help may be limited without it.", "Puede comprarlo al Programa Nacional de Seguro contra Inundaciones o a una aseguradora privada. La ayuda federal por desastres puede ser limitada sin él."), T(`${c.bank.cfg.name} (made up)`, `${c.bank.cfg.name} (ficticio)`)] }), lang);
+  await write(c, ({ T }) => ({ customer, about: `col-${idNo}`, kind: "flood-notice", title: T("Your building is in a flood zone", "Su edificio está en una zona de inundación"), body: [T(`PRACTICE DRAFT. The flood map (pretend) puts this building in a high-risk flood area: ${what}.`, `BORRADOR DE PRÁCTICA. El mapa de inundaciones (ficticio) pone este edificio en una zona de alto riesgo de inundación: ${what}.`), line ? T("The law says that you must have flood insurance for as long as the credit line lasts, at least for its limit, up to the value of the building and the most that the federal program sells.", "La ley dice que usted debe tener seguro contra inundaciones mientras dure la línea de crédito, por lo menos por su límite, hasta el valor del edificio y el máximo que vende el programa federal.") : T("The law says that you must have flood insurance for as long as the loan lasts, at least for what you owe, up to the value of the building and the most that the federal program sells.", "La ley dice que usted debe tener seguro contra inundaciones mientras dure el préstamo, por lo menos por lo que debe, hasta el valor del edificio y el máximo que vende el programa federal."), T("You can buy it from the National Flood Insurance Program or from a private insurer. Federal disaster help may be limited without it.", "Puede comprarlo al Programa Nacional de Seguro contra Inundaciones o a una aseguradora privada. La ayuda federal por desastres puede ser limitada sin él."), T(`${c.bank.cfg.name} (made up)`, `${c.bank.cfg.name} (ficticio)`)] }), lang);
   await addTask(c, { area: AREA, text: "Give the flood notice and see the flood insurance", who: "lender", page: "collateral", about: `flood-${idNo}` });
 }
 
@@ -73,14 +95,14 @@ export default area({
     const family = await many<{ id: string }>(c.q, "with r as (select coalesce(linked_to, id) id from customer where id = $1) select c.id from customer c, r where c.id = r.id or c.linked_to = r.id", [x.customer]);
     const group = new Set(family.map((f) => f.id));
     if (x.id) for (const p of await many<{ customer: string }>(c.q, "select customer from app_party where loan = $1 and (role = 'co' or benefit or common)", [x.id])) group.add(p.customer);
-    const ids = [...group], more = await many<{ customer: string }>(c.q, "select p.customer from app_party p join loan l on l.id = p.loan where p.customer = any($1) and (p.role = 'co' or p.benefit or p.common) and l.status in ('approved','active') and l.id <> $2", [ids, x.id ?? ""]);
+    const ids = [...group], more = await many<{ customer: string }>(c.q, "select p.customer from app_party p join debt l on l.id = p.loan where p.customer = any($1) and (p.role = 'co' or p.benefit or p.common) and l.status in ('approved','active') and l.id <> $2", [ids, x.id ?? ""]);
     if (ids.length === family.length && !more.length) return [];
     // Each person's family counts as in a normal test. Loans of other people that this group must pay count too.
     let debts = 0;
     const roots = (await many<{ id: string }>(c.q, "select distinct coalesce(linked_to, id) id from customer where id = any($1) order by 1", [ids])).map((r) => r.id);
     for (const r of roots) debts += await owes(c, r, x.id);
-    debts += (await one<{ n: Cents }>(c.q, `select coalesce(sum(case when l.status = 'approved' then l.own_part else round((l.state->>'principal')::numeric * (l.weights->>0)::numeric / (select sum(w::numeric) from jsonb_array_elements_text(l.weights) w)) end), 0)::bigint n
-      from loan l join customer k on k.id = l.customer where l.status in ('approved','active') and l.id <> $2 and coalesce(k.linked_to, k.id) <> all($3)
+    debts += (await one<{ n: Cents }>(c.q, `select coalesce(sum(l.ours), 0)::bigint n
+      from debt l join customer k on k.id = l.customer where l.status in ('approved','active') and l.id <> $2 and coalesce(k.linked_to, k.id) <> all($3)
         and exists (select 1 from app_party p where p.loan = l.id and p.customer = any($1) and (p.role = 'co' or p.benefit or p.common))`, [ids, x.id ?? "", roots]))!.n;
     const kind = c.bank.cfg.kind, r = ruleOn(await loadRules(c.q, kind), "one-borrower", kind, c.day);
     if (!r) return [];
@@ -123,15 +145,17 @@ export default area({
       title: "Add a co-borrower or a guarantor", who: LENDERS,
       input: z.strictObject({ loan: id, customer: id, role: z.enum(["co", "guarantor"]), share: z.number().min(1).max(100), benefit: z.boolean().default(false), common: z.boolean().default(false), spouse: z.boolean().default(false), joint: z.boolean().default(false) }),
       run: async (c, x) => {
-        const l = await stillAsked(c, x.loan);
+        const l = await stillOpen(c, x.loan), line = l.id.startsWith("R-");
         if (x.customer === l.customer) throw new RuleError("That person is the borrower already.");
-        await borrower(c, x.customer);
-        if (!(await c.q.query("insert into app_party values ($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict do nothing", [l.id, x.customer, x.role, x.share, x.benefit, x.common, x.spouse, x.joint, c.day])).rowCount) throw new RuleError("That person is on the loan already.");
-        await refreshMilitary(c, l);
+        const who = await borrower(c, x.customer);
+        // The pretend credit report is asked for every person who owes or promises to pay.
+        const score = who.kind === "person" && who.tax ? scoreOf(who.tax) : null;
+        if (!(await c.q.query("insert into app_party values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict do nothing", [l.id, x.customer, x.role, x.share, x.benefit, x.common, x.spouse, x.joint, c.day, score])).rowCount) throw new RuleError("That person is on it already.");
+        if (!line) await refreshMilitary(c, l as LoanRow);
         let warning: string | null = null;
         if (x.spouse && !x.joint) {
           await c.q.query("insert into app_file (loan, asked) values ($1, $2) on conflict do nothing", [l.id, l.asked]);
-          const f = (await fileOf(c.q, l.id))!, person = (await borrower(c, l.customer)).kind === "person", alone = f.numbers_day && !(await breaches(c.q, l, f, person)).length;
+          const f = (await fileOf(c.q, l.id))!, person = (await borrower(c, l.customer)).kind === "person", alone = !line && f.numbers_day && !(await breaches(c.q, l as LoanRow, f, person)).length;
           warning = alone ? "The borrower is good enough alone. The law does not let us ask for the husband's or wife's signature (12 CFR 1002.7(d))." : "Ask for a husband's or wife's signature only if the borrower alone is not good enough (12 CFR 1002.7(d)).";
           await c.q.query("update app_file set warnings = warnings || $2::jsonb where loan = $1", [l.id, JSON.stringify([warning])]);
         }
@@ -140,7 +164,7 @@ export default area({
     }),
     "app.party.remove": def({
       title: "Take a person off an application", who: LENDERS, input: z.strictObject({ loan: id, customer: id }),
-      run: async (c, x) => { const l = await stillAsked(c, x.loan); if (!(await c.q.query("delete from app_party where loan = $1 and customer = $2", [l.id, x.customer])).rowCount) throw new RuleError("That person is not on the loan."); await refreshMilitary(c, l); return { loan: l.id }; },
+      run: async (c, x) => { const l = await stillOpen(c, x.loan); if (!(await c.q.query("delete from app_party where loan = $1 and customer = $2", [l.id, x.customer])).rowCount) throw new RuleError("That person is not on it."); if (!l.id.startsWith("R-")) await refreshMilitary(c, l as LoanRow); return { loan: l.id }; },
     }),
     "app.incomplete": def({
       title: "Ask the borrower for what is missing", who: LENDERS, input: z.strictObject({ loan: id, need: z.array(z.enum(Object.keys(PAPERS) as [string, ...string[]])).min(1).max(8), days: z.number().int().min(10).max(60) }),
@@ -193,13 +217,26 @@ export default area({
         if (l.kind === "loan-estimate") await finishTask(c, AREA, `le-${l.about}`);
         if (l.kind === "closing-disclosure") await finishTask(c, AREA, `cd-${l.about}`);
         if (l.kind === "truth-in-lending") await finishTask(c, AREA, `til-${l.about}`);
+        // The task for the notices of the right to cancel stays until every copy went out.
+        if (l.about.startsWith("R-") && !(l.kind === "right-to-cancel" && (await one(c.q, "select 1 from letter where about = $1 and kind = 'right-to-cancel' and sent is null limit 1", [l.about])))) await finishTask(c, AREA, `${l.kind}-${l.about}`);
         if (["no-letter", "counteroffer", "incomplete"].includes(l.kind)) for (const about of [l.about, `file-${l.about}`, `send-${l.about}`]) await finishTask(c, AREA, about);
         return { letter: x.letter };
       },
     }),
     "papers.sign": def({
-      title: "Record that the note was signed", who: LENDERS, input: z.strictObject({ loan: id }),
+      title: "Record that the note or agreement was signed", who: LENDERS, input: z.strictObject({ loan: id }),
       run: async (c, x) => {
+        if (x.loan.startsWith("R-")) {
+          const line = await getLine(c, x.loan);
+          if (line.status !== "open" || !consumerHome(line)) throw new RuleError("Only an open home equity line of a person has an agreement to sign here.");
+          if ((await fileOf(c.q, line.id))?.signed) throw new RuleError("It was signed before.");
+          if (!(await received(c.q, line.id, "line-application"))) throw new RuleError("Give the application papers of the line first.");
+          if (!(await received(c.q, line.id, "line-opening"))) throw new RuleError("Give the paper with the costs of the line first.");
+          await c.q.query("update app_file set signed = $2 where loan = $1", [line.id, c.day]);
+          await finishTask(c, AREA, `line-agreement-${line.id}`);
+          await startRight(c, line, "open");
+          return { loan: line.id };
+        }
         const l = await getLoan(c, x.loan), f = await fileOf(c.q, x.loan);
         if (l.status !== "approved" || !f) throw new RuleError("Only an approved loan with its papers can be signed.");
         if (f.signed) throw new RuleError("It was signed before.");
@@ -261,29 +298,35 @@ export default area({
       title: "Add a thing that protects a loan", who: LENDERS,
       input: z.strictObject({ loan: id, owner: id.optional(), kind: z.enum(["house", "land", "car", "machine", "stock", "deposit"]), what: text, value: money, valuedBy: text, claimNo: text.optional(), insuredBy: text.optional(), insuredUntil: date.optional(), insured: money.optional(), deposit: id.optional(), building: cents.optional() }),
       run: async (c, x) => {
-        const l = await getLoan(c, x.loan), owner = x.owner ?? l.customer;
-        if (!["asked", "approved", "active"].includes(l.status)) throw new RuleError("This loan is closed.");
+        const l = await target(c, x.loan), owner = x.owner ?? l.customer, line = l.id.startsWith("R-");
+        if (!["asked", "approved", "active"].includes(l.status)) throw new RuleError(`This ${line ? "line" : "loan"} is closed.`);
         if (!(await onFile(c, l)).includes(owner)) throw new RuleError("The owner must be a borrower or a guarantor of this loan.");
+        homeAllowed(l, x.kind);
         if ((x.kind === "house" || x.kind === "land") && x.building === undefined) throw new RuleError("Say whether there is a building on it and what it is worth. Enter 0 if there is no building.");
         if ((x.kind === "deposit") !== !!x.deposit) throw new RuleError("Name an account only, and always, for a deposit.");
         let hold: number | null = null;
-        if (x.deposit) { const owed = (await one<{ n: Cents }>(c.q, "select (case when status = 'active' then (state->>'principal')::bigint else (terms->>'principal')::bigint end)::bigint n from loan where id = $1", [l.id]))!.n; if (x.value < owed) throw new RuleError(`A hold on a deposit must be at least what is owed on the loan (${usd(owed)}).`); if ((await getDeposit(c, x.deposit)).customer !== owner) throw new RuleError("That account belongs to another customer."); hold = await setHold(c, x.deposit, x.value, x.what, null); }
+        if (x.deposit) { const owed = (await one<{ n: Cents }>(c.q, "select amount n from debt where id = $1", [l.id]))!.n; if (x.value < owed) throw new RuleError(`A hold on a deposit must be at least what is owed on the loan (${usd(owed)}).`); if ((await getDeposit(c, x.deposit)).customer !== owner) throw new RuleError("That account belongs to another customer."); hold = await setHold(c, x.deposit, x.value, x.what, null); }
         const zone = zoneOf(x.building ?? null, x.what), ucc = x.kind === "machine" || x.kind === "stock";
         const row = (await one<{ id: number }>(c.q, "insert into collateral (owner, kind, what, value, valued_by, valued, claim_no, claim_from, claim_until, insured_by, insured_until, insured, deposit, hold, flood_zone, building, made) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$6) returning id",
           [owner, x.kind, x.what, x.value, x.valuedBy, c.day, x.claimNo ?? null, x.claimNo ? c.day : null, x.claimNo && ucc ? addMonths(c.day, await rule(c, "claim-years")) : null, x.insuredBy ?? null, x.insuredUntil ?? null, x.insured ?? null, x.deposit ?? null, hold, zone, x.building ?? null]))!.id;
         await c.q.query("insert into pledge values ($1, $2, $3)", [row, l.id, c.day]);
-        if (zone === "AE") await floodNotice(c, row, l.customer, x.what);
-        await ensureEstimate(c, l);
+        if (zone === "AE") await floodNotice(c, row, l.customer, x.what, line);
+        await newHomeClaim(c, l, x.kind, row);
+        if (!line) await ensureEstimate(c, l as LoanRow);
         return { collateral: row, floodZone: zone };
       },
     }),
     "col.pledge": def({
       title: "Use a thing for one more loan", who: LENDERS, input: z.strictObject({ collateral: thing, loan: id }),
       run: async (c, x) => {
-        const t = await things(c, x.collateral), l = await getLoan(c, x.loan);
+        const t = await things(c, x.collateral), l = await target(c, x.loan);
         if (!["asked", "approved", "active"].includes(l.status)) throw new RuleError("This loan is closed.");
         if (!(await onFile(c, l)).includes(t.owner)) throw new RuleError("The owner of this thing is not on that loan.");
+        homeAllowed(l, t.kind);
         if (!(await c.q.query("insert into pledge values ($1,$2,$3) on conflict do nothing", [t.id, l.id, c.day])).rowCount) throw new RuleError("It protects that loan already.");
+        // A held deposit must cover everything that it now secures.
+        if (t.deposit) await heldEnough(c.q, l.id, (await one<{ n: Cents }>(c.q, "select amount n from debt where id = $1", [l.id]))!.n);
+        await newHomeClaim(c, l, t.kind, t.id);
         return { collateral: t.id };
       },
     }),
@@ -327,7 +370,7 @@ export default area({
       title: "Release our claim", who: LENDERS, input: z.strictObject({ collateral: thing }),
       run: async (c, x) => {
         const t = await things(c, x.collateral);
-        if (await one(c.q, "select 1 from pledge p join loan l on l.id = p.loan where p.collateral = $1 and l.status in ('asked','approved','active','lost')", [t.id])) throw new RuleError("A loan that it protects is not paid off.");
+        if (await one(c.q, "select 1 from pledge p join debt l on l.id = p.loan where p.collateral = $1 and l.status in ('asked','approved','active','lost')", [t.id])) throw new RuleError("A loan or credit line that it protects is not paid off.");
         if (t.hold) await c.q.query("update hold set until = $2 where id = $1", [t.hold, c.day]);
         await c.q.query("update collateral set released = $2 where id = $1", [t.id, c.day]);
         const lang = await langOf(c.q, t.owner);
@@ -392,7 +435,7 @@ export default area({
   night: async (c, n) => {
     const soon = async (text: string, due: Day | null, about: string, page = "collateral"): Promise<void> => addTask(c, { area: AREA, text, due, who: "lender", page, about });
     for (const x of await many<Collateral>(c.q, "select * from collateral where released is null order by id")) {
-      const loans = await many<{ id: string; status: string; customer: string }>(c.q, "select l.id, l.status, l.customer from pledge p join loan l on l.id = p.loan where p.collateral = $1 order by l.id", [x.id]);
+      const loans = await many<{ id: string; status: string; customer: string }>(c.q, "select l.id, l.status, l.customer from pledge p join debt l on l.id = p.loan where p.collateral = $1 order by l.id", [x.id]);
       if (loans.every((l) => l.status === "paid" || l.status === "declined")) {
         const days = await rule(c, "release-days"), land = x.kind === "house" || x.kind === "land";
         await soon("Release our claim: nothing is owed", addDays(c.day, land ? days : 30), `rel-${x.id}`);

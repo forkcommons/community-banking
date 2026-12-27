@@ -49,6 +49,8 @@ export const linePayoff = (s: LineState): Cents => s.principal + lineInterest(s)
 const unpaid = (o: Owed): Cents => o.amount - o.paid;
 const copy = (s: LineState): LineState => ({ ...s, owed: s.owed.map((o) => ({ ...o })) });
 export const linePastDue = (s: LineState): Cents => (s.status === "open" ? add(s.owed.filter((o) => o.due < s.day).map(unpaid)) : 0);
+/** The fees that are still owed but sit in no bill that is past due. A notice adds these to the past due amount, and no fee twice. */
+export const lineFeesNotDue = (s: LineState): Cents => Math.max(0, s.fees - add(s.owed.filter((o) => o.due < s.day).map((o) => o.fees ?? 0)));
 export function lineDaysLate(s: LineState): number {
   const first = s.status === "open" ? s.owed.find((o) => unpaid(o) > 0) : undefined;
   return first ? Math.max(0, daysBetween(first.due, s.day)) : 0;
@@ -84,7 +86,9 @@ function lineBill(t: LineTerms, s: LineState): void {
     need = Math.min(all, Math.max(t.minAmount, lineInterest(s) + s.fees + part));
   }
   const amount = need - add(s.owed.map(unpaid));
-  if (amount > 0) s.owed.push({ n: s.owed.length + 1, due: `${s.day.slice(0, 8)}${String(t.dueDay).padStart(2, "0")}`, amount, paid: 0 });
+  if (amount <= 0) return;
+  const fees = Math.min(amount, Math.max(0, s.fees - add(s.owed.map((o) => o.fees ?? 0))));
+  s.owed.push({ n: s.owed.length + 1, due: `${s.day.slice(0, 8)}${String(t.dueDay).padStart(2, "0")}`, amount, paid: 0, ...(fees > 0 ? { fees } : {}) });
 }
 
 export function applyLine(from: LineState, t: LineTerms, e: LineEvent): LineState {
@@ -113,7 +117,9 @@ export function applyLine(from: LineState, t: LineTerms, e: LineEvent): LineStat
       s.frozen = e.on; break;
     case "waive":
       if (e.amount <= 0 || e.amount > s.fees) throw new RuleError("You can waive only fees that are still owed.");
-      s.fees -= e.amount; settle(s); break;
+      s.fees -= e.amount;
+      // The fee leaves the bill that holds it, the oldest first, so the line is not late because of it.
+      waiveFromBills(s, e.amount); settle(s); break;
     case "close":
       if (linePayoff(s) > 0) throw new RuleError("Everything must be paid before the line can close.");
       s.status = "closed"; break;
@@ -126,6 +132,13 @@ export function applyLine(from: LineState, t: LineTerms, e: LineEvent): LineStat
   }
   return s;
 }
+function waiveFromBills(s: LineState, amount: Cents): void {
+  let left = amount;
+  for (const o of s.owed) {
+    const x = Math.min(left, o.fees ?? 0, unpaid(o));
+    if (x > 0) { o.amount -= x; o.fees! -= x; left -= x; }
+  }
+}
 function payLine(s: LineState, amount: Cents): LineState {
   cents(amount);
   if (amount <= 0) throw new RuleError("A payment must be more than zero.");
@@ -136,8 +149,11 @@ function payLine(s: LineState, amount: Cents): LineState {
   s.interestPaid += interest;
   const fees = Math.min(amount - interest, s.fees), principal = amount - interest - fees;
   s.fees -= fees; s.feesPaid += fees; s.principal -= principal; s.principalPaid += principal;
-  let left = amount;
-  for (const o of s.owed) { const x = Math.min(left, unpaid(o)); o.paid += x; left -= x; }
+  let left = amount, paidFees = fees;
+  for (const o of s.owed) {
+    const x = Math.min(left, unpaid(o)); o.paid += x; left -= x;
+    if (o.fees) { const f = Math.min(paidFees, o.fees); o.fees = Math.min(o.fees - f, unpaid(o)); paidFees -= f; }
+  }
   settle(s);
   return s;
 }
@@ -145,7 +161,7 @@ function payLine(s: LineState, amount: Cents): LineState {
 function settle(s: LineState): void {
   if (s.principal !== 0 || lineInterest(s) !== 0 || s.fees !== 0) return;
   s.accrued = "0"; s.stopped = false;
-  for (const o of s.owed) o.amount = o.paid;
+  for (const o of s.owed) { o.amount = o.paid; delete o.fees; }
 }
 export function replayLine(t: LineTerms, events: readonly LineEvent[], to: Day): LineState {
   let s = openLine(t);

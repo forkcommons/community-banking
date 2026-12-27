@@ -88,7 +88,7 @@ interface File_ {
   wait: { why: string; due: string } | null; cert: { reason: string; signed_by: string; day: string; owners: { name: string; percent: number; control: boolean; last4: string }[] } | null; doubt: { why: string } | null;
   fraud: { found: boolean; remarks: string | null; day: string; refused: string | null } | null;
   actors: { id: number; customer: string; customer_name: string; agent: string; agent_name: string; word: string; may: string; from_day: string; until: string | null; paper: number; ended: string | null }[];
-  notes: { kind: string; text: string; day: string; by_staff: string | null }[]; letters: { id: number; title: string; day: string; sent: string | null }[]; papers: Paper[];
+  notes: { kind: string; text: string; day: string; by_staff: string | null }[]; letters: { id: number; title: string; day: string; sent: string | null }[]; complaints: { id: string; day: string; about: string; due: string; closed: string | null; outcome: string | null }[]; papers: Paper[];
   tasks: { text: string; due: string | null }[]; links: { id: string; name: string }[]; orders: Order[]; death: { died: string; estate: string | null } | null; needs: { id: number; text: string; done: string | null }[];
   deposits: { id: string; product: string }[]; insurance: { parts: { group: string; total: number; limit: number; over: number }[]; over: number };
 }
@@ -131,6 +131,7 @@ function CustomerFile({ id }: { id: string }): ReactNode {
     <h2>Notes and contacts</h2><Table heads={["Day", "Kind", "Text", "By"]} rows={d.notes.map((n) => [date(n.day), n.kind, n.text, n.by_staff])} />
     <Act type="note.add" title="Write a note" fixed={{ customer: id }} fields={[{ name: "kind", label: "Kind", kind: "choice", options: [["note", "Note"], ["call", "Phone call"], ["visit", "Visit"], ["complaint", "Complaint"]] }, { name: "text", label: "What happened" }]} />
     <h2>Letters</h2><Table heads={["Letter", "Made", "Sent"]} rows={d.letters.map((l) => [l.title, date(l.day), l.sent ? date(l.sent) : "Waits"])} />
+    <h2>Complaints</h2><Table heads={["Complaint", "Made", "About", "Answer by", "Closed", "Outcome"]} rows={d.complaints.map((x) => [x.id, date(x.day), x.about, date(x.due), x.closed ? date(x.closed) : "Open", x.outcome ?? ""])} />
     <h2>Papers</h2><PaperTable rows={d.papers} of={id} /><Upload owner={{ customer: id }} />
   </>;
 }

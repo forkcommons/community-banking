@@ -20,7 +20,7 @@ import { windowReceipt } from "./cash/helpers.ts";
 import { mustKnow } from "./customers/identity.ts";
 import { naicsOk } from "../naics.ts";
 
-const UNDO = new Set(["cash-in", "cash-out", "check-in", "move"]);
+const UNDO = new Set(["cash-in", "cash-out", "check-in", "move", "card-atm"]);
 const KINDS = ["person", "business", "nonprofit", "government"] as const, taxNo = z.string().regex(/^\d{9}$/, "A tax number has nine digits.");
 const maskTax = <T extends { taxId?: string | undefined }>(x: T): T => ({ ...x, ...(x.taxId ? { taxId: `(ends in ${x.taxId.slice(-4)})` } : {}) });
 /** A new kind changes which rules for government money apply, so they are checked again. */
@@ -176,6 +176,15 @@ export default area({ id: "accounts", commands: {
       if (!e || !UNDO.has(e.kind)) throw new RuleError("Only cash, checks and moves can be undone here. Undo a loan payment on the loan's page.");
       if (await one(c.q, "select 1 from entry where undoes = $1", [x.entry])) throw new RuleError("That entry was undone before.");
       if (e.kind === "check-in" && await one(c.q, "select 1 from check_item where entry = $1 and state <> 'taken'", [x.entry])) throw new RuleError("This check is on its way to another bank or was collected. Use “A check came back” instead.");
+      // A withdrawal at our own cash machine goes back into that machine. Another bank's machine needs a card case.
+      const atm = e.kind === "card-atm" ? await one<{ id: number; machine: string | null; posted: Day }>(c.q, "select id, machine, posted from card_auth where entry = $1 for update", [x.entry]) : null;
+      if (e.kind === "card-atm") {
+        if (!atm?.machine) throw new RuleError("Only a withdrawal at our own cash machine can be undone here. Open a card case for another machine.");
+        if (await one(c.q, "select 1 from card_dispute_item where auth = $1", [atm.id])) throw new RuleError("There is a card case on this withdrawal. Decide the case instead.");
+        if (await one(c.q, "select 1 from machine_count where machine = $1 and day >= $2 and difference <> 0", [atm.machine, atm.posted])) throw new RuleError("The machine was counted over or short since then. Settle that count first, so the cash is not booked twice.");
+        await c.q.query("update card_auth set status = 'undone' where id = $1", [atm.id]);
+        await c.q.query("delete from card_net_txn where ref = $1", [`auth-${atm.id}`]);
+      }
       const lines = await many<{ acct: string; amount: Cents }>(c.q, "select acct, amount from line where entry = $1 order by acct", [x.entry]);
       for (const l of lines) if (/^A-/.test(l.acct)) {
         const d = await getDeposit(c, l.acct);
@@ -190,7 +199,7 @@ export default area({ id: "accounts", commands: {
       await c.q.query("delete from hold where entry = $1", [x.entry]);
       await undoRecovery(c, e.id);
       // Cash goes back to the drawer of the person who does this now. A check that is still on its way comes off that list.
-      const hasCash = lines.some((l) => l.acct === GL.cash || /^[TM]-/.test(l.acct));
+      const hasCash = !atm && lines.some((l) => l.acct === GL.cash || /^[TM]-/.test(l.acct));
       const cash = hasCash ? await cashOf(c) : null;
       return { entry: await post(c, { kind: "undo", memo: `Undo of entry ${e.id}: ${x.why}`, customer: e.customer, undoes: e.id }, lines.map((l) => [cash !== null && (l.acct === GL.cash || /^[TM]-/.test(l.acct)) ? cash : l.acct, -l.amount])) };
     },

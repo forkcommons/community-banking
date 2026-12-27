@@ -26,3 +26,6 @@ export async function noOtherStop(c: Ctx, deposit: string, notOrder = 0): Promis
   const order = await one(c.q, "select 1 from cust_order where deposit = $1 and status = 'open' and id <> $2", [deposit, notOrder]);
   if (block || order) throw new RuleError(`Another freeze or court order is on account ${deposit}. Lift it first. Money cannot go out yet.`);
 }
+
+export const TOGETHER = "The owners of this account must act together. One card or one nightly move cannot do that.";
+export const actTogether = async (q: Parameters<typeof one>[0], deposit: string): Promise<boolean> => !!(await one(q, "select 1 from cust_account where deposit = $1 and together", [deposit]));

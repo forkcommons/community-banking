@@ -18,7 +18,7 @@ const lineLine = (l: LineRow): object => { const s = l.state; return { id: l.id,
 export default area({
   id: "plans",
   commands: { ...lineCommands, ...rateCommands, ...partnerCommands, ...buildCommands, ...govCommands },
-  tables: [["rate_index", "id"], ["index_value", "idx, day"], ["loan_float", "loan"], ["credit_line", "id"], ["line_event", "line, n"], ["line_service", "line"], ["build_item", "loan, n"], ["build_check", "loan, n"], ["outside_lender", "name"], ["outside_payment", "id"], ["rate_ask", "id"], ["rate_offer", "id"], ["gov_loan", "loan"], ["gov_report", "month, loan"]],
+  tables: [["rate_index", "id"], ["index_value", "idx, day"], ["loan_float", "loan"], ["credit_line", "id"], ["line_event", "line, n"], ["line_service", "line"], ["line_right", "line, n"], ["line_right_notice", "letter"], ["build_item", "loan, n"], ["build_check", "loan, n"], ["outside_lender", "name"], ["outside_payment", "id"], ["rate_ask", "id"], ["rate_offer", "id"], ["gov_loan", "loan"], ["gov_report", "month, loan"]],
   sequences: ["line_no", "index_no", "rate_offer_no", "outside_payment_id_seq", "rate_ask_id_seq"],
   secrets: { outside_lender: { account_secret: "account_number" } },
   fixed: ["line_event"],
@@ -35,7 +35,7 @@ export default area({
     });
     t.read("lines/:id", SEE, async (b, w, { params, query }) => {
       const l = t.need(await one<LineRow>(b.pool, `${LINE} where l.id = $1`, [params["id"]]), "credit line"), s = l.state;
-      await t.staffGate(b, w, [l.customer], query, `credit line ${l.id}`);
+      await t.staffGate(b, w, [l.customer, ...(await many<{ customer: string }>(b.pool, "select customer from app_party where loan = $1", [l.id])).map((x) => x.customer)], query, `credit line ${l.id}`);
       await t.log(b, w.id, "looked at a credit line", l.id);
       const events = await many(b.pool, "select n, day, type, data, entry from line_event where line = $1 order by n desc limit 100", [l.id]);
       const month = query["month"] ?? (s ? addDays(`${s.day.slice(0, 7)}-01`, -1).slice(0, 7) : "");

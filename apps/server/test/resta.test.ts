@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { makeUli, ruleOn, uliValid } from "@cb/engine";
 import { loadRules, many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
@@ -13,6 +14,9 @@ import { hmdaReport } from "../src/areas/origination/hmda.ts";
 import { PARENT_FIELDS, parentRead } from "../src/areas/returns/parent.ts";
 import { militaryOf, specificDays } from "../src/areas/origination/math.ts";
 import { act, answer, bank, clean, customer, dayOf, ok, open, refused, until } from "./helpers.ts";
+
+/** A path from the top folder, so that the test works from any folder. */
+const WEB = (path: string): string => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
 
 const cookieFor = async (b: Bank, staff: string): Promise<string> => {
   const t = randomUUID();
@@ -203,7 +207,7 @@ test("N7: owner company forms are filled from the program and staff fields, with
     assert.ok(p2.papers["Y-10"].rows.some((r) => r.name === address && r.value === "12 Made Up Street" && r.source === "typed by staff"));
     assert.equal(p2.papers["Y-10"].period, "2026", "Y-10 values are kept for each year");
     // A typed value can be taken out again, on the server and on the page.
-    assert.match(readFileSync("apps/web/src/areas/returns.tsx", "utf8"), /button="Clear the item"/);
+    assert.match(readFileSync(WEB("apps/web/src/areas/returns.tsx"), "utf8"), /button="Clear the item"/);
     await ok(b, "office", "parent.fill", { form: "Y-10", period: "2026", values: { [address]: "" } });
     const p3 = await parentRead(b.pool, b, await dayOf(b)) as unknown as P;
     assert.ok(p3.papers["Y-10"].rows.some((r) => r.name === address && r.source === "not filled"));
@@ -359,11 +363,11 @@ test("J6: basic screen-reader checks that code can test on the web source", () =
   for (const bad of ['<label htmlFor={id}>A</label><input id={id}/> <input id={id}/>', '<button onClick={x} /><button>Save</button>', '<button aria-label="">{}</button>', '<input aria-label="" />'])
     assert.ok(screenReaderFaults("bad", bad).length > 0, bad);
   assert.deepEqual(screenReaderFaults("good", '<label htmlFor={id}>A</label><input id={id}/><button aria-label={say} /><button>Save</button>'), []);
-  const failures = walk("apps/web/src").flatMap((f) => screenReaderFaults(f, readFileSync(f, "utf8")));
+  const failures = walk(WEB("apps/web/src")).flatMap((f) => screenReaderFaults(f, readFileSync(f, "utf8")));
   assert.deepEqual(failures, []);
-  const html = readFileSync("apps/web/index.html", "utf8"); assert.match(html, /<html[^>]*lang="[a-z]{2}"/);
-  const css = readFileSync("apps/web/src/style.css", "utf8"); assert.match(css, /:focus-visible\{[^}]*outline:\s*[2-9]px/);
-  const letters = readFileSync("apps/web/src/areas/letters.tsx", "utf8");
+  const html = readFileSync(WEB("apps/web/index.html"), "utf8"); assert.match(html, /<html[^>]*lang="[a-z]{2}"/);
+  const css = readFileSync(WEB("apps/web/src/style.css"), "utf8"); assert.match(css, /:focus-visible\{[^}]*outline:\s*[2-9]px/);
+  const letters = readFileSync(WEB("apps/web/src/areas/letters.tsx"), "utf8");
   assert.ok(letters.includes("lang={p.lang}") && letters.includes("lang={f.lang}"), "letters and statements state their language");
 });
 

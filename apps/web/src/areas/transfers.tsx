@@ -38,7 +38,7 @@ export function Transfers(): ReactNode {
 }
 
 interface Returns {
-  reasons: { code: string; name: string; days: number; count: "bank" | "calendar" }[]; changes: Record<string, string>; plain: string[]; total: number;
+  reasons: { code: string; name: string; days: number; count: "bank" | "calendar" | "file" }[]; changes: Record<string, string>; plain: string[]; total: number;
   tasks: { id: number; text: string; made: string }[];
   waiting: { file: number; n: number; name: string; company: string; amount: number; code: number; why: string | null; day: string }[];
   out: { id: number; reason: string; day: string; sent: number | null; name: string; amount: number }[];
@@ -72,7 +72,7 @@ function ReturnsPage(): ReactNode {
     <h2>Came back to us</h2><Table heads={["Number", "Name", "Why", ">Amount"]} rows={d.in.map((r) => [r.id, r.name, `${r.reason} ${name(r.reason)}`, full(r.amount)])} />
     <h2>Notices of change</h2><p>A notice of change says: the entry worked, but correct your facts for next time. A person must say yes before we use it.</p>
     <Table heads={["Day", "Way", "Name", "What is wrong", "Old facts", "New facts", "What happened"]} rows={d.notices.map((x) => [date(x.day), x.way === "in" ? "To us" : "From us", x.name, `${x.change} ${d.changes[x.change] ?? ""}`, facts(x.old_account, x.old_routing, x.old_code), facts(x.new_account, x.new_routing, x.new_code), x.way === "in" ? <>{x.used}{!x.applied && x.target && <Act type="ach.noc-approve" title="Use this change" fixed={{ notice: x.id }} fields={[]} />}</> : x.sent ? "Sent" : "Goes out tonight"])} />
-    <h2>All reasons to send back</h2><Table heads={["Code", "What it means", "Time to send it back"]} rows={d.reasons.map((r) => [r.code, r.name, r.days ? `${r.days} ${r.count === "bank" ? "banking" : "calendar"} days` : "No set limit here"])} /></>;
+    <h2>All reasons to send back</h2><Table heads={["Code", "What it means", "Time to send it back"]} rows={d.reasons.map((r) => [r.code, r.name, r.days ? `${r.days} ${r.count === "bank" ? "banking" : "calendar"} days` : r.count === "file" ? "With the next file" : "No set limit here"])} /></>;
 }
 
 interface Companies {

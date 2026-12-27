@@ -91,6 +91,16 @@ export async function boardAmount(c: Ctx): Promise<Cents> { return (await one<{ 
 /** A customer is an insider by the person's own mark, or by the mark of the one that they count together with. */
 export const INSIDER = "(c.insider or exists (select 1 from customer r where r.id = c.linked_to and r.insider))";
 export async function isInsider(c: Ctx, customer: string): Promise<boolean> { return !!(await one(c.q, `select 1 from customer c where c.id = $1 and ${INSIDER}`, [customer])); }
+/** The insiders on one loan or line: the borrower, and each co-borrower and guarantor (12 CFR 215.3: a guarantee is credit to the one who gives it). */
+export async function insidersOn(c: Ctx, customer: string, id = ""): Promise<string[]> {
+  return (await many<{ id: string }>(c.q, `select c.id from customer c where (c.id = $1 or c.id in (select customer from app_party where loan = $2)) and ${INSIDER} order by (c.id = $1) desc, c.id`, [customer, id])).map((x) => x.id);
+}
+/** What an insider owes us, and what the insider promised to pay for others, without one loan or line. */
+export async function insiderOwes(c: Ctx, customer: string, notId = ""): Promise<Cents> {
+  const promised = (await one<{ n: Cents }>(c.q, `with root as (select coalesce(linked_to, id) id from customer where id = $1), grp as (select x.id from customer x, root where x.id = root.id or x.linked_to = root.id)
+    select coalesce(sum(d.ours), 0)::bigint n from debt d where d.status in ('approved','active') and d.id <> $2 and d.customer not in (select id from grp) and exists (select 1 from app_party a where a.loan = d.id and a.customer in (select id from grp))`, [customer, notId]))!.n;
+  return (await owes(c, customer, notId)) + promised;
+}
 /** Everything that all insiders owe, without one loan. */
 export async function allInsidersOwe(c: Ctx, notLoan = ""): Promise<Cents> {
   let sum = 0;
@@ -110,15 +120,15 @@ export async function needsBoard(c: Ctx, loan: { id: string; customer: string; o
   // All open loans of the borrower count together, so that two halves do not pass where the whole would not.
   const all = (await owes(c, loan.customer, loan.id)) + loan.own_part;
   if (all > top) return `The borrower's loans are above ${usd(top)} with this one, so the board must say yes.`;
-  if (await isInsider(c, loan.customer)) {
-    const from = await insiderBoardFrom(c);
-    if (all > from) return `The borrower is an insider and owes more than ${usd(from)} with this loan, so the board must say yes first.`;
+  for (const who of await insidersOn(c, loan.customer, loan.id)) {
+    const from = await insiderBoardFrom(c), his = who === loan.customer ? all : (await insiderOwes(c, who, loan.id)) + loan.own_part;
+    if (his > from) return `${who === loan.customer ? "The borrower is an insider and owes" : "An insider borrows too or guarantees this, and owes"} more than ${usd(from)} with this loan, so the board must say yes first.`;
   }
   return null;
 }
 /** More than half of the board members who work here now said yes. */
-export async function boardSaidYes(c: Ctx, about: string): Promise<boolean> {
-  const r = (await one<{ members: number; yes: number }>(c.q, "select count(*) members, count(y.\"by\") yes from staff s left join board_yes y on y.\"by\" = s.id and y.about = $1 where s.role = 'board' and s.active", [about]))!;
+export async function boardSaidYes(c: Ctx, about: string, since: Day | null = null): Promise<boolean> {
+  const r = (await one<{ members: number; yes: number }>(c.q, "select count(distinct s.id) members, count(distinct y.\"by\") yes from staff s left join board_yes y on y.\"by\" = s.id and (y.about = $1 or ($2::date is not null and y.about like $1 || ' limit %')) and ($2::date is null or y.day >= $2) where s.role = 'board' and s.active", [about, since]))!;
   return r.yes > 0 && r.yes * 2 > r.members;
 }
 
@@ -128,6 +138,20 @@ export async function committee(c: Ctx, about: string, total: Cents, askedBy: st
   if (total <= top) return;
   const votes = (await one<{ n: number }>(c.q, "select count(*) n from loan_vote v join staff s on s.id = v.\"by\" where v.loan = $1 and s.active and s.role = 'manager' and s.id <> $2 and s.id is distinct from $3", [about, c.staff, askedBy]))!.n;
   if (votes < 2) throw new RuleError(`This is above your limit of ${usd(top)}. A loan committee must say yes first: two other managers. ${votes} did so far.`);
+}
+/** A large loan or line needs a committee of managers, and a very large one or an insider's one needs the board. `about` is what they vote on. */
+export async function mayApprove(c: Ctx, l: { id: string; customer: string; own_part: Cents; asked_by: string | null }, about = l.id): Promise<void> {
+  await committee(c, about, (await owes(c, l.customer, l.id)) + l.own_part, l.asked_by);
+  const why = await needsBoard(c, l);
+  if (why && !(await boardSaidYes(c, about))) throw new RuleError(`${why} The board did not say yes yet${about === l.id ? "" : ` (${about})`}.`);
+}
+/** True when an insider asks and no loan to another person can show what the usual rate is. */
+export const noPeer = (checks: { id: string; status: string }[]): boolean => checks.some((f) => f.id === "insider-terms" && f.status === "watch");
+export async function reasonAndBoard(c: Ctx, loan: string, about: string, why: string | undefined): Promise<void> {
+  const need = "There is no loan to compare with, so write the reason for this rate, and the board must say yes.";
+  if (!why) throw new RuleError(need);
+  if (!(await boardSaidYes(c, about))) throw new RuleError(`${need} The board did not say yes yet (${about}).`);
+  await noteChange(c, "insider loan", loan, "reason for the rate", null, why);
 }
 /** What the borrower of a bought part has with us in bought parts, with this one. */
 export async function boughtTotal(q: Q, b: { id: string; borrower: string; amount: Cents }): Promise<Cents> {
@@ -181,6 +205,7 @@ const OWNED_BY_NUMBER = [
   "select unnest($2::text[])",
   ...["deposit", "loan", "credit_line", "escrow", "taken", "dispute", "complaint", "card_dispute", "card_credit_app", "pay_payee", "pay_plan", "pay_wire", "pay_instant", "pay_payment", "online_user"].map((t) => `select customer from ${t} where id = any($2)`),
   "select customer from deposit_owner where deposit = any($2)",
+  "select customer from app_party where loan = any($2)",
   "select d.customer from card k join deposit d on d.id = k.deposit where k.id = any($2)",
   "select o.customer from card k join deposit_owner o on o.deposit = k.deposit where k.id = any($2)",
   "select renter from box where id = any($2)", "select customer from box_renter where box = any($2)",
@@ -188,7 +213,7 @@ const OWNED_BY_NUMBER = [
 ];
 /** The customers of the accounts that a query names: the holder and the other owners. */
 const owners = (accounts: string): string => `select customer from deposit where id in (${accounts}) union select customer from deposit_owner where deposit in (${accounts})`;
-const ofLoan = (loans: string): string => `select customer from loan where id in (${loans}) union select customer from credit_line where id in (${loans})`;
+const ofLoan = (loans: string): string => `select customer from loan where id in (${loans}) union select customer from credit_line where id in (${loans}) union select customer from app_party where loan in (${loans})`;
 const byAccount = (table: string): string => owners(`select deposit from ${table} where id = any($1)`);
 const column = (table: string): string => `select customer from ${table} where id = any($1)`;
 /** Inputs that name a thing by a plain number: the name of the field, or "command:field" where one name means several things. $1 is the numbers. */
