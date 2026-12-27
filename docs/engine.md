@@ -1,6 +1,6 @@
 # How the engine counts
 
-This page has the rules that the program follows. The TypeScript engine (`packages/engine`) and the Python checker (`checker`) were each written from these rules. They must always agree.
+This page has the rules that the program follows. The TypeScript engine (`packages/engine`) does the math. The Python checker (`checker`) works out the ledger, loans, credit lines and deposit interest a second time. Where both do the same sum, they must agree.
 
 ## Where the ideas come from
 
@@ -27,16 +27,27 @@ We chose to do three things in a different way:
 - A payment up to 21 days early counts for the next bill. Money above that makes the principal smaller.
 - **Late fee**: one for each bill, when it is more than 15 days late. Both numbers are settings.
 - **90 days late**: the interest no longer counts as income. The borrower still owes it.
+- **Other payment plans:** interest only first, one large last payment, payments in farm seasons or every few months, and building loans paid out in steps.
+- **A rate that follows a public rate** is that rate plus a margin. It is rounded first, then held between the caps and the floor.
 - **On a due date** a bill is never more than the whole debt. The last bill asks for everything that is left.
 - **Automatic payment**: it takes the bills that are due. It takes late fees only when no bill comes in the next 21 days. Otherwise that money would go to the next bill, and the fee would stay.
 - **Undo**: the program plays the loan again from day one, without the wrong payment. Then it posts the difference.
 - **Written off**: the principal is taken from the money that was set aside. Money that comes later goes back there.
 
+## Credit lines
+
+- The borrower takes money, pays it back and takes it again, up to a limit.
+- Each night the money in use earns principal × rate ÷ 36,500.
+- A bill is made on the first of each month. It asks for the interest, the fees and a part of the money in use, with a smallest amount. After the time for taking money ends, it spreads what is left over the months that remain.
+- A payment covers interest first, then fees, then the money in use.
+- No more money goes out while a bill is late, or when the line is frozen. After 90 days late, interest stops.
+
 ## Deposits
 
 - Each night, the balance at the end of the day earns balance × rate ÷ 36,500. A leap year also uses 365.
+- An account can have rates by balance: one rate for the whole balance, or a rate for each step.
 - Interest goes into the account on the last day of each month.
-- A certificate that is closed early loses 90 days of interest, or at least 7 days' interest in its first 6 days (12 CFR 204.2(c)(1)).
+- A certificate that is closed early loses a set number of days of interest, and at least 7 days' interest in its first 6 days (12 CFR 204.2(c)(1)). A certificate that renewed by itself can be closed without a penalty for 10 days.
 - The yield (APY) follows 12 CFR 1030, Appendix A.
 
 ## APR
@@ -60,6 +71,8 @@ All of these happen in one step, or none of them do:
 5. Renew certificates that end.
 6. On December 31: move the year's result to the owners' money.
 7. Compare every account and loan with the books. If one cent is wrong, the day stays open.
+
+Each part of the program also has its own night work here, such as bills, letters, alerts and card holds.
 
 ## Shared loans
 

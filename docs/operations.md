@@ -40,9 +40,17 @@ The database files and the backups must be on an encrypted disk (on Linux: LUKS,
 - Timers: `bash scripts/ops/install-timers.sh`, run by the user who may read the databases and the key, puts `cb-backup.timer` (each hour) and `cb-verify.timer` (each day) in that user's systemd folder. The first run only writes the files and `~/.config/community-banking/backup.env`; fill that in and run it again to start them. `sudo loginctl enable-linger <user>` keeps them running when nobody is signed in. Read a run with `journalctl --user -u cb-backup`. A database that fails does not stop the others, and the run ends with an error that names it. A file that ends in `.part` is a backup that did not finish.
 - Telling the staff: both scripts write how each database went into that database (`scripts/ops/note.sh`). The program looks when it starts, each hour and after a failed sign-in (at most once a minute). A failed run, no good backup for 2 hours (a setting on the safety page), or no good load test for one day more than there are databases (the daily load test takes one database each day; give the program the same `CB_BACKUP_DBS` as the scripts if it is not the four usual ones) becomes a task for the admin and a line on the safety page. Start the program with `CB_BACKUP_CHECK=1` so that a bank that never made a backup is told too; without it, the watch begins with the first backup.
 
+## A new version of the program
+
+There is no upgrade path for an existing database. A new version needs a new database.
+
 ## Log outside the database
 
 Set `CB_LOG_DIR`. The program writes every action and every look there, one line each, with the fingerprint of the line before. Make each file append-only, so that the program can add but not change: `chattr +a /var/log/cb/bank.log` (as root, once the file is there). `node scripts/ops/check-log.ts /var/log/cb/*.log` checks the chains. Names and addresses are kept out of these files; the database has them. A letter that staff write leaves only a fingerprint of its title and text there, never the words, so deleting the words after the keep date is complete. The purge empties them in the database, both in the letter and in the record of the action. Other words that staff type into an action, such as a reason or a note, can still be in these files. Write the last fingerprint down each day, or copy the files to the second machine. `check-log.ts --has <fingerprint> <file>` shows whether the noted line is still there; if not, the end was cut off. After a crash or a full disk, the log says that lines were lost or a line was half written.
+
+## Old files and warnings
+
+Each kind of stored paper and file has a keep time, listed on a screen. Two people delete what is past it, and a legal hold stops that. Half of the keep times (10 of 20 kinds) are our own setting. Signs of an attack are checked when the program starts, each hour and at the day close, and become tasks.
 
 ## A day without power or without the machine
 
