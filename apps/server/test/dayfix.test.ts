@@ -580,7 +580,7 @@ test("E7: a business sends its check list online, by a member with that right, a
     if (r.statusCode !== 403 || !r.json().again) return r;
     return post(cookie, "my/do/check.list", { key, input, code: /\d{6}/.exec(r.json().phone)![0] });
   };
-  const items = [{ number: "900", amount: 1_234, payee: "Alder Bakery" }];
+  const items = [{ number: "900", amount: 1_234, payee: "Someone" }];
   assert.notEqual((await send(mayNot, h.acct, items)).statusCode, 200);
   assert.notEqual((await send(owner, person.acct, items)).statusCode, 200, "not their account");
   for (const who of [owner, may]) { const r = await send(who, h.acct, items); assert.equal(r.statusCode, 200, r.body); assert.match(r.body, /list of 1 checks/); }
