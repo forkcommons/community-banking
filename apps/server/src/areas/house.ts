@@ -850,7 +850,7 @@ export default area({
       }
       const inc = (await res<{ incident: number }>("demo-teller", "incident.open", { what: "A phishing email reached the loan mailbox. It was deleted. No one clicked the link." })).incident;
       await k.act("demo-compliance", "incident.decide", { incident: inc, decision: "not reportable", why: "One mailbox. No click. No data left the bank." });
-      await k.act("demo-admin", "update.add", { version: "0.1.0", what: "Prototype started with the house area." });
+      await k.act("demo-admin", "update.add", { version: "0.0.1", what: "Prototype started with the house area." });
       if (!hasBranch) return;
       await k.act("demo-operations", "building.place", { name: "Main office" });
       for (const kind of TEST_KINDS) await k.act("demo-operations", "building.test", { place: "Main office", kind, ok: true, note: "Works." });

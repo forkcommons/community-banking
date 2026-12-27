@@ -1,6 +1,6 @@
 {
-  "name": "community-banking-mockup",
-  "version": "0.1.0",
+  "name": "community-banking",
+  "version": "0.0.1",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",

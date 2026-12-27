@@ -280,7 +280,7 @@ function HomePlace({ id }: { id: string }): ReactNode {
 export default webArea({
   loan: HomePlace,
   id: "returns", pages,
-  actions: {
+  actions: { "quarter.explain": "Explain a check of the quarterly report", "quarter.pass": "Pass a check of the quarterly report by hand", "quarter.charter": "Kind of charter for the quarterly report", "quarter.cert": "FDIC certificate number for the quarterly report",
     "quarter.make": "Make the quarterly report draft", "quarter.sign": "Sign the quarterly report", "quarter.typed": "Type a line of the quarterly report", "community.income": "Set a borrower's income level",
     "community.service": "Add a community service", "community.comment": "Add a public comment", "community.answer": "Answer a public comment",
     "parent.event": "Record a change in the owner company", "parent.filed": "Mark the FR Y-10 as sent", "parent.fill": "Fill the owner company form", "parent.send": "Mark an owner company paper as filed", "moving.map": "Set an old-system column name", "home.place": "Write down the place of a home loan"

@@ -1,4 +1,4 @@
-# The prototype
+# The prototype, version 0.0.1
 
 A working program for a small bank or credit union. We wrote it from nothing, in TypeScript, with PostgreSQL for the data and Python for the second check. All data in it is made up.
 
@@ -25,20 +25,16 @@ pnpm start                                       # http://127.0.0.1:4170/
 | `CB_ADMIN_URL` | The address that can create databases. Only for practice data and tests. |
 | `HOST`, `PORT` | Where the program listens. `CB_HTTPS=1` marks the sign-in cookie as secure. |
 
-## The copy that runs now
+## Put a new version on a machine
 
-It runs on the test computer `the test computer`, as the user service `community-banking`, from the folder `~/community-banking/app`. Only computers on our private network can open it. On the main PC, run `scripts/open-prototype.ps1`. It opens http://localhost:4170/ in Chrome. Something in that Chrome, most likely an extension, blocks http://the test computer:4170/. The key is in `~/community-banking/key`. Node, pnpm and uv are in `~/community-banking/tools`.
+There is no upgrade path. A new version gets new databases beside the old ones.
 
-What runs now: commit 3e11477, put there on December 26, 2026, with new practice data (90 days). To go back to the version before it (a86059f): stop the service, rename the databases `cb_bank`, `cb_cu`, `cb_npo` and `cb_city` to another name, rename `cbold_bank`, `cbold_cu`, `cbold_npo` and `cbold_city` to those names, do the same with the folders `app` and `app-old`, and start the service.
-
-To put a new version there, on `the test computer`:
-
-1. Put the new code in `~/community-banking/app-new`. Run `pnpm install --frozen-lockfile`, `pnpm build` and `pnpm build:web` there.
-2. In `app-new/apps/server`, with the key set and `CB_PREFIX=cbnew_`, run `node src/seed.ts --replace 90`. This makes four new databases. The old copy keeps running.
-3. Stop the service. Rename the old databases and the folder `app` to an `old` name. Rename the `cbnew_` databases to `cb_`, and `app-new` to `app`. Start the service.
+1. Put the new code in a new folder. Run `pnpm install --frozen-lockfile` and `pnpm build:web` there.
+2. In `apps/server`, with the key set and `CB_PREFIX=cbnew_`, run `node src/seed.ts --replace 90`. This makes four new databases. The old copy keeps running.
+3. Stop the program. Rename the old databases and the old folder. Rename the `cbnew_` databases to `cb_`. Start the program from the new folder.
 4. Look at the pages. Then delete the old databases and the old folder. To go back before that, rename them again.
 
-To make the practice data fresh: stop the service, run `node src/seed.ts --replace 90` in `apps/server` with the key set, then start the service.
+To make the practice data fresh: stop the program, run `node src/seed.ts --replace 90` in `apps/server` with the key set, then start the program.
 
 ## Test it
 
@@ -81,11 +77,11 @@ The program makes our side and a clean plug. The other side is a stand-in that w
 1. A safety test by people who did not build it.
 2. A legal review of every limit, letter and report. Nobody with a law degree has read them.
 3. Real links to the networks above.
-4. A machine that is set up as [operations.md](operations.md) says: locked disk, backups each hour, a second machine. The scripts are here. They are not switched on for the copy with made-up data.
+4. A machine that is set up as [operations.md](operations.md) says: locked disk, backups each hour, a second machine. The scripts are here. They are not switched on by themselves.
 5. Turn off `demo` in the settings. In demo mode anyone can enter without a password.
 
 There is no upgrade path for an existing database. A new version of the program needs a new database.
 
 ## License
 
-Apache License 2.0. Decided December 26, 2026. See [LICENSE](../LICENSE) and [NOTICE](../NOTICE).
+Apache License 2.0. See [LICENSE](../LICENSE) and [NOTICE](../NOTICE).

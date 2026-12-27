@@ -208,7 +208,7 @@ test("R7: each paper gets its keep-until day from the keep-time table by itself"
   assert.equal(await count("document where about like 'check-paid-%' and keep_until is null"), 0);
 });
 
-// The second reading of the code (a local folder/reviews/restb.md). One test for each finding.
+// The second reading of the code. One test for each finding.
 const readyDay = async (permission: number): Promise<void> => {
   for (let i = 0; i < 8; i++) {
     const a = await one<{ ready_on: string | null }>(b.pool, "select ready_on from ach_auth where id = $1", [permission]);

@@ -14,6 +14,7 @@ import { InsuranceSign } from "./areas/house.tsx";
 import type { AreaPage } from "./registry.ts";
 import { explain, GROUPS, KIND_LABEL, PAGES, ROLES } from "./words.ts";
 import type { CorePage, Kind, Page } from "./words.ts";
+import { version } from "../../../package.json";
 import "./style.css";
 
 interface BankInfo { id: string; kind: Kind; name: string; what: string; demo: boolean; day: string }
@@ -29,7 +30,7 @@ function Root(): ReactNode {
   useEffect(() => { const f = (): void => setAt(read()); addEventListener("hashchange", f); return () => removeEventListener("hashchange", f); }, []);
   const b = banks.data?.find((x) => x.id === at.bank);
   return <><div className="fake"><span className="only-en">Made-up data. This is a prototype. It holds no real money and connects to no real bank.</span><span className="only-es" lang="es">Datos inventados. Esto es un prototipo. No tiene dinero de verdad y no se conecta con ningún banco de verdad.</span></div>
-    <header><div><strong><a href="#/" style={{ color: "inherit", textDecoration: "none" }}><span className="only-en">Community banking prototype</span><span className="only-es" lang="es">Prototipo de banca comunitaria</span></a></strong><small className="by"><span className="only-en">A Forkcommons project</span><span className="only-es" lang="es">Un proyecto de Forkcommons</span></small></div>
+    <header><div><strong><a href="#/" style={{ color: "inherit", textDecoration: "none" }}><span className="only-en">Community banking prototype</span><span className="only-es" lang="es">Prototipo de banca comunitaria</span></a></strong><small className="by"><span className="only-en">A Forkcommons project, version {version}</span><span className="only-es" lang="es">Un proyecto de Forkcommons, versión {version}</span></small></div>
       {b && <div id="pick"><span><span className="only-en">Look inside a</span><span className="only-es" lang="es">Ver por dentro</span></span><div className="seg" lang="en" role="group" aria-label="Kind of institution">{banks.data!.map((x) => <button key={x.id} data-kind={x.kind} aria-pressed={x.id === at.bank} onClick={() => { location.hash = `/${x.id}/${at.page}`; }}>{KIND_LABEL[x.kind]}</button>)}</div></div>}</header>
     {!banks.data ? <main><Load error={banks.error} /></main> : b && OUTSIDE.some((o) => o.id === at.page) ? OUTSIDE.filter((o) => o.id === at.page).map((o) => <o.view key={b.id} bank={b.id} name={b.name} rest={at.id} />) : b ? <Inside key={b.id} info={b} at={at} /> : <Start banks={banks.data} />}</>;
 }
