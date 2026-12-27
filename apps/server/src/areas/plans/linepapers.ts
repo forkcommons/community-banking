@@ -8,6 +8,7 @@ import { addTask, finishTask } from "../../shared.ts";
 import { langOf, write } from "../letters/core.ts";
 import type { Lang } from "../letters/core.ts";
 import { borrower, fileOf, floodReady, rule } from "../origination/core.ts";
+import { isDead } from "../customers/common.ts";
 import type { Application } from "../origination/core.ts";
 import { scoreOf, specificDays } from "../origination/math.ts";
 import { HOME_REASONS, HOME_REASONS_ES } from "./lines.ts";
@@ -185,11 +186,17 @@ async function insiderYesIsFresh(c: Ctx, l: LineRow): Promise<void> {
   }
 }
 
+/** No new debt in the name of a person who died. A living co-borrower does not keep the line open: the program has no step that moves a line to them. */
+export async function notAfterDeath(c: Ctx, l: LineRow): Promise<void> {
+  const who = [l.customer, ...(await many<{ customer: string }>(c.q, "select customer from app_party where loan = $1 and role = 'co'", [l.id])).map((p) => p.customer)];
+  for (const x of who) if (await isDead(c.q, x)) throw new RuleError("A person on this line has died. No more money can go out. Settle the line with the estate, or close it and ask for a new one.");
+}
 /**
  * May money go out on this line now? Every way to money asks this: a draw at the window, the overdraft link for checks, cards and payments, and more room on the line.
  * A home line needs the house, and a person's home line the signature and the end of every time to cancel. Every building that protects a line needs its flood rules.
  */
 export async function mayDraw(c: Ctx, l: LineRow, amount: Cents): Promise<void> {
+  await notAfterDeath(c, l);
   if (l.kind === "home") {
     if (!(await houseOnFile(c, l.id))) throw new RuleError("A home equity line needs the house on file that protects it. Add it to the line first.");
     if (consumerHome(l)) {

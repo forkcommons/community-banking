@@ -23,8 +23,8 @@ import { creditLine } from "../products/moves.ts";
 import { atNo, fileOf, floodReady, releaseDeposits } from "../origination/core.ts";
 import { heldEnough, tooLittleCover } from "../origination/core.ts";
 import { BREACH } from "../origination/math.ts";
-import { insidersOn, mayApprove, noPeer, reasonAndBoard } from "../../limits.ts";
-import { applicationPaper, asApplication, consumerHome, dropClaim, homeOwners, lastDayOf, mayDraw, openingPapers, rightsOf, startLineFile, startRight } from "./linepapers.ts";
+import { insidersOn, mayApprove, noPeer, overToday, reasonAndBoard } from "../../limits.ts";
+import { applicationPaper, asApplication, consumerHome, dropClaim, homeOwners, lastDayOf, mayDraw, notAfterDeath, openingPapers, rightsOf, startLineFile, startRight } from "./linepapers.ts";
 import { finishTask } from "../../shared.ts";
 
 export interface LineRow { id: string; customer: string; borrower: string; person: boolean; kind: "business" | "home" | "overdraft"; purpose: string; status: string; terms: LineTerms; state: LineState | null; idx: string | null; margin: string | null; max_rate: string | null; deposit: string | null; asked_by: string | null; asked: Day; checks: unknown }
@@ -340,6 +340,8 @@ export const lineCommands: Commands = {
   }),
   "line.draw": def({
     title: "Take money from a credit line", who: TELLERS, input: z.strictObject({ line: id, amount: amountIn, to: from }),
+    // Cash from a line is cash at the window like any other: the same daily sum and the same second person.
+    second: async (c, x) => (x.to === "cash" ? overToday(c, "cash", x.amount, "in cash") : null),
     run: async (c, x) => {
       const l = await getLine(c, x.line), s = state(l);
       await mayDraw(c, l, x.amount);
@@ -381,6 +383,7 @@ export const lineCommands: Commands = {
     run: async (c, x) => {
       const l = await getLine(c, x.line), s = state(l);
       if (x.limit > s.limit) {
+        await notAfterDeath(c, l);
         // More room is a new extension of credit: the same tests, the same yes, and flood insurance for the larger amount (12 CFR 339.3).
         const checks = await testLoan(c, { customer: l.customer, ownPart: x.limit, rate: s.rate, id: l.id });
         mustPass(checks);

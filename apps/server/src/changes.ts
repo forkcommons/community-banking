@@ -37,7 +37,7 @@ const words = (k: string): string => k.replace(/_/g, " ").replace(/([a-z])([A-Z]
 
 const settingValue = (key: string, label: string): Watch["read"] => (c) => row(c, "select jsonb_build_object($2::text, value) r from setting where key = $1", key, label);
 const assumption = (name: string): Watch => ({ what: "assumption", id: () => name, read: (c) => row(c, "select value r from risk_assumption where name = $1 order by id desc limit 1", name) });
-const lineState = (what: string): Watch => ({ what, id: (x) => String(x["line"]), read: (c, x) => row(c, "select jsonb_build_object('limit', state->'limit', 'rate', state->'rate', 'frozen', state->'frozen') r from credit_line where id = $1", x["line"]) });
+const lineState = (what: string): Watch => ({ what, id: (x) => String(x["line"]), read: (c, x) => row(c, "select jsonb_build_object('limit', state->'limit', 'rate', state->'rate', 'frozen', state->'frozen', 'status', status) r from credit_line where id = $1", x["line"]) });
 const loanRate = async (c: Ctx, loan: unknown): Promise<Row | null> => row(c, "select jsonb_build_object('rate', state->>'rate') r from loan where id = $1 union all select jsonb_build_object('rate', state->>'rate') from credit_line where id = $1", loan);
 
 // Who may act for a customer, or open, or decide. Each reader gives one line of text, so the list shows old and new.
@@ -115,7 +115,7 @@ export const WATCHED: Record<string, Watch> = {
   "account.rights": { what: "how owners may act", id: (x) => String(x["deposit"]), read: (c, x) => row(c, "select jsonb_build_object('together', together) r from cust_account where deposit = $1", x["deposit"]) },
   "account.retirement": { what: "retirement mark", id: (x) => String(x["deposit"]), read: (c, x) => row(c, "select jsonb_build_object('retirement', retirement) r from cust_account where deposit = $1", x["deposit"]) },
   "match.choice": { what: "standing choice for a check not on a business list", id: (x) => String(x["deposit"]), read: (c, x) => row(c, "select jsonb_build_object('choice', choice) r from check_choice where deposit = $1", x["deposit"]) },
-  "line.limit": lineState("credit line"), "line.rate": lineState("credit line"), "line.freeze": lineState("credit line"),
+  "line.limit": lineState("credit line"), "line.rate": lineState("credit line"), "line.freeze": lineState("credit line"), "line.cancel": lineState("credit line"),
   "loan.service-rate": { what: "loan rate", id: (x) => String(x["loan"]), read: (c, x) => loanRate(c, x["loan"]) },
   "part.rate.answer": { what: "loan rate", id: (x) => `wish ${String(x["offer"])}`, read: (c, x) => row(c, "select jsonb_build_object('rate', l.state->>'rate') r from rate_offer o join loan l on l.id = o.loan where o.id = $1", x["offer"]) },
   "loan.float": { what: "rate that follows a public rate", id: (x) => String(x["loan"]), read: (c, x) => row(c, "select to_jsonb(f) r from loan_float f where loan = $1", x["loan"]) },
