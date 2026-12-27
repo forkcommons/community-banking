@@ -343,7 +343,7 @@ The exit code is 1 if a chain is broken or the noted line is gone.
 
 ## 9. Changing the secret key
 
-> **Warning:** `rekey.ts` does not change everything. It re-locks staff phone codes and the secret columns that are listed for the full copy. From the code, it does **not** re-lock the phone app secrets of online banking customers, so those customers need a new code afterwards. It also does not recompute the stored ID-number fingerprints used to link cash buyers of bank checks.
+> `rekey.ts` locks every stored secret with the new key: tax and account numbers, and the phone codes of staff and of online banking customers. One small thing is not made again: the ID-number fingerprints of cash buyers of bank checks. It matters only for two purchases on the day of the change.
 
 1. Make a backup. Keep the old key with all older backups.
 2. Stop the program.
@@ -594,6 +594,4 @@ For new practice data with a new version, set `CB_PREFIX=cbnew_` and run `node s
 - Backups run each hour, so up to an hour of work (more if the second machine copy failed) can be lost.
 - The server does not read forwarded client addresses. Behind a proxy, online banking limits count all visitors as one address.
 - Anyone who knows a staff sign-in name can lock it for 15 minutes with five wrong tries.
-- Changing the secret key is not complete ([section 9](#9-changing-the-secret-key)).
-- With the web development server (`apps/web/vite.config.js`), changes are likely refused by the origin check, because the proxy rewrites `Host`. Use the built pages.
 - Disk encryption, firewall, system updates and time sync are your task.

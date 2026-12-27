@@ -12,7 +12,7 @@ const banks = process.argv.slice(2), old = process.env["CB_SECRET_KEY"] ?? "", n
 if (!banks.length || !/^[0-9a-f]{64}$/.test(next) || next === old) { console.error("Give the institutions, the old key in CB_SECRET_KEY and a new key of 64 hex letters in CB_NEW_SECRET_KEY."); process.exit(2); }
 const withKey = <T>(key: string, work: () => T): T => { process.env["CB_SECRET_KEY"] = key; return work(); };
 const isNew = (v: string): boolean => { try { withKey(next, () => show(v)); return true; } catch { return false; } };
-const columns: [string, string][] = [["staff", "totp"], ...Object.entries(SECRETS).flatMap(([t, s]) => Object.keys(s).map((c): [string, string] => [t, c]))];
+const columns: [string, string][] = [["staff", "totp"], ["online_user", "totp"], ...Object.entries(SECRETS).flatMap(([t, s]) => Object.keys(s).map((c): [string, string] => [t, c]))];
 const fixed = new Set(AREAS.flatMap((a) => a.fixed ?? []));
 
 async function change(id: string): Promise<number> {

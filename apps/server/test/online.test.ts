@@ -1,14 +1,16 @@
 // Online banking: a customer must never see or move anything that is not theirs.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import { addDays, routing } from "@cb/engine";
 import type { FastifyInstance } from "fastify";
 import { createDatabase, many, one } from "../src/db.ts";
 import type { Bank } from "../src/db.ts";
 import { exportAll, importAll } from "../src/portable.ts";
-import { sha256, totp } from "../src/secrets.ts";
+import { sha256, show, totp } from "../src/secrets.ts";
 import { buildServer } from "../src/server.ts";
 import { picture } from "../src/areas/online/practice.ts";
 import { answer, bal, bank, clean, customer, dayOf, loan, ok, open, refused, until } from "./helpers.ts";
@@ -88,6 +90,13 @@ test("first sign-up uses the letter code one time; sign-in takes the password an
   assert.equal((await call("POST", "my/login", { user: "dee1", password: "a long password", code })).statusCode, 401);
   const stored = await one<{ password: string; totp: string }>(b.pool, "select password, totp from online_user where id = $1", [u]);
   assert.ok(!stored!.password.includes("long") && !stored!.totp.includes(secret));
+  // A change of the secret key must lock this phone code again too.
+  const old = process.env["CB_SECRET_KEY"]!, next = "cd".repeat(32);
+  const rekey = (from: string, to: string): void => { execFileSync(process.execPath, [fileURLToPath(new URL("../../../scripts/ops/rekey.ts", import.meta.url)), `test_${b.id}`], { env: { ...process.env, CB_SECRET_KEY: from, CB_NEW_SECRET_KEY: to } }); };
+  rekey(old, next);
+  process.env["CB_SECRET_KEY"] = next;
+  try { assert.equal(show((await one<{ totp: string }>(b.pool, "select totp from online_user where id = $1", [u]))!.totp), secret); }
+  finally { process.env["CB_SECRET_KEY"] = old; rekey(next, old); }
 });
 
 test("the text message code, the warning for a new device, and the end after ten minutes", async () => {

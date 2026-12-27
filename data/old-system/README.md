@@ -5,7 +5,7 @@ Money is in dollars with two decimals. Rates are percent numbers. Days are `YYYY
 
 | File | Columns | What it holds |
 |---|---|---|
-| `customers.csv` | `id,name,kind,address,tax_last4,since` | One row for each customer. `kind` is `person`, `business`, `nonprofit` or `government`. |
+| `customers.csv` | `id,name,kind,address,tax_last4,since,tax_number` | One row for each customer. `tax_number` can be left out. `kind` is `person`, `business`, `nonprofit` or `government`. |
 | `accounts.csv` | `account_id,customer_id,product,opened,matures,rate,interest` | One row for each deposit account. `product` is `checking`, `savings` or `cd12`. `matures`, `rate` and `interest` are for certificates; they can be left out. `interest` is the accrued interest at the move; `balances.csv` may give it too. |
 | `balances.csv` | `account_id,balance,accrued_interest,as_of` | The balance and unpaid accrued interest on the day of the move. A balance of zero loads. A balance below zero loads as an overdrawn account when the program can hold it; otherwise the row fails with its reason. |
 | `loans.csv` | `loan_id,customer_id,purpose,principal,rate,payments_left,next_due,due_day,autopay_account,accrued_interest,days_late,late_fees,payment,place` | One row for each loan as it stands on the move day. The last five columns can be left out. `place` is for a home loan: `first` or `junior` (another loan on the same house is paid first); leave it empty if the old system does not say. A loan whose `next_due` is on or before the move day loads as a late loan. `payment` is the monthly payment amount. |

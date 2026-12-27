@@ -8,7 +8,7 @@
 
 > **This is a prototype. Do not use it with real money.** All data in it is made up. The card network, the Federal Reserve and the credit bureaus are stand-ins. No lawyer has read its letters and limits, and nobody from outside has tested its safety.
 
-![The first page that a manager sees each morning, with what is fine and what needs a person](website/assets/today.png)
+![The first page that a manager sees each morning, with what is fine and what needs a person](website/assets/today.webp)
 
 ## Why
 
