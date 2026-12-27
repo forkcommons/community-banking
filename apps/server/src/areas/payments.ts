@@ -176,9 +176,9 @@ export default area({
       const payRow = (p: PaymentRow & { customer_name: string; payee_name: string }) => ({ id: p.id, kind: "Bill pay", day: p.day, customer: p.customer, customerName: p.customer_name, name: `${p.payee_name} (${p.way})`, amount: p.amount, state: PAY_STATE[p.status] ?? p.status, problem: payProblem(p), page: "bill-pay" });
       const rows = [...new Map([...wires.map(wireRow), ...openWires.map(wireRow), ...inst.map(instRow), ...openInst.map(instRow), ...pays.map(payRow), ...openPays.map(payRow)].map((r) => [`${r.kind}:${r.id}`, r])).values()]
         .sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.id < b.id ? 1 : -1));
-      const tasks = await many<{ text: string; due: Day | null; who: Role; page: string; about: string | null }>(b.pool, "select text, due, who, page, about from task where area = 'payments' and done is null order by due nulls last, id");
+      const tasks = await many<{ text: string; due: Day | null; who: Role; page: string; about: string | null; whose?: string[] }>(b.pool, "select text, due, who, page, about, whose from task where area = 'payments' and done is null order by due nulls last, id");
       const out = { rows, tasks, problems: openWires.length + openInst.length + openPays.length };
-      await t.hide(b, w, [out.rows, (x) => [x.customer], "customerName name amount problem"], [out.tasks, (x) => [x.about], "text"]);
+      await t.hide(b, w, [out.rows, (x) => [x.customer], "customerName name amount problem"], [out.tasks, (x) => [x.about, x.whose], "text"]); for (const x of out.tasks) delete x["whose"];
       return out;
     });
   },

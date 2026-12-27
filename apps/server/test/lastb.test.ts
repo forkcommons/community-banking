@@ -12,7 +12,7 @@ import type { Bank } from "../src/db.ts";
 import { totals, trial } from "../src/ledger.ts";
 import { buildServer } from "../src/server.ts";
 import { sha256 } from "../src/secrets.ts";
-import { buildReport, loadDefs, formFor } from "../src/areas/returns/form.ts";
+import { buildReport, draftCsv, loadDefs, formFor } from "../src/areas/returns/form.ts";
 import * as form from "../src/areas/returns/form.ts";
 import { draftOf, quarterRead } from "../src/areas/returns/quarter.ts";
 import { loadOld } from "../src/areas/returns/moving.ts";
@@ -932,5 +932,33 @@ test("again-3 N1 and fault D: the charter kind runs its checks, the cover lines 
       assert.deepEqual([t("RSSD 9017"), t("RCON C752"), t("RCON 9999")], [y.cfg.name, "FFIEC051", "2026-12-31"]);
       await refused(y, "office", "parent.send", { form: "Y-9SP", period: "2026-12-31" }, /not filled|did not pass/);
     } finally { await y.pool.end(); }
+  } finally { await x.pool.end(); }
+});
+
+test("again-4 N1: the descriptions of the large other items and the certificate number are on the form, in the files and in the checks", async () => {
+  const x = await bank("texts", "bank", "2026-09-28");
+  try {
+    await until(x, "2026-10-02");
+    const period = "2026-09-30", codes = [3549, 3550, 3551, 3552, 3553, 3554, 3555, 3556, 3557, 5592, 5593, 5594, 5595];
+    const build = async () => buildReport(x.pool, x, await dayOf(x), "051", period);
+    const rep = await build(), line = (c: string) => rep.lines.find((l) => l.code === c)!;
+    for (const n of codes) assert.equal(line(`TEXT ${n}`).name, line(`RCON ${n}`).name, `TEXT ${n}`);
+    assert.deepEqual([line("RSSD 9050").value, line("RSSD 9050").why], [999999, "a made-up stand-in, not a real FDIC certificate number"]);
+    // The form's own rule: an amount needs its description.
+    await ok(x, "office", "quarter.typed", { period, code: "RCON 3549", value: "150000.00" });
+    // A check that passes is not listed by itself; it is one more in the count of passed ones.
+    const checks = async () => { const all = (await build()).checks; return { listed: all.some((c) => c.id === "S3549.5057"), passed: Number(/(\d+) passed/.exec(all.find((c) => c.id === "official-edits")!.text)![1]) }; };
+    const without = await checks();
+    assert.ok(without.listed, "an amount with no description is a warning");
+    await ok(x, "office", "quarter.typed", { period, code: "TEXT 3549", value: "Made-up prepaid license" });
+    const told = await checks();
+    assert.ok(!told.listed && told.passed > without.passed);
+    await ok(x, "boss", "quarter.cert", { cert: 123456 });
+    const now = await build();
+    assert.equal(now.lines.find((l) => l.code === "RSSD 9050")!.value, 123456);
+    assert.ok(draftCsv(now).includes("Made-up prepaid license"));
+    const file = draftXbrl(period, now.lines)!;
+    assert.ok(file.includes(">Made-up prepaid license</cc:TEXT3549>") && file.includes(">123456</cc:RSSD9050>"));
+    assert.equal(loadEdits("051").edits.length, 2002);
   } finally { await x.pool.end(); }
 });

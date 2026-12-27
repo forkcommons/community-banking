@@ -75,7 +75,7 @@ async function runRepeats(c: Ctx): Promise<void> {
   for (const r of rows) {
     if (!(await one(c.q, "select 1 from ach_skip where repeat = $1 and due = $2", [r.id, r.next_due]))) {
       const made = await attempt(c, () => makeTransfer(c, { ...r, source: "repeat", ref: r.id }));
-      if (!made.ok) await addTask(c, { area: "transfers", text: `A repeat payment of ${r.next_due} did not go out. ${made.why} Tell the customer.`, who: "teller", page: "transfer-returns", about: `repeat-${r.id}` });
+      if (!made.ok) await addTask(c, { area: "transfers", text: `A repeat payment of ${r.next_due} did not go out. ${made.why} Tell the customer.`, who: "teller", page: "transfer-returns", about: `repeat-${r.id}`, whose: [r.deposit] });
     }
     const done = r.done + 1, next = dueDate(r.first_day, r.every, done), over = r.every === "once" || (r.end_day !== null && next > r.end_day);
     await c.q.query("update ach_repeat set done = $2, next_due = $3, status = $4 where id = $1", [r.id, done, next, over ? "done" : "on"]);
@@ -107,7 +107,7 @@ async function runBatches(c: Ctx): Promise<void> {
       }
     });
     await c.q.query("update ach_batch set status = $2, why = $3, sent_day = $4 where id = $1", [b.id, made.ok ? "sent" : "held", made.ok ? null : made.why, made.ok ? c.day : null]);
-    if (!made.ok) await addTask(c, { area: "transfers", text: `The file of ${b.name} did not go out. ${made.why}`, who: "teller", page: "companies", about: `batch-${b.id}` });
+    if (!made.ok) await addTask(c, { area: "transfers", text: `The file of ${b.name} did not go out. ${made.why}`, who: "teller", page: "companies", about: `batch-${b.id}`, whose: [b.deposit] });
   }
 }
 
@@ -159,14 +159,14 @@ async function settlePulls(c: Ctx): Promise<void> {
       // The money of a first deposit arrived. Its permission is used up.
       await c.q.query("update ach_auth set status = 'stopped', why = 'It was for the first deposit, which arrived' where id = (select auth from first_pull where pull = $1)", [p.id]);
     });
-    if (!done.ok) await addTask(c, { area: "transfers", text: `Money from another bank (${p.id}) did not settle at night: ${done.why}`, who: "operations", page: "transfer-returns", about: `pull-${p.id}` });
+    if (!done.ok) await addTask(c, { area: "transfers", text: `Money from another bank (${p.id}) did not settle at night: ${done.why}`, who: "operations", page: "transfer-returns", about: `pull-${p.id}`, whose: [p.deposit] });
   }
 }
 /** A loan payment that came from another bank is used when its hold ends. */
 async function payFromPulls(c: Ctx): Promise<void> {
   for (const p of await many<{ id: number; deposit: string; amount: Cents; loan: string }>(c.q, "select p.id, p.deposit, p.amount, a.loan from ach_pull p join ach_auth a on a.id = p.auth where a.purpose = 'loan' and p.status = 'settled' and p.paid is null and p.free_on <= $1 order by p.id for update of p", [c.day])) {
     const paid = await attempt(c, async () => { const l = await activeLoan(c, p.loan); await payLoan(c, p.loan, Math.min(p.amount, payoff(l.state!)), p.deposit, false, "Payment from another bank"); });
-    if (!paid.ok) await addTask(c, { area: "transfers", text: `Money for loan ${p.loan} came from another bank, but it did not pay the loan. ${paid.why}`, who: "teller", page: "transfer-returns", about: `pull-${p.id}` });
+    if (!paid.ok) await addTask(c, { area: "transfers", text: `Money for loan ${p.loan} came from another bank, but it did not pay the loan. ${paid.why}`, who: "teller", page: "transfer-returns", about: `pull-${p.id}`, whose: [p.deposit] });
     await c.q.query("update ach_pull set paid = $2 where id = $1", [p.id, c.day]);
   }
 }

@@ -409,6 +409,15 @@ test("M1 and M3: an approved loan is a promise in the risk figures and money out
   assert.equal(await out("Base") - base - 4_000_000, 2_300_000 + 20_000, "23 half months, and the tax held from the one that was paid");
 });
 
+test("M3: a bank check sold and not paid yet is money out in the cash plan, the day after, once; a voided one is gone", async () => {
+  const who = await customer(pl, "Check Cara"), acct = await open(pl, who, "checking", 100_000);
+  const sold = await ok<{ check: string }>(pl, "teller", "bankcheck.sell", { kind: "bank_check", amount: 50_000, from: acct, payee: "Landlord", buyer: who });
+  const what = `Bank check ${sold.check}: sold, not cashed yet`, next = addDays(await dayOf(pl), 1);
+  const mine = async (): Promise<{ day: string; amount: number }[]> => (await get(pl, "cash-plan")).upcoming.filter((x: { what: string }) => x.what === what);
+  assert.deepEqual((await mine()).map((x) => [x.day, x.amount]), [[next, 50_000]], "one line, the day after, the sold amount");
+  await ok(pl, "teller", "bankcheck.void", { number: sold.check, why: "Test" });
+  assert.deepEqual(await mine(), [], "a check that is no longer open is not counted");
+});
 test("O5: a waived line fee follows the person's own limit and the second person's limit", async () => {
   const who = await customer(pl, "Fee Fern", "person"), acct = await open(pl, who, "checking", 100);
   const id = await line(pl, who, "overdraft", 300_000, { deposit: acct, months: 24, lateFee: 6000 });

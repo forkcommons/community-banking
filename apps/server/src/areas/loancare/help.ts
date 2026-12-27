@@ -179,7 +179,8 @@ export async function helpWatch(q: Q, _bank: unknown, from: Day, to: Day): Promi
     }
     out.push([h.old_loan, h.new_loan, h.borrower, h.day, helpText(h.rate_before, h.rate_after, h.extend_months, h.skip_payments, h.forgiven), h.forgiven, ...statuses]);
   }
-  return { title: "Modifications to borrowers in financial trouble", note: "ASU 2022-02 (since 2023): a loan changed for a borrower in financial trouble keeps this mark. M1 is the month of the change. Each month shows Paid, Paid with days late, Due, Late with days, Written off, or Changed when the loan got new terms again.", heads, rows: out };
+  return { title: "Modifications to borrowers in financial trouble", note: "ASU 2022-02 (since 2023): a loan changed for a borrower in financial trouble keeps this mark. M1 is the month of the change. Each month shows Paid, Paid with days late, Due, Late with days, Written off, or Changed when the loan got new terms again.", heads, rows: out,
+    own: { of: out.map((r) => [String(r[0]), String(r[1])]), blank: heads.map((_, i) => i).filter((i) => i === 2 || i > 3).join(" ") } };
 }
 
 export { helpText };

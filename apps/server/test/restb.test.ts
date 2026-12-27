@@ -30,7 +30,7 @@ const approveAndPay = async (l: string, to: string): Promise<void> => {
   await ok(b, "boss", "loan.decide", { loan: l, yes: true });
   const papers = await many<{ id: number }>(b.pool, "select id from letter where about = $1 and sent is null and kind in ('truth-in-lending','closing-disclosure','right-to-cancel','loan-estimate') order by id", [l]);
   for (const x of papers) await ok(b, "lender", "papers.give", { letter: x.id, way: "window" });
-  await ok(b, "lender", "papers.sign", { loan: l });
+  await papersDone(b, l);
   await papersDone(b, l); await ok(b, "lender", "loan.fund", { loan: l, to });
 };
 const taxWith = (want: boolean, from: number): string => { for (let i = from; ; i++) if (militaryOf(String(i)) === want) return String(i); };

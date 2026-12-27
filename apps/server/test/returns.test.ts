@@ -340,6 +340,8 @@ test("the four pages open to the right jobs and the draft file downloads as CSV"
   assert.equal((await get("returns/quarter")).statusCode, 401);
   const office = await session("office"), board = await session("board"), teller = await session("teller");
   const q = await get("returns/quarter", office); assert.equal(q.statusCode, 200, q.body);
+  // The page reads these fields too. Without them it breaks, and it cannot say how many official checks are not run.
+  for (const f of ["officialHeld", "officialTotal", "notHeld", "reasons", "isCu", "changed"]) assert.ok(f in q.json(), `the page needs ${f}`);
   const qd = q.json() as { period: string; preview: boolean; report: { lines: unknown[]; counts: { filled: number; zero: number; unknown: number } }; id: number | null; versions: { id: number }[] };
   assert.equal(qd.period, "2026-12-31"); assert.equal(qd.preview, false); assert.ok(qd.report.lines.length > 100); assert.ok(qd.id !== null);
   assert.equal(qd.versions.length, 2, "the signed version keeps its file link too");

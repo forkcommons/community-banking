@@ -209,19 +209,23 @@ export const STAFF_NAME = "Staff account";
 export type Hide = [rows: readonly any[], who: (row: any) => unknown[], blank: string];
 /** Which of these record numbers belong to a colleague: by the staff link, as joint owner, or as co-borrower. */
 export async function theirNumbers(q: Q, numbers: string[]): Promise<Set<string>> {
+  // An unclear item belongs to the records that were written down with it.
+  const items = await many<{ id: string; whose: string[] }>(q, "select id, whose from unclear where id = any($1) and whose <> '{}'", [numbers]);
   const by = (table: string, key = "id", owner = "customer"): string => `select ${key}::text from ${table}, s where ${owner} = any(s.ids)`;
   const sql = [
     "select unnest(ids) from s", "select id from d", "select number from d",
     ...["loan", "credit_line", "escrow", "taken", "dispute", "complaint", "card_dispute", "card_credit_app", "pay_payee", "pay_plan", "pay_wire", "pay_instant", "pay_payment", "online_user"].map((t) => by(t)),
-    by("app_party", "loan"), by("box", "id", "renter"), by("box_renter", "box"),
+    by("pay_wire", "unclear_acct"), by("pay_instant", "unclear_acct"), by("app_party", "loan"), by("box", "id", "renter"), by("box_renter", "box"),
     "select id from card where deposit in (select id from d)", "select number from bank_check where from_account in (select id from d)", by("bank_check", "number", "buyer"),
     "select r.id from rate_offer r join loan l on l.id = r.loan, s where l.customer = any(s.ids)",
   ].join(" union all ");
-  return new Set((await many<{ n: string }>(q, `with s as (select coalesce(array_agg(c.id), '{}') ids from customer c where coalesce(c.linked_to, c.id) in (select coalesce(k.linked_to, k.id) from staff st join customer k on k.id = st.customer)),
+  const found = new Set((await many<{ n: string }>(q, `with s as (select coalesce(array_agg(c.id), '{}') ids from customer c where coalesce(c.linked_to, c.id) in (select coalesce(k.linked_to, k.id) from staff st join customer k on k.id = st.customer)),
     d as (select d.id, d.number from deposit d, s where d.customer = any(s.ids) or d.id in (select o.deposit from deposit_owner o where o.customer = any(s.ids)))
-    select n from unnest($1::text[]) n where n in (${sql})`, [numbers])).map((r) => r.n));
+    select n from unnest($1::text[]) n where n in (${sql})`, [[...numbers, ...items.flatMap((i) => i.whose)]])).map((r) => r.n));
+  for (const i of items) if (i.whose.some((n) => found.has(n))) found.add(i.id);
+  return found;
 }
-/** Replaces the named fields in the rows of colleagues: names and words say "Staff account", amounts and rates are empty. One query for all the lists. */
+/** Replaces the named fields in the rows of colleagues: names and words say "Staff account", amounts, rates and days are empty, lists have nothing in them. One query for all the lists. */
 export async function hideRows(q: Q, lists: Hide[]): Promise<void> {
   const of = (who: Hide[1], row: unknown): string[] => who(row).flat().filter((n) => n !== null && n !== undefined && n !== "").map(String);
   const numbers = [...new Set(lists.flatMap(([rows, who]) => rows.flatMap((r) => of(who, r))))];
@@ -232,7 +236,8 @@ export async function hideRows(q: Q, lists: Hide[]): Promise<void> {
     for (const f of blank.split(" ")) {
       const v = row[f];
       if (v === null || v === undefined || v === "" || typeof v === "boolean") continue;
-      row[f] = typeof v === "string" && !/^-?\d+(\.\d+)?%?$/.test(v) ? STAFF_NAME : null;
+      // A list stays a list, so that a page can still walk it. A day must not become words that look like a broken day.
+      row[f] = Array.isArray(v) ? [] : typeof v === "string" && !/^(-?\d+(\.\d+)?%?|\d{4}-\d\d-\d\d.*)$/.test(v) ? STAFF_NAME : null;
     }
   }
 }

@@ -113,7 +113,9 @@ export default area({
   reports: {
     "insurance": { title: "Money above the insurance limit", who: SEE, run: async (q, bank) => {
       const x = await allOver(q, bank);
-      return { title: "Money above the insurance limit", note: "For each customer and each kind of ownership. A government customer's money is also protected by safe bonds.", heads: ["Number", "Name", "$Money counted", "$Not insured", "Kinds above the limit"], rows: [...x.rows.map((r) => [r.customer, r.name, r.total, r.over, r.groups]), ["", "All together", null, x.over, ""]] };
+      // The total of one colleague alone would be their amount, so the last row follows them all.
+      const own = { of: [...x.rows.map((r) => [r.customer]), x.rows.map((r) => r.customer)], blank: "1 2 3 4" };
+      return { own, title: "Money above the insurance limit", note: "For each customer and each kind of ownership. A government customer's money is also protected by safe bonds.", heads: ["Number", "Name", "$Money counted", "$Not insured", "Kinds above the limit"], rows: [...x.rows.map((r) => [r.customer, r.name, r.total, r.over, r.groups]), ["", "All together", null, x.over, ""]] };
     } },
   },
   reads: (t) => {

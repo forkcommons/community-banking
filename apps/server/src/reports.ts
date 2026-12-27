@@ -16,12 +16,12 @@ export async function interestFor(q: Q, bank: Bank, year: number, also: string[]
   const min = Number(ruleOn(await loadRules(q, bank.cfg.kind), "tax-form", bank.cfg.kind, `${year}-12-31`)?.value ?? 1000);
   return many(q, "select c.id, c.name, c.tax_last4 last4, sum(p.amount)::bigint amount from interest_paid p join deposit d on d.id = p.deposit join customer c on c.id = d.customer where p.year = $1 and c.kind = 'person' group by c.id having sum(p.amount) >= $2 or c.id = any($3) order by c.id", [year, min, also]);
 }
-export const REPORTS: Record<string, { title: string; who?: Role[]; run: (q: Q, bank: Bank, from: Day, to: Day) => Promise<Report> }> = {
-  "trial-balance": { title: "All lines of the books", run: async (q) => {
+export const REPORTS: Record<string, { title: string; who?: Role[]; nobody?: string; run: (q: Q, bank: Bank, from: Day, to: Day) => Promise<Report> }> = {
+  "trial-balance": { title: "All lines of the books", nobody: "Totals for each line of the books.", run: async (q) => {
     const t = await trial(q), gl = await many<{ code: string; name: string }>(q, "select code, name from gl order by code");
     return { title: "All lines of the books", note: "The plus side and the minus side must be equal.", heads: ["Code", "Name", "$Plus side", "$Minus side"], rows: gl.map((a) => { const v = t.get(a.code) ?? 0; return [a.code, a.name, v > 0 ? v : 0, v < 0 ? -v : 0]; }) };
   } },
-  "call-report": { title: "Draft of the quarterly report", run: async (q, bank) => {
+  "call-report": { title: "Draft of the quarterly report", nobody: "Totals of the whole institution.", run: async (q, bank) => {
     const t = await trial(q), over = await overdrawn(q), s = totals(t, over), v = (c: string): Cents => t.get(c) ?? 0, cu = bank.cfg.kind === "cu", tax = v(GL.coTax);
     const loans = await many<{ state: LoanState; weights: number[]; own: Cents }>(q, "select l.state || jsonb_build_object('owed', l.owed) state, l.weights from loan l where status = 'active'");
     const late = (a: number, b: number): Cents => add(loans.filter((l) => { const n = daysLate(l.state); return n >= a && n <= b; }).map((l) => Math.round((l.state.principal * l.weights[0]!) / add(l.weights))));
@@ -53,7 +53,7 @@ export const REPORTS: Record<string, { title: string; who?: Role[]; run: (q: Q, 
     const rows = await interestFor(q, bank, yearOf(to));
     return { title: `Interest tax forms for ${yearOf(to)}`, note: "Only people get this form. We show the last four digits of the tax number.", heads: ["Customer", "Name", "Tax number ends in", "$Interest"], rows: rows.map((r) => [r.id, r.name, r.last4, r.amount]) };
   } },
-  "closed-days": { title: "Closed days", run: async (q, _b, from, to) => {
+  "closed-days": { title: "Closed days", nobody: "Totals of each closed day.", run: async (q, _b, from, to) => {
     const rows = await many<{ day: Day; facts: { assets: Cents; deposits: Cents; loans: Cents; result: Cents } }>(q, "select day, facts from close_log where day between $1 and $2 order by day desc", [from, to]);
     return { title: "Closed days", note: "The program checked the books at the end of each of these days.", heads: ["Day", "$All assets", "$Deposits", "$Loans", "$Result this year"], rows: rows.map((r) => [r.day, r.facts.assets, r.facts.deposits, r.facts.loans, r.facts.result]) };
   } },

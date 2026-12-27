@@ -637,10 +637,10 @@ async function processFileLine(c: Ctx, file: number, n: number, line: FileCheck,
   const d = await one<DepositRow>(c.q, `${DEPOSIT} where d.number = $1`, [line.account]);
   if (!d) {
     const onId = await addOnUs(c, file, n, line, "unclear", { reason: `No account with number ${line.account}` });
-    const uid = await unclear(c, "out", line.amount, `Check ${line.checkNo} of ${usd(line.amount)} from account ${line.account}, payee ${line.payee}`, `on_us-${onId}`);
+    const uid = await unclear(c, "out", line.amount, `Check ${line.checkNo} of ${usd(line.amount)} from account ${line.account}, payee ${line.payee}`, `on_us-${onId}`, [line.account]);
     const entry = await post(c, { kind: "unclear-out", memo: `Check ${line.checkNo}: no account with number ${line.account}` }, [[uid, line.amount], [GL.fed, -line.amount]]);
     await c.q.query("update on_us set entry = $2 where id = $1", [onId, entry]);
-    await addTask(c, { area: "checks", text: `Find the account for check ${line.checkNo} of ${usd(line.amount)} (account number ${line.account} was wrong)`, due: addDays(c.day, 5), who: "operations", page: "checks", about: `on_us-${onId}` });
+    await addTask(c, { area: "checks", text: `Find the account for check ${line.checkNo} of ${usd(line.amount)} (account number ${line.account} was wrong)`, due: addDays(c.day, 5), who: "operations", page: "checks", about: `on_us-${onId}`, whose: [line.account] });
     return "unclear";
   }
   if (d.status !== "open") { await addOnUs(c, file, n, line, "returned", { reason: "Account closed", deposit: d.id }); return "returned"; }
@@ -665,7 +665,7 @@ async function processFileLine(c: Ctx, file: number, n: number, line: FileCheck,
   // The own-money rule stops a person from deciding, not a good check from being paid: a second person decides.
   if (await isOwn(c, d.id)) {
     const onId = await addOnUs(c, file, n, line, "decision", { reason: OWN_WAIT, warning, deposit: d.id });
-    await addTask(c, { area: "checks", text: `Check ${line.checkNo} of ${usd(line.amount)} is on the account of the person who loaded the file. Another person must pay it or send it back today.`, due: c.day, who: "operations", page: "checks", about: `on_us-${onId}` });
+    await addTask(c, { area: "checks", text: `Check ${line.checkNo} of ${usd(line.amount)} is on the account of the person who loaded the file. Another person must pay it or send it back today.`, due: c.day, who: "operations", page: "checks", about: `on_us-${onId}`, whose: [line.account] });
     return "waiting";
   }
   if (available(d) < line.amount) await coverFromLine(c, d.id, line.amount);
@@ -983,7 +983,8 @@ export default area({
         checkbooks: await many(b.pool, "select cb.*, c.name holder from checkbook cb join customer c on c.id = cb.customer order by cb.id desc limit 50"),
         pictures: await many(b.pool, "select i.id, i.day, i.deposit, c.name holder, i.number, i.amount, i.state, i.front_doc, i.back_doc, i.reviewed, i.reviewed_by from check_item i join customer c on c.id = i.customer where i.picture order by i.reviewed nulls first, i.id desc limit 40"),
       };
-      await t.hide(b, w, [out.deposits, (x) => [x.deposit, x.account_no], "holder number account_no amount fee reason return_reason"], [out.onUs, (x) => [x.deposit, x.account], "account payee amount reason warning check_no"], [out.waiting, (x) => [x.deposit, x.account], "account payee amount reason warning check_no"], [out.unclear, (x) => [x.about], "memo amount balance"], [out.checkbooks, (x) => [x.customer, x.deposit], "holder"], [out.pictures, (x) => [x.deposit], "holder number amount"]);
+      await t.hide(b, w, [out.deposits, (x) => [x.deposit, x.account_no], "holder number account_no amount fee reason return_reason"], [out.onUs, (x) => [x.deposit, x.account], "account payee amount reason warning check_no"], [out.waiting, (x) => [x.deposit, x.account], "account payee amount reason warning check_no"], [out.unclear, (x) => [x.about, x.id], "memo amount balance"], [out.checkbooks, (x) => [x.customer, x.deposit], "holder"], [out.pictures, (x) => [x.deposit], "holder number amount"]);
+      for (const x of out.unclear) delete x["whose"];
       return out;
     });
     t.read("checks-back", SEE, async (b, w) => {
@@ -991,9 +992,9 @@ export default area({
       returned: await many(b.pool, `select i.id, i.day, i.deposit, c.name holder, i.number, i.amount, i.kind, i.state, i.returned, i.return_reason, i.fee, i.sent_day, i.fed_day
         from check_item i join customer c on c.id = i.customer where i.state in ('sent', 'cleared', 'returned') order by (i.state = 'returned') desc, i.id desc limit 80`),
       stops: await many(b.pool, "select s.*, c.name holder from check_stop s join deposit d on d.id = s.deposit join customer c on c.id = d.customer order by (s.cancelled is null) desc, s.id desc limit 80"),
-      tasks: await many(b.pool, "select id, text, due, done, about from task where area = 'checks' order by (done is null) desc, due nulls last, id desc limit 40"),
+      tasks: await many(b.pool, "select id, text, due, done, about, whose from task where area = 'checks' order by (done is null) desc, due nulls last, id desc limit 40"),
     };
-      await t.hide(b, w, [out.returned, (x) => [x.deposit], "holder number amount fee return_reason"], [out.stops, (x) => [x.deposit], "holder check_no check_from check_to company company_id amount reason"], [out.tasks, (x) => [x.about], "text"]); for (const x of out.tasks) delete x["about"];
+      await t.hide(b, w, [out.returned, (x) => [x.deposit], "holder number amount fee return_reason"], [out.stops, (x) => [x.deposit], "holder check_no check_from check_to company company_id amount reason"], [out.tasks, (x) => [x.about, x.whose], "text"]); for (const x of out.tasks) { delete x["about"]; delete x["whose"]; }
       return out;
     });
     t.read("checks-match", SEE, async (b, w) => {
@@ -1008,7 +1009,7 @@ export default area({
       return out;
     });
     t.read("check-docs/:id", SEE, async (b, w, { params, query }, reply) => {
-      const d = t.need(await one<{ type: string; data: Buffer; about: string; customers: string[] }>(b.pool, `select doc.type, doc.data, coalesce(doc.about, '') about, array[doc.customer] customers from document doc
+      const d = t.need(await one<{ type: string; data: Buffer; about: string; customers: string[] }>(b.pool, `select doc.type, doc.data, coalesce(doc.about, '') about, array(select doc.customer union select o.customer from deposit_owner o where o.deposit in (select deposit from check_item where front_doc = doc.id or back_doc = doc.id union select deposit from on_us where doc = doc.id)) customers from document doc
         where doc.id = $1 and doc.name <> 'deleted' and (exists (select 1 from check_item i where i.front_doc = doc.id or i.back_doc = doc.id) or exists (select 1 from on_us o where o.doc = doc.id))`, [t.skip(params["id"])]), "document");
       await t.staffGate(b, w, d.customers, query, d.about);
       await t.log(b, w.id, "looked at a check picture", d.about);

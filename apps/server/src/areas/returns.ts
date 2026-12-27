@@ -62,6 +62,14 @@ export default area({
         return x;
       },
     }),
+    "quarter.cert": def({
+      title: "Record the FDIC certificate number", who: ["manager", "compliance", "admin"], input: z.strictObject({ cert: z.number().int().min(1).max(999_999) }),
+      run: async (c, x) => {
+        if (c.bank.cfg.kind === "cu") throw new RuleError("A credit union has no FDIC certificate number.");
+        await c.q.query("insert into setting (key, value) values ('fdic.cert', $1) on conflict (key) do update set value = excluded.value", [JSON.stringify(x.cert)]);
+        return x;
+      },
+    }),
     "quarter.typed": def({
       title: "Type a line of the quarterly report", who: ["operations", "manager", "compliance"],
       input: z.strictObject({ period: date, code: text, value: z.union([z.number(), z.string().max(500)]) }),
@@ -167,11 +175,8 @@ export default area({
     });
     t.read("returns/quarter", [...BOARD], async (b, _w, r) => {
       const d = await t.today(b), x = await quarterRead(b.pool, b, d, r.query["period"] as Day | undefined);
-      return {
-        period: x.period, form: x.form, title: x.title, preview: x.preview, lastEnded: x.lastEnded, due: x.due, unit: x.unit, officialChecks: x.officialChecks, xbrl: x.xbrl, sendFormat: x.sendFormat, periods: x.periods,
-        versions: x.versions, report: x.report, saved: x.saved, id: x.id, signed_by: x.signed_by, signed_day: x.signed_day, second_by: x.second_by, amends: x.amends, fingerprint: x.fingerprint,
-        formTitle: formFor(b.cfg.kind) === "5300" ? "NCUA 5300" : "FFIEC 051"
-      };
+      const { view: _view, ...rest } = x;
+      return { ...rest, formTitle: formFor(b.cfg.kind) === "5300" ? "NCUA 5300" : "FFIEC 051" };
     });
     t.read("returns/quarter/:id/draft.csv", ["manager", "operations", "compliance", "auditor"], async (b, w, r, reply) => {
       const csv = await draftOf(b.pool, t.skip(r.params["id"]));

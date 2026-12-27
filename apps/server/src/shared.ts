@@ -8,10 +8,16 @@ import { sha256 } from "./secrets.ts";
 
 const by = (c: Ctx): string | null => (c.staff === "system" ? null : c.staff);
 
-export interface Task { area: string; text: string; due?: Day | null; who: Role; page: string; about?: string | null }
+/** The record numbers of an item: the ones given, and each number like A-00012 that stands in its words. */
+export const whose = (given: unknown[], ...words: (string | null | undefined)[]): string[] =>
+  [...new Set([...given.filter((x) => x !== null && x !== undefined && x !== "").map(String), ...words.flatMap((w) => w?.match(/(?<![A-Za-z0-9])[A-Z]{1,3}-\d+/g) ?? [])])];
+/** For an insert: the numbers in $n, with the number of an account turned into its record number. */
+export const WHOSE_SQL = (n: number): string => `coalesce((select array_agg(distinct coalesce(d.id, x.n)) from unnest($${n}::text[]) x(n) left join deposit d on d.number = x.n), '{}')`;
+
+export interface Task { area: string; text: string; due?: Day | null; who: Role; page: string; about?: string | null; /** Records that the words are about and do not name. */ whose?: unknown[] }
 /** Work with a clock. It shows on the first page of that job until `finishTask`. The same area and `about` never has two open tasks with one text. */
 export async function addTask(c: Ctx, t: Task): Promise<void> {
-  await c.q.query("insert into task (area, text, due, who, page, about, made) select $1,$2,$3,$4,$5,$6,$7 where not exists (select 1 from task where area = $1 and text = $2 and about is not distinct from $6 and done is null)", [t.area, t.text, t.due ?? null, t.who, t.page, t.about ?? null, c.day]);
+  await c.q.query(`insert into task (area, text, due, who, page, about, made, whose) select $1,$2,$3,$4,$5,$6,$7,${WHOSE_SQL(8)} where not exists (select 1 from task where area = $1 and text = $2 and about is not distinct from $6 and done is null)`, [t.area, t.text, t.due ?? null, t.who, t.page, t.about ?? null, c.day, whose(t.whose ?? [], t.text, t.about)]);
 }
 export async function finishTask(c: Ctx, area: string, about: string): Promise<number> { return (await c.q.query("update task set done = $3, done_by = $4 where area = $1 and about = $2 and done is null", [area, about, c.day, by(c)])).rowCount ?? 0; }
 

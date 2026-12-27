@@ -71,7 +71,7 @@ export default area({
   reports: {
     "sba-1502": { title: "Government loans (SBA form 1502)", run: async (q, _bank, from, to) => {
       const rows = await many<{ month: string; data: ReportLine }>(q, "select month, data from gov_report where month between $1 and $2 order by month desc, loan", [from.slice(0, 7), to.slice(0, 7)]);
-      return { title: "Government loans, the columns of SBA form 1502", note: "A draft with the columns of the form. Money columns are the promised part. Status 5 is being collected, 6 paid in full, 9 not paid out yet. Farm loans use the same list. Nothing is sent to any government.", heads: ["Month", "SBA number", "Our loan", "Next due", "Status", "$Paid out in month", "$Not paid out yet", "Rate", "$Interest", "$Principal", "$Fee", "From", "To", "Days", "Calendar", "$Still owed"],
+      return { own: { of: rows.map((r) => [r.data.lender]), blank: "3 4 5 6 7 8 9 10 11 12 13 14 15" }, title: "Government loans, the columns of SBA form 1502", note: "A draft with the columns of the form. Money columns are the promised part. Status 5 is being collected, 6 paid in full, 9 not paid out yet. Farm loans use the same list. Nothing is sent to any government.", heads: ["Month", "SBA number", "Our loan", "Next due", "Status", "$Paid out in month", "$Not paid out yet", "Rate", "$Interest", "$Principal", "$Fee", "From", "To", "Days", "Calendar", "$Still owed"],
         rows: rows.map(({ month, data: d }) => [month, d.gp, d.lender, d.nextDue, d.status, d.disbursed, d.undisbursed, d.rate, d.interest, d.principal, d.fee, d.from, d.to, d.days, d.basis, d.closing]) };
     } },
   },
