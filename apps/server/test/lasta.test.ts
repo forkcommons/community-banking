@@ -895,7 +895,7 @@ test("O3: no list or page gives a teller or lender a colleague's name, numbers, 
       // The rows are there, so the walk really looked at them. Their words and amounts are not.
       const insured = (await as(t, "reports/insurance")).body, gone = (await as(lender, "reports/sba-1502?from=2026-01-01")).body, helped = (await as(lender, "reports/help-watch?from=2026-01-01")).body;
       assert.match(insured, new RegExp(`\\["${col}","Staff account",null,null`));
-      assert.match(insured, /\["All together","",null,null,""\]/);
+      assert.match(insured, /\["","Staff account",null,null,""\]/, "the total would be the colleague's amount alone");
       assert.match(gone, new RegExp(`"${gov}"`));
       assert.match(helped, new RegExp(`"${hard}"`));
       const moved = (await one<{ id: number }>(b.pool, "select e.id::int id from entry e join line x on x.entry = e.id where x.acct = $1 and x.amount = -44444", [acct]))!.id;
