@@ -1,10 +1,10 @@
 # Coffersmith
 
-**Open source core banking for community banks, credit unions and banks owned by a nonprofit.** It keeps the books, runs the teller window, makes and services loans, moves money, watches for crime, writes the letters, drafts the government reports and gives customers their own online banking. TypeScript and PostgreSQL, with a second version of the math in Python that must agree.
+**Open source core banking for community banks, credit unions and banks owned by a nonprofit.** [A Fork Commons project](https://forkcommons.org/everyday.html#shipping-now). It keeps the books, runs the teller window, makes and services loans, moves money, watches for crime, writes the letters, drafts the government reports and gives customers their own online banking. TypeScript and PostgreSQL, with a second version of the math in Python that must agree.
 
 [Website](https://forkcommons.github.io/community-banking/) · [Mock-up in your browser](https://forkcommons.github.io/community-banking/demo/) · [User manual](docs/manual/README.md) · [Architecture](docs/architecture.md) · [What works and what does not](docs/gap-report.md)
 
-**Version 0.0.1** · [Apache License 2.0](LICENSE) · A [Forkcommons](https://forkcommons.org) project
+**Version 0.0.1** · [Apache License 2.0](LICENSE)
 
 > **This is a prototype. Do not use it with real money.** All data in it is made up. The card network, the Federal Reserve and the credit bureaus are stand-ins. No lawyer has read its letters and limits, and nobody from outside has tested its safety.
 
